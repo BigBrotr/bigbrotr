@@ -474,12 +474,13 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 }
 
 /// The go-ahead of bulk work now. maintain, the jobs and the import call it before each block
-/// (docs/spec/flow.md#give-up-order, step 3). While a session holds the collect lock it is `bulk` of the `governor`
-/// row of collect (`go_ahead_at`). With no session on it no live collection is there to protect, so it is `bulk` of
-/// one tick of a governor that no writer and no collect feed (docs/spec/flow.md#governor), under the disk guards of
+/// (docs/spec/flow.md#give-up-order, step 3). While a session holds the collect lock it is `bulk` of the `governor` row
+/// of collect (`go_ahead_at`). With no session on it no live collection is there to protect, so it is `bulk` of one
+/// tick of a governor that no writer and no collect feed (docs/spec/flow.md#governor), under the disk guards of
 /// `disk_free_min` and the parts limit; the tick writes the row with no `collect` key. A collect that takes the lock
-/// after the read of the lock changes nothing: the next block reads its row. A lock, a row or engines that cannot be
-/// read, and a row that cannot be written, are no go-ahead: `pause`.
+/// after the read of the lock can have its first row replaced by the one of the tick: the next block then reads the
+/// job's own row, until the next tick of collect (10 s). A lock, a row or engines that cannot be read, and a row that
+/// cannot be written, are no go-ahead: `pause`.
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     let decided = match store.collect_locked().await {
         Ok(true) => store

@@ -10,6 +10,7 @@
 //! released its shared hold (`lock`), applies, and deletes the announcement. With nothing pending it writes nothing.
 
 mod cmd;
+mod limits;
 mod lock;
 pub mod schema;
 pub mod secret;
@@ -24,6 +25,7 @@ pub use self::cmd::{
     Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
     SchemaAfter,
 };
+pub use self::limits::Machine;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
 use crate::chain::{Clock, Wall};
 use crate::ops::backup::target::Target as BackupTarget;
@@ -298,7 +300,8 @@ pub struct Options<'a> {
     pub backup: Option<&'a TargetOf<'a>>,
     /// `--no-backup`: apply without the backup `pre-<release>`; a rollback is then impossible.
     pub no_backup: bool,
-    /// The version of this binary: the backup before its migrations has the tag `pre-<release>`.
+    /// The version of this binary: the backup before its migrations has the tag `pre-<release>`, with no suffix
+    /// (`pre-0.2.0` for `0.2.0-next`).
     pub release: &'a str,
     /// The longest wait for the schema lock in exclusive mode.
     pub wait: Duration,

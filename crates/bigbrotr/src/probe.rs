@@ -286,6 +286,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         bandwidth: None,
         samples: false,
         evidence: false,
+        auth: None,
     };
     let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
     pool.credit().set(HISTORY_BYTES);

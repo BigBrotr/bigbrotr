@@ -29,7 +29,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Table};
+use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Part, Table};
 use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
@@ -83,7 +83,9 @@ impl<R> Net<R> {
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
     /// every dial path of the census takes this `Net`. The wait for a turn is outside the open timeout and `ms`
     /// (`net::dial::dial`), so a check that waits is late, never failed; its `at` stays the start of the check, the
-    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero.
+    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero. Here too
+    /// the table takes the census part of the shared limits (`Part::CENSUS`, rules 2 and 3): 4 check sockets on an
+    /// address, 2 requests to a host in any minute; a socket or a request beyond waits for its place.
     pub fn new(
         guard: Guard,
         resolver: R,
@@ -93,6 +95,7 @@ impl<R> Net<R> {
         gap: Duration,
     ) -> Net<R> {
         table.pace(gap);
+        table.part(Part::CENSUS);
         Net {
             guard,
             resolver,
@@ -479,6 +482,9 @@ impl<R: Resolve + Sync> Net<R> {
         host_sockets: u16,
     ) -> (Open, Option<Read>, bool) {
         let net = self;
+        // The room of the `REQ` before the open, its slot after it (`read`): the socket does not wait idle for the
+        // slot, which a relay or a proxy can close.
+        net.table.request_room(url).await;
         match dial::dial(
             url,
             &net.guard,
@@ -491,13 +497,14 @@ impl<R: Resolve + Sync> Net<R> {
         {
             Err(failed) => {
                 let failed = *failed;
+                let peer = failed.peer.map(|p| p.ip());
                 let open = Open {
                     failure: Some(failed.reason),
                     phases: failed.phases,
                     families: failed.families.settled().await,
-                    peer: None,
+                    peer,
                     kept: failed.kept,
-                    cdn: None,
+                    cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
                 (open, None, false)

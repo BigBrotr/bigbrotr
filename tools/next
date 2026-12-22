@@ -30,7 +30,7 @@ OWNER   = ready, with the label needs-owner: only the owner does it, and it goes
           "[waiting N h]": the hours since it became ready (its last dependency closed, else its creation).
 READY   = dependencies closed, lanes free, locks free, and a place up to the stage after the start stage (DECISIONS.md,
           "Plan ahead, start the earliest stage first and fill the free workers from the next one"; a "Hardening"
-          issue: a place up to the start stage). The place: the earliest stage of the issue and of the open issues
+          issue, one per lane in the milestone v1.0: a place up to the start stage). The place: the earliest stage of the issue and of the open issues
           that wait for it, through any chain. The start stage: the earliest place of an issue that can move: no wait
           label (needs-time, needs-owner) and READY, held, FLIGHT, blocked by a question of the plan (the label blocked
           with no open dependency, a closed replacement, a "#N?"), or waiting for an issue that can move; a Close issue moves only through what
@@ -51,11 +51,11 @@ FLIGHT  = assigned, or an open PR closes it or says "Refs #N" (a Hardening issue
           STALE_HOURS with no PR. A claimed planner run (the label blocked, no PR, no open dependency) holds its
           worker only, no lane or lock.
 blocked = waits for the issues after "<-" ("#N?": #N is not an issue here), or has the label blocked or needs-time
-          (needs-owner alone is OWNER). "milestone M: N open": a "Close" issue waits for every other open issue of its
-          milestone that has no label later, whatever its "Depends on" line names: that line is written once and
-          does not follow the new issues (2026-12-20: Close v0.3 lacked 36 of the 68 open issues of v0.3), so
-          the Close issue is never OWNER or READY while one is open.
-          "end of stage: #N": a "Hardening" issue is work for the end of its stage; it
+          (needs-owner alone is OWNER). "milestone M: N open": a "Close" issue (the plan has one, "Close v1.0") waits
+          for every other open issue of its milestone that has no label later, whatever its "Depends on" line names:
+          that line is written once and does not follow the new issues, so the Close issue is never OWNER or READY
+          while one is open.
+          "end of stage: #N": a "Hardening" issue ("Hardening v1.0: <lane>") is work for the end of its milestone; it
           waits for each other open issue of its lanes (its Lane line and the word after ": " of its title) whose
           milestone or place is its milestone, not another "Hardening" issue or an issue that waits for it through any
           chain, end terms too (a cycle: the lower number keeps its term). It waits for a term as for a dependency:
@@ -130,24 +130,25 @@ replan  = (1) of the issues with a place up to the stage after the start stage a
           none. And an open issue whose replacing issues are all closed ("Replaces:" above). None while a PR "Plan restructure" is open. (2) Always: an open
           trusted PR whose body has a "Spec conflict: <anchor>: <reason>" line (AGENTS.md) and no "Spec answer:"
           comment: the planner answers with an erratum or a DECISIONS.md row.
-close   = the first milestone, in stage order, whose only open issue is its "Close" issue and whose close pass is not
-          done: the close-pass comments it lacks (Dogfood:, Simplify:, Tests:, CI:; which ones: tools/profile), each
-          with its arguments: the sweeper targets, "mutants" at stakes high. Later work goes on beside it. With no
-          such milestone, the Close issue of the current one holds the sweep and soak comments. Once the close pass is
-          done and every record review is accepted: "close M #N <- report" until a "Close report:" comment exists: the
-          sweeper writes the report (the held-out scripts, the commit to tag, the owner's exact commands); the owner
-          tags and closes (the Close issue is OWNER).
+close   = the one close of the plan, of v1.0. The rule: the first milestone, in stage order, whose only open issue is
+          its "Close" issue and whose close pass is not done: the close-pass comments it lacks (Dogfood:, Simplify:,
+          Tests:, CI:; which ones: tools/profile), each with its arguments: the sweeper targets, "mutants" at stakes
+          high. Later work goes on beside it. With no such milestone, the Close issue of the current one holds the
+          sweep and soak comments. Once the close pass is done and every record review is accepted: "close M #N <-
+          report" until a "Close report:" comment exists: the sweeper writes the report (the held-out scripts, the
+          commit to tag, the owner's exact commands); the owner tags and closes (the Close issue is OWNER).
           model= names a model above the agent's own (docs/LOOP.md).
 record  = with the close: the mechanisms of the exit row that starts with "Independent review of" of the milestone in
           docs/EXIT.md (the backticked names after "for") with no accepted review: one reviewer run in mode record for
-          each (docs/LOOP.md). The last "Record review: <mechanism>:" comment on the Close issues of this and earlier
+          each. The last "Record review: <mechanism>:" comment on the Close issues of this and earlier
           milestones, closed ones too, decides (docs/spec/code.md#review-rule). It needs a "Head: <commit>" line with a
           commit of the repository and a "Paths: <path> ..." line, and no file of its paths changed since its head
           (git diff Head..HEAD); else the mechanism is listed. "no must-fix": accepted. "must-fix": not listed while it
           waits for its fix (a fix changes a path), and the close pass is not done.
           Also, before the close: a mechanism of the table "| Mechanism | Stage | Lane |" of docs/spec/code.md
-          (#review-rule) whose stage has its Hardening issue of that lane closed and its Close issue open, with no
-          accepted review: "record <stage> #<its Close issue>". No table: only the exit rows (v0.7, v1.0) above.
+          (#review-rule) whose stage has a closed "Hardening" issue of that lane and an open Close issue, with no
+          accepted review: "record <stage> #<its Close issue>". No stage of that table has an open Close issue (the
+          one Close issue is in v1.0), so no record line comes before the close. No table: only the exit row above.
 ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
           at most once a milestone.
 sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close issue was opened or since the last

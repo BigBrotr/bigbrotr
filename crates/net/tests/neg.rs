@@ -3,7 +3,7 @@
 //! Source of truth: the generated sets themselves, compared by set difference; the relay side is the `negentropy`
 //! crate in process, and the frames are read with string operations of this file, not with `neg`'s own parser. The
 //! session of the actor runs the same client over real sockets against the replay server (the section below
-//! `remote_ids`).
+//! `remote_ids`). The server side (`ServerSet`) has its own section, with its own source of truth.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -23,8 +23,8 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
 use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
-use bigbrotr_net::msg::{ClientMsg, RelayMsg};
-use bigbrotr_net::neg::{Client, MESSAGE_MAX, NegError, Step};
+use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
+use bigbrotr_net::neg::{self, Caps, Client, MESSAGE_MAX, NegError, Refused, ServerSet, Step};
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
 use common::actor::{BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn_limits, turn};
@@ -87,19 +87,29 @@ fn relay(remote: &[(u64, [u8; 32])], frame: u64) -> Negentropy<'static, Negentro
 
 type Lists = (Vec<EventId>, Vec<(EventId, u64)>, u64);
 
-/// One whole session between the client and the relay; every client frame is checked against the limits.
+/// One whole session between the client and a relay of the `negentropy` crate that holds `remote`.
 fn reconcile(
     window: Range<u64>,
     local: &[(u64, [u8; 32])],
     remote: &[(u64, [u8; 32])],
     frame: u64,
 ) -> Lists {
+    let mut relay = relay(remote, frame);
+    exchange(window, local, frame, |msg| relay.reconcile(msg).unwrap())
+}
+
+/// One whole session between the client and the relay side `answer`; every client frame is checked against the limits.
+fn exchange(
+    window: Range<u64>,
+    local: &[(u64, [u8; 32])],
+    frame: u64,
+    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
+) -> Lists {
     let local = local.iter().map(|(at, id)| (*at, EventId(*id))).collect();
     let mut client =
         Client::new(of(window.clone()), local, usize::try_from(frame).unwrap()).unwrap();
-    let mut relay = relay(remote, frame);
     let sub = sub(&window);
-    let open = client.open().encode();
+    let open = client.open(None).encode();
     let head = format!(
         r#"["NEG-OPEN","{sub}",{{"since":{},"until":{}}},""#,
         window.start,
@@ -109,8 +119,7 @@ fn reconcile(
     let mut to_relay = payload(&open);
     for _ in 0..10_000 {
         assert!(to_relay.len() <= usize::try_from(frame).unwrap());
-        let answer = relay.reconcile(&to_relay).unwrap();
-        match client.on_msg(&relay_frame(&sub, &answer)) {
+        match client.on_msg(&relay_frame(&sub, &answer(&to_relay))) {
             Step::Send(msg) => {
                 let text = msg.encode();
                 assert!(text.len() <= MESSAGE_MAX);
@@ -171,32 +180,49 @@ fn case() -> impl Strategy<Value = Case> {
         })
 }
 
+/// What the client must hold at the end, from the sets themselves.
+fn differences((window, local, remote): &Case) -> Lists {
+    let inside: BTreeSet<(u64, [u8; 32])> = local
+        .iter()
+        .filter(|(at, _)| window.contains(at))
+        .copied()
+        .collect();
+    let relay: BTreeSet<(u64, [u8; 32])> = remote.iter().copied().collect();
+    let need: Vec<EventId> = relay
+        .difference(&inside)
+        .map(|(_, id)| EventId(*id))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let have: Vec<(EventId, u64)> = inside
+        .difference(&relay)
+        .map(|(at, id)| (EventId(*id), *at))
+        .collect();
+    (need, have, u64::try_from(relay.len()).unwrap())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// `lists_equal_set_difference` of #580.
     #[test]
-    fn lists_equal_set_difference((window, local, remote) in case()) {
-        let inside: BTreeSet<(u64, [u8; 32])> = local
-            .iter()
-            .filter(|(at, _)| window.contains(at))
-            .copied()
-            .collect();
-        let relay: BTreeSet<(u64, [u8; 32])> = remote.iter().copied().collect();
-        let need: Vec<EventId> = relay
-            .difference(&inside)
-            .map(|(_, id)| EventId(*id))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let have: Vec<(EventId, u64)> = inside
-            .difference(&relay)
-            .map(|(at, id)| (EventId(*id), *at))
-            .collect();
-        let remote_ids = u64::try_from(relay.len()).unwrap();
+    fn lists_equal_set_difference(case in case()) {
+        let (window, local, remote) = &case;
         for frame in [4_096, 500_000] {
-            let got = reconcile(window.clone(), &local, &remote, frame);
-            prop_assert_eq!(got, (need.clone(), have.clone(), remote_ids), "frame {}", frame);
+            let got = reconcile(window.clone(), local, remote, frame);
+            prop_assert_eq!(got, differences(&case), "frame {}", frame);
+        }
+    }
+
+    /// `ServerSet` as the relay side: the client ends with the two set differences.
+    #[test]
+    fn server_reconciles(case in case()) {
+        let (window, local, remote) = &case;
+        let server = ServerSet::new(Caps::default());
+        for frame in [4_096, 500_000] {
+            let mut session = server.open(1, records(remote)).unwrap();
+            let got = exchange(window.clone(), local, frame, |msg| session.message(msg).unwrap());
+            prop_assert_eq!(got, differences(&case), "frame {}", frame);
         }
     }
 }
@@ -288,7 +314,7 @@ fn over_limit_closes() {
     for cycle in [1, 2] {
         let mut client = Client::new(of(0..1_000), local_ids.clone(), 4_096).unwrap();
         let mut relay = relay(&remote, 4_096);
-        let mut sent = payload(&client.open().encode());
+        let mut sent = payload(&client.open(None).encode());
         let mut answers = Vec::new();
         for _ in 0..cycle {
             let answer = relay_frame("neg-0-1000", &relay.reconcile(&sent).unwrap());
@@ -566,7 +592,7 @@ fn frames_parse_strictly() {
 #[test]
 fn client_frames_encode() {
     let client = Client::new(of(1_000..2_000), vec![(1_500, EventId([0x11; 32]))], 4_096).unwrap();
-    let open = client.open();
+    let open = client.open(None);
     let ClientMsg::NegOpen { payload, .. } = &open else {
         panic!("{open:?}")
     };
@@ -574,6 +600,13 @@ fn client_frames_encode() {
         open.encode(),
         format!(
             r#"["NEG-OPEN","neg-1000-2000",{{"since":1000,"until":1999}},"{}"]"#,
+            hex(payload)
+        )
+    );
+    assert_eq!(
+        client.open(Some(Arc::from([Kind(1), Kind(7)]))).encode(),
+        format!(
+            r#"["NEG-OPEN","neg-1000-2000",{{"kinds":[1,7],"since":1000,"until":1999}},"{}"]"#,
             hex(payload)
         )
     );
@@ -655,12 +688,27 @@ fn count_parses_strictly() {
     assert_eq!(RelayMsg::kind(br#"{"COUNT":1}"#), None);
     assert_eq!(RelayMsg::kind(b"[5]"), None);
 
+    let mut filter = Filter {
+        kinds: None,
+        since: Some(10),
+        until: Some(19),
+        limit: None,
+    };
     let count = ClientMsg::Count {
         sub: "h1".to_owned(),
-        since: 10,
-        until: 19,
+        filter: filter.clone(),
     };
     assert_eq!(count.encode(), r#"["COUNT","h1",{"since":10,"until":19}]"#);
+    // The kinds of the history sessions, when they are listed (docs/spec/config.md#filters).
+    filter.kinds = Some(Arc::from([Kind(0), Kind(1)]));
+    let count = ClientMsg::Count {
+        sub: "h1".to_owned(),
+        filter,
+    };
+    assert_eq!(
+        count.encode(),
+        r#"["COUNT","h1",{"kinds":[0,1],"since":10,"until":19}]"#
+    );
 }
 
 /// The client frame limit lies in 4,096 B to 500,000 B (docs/spec/collect.md#class), whatever the session passes:
@@ -676,7 +724,7 @@ fn frame_limit_held_in_bounds() {
 
     let mut client = Client::new(of(0..u64::MAX), local, usize::MAX).unwrap();
     let mut relay = relay(&remote, 500_000);
-    let mut sent = payload(&client.open().encode());
+    let mut sent = payload(&client.open(None).encode());
     let mut largest = 0;
     loop {
         let answer = relay_frame(&sub(&(0..u64::MAX)), &relay.reconcile(&sent).unwrap());
@@ -691,6 +739,329 @@ fn frame_limit_held_in_bounds() {
         largest = largest.max(sent.len());
     }
     assert!(largest > 400_000 && largest <= 500_000, "{largest}");
+}
+
+// The server side (docs/spec/api.md#archive-relay). Sources of truth: the caps of docs/spec/config.md#constants, row
+// "NIP-77 server", written here as numbers; the messages and answers written by hand in the layout of the protocol
+// that NIP-77 gives; the sets of the test, by set difference.
+
+fn records(set: &[(u64, [u8; 32])]) -> Vec<(u64, EventId)> {
+    set.iter().map(|(at, id)| (*at, EventId(*id))).collect()
+}
+
+/// `n` records with made-up ids, three to a second.
+fn many(n: u64) -> impl Iterator<Item = (u64, EventId)> {
+    (0..n).map(|i| {
+        let mut id = [0x5a; 32];
+        // An odd factor keeps the ids apart and out of the order of `created_at`.
+        id[..8].copy_from_slice(&i.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes());
+        (i / 3, EventId(id))
+    })
+}
+
+fn refusal(opened: Result<neg::Session, Refused>) -> Refused {
+    opened.err().unwrap()
+}
+
+/// A set of 1,000,000 records opens and one of 1,000,001 does not; a connection holds 2 sessions and the instance 16;
+/// each refusal names both numbers. A dropped session, a session that ended by an error and a refused one hold no
+/// place.
+#[test]
+fn server_caps() {
+    let server = ServerSet::new(Caps::default());
+    let refused = refusal(server.open(1, many(1_000_001)));
+    assert_eq!(
+        refused.to_string(),
+        "blocked: 1000001 records, limit 1000000; narrow the filter"
+    );
+    drop(server.open(1, many(1_000_000)).unwrap());
+
+    // The refusal and the drop above left no place taken, nor do the refusals below.
+    let one = || many(1);
+    let mut held = vec![
+        server.open(1, one()).unwrap(),
+        server.open(1, one()).unwrap(),
+    ];
+    let third = Refused::Connection { count: 3, cap: 2 };
+    for _ in 0..2 {
+        assert_eq!(refusal(server.open(1, one())), third);
+    }
+    assert_eq!(
+        third.to_string(),
+        "rate-limited: 3 sessions on this connection, limit 2"
+    );
+    // A connection at its cap costs no read of its records.
+    let unread = std::iter::from_fn(|| panic!("a record was read"));
+    assert_eq!(refusal(server.open(1, unread)), third);
+
+    for conn in 2..=8 {
+        held.push(server.open(conn, one()).unwrap());
+        held.push(server.open(conn, one()).unwrap());
+    }
+    assert_eq!(held.len(), 16);
+    let full = Refused::Instance { count: 17, cap: 16 };
+    assert_eq!(refusal(server.open(9, one())), full);
+    assert_eq!(
+        full.to_string(),
+        "rate-limited: 17 sessions on this relay, limit 16"
+    );
+
+    // Dropped: one place on its connection and in the instance, and no more.
+    drop(held.remove(0));
+    held.insert(0, server.open(1, one()).unwrap());
+    assert_eq!(refusal(server.open(1, one())), third);
+    assert_eq!(refusal(server.open(9, one())), full);
+
+    // Ended by an error while the relay still holds it: the same.
+    assert!(held[0].message(&[]).is_err());
+    held.push(server.open(1, one()).unwrap());
+    assert_eq!(refusal(server.open(1, one())), third);
+    assert_eq!(refusal(server.open(9, one())), full);
+    // Its place was freed once: the drop frees no second one.
+    drop(held.remove(0));
+    assert_eq!(refusal(server.open(1, one())), third);
+    assert_eq!(refusal(server.open(9, one())), full);
+
+    // All of them, on other connections.
+    drop(held);
+    let held: Vec<neg::Session> = (20..36)
+        .map(|conn| server.open(conn, one()).unwrap())
+        .collect();
+    assert_eq!(refusal(server.open(9, one())), full);
+    drop(held);
+}
+
+/// 64 connections that open at once share the 16 places of the instance, and 64 openings on one connection its 2.
+#[test]
+fn server_caps_hold_between_threads() {
+    let server = ServerSet::new(Caps::default());
+    for (conns, places) in [(64, 16), (1, 2)] {
+        let start = std::sync::Barrier::new(64);
+        let held: Vec<neg::Session> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..64)
+                .map(|i| {
+                    let (server, start) = (&server, &start);
+                    s.spawn(move || {
+                        start.wait();
+                        server.open(i % conns, many(100)).ok()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .filter_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert_eq!(held.len(), places, "{conns} connections");
+    }
+}
+
+/// The first message of a client that holds nothing: an empty id list up to the open end, which asks for every id.
+const ALL: [u8; 5] = [0x61, 0, 0, 2, 0];
+
+/// The answer to `ALL` over a set of `ids`, in the order of `created_at`, then id.
+fn listed(ids: &[[u8; 32]]) -> Vec<u8> {
+    let mut out = vec![0x61, 0, 0];
+    out.extend(id_list(ids));
+    out
+}
+
+/// The set is sorted by `created_at`, then id, whatever the order of the records; a repeated record is in it once
+/// and counts twice; a record at 2^64 − 1 is neither in it nor counted. A message asked again gets the same answer. An
+/// empty set answers with an empty list.
+#[test]
+fn server_set_is_sorted_and_distinct() {
+    let of_cap = |records| {
+        ServerSet::new(Caps {
+            records,
+            ..Caps::default()
+        })
+    };
+    let server = of_cap(4);
+    let (a, b, c) = ([0xaa; 32], [0xbb; 32], [0xcc; 32]);
+    let set = [(9, a), (3, c), (u64::MAX, a), (3, b), (9, a)];
+    let mut session = server.open(1, records(&set)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(session.message(&ALL), Ok(listed(&[b, c, a])));
+    }
+    assert_eq!(
+        refusal(of_cap(3).open(1, records(&set))),
+        Refused::Records { count: 4, cap: 3 }
+    );
+    for set in [vec![], vec![(u64::MAX, a)]] {
+        let mut session = server.open(1, records(&set)).unwrap();
+        assert_eq!(session.message(&ALL), Ok(listed(&[])));
+        // What the client named and the server lacks changes nothing: the client reads it from the answer.
+        assert_eq!(session.message(&listed(&[b])), Ok(listed(&[])));
+    }
+}
+
+/// A message of protocol version 2 (0x62), whose layout this side does not know, gets the version it speaks, 0x61, and
+/// the session goes on with it. A byte outside 0x60 to 0x6f is no version.
+#[test]
+fn server_names_its_version() {
+    let server = ServerSet::new(Caps::default());
+    let mut session = server.open(1, records(&[(5, [0xaa; 32])])).unwrap();
+    assert_eq!(session.message(&[0x62, 0xff, 0xff]), Ok(vec![0x61]));
+    assert_eq!(session.message(&ALL), Ok(listed(&[[0xaa; 32]])));
+    for no_version in [0x5f, 0x70] {
+        let mut session = server.open(1, records(&[])).unwrap();
+        assert_eq!(
+            session.message(&[no_version, 0, 0, 2, 0]),
+            Err(NegError::Protocol(
+                negentropy::Error::InvalidProtocolVersion
+            ))
+        );
+    }
+}
+
+/// A malformed message ends the session with an error in its one call: each later message gets `Ended`, and the place
+/// of the session is free. A message cut anywhere but between two ranges is malformed. The size of the set changes
+/// nothing: each range also comes after one whose answer fills the frame, where the `negentropy` crate stops reading.
+#[test]
+fn server_ends_on_malformed() {
+    let server = ServerSet::new(Caps {
+        per_instance: 1,
+        ..Caps::default()
+    });
+    let answer = |set: &[(u64, EventId)], msg: &[u8]| {
+        let mut session = server.open(1, set.iter().copied()).unwrap();
+        let answer = session.message(msg);
+        if answer.is_err() {
+            assert_eq!(session.message(&ALL), Err(NegError::Ended), "{msg:02x?}");
+            assert!(server.open(1, []).is_ok(), "{msg:02x?}");
+        }
+        answer
+    };
+    assert!(answer(&[], &[]).is_err(), "no version");
+    assert!(answer(&[], b"6100000200").is_err(), "the hex of a message");
+
+    // Second 200 (a varint of two bytes) with an id prefix of 2 bytes, a fingerprint; second 300 with a whole id as its
+    // prefix, skipped; the open end with a list of one id.
+    let mut ranges = Vec::new();
+    let mut ends = vec![0];
+    ranges.extend(varint(201));
+    ranges.extend([2, 0xab, 0xcd, 1]);
+    ranges.extend([0xf0; 16]);
+    ends.push(ranges.len());
+    ranges.extend(varint(101));
+    ranges.push(32);
+    ranges.extend([0xab; 32]);
+    ranges.push(0);
+    ends.push(ranges.len());
+    ranges.extend([0, 0]);
+    ranges.extend(id_list(&[[0xcc; 32]]));
+    ends.push(ranges.len());
+
+    let mut long_prefix = vec![1, 33];
+    long_prefix.extend([0; 34]);
+    let bad: &[(&str, &[u8])] = &[
+        ("mode 3", &[0, 0, 3]),
+        ("mode 99", &[0, 0, 99]),
+        ("an id prefix of 33 bytes", &long_prefix),
+        ("a number that never ends", &[0xff; 1_000]),
+        (
+            "a second of 2^64 or more",
+            &[
+                0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0, 0,
+            ],
+        ),
+        (
+            "a list of 2^63 ids",
+            &[
+                0, 0, 2, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
+            ],
+        ),
+        ("a length of 2^40", &[1, 0xa0, 0x80, 0x80, 0x80, 0x80, 0, 0]),
+    ];
+
+    // 15,700 ids of 32 bytes are more than a frame of 500,000 bytes holds.
+    let (few, filling) = (
+        many(2).collect::<Vec<_>>(),
+        many(15_700).collect::<Vec<_>>(),
+    );
+    assert!(answer(&filling, &ALL).unwrap().len() > 499_000);
+    for (set, head) in [(few, &ALL[..1]), (filling, &ALL[..])] {
+        let ask = |ranges: &[u8]| answer(&set, &[head, ranges].concat());
+        for len in 0..=ranges.len() {
+            assert_eq!(
+                ask(&ranges[..len]).is_ok(),
+                ends.contains(&len),
+                "{len} bytes, {} records",
+                set.len()
+            );
+        }
+        for (what, range) in bad {
+            assert!(ask(range).is_err(), "{what}, {} records", set.len());
+        }
+    }
+}
+
+/// The largest message is 1 MiB, 2 MiB in hex: read and answered whole. One byte more ends the session unread.
+#[test]
+fn server_reads_the_largest_message() {
+    let server = ServerSet::new(Caps::default());
+    let held = [[0x01; 32], [0x02; 32]];
+    let set = records(&[(5, held[0]), (6, held[1])]);
+    // 19 skipped ranges up to second 0, 3 bytes each, then 32,766 ids up to the open end.
+    let mut msg = vec![0x61];
+    for _ in 0..19 {
+        msg.extend([1, 0, 0]);
+    }
+    msg.extend([0, 0, 2]);
+    msg.extend(varint(32_766));
+    msg.resize(MESSAGE_MAX / 2, 0xee);
+    assert_eq!(msg.len(), 1 + 19 * 3 + 6 + 32_766 * 32);
+    // The skipped seconds, then every id of the set.
+    let mut answer = vec![0x61, 1, 0, 0, 0, 0];
+    answer.extend(id_list(&held));
+    let mut session = server.open(1, set).unwrap();
+    assert_eq!(session.message(&msg), Ok(answer));
+
+    msg.push(0);
+    assert_eq!(session.message(&msg), Err(NegError::TooLarge));
+    assert_eq!(session.message(&ALL), Err(NegError::Ended));
+}
+
+/// The largest set, 1,000,000 records: a client that holds nothing gets every id in answers of at most 500,000 bytes,
+/// and a client that holds all but three gets those three.
+#[test]
+fn server_answers_the_largest_set() {
+    let server = ServerSet::new(Caps::default());
+    let set: Vec<(u64, EventId)> = many(1_000_000).collect();
+    let lacks = [0, 500_000, 999_999];
+    let near: Vec<(u64, EventId)> = set
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !lacks.contains(i))
+        .map(|(_, r)| *r)
+        .collect();
+    let all: Vec<usize> = (0..set.len()).collect();
+    for (local, missing) in [(Vec::new(), &all[..]), (near, &lacks[..])] {
+        let mut need: Vec<EventId> = missing.iter().map(|i| set[*i].1).collect();
+        need.sort_unstable();
+        let mut session = server.open(1, set.iter().copied()).unwrap();
+        let mut client = Client::new(of(0..1_000_000), local, 500_000).unwrap();
+        let mut step = Step::Send(client.open(None));
+        // The frames stay bytes here: their text is the subject of `server_reconciles`.
+        while let Step::Send(
+            ClientMsg::NegOpen { payload, .. } | ClientMsg::NegMsg { payload, .. },
+        ) = &step
+        {
+            let payload = session.message(payload).unwrap();
+            assert!(payload.len() <= 500_000);
+            step = client.on_msg(&RelayMsg::NegMsg {
+                sub: client.sub().to_string(),
+                payload,
+            });
+        }
+        let end = Step::Done {
+            need,
+            have: vec![],
+            remote_ids: 1_000_000,
+        };
+        assert!(step == end, "{} ids of the client differ", missing.len());
+    }
 }
 
 // The NIP-77 session of the actor over real sockets (docs/spec/collect.md#nip77, "Windows"): a replay relay of class

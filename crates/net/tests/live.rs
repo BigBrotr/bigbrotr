@@ -87,8 +87,9 @@ mod live {
     /// an open default whose rules skip all other kinds), the live `REQ` lists them and the session row carries
     /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
     /// ephemeral ones included. The row writes the kinds as sorted closed runs. A relay that sends a kind outside the
-    /// listed filter gets it dropped at admission as `skipped`, and the recovery `REQ` of the next socket lists the
-    /// same kinds. Source of truth: the rules of each case, resolved by hand (`KindPolicy` resolves them in core); the
+    /// listed filter gets it dropped at admission as `skipped`, and reported to collect, which holds its id 48 h
+    /// (`Report::Skipped`, docs/spec/collect.md#dedupe-map, fill rule 4); the recovery `REQ` of the next socket lists
+    /// the same kinds. Source of truth: the rules of each case, resolved by hand (`KindPolicy` resolves them in core); the
     /// frames the scripted relay reads.
     #[tokio::test(start_paused = true)]
     async fn kept_kinds_filter() {
@@ -191,6 +192,10 @@ mod live {
             panic!("want the copy of kind 1");
         };
         assert_eq!((copy.event().id, copy.session()), (kept.id, open.session));
+        let Report::Skipped(skipped) = run.next().await else {
+            panic!("want the copy of kind 6, skipped");
+        };
+        assert_eq!((&skipped.event, skipped.session), (outside, open.session));
         // The relay closes the socket: the live session ends with the count, and the next socket asks the gap with
         // the kept kinds.
         relay.close(None).await.unwrap();

@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use bigbrotr_core::{EventId, Kind};
+use bigbrotr_core::{Event, EventId, Kind};
 
 use crate::neg::{MESSAGE_MAX, NegError};
 
@@ -160,6 +160,45 @@ impl<'a> RelayMsg<'a> {
         }
     }
 
+    /// The `Reply` of a frame that `parse` gives as `Other`: `["AUTH", <string>]`, or `["OK", <id>, <boolean>,
+    /// <string>]` with an id of 64 hex digits (NIP-01), also with no fourth element, as relays before NIP-01 wrote it.
+    /// Strict JSON of that shape; `None` for every other frame, also an `AUTH` whose challenge is no string.
+    pub fn reply(raw: &[u8]) -> Option<Reply> {
+        let mut r = Reader { raw, at: 0 };
+        r.token(b'[').ok()?;
+        let kind = r.string().ok()?;
+        r.token(b',').ok()?;
+        let reply = match kind.as_str() {
+            "AUTH" => Reply::Auth {
+                challenge: r.string().ok()?,
+            },
+            "OK" => {
+                let mut id = [0; 32];
+                hex::decode_to_slice(r.string().ok()?, &mut id).ok()?;
+                r.token(b',').ok()?;
+                let accepted = match r.value().ok()? {
+                    b"true" => true,
+                    b"false" => false,
+                    _ => return None,
+                };
+                let message = if r.next_is(b',') {
+                    r.token(b',').ok()?;
+                    r.string().ok()?
+                } else {
+                    String::new()
+                };
+                Reply::Ok {
+                    id: EventId(id),
+                    accepted,
+                    message,
+                }
+            }
+            _ => return None,
+        };
+        r.token(b']').ok()?;
+        r.next_is_end().then_some(reply)
+    }
+
     /// The subscription of an `EVENT` message whose first bytes are `head`; `None` for any other message, or when
     /// `head` ends before the subscription id does.
     pub fn event_sub(head: &[u8]) -> Option<String> {
@@ -171,6 +210,20 @@ impl<'a> RelayMsg<'a> {
         r.token(b',').ok()?;
         r.string().ok()
     }
+}
+
+/// A NIP-42 challenge, or the `OK` of an `EVENT` or an `AUTH` (`RelayMsg::reply`): the frames that `parse` gives as
+/// `Other`, read by the NIP-42 state of a socket (`crate::auth`) and by `crate::publish`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// `["AUTH", challenge]`. Relay text: copied into the answer as it came, never logged.
+    Auth { challenge: String },
+    /// `["OK", id, accepted, message]`. The message is relay text: read for its prefix, never logged.
+    Ok {
+        id: EventId,
+        accepted: bool,
+        message: String,
+    },
 }
 
 /// One NIP-01 filter of the live subscription and its recovery, and the asked window of a history session: no tag.
@@ -230,17 +283,17 @@ pub enum ClientMsg {
     Close {
         sub: String,
     },
-    /// `COUNT` (NIP-45) of the window `[since, until]`, both included: the size of a window before its `NEG-OPEN`
+    /// `COUNT` (NIP-45) of the window of `filter`: the size of a window before its `NEG-OPEN`, with the same filter
     /// (docs/spec/collect.md#nip77, "Windows").
     Count {
         sub: String,
-        since: u64,
-        until: u64,
+        filter: Filter,
     },
+    /// `NEG-OPEN` of the window of `filter`, with the kinds of the history sessions when they are listed
+    /// (docs/spec/config.md#filters).
     NegOpen {
         sub: String,
-        since: u64,
-        until: u64,
+        filter: Filter,
         payload: Vec<u8>,
     },
     NegMsg {
@@ -249,6 +302,14 @@ pub enum ClientMsg {
     },
     NegClose {
         sub: String,
+    },
+    /// The NIP-42 answer to a challenge (`crate::auth::event`).
+    Auth {
+        event: Event,
+    },
+    /// A signed event to store: its JSON as the caller has it (`crate::publish`).
+    Event {
+        json: String,
     },
 }
 
@@ -276,30 +337,35 @@ impl ClientMsg {
                 format!(r#"["REQ","{sub}",{{"ids":[{}]}}]"#, ids.join(","))
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
-            ClientMsg::Count { sub, since, until } => {
-                format!(r#"["COUNT","{sub}",{{"since":{since},"until":{until}}}]"#)
+            ClientMsg::Count { sub, filter } => {
+                format!(r#"["COUNT","{sub}",{{{}}}]"#, filter.members())
             }
             ClientMsg::NegOpen {
                 sub,
-                since,
-                until,
+                filter,
                 payload,
             } => format!(
-                r#"["NEG-OPEN","{sub}",{{"since":{since},"until":{until}}},"{}"]"#,
+                r#"["NEG-OPEN","{sub}",{{{}}},"{}"]"#,
+                filter.members(),
                 hex::encode(payload)
             ),
             ClientMsg::NegMsg { sub, payload } => {
                 format!(r#"["NEG-MSG","{sub}","{}"]"#, hex::encode(payload))
             }
             ClientMsg::NegClose { sub } => format!(r#"["NEG-CLOSE","{sub}"]"#),
+            // `to_json` writes JSON, which is UTF-8.
+            ClientMsg::Auth { event } => {
+                format!(r#"["AUTH",{}]"#, String::from_utf8_lossy(&event.to_json()))
+            }
+            ClientMsg::Event { json } => format!(r#"["EVENT",{json}]"#),
         }
     }
 }
 
 /// A cursor over one frame: strict JSON for the strings and integers of a frame; a value it only delimits.
-pub(crate) struct Reader<'a> {
-    pub(crate) raw: &'a [u8],
-    pub(crate) at: usize,
+struct Reader<'a> {
+    raw: &'a [u8],
+    at: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -314,12 +380,12 @@ impl<'a> Reader<'a> {
         self.raw.get(self.at) == Some(&c)
     }
 
-    pub(crate) fn next_is_end(&mut self) -> bool {
+    fn next_is_end(&mut self) -> bool {
         self.skip_space();
         self.at == self.raw.len()
     }
 
-    pub(crate) fn token(&mut self, c: u8) -> Result<(), Malformed> {
+    fn token(&mut self, c: u8) -> Result<(), Malformed> {
         if self.next_is(c) {
             self.at += 1;
             Ok(())
@@ -334,7 +400,7 @@ impl<'a> Reader<'a> {
         Ok(c)
     }
 
-    pub(crate) fn string(&mut self) -> Result<String, Malformed> {
+    fn string(&mut self) -> Result<String, Malformed> {
         self.token(b'"')?;
         let mut out = Vec::new();
         loop {

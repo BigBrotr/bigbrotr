@@ -34,9 +34,10 @@ mod fetch {
     use crate::common::tap::{Play, Tap, Up};
 
     /// The ids of a fetch that did not come and the counts of the copies that it did not keep, as the actor reports
-    /// them.
+    /// them, and the ids of its copies of a kind at `skip` that it reported before its end (`Report::Skipped`).
     #[derive(Debug, Default, PartialEq, Eq)]
     struct Fetched {
+        skipped: Vec<EventId>,
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
         refused: bool,
@@ -51,12 +52,16 @@ mod fetch {
     /// The reports up to the `Fetched` of `SESSION`: the ids of its copies, in order, and the `Fetched`. A copy of
     /// another session, or an id in both lists, is a failure.
     async fn fetched(run: &mut Run) -> (Vec<EventId>, Fetched) {
-        let mut copies = Vec::new();
+        let (mut copies, mut skipped) = (Vec::new(), Vec::new());
         loop {
             match run.next().await {
                 Report::Copy { copy, .. } => {
                     assert_eq!((copy.session(), copy.method()), (SESSION, Method::Req));
                     copies.push(copy.event().id);
+                }
+                Report::Skipped(k) => {
+                    assert_eq!(k.session, SESSION);
+                    skipped.push(k.event.id);
                 }
                 Report::Fetched {
                     session,
@@ -77,6 +82,7 @@ mod fetch {
                     return (
                         copies,
                         Fetched {
+                            skipped,
                             missed,
                             unsent,
                             refused,
@@ -601,6 +607,7 @@ mod fetch {
         assert_eq!(
             got,
             Fetched {
+                skipped: Vec::new(),
                 missed: vec![asked[1], asked[2]],
                 unsent: Vec::new(),
                 refused: false,
@@ -738,8 +745,9 @@ mod fetch {
 
     /// Property: each copy of a fetch that the fetch does not keep counts once in `Fetched::rejected`, under the key
     /// of its reason as a session row keys it: one message per reject reason of the chain, `too_large` by the kind of
-    /// its event, and a body of a kind at `skip` as `skipped`, whose id is then `missed`; the valid copies are the
-    /// copies of the fetch. Hostile: the relay plays `Malformed`, which answers the request first with one message per
+    /// its event, and a body of a kind at `skip` as `skipped`, whose id is then `missed`, and whose copy goes to
+    /// collect before the end (`Report::Skipped`, docs/spec/collect.md#dedupe-map, fill rule 4); the valid copies are
+    /// the copies of the fetch. Hostile: the relay plays `Malformed`, which answers the request first with one message per
     /// reject reason made from the newest asked event, then a valid copy of it with an extra key, then the stored
     /// events. Restricted: the kind policy skips the kind of one asked event. Source of truth: the mode text of
     /// `Hostile::Malformed`, the reasons of docs/spec/collect.md#verification and the corpus, written here.
@@ -786,6 +794,7 @@ mod fetch {
         assert_eq!(
             got,
             Fetched {
+                skipped: vec![skipped.id],
                 missed: vec![skipped.id],
                 rejected: rejected.into_iter().map(|k| (k, 1)).collect(),
                 ..Fetched::default()
