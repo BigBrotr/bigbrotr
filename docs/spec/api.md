@@ -389,7 +389,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
 | `bigbrotr.backup.list/1`, `bigbrotr.key.show/1` | `bigbrotr.backups/1`, `bigbrotr.keys/1` | the documents of `backup list` and `key show` | #2386 |
 | `last_ok_at`, `last_failure_at`, `snapshot_at` (RFC 3339 text); `epoch.ins` (a day number) | `last_ok_ms`, `last_failure_ms`, `snapshot_ms`; `epoch.insert_day`, a date | `bigbrotr.doctor/1`; `bigbrotr.backup/1` (`BACKUP.json`) | #2386 |
-| `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | `v03-app-status-parts` |
+| `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | #2410 |
 | `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | #2392 |
 | `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |
 
@@ -1293,7 +1293,7 @@ Release: v0.3 (the data, `identity`; no CLI command prints it); v0.6 (HTTP); v0.
 
 `/v1/status` is the resource of the status page and of an external check. `bigbrotr status --json` prints the same document. It reads the status row that each role writes to PostgreSQL every 10 s, and the table `alert_state` that `maintain` writes from those rows ([flow.md#alerts](flow.md#alerts)), so it works with ClickHouse stopped.
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (the status golden of `core/tests/doc.rs`).
+Built today: #2411 replaces the text below, which a gate test reads (the status golden of `core/tests/doc.rs`).
 
 ```text
 $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status

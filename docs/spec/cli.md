@@ -625,7 +625,7 @@ governor  credit 0 % for 41 min
 
 **The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on): a part of `status` takes the family name `bigbrotr.status.<part>/1`; no other rename of a command renames a document (`rebuild` prints `bigbrotr.maintain.rebuild/1`, `relay check` prints `bigbrotr.relay.probe/1`). [api.md#res-status](api.md#res-status) owns every field, those of the first screen among them: `seen`, `traffic`, `alerts_ended`, the history fields and the role state `paused`.
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (`render::golden_texts::status_of_cli_md`).
+Built today: #2411 replaces the text below, which a gate test reads (`render::golden_texts::status_of_cli_md`).
 
 ```
 $ ./bigbrotr status
@@ -647,7 +647,7 @@ alerts    BackupLate since 2027-05-11 09:52 UTC · fix: bigbrotr backup run · b
 notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 ```
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
+Built today: #2411 replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
 
 ```
 $ ./bigbrotr status --json
@@ -694,7 +694,7 @@ The registry and its rules (URL rules v1, candidates, validation, aliases, state
 
 `relay list` reads the registry (PostgreSQL), the per-relay status row of collect and the statistics tables. Every column and the footer are fields of `bigbrotr.relays/1` ([api.md#res-relays](api.md#res-relays)):
 
-Built today: `v03-app-read-texts` redraws the examples of this section, which a gate test reads (`render::golden_texts`).
+Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
 
 ```
 $ ./bigbrotr relay list
@@ -873,7 +873,7 @@ Release: v0.3 (`status census`), v0.5 (`census discover`, the full status)
 
 The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then the presence line in the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
-Built today: `v03-app-read-texts` redraws the examples of this section, which a gate test reads (`render::golden_texts`).
+Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
 
 ```
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
@@ -1474,7 +1474,7 @@ Release: v0.5
 
 The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
-Built today: `v03-app-ops-texts` replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
+Built today: #2423 replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
 
 ```
 $ ./bigbrotr key show                     # v0.3 and v0.4
@@ -1570,7 +1570,7 @@ Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, 
 
 Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
-Built today: `v03-store-schema-migrate-dry-run` replaces the text below, which a gate test reads (`render::migrate`).
+Built today: #2438 replaces the text below, which a gate test reads (`render::migrate`).
 
 ```
 $ ./bigbrotr migrate --plan

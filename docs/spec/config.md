@@ -327,7 +327,7 @@ Release: v0.3
 
 `config check --kinds <list>` explains which rule decides each kind of the list.
 
-Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (the `--kind` example test of `tests/config/check.rs`).
+Built today: #2416 replaces the text below, which a gate test reads (the `--kind` example test of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 30023 --kind 20001 --kind 24133 --kind 45000
@@ -851,7 +851,7 @@ It prints:
 
 Example, the default installation.
 
-Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (the test `check_origins` of `tests/config/check.rs`).
+Built today: #2416 replaces the text below, which a gate test reads (the test `check_origins` of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check
@@ -890,7 +890,7 @@ files     .env generated block matches · bind sources under ./data owned by uid
 0 errors, 0 warnings
 ```
 
-The same file as `v03-app-config-check-screen` prints it: under the tables of the file, in 80 columns.
+The same file as #2416 prints it: under the tables of the file, in 80 columns.
 
 ```
 $ bigbrotr config check

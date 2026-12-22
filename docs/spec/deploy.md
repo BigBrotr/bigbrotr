@@ -124,7 +124,7 @@ Release: v0.3
 <a id="compose-yaml"></a>
 ## compose.yaml
 
-Built today: `#564` adds the variables of the terminal to the `cli` service of the text below, which a gate test reads (`tests/deploy/cli.rs`). `v03-deploy-role-files` takes out of it the `volumes` line of the anchor `x-bigbrotr` and the lines `BIGBROTR_BACKUP_URL` and `BIGBROTR_INSTANCE` of `x-bigbrotr-env`: a role gets its file, and the services that read the two lines get their values, from `deploy/compose.yaml` alone ([config.md#reload](config.md#reload)). The `cli` keeps its own mount of `bigbrotr.toml`.
+Built today: `#564` adds the variables of the terminal to the `cli` service of the text below, which a gate test reads (`tests/deploy/cli.rs`). #2414 takes out of it the `volumes` line of the anchor `x-bigbrotr` and the lines `BIGBROTR_BACKUP_URL` and `BIGBROTR_INSTANCE` of `x-bigbrotr-env`: a role gets its file, and the services that read the two lines get their values, from `deploy/compose.yaml` alone ([config.md#reload](config.md#reload)). The `cli` keeps its own mount of `bigbrotr.toml`.
 
 The one `compose.yaml` of the product, as attached to the release (v0.6 form; each service shows its first release in a comment).
 
