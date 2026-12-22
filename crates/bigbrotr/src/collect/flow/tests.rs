@@ -523,7 +523,10 @@ fn no_other_floor_and_key() {
     for n in 0..9 {
         few.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
-    assert!(few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(), "9 ids of 10");
+    assert!(
+        few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
+        "9 ids of 10"
+    );
     few.copy(RelayId(1), &id(9), Method::Live, Some(0), now);
     assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.

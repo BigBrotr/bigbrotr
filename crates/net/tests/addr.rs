@@ -22,8 +22,9 @@ mod addr {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
-        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, Part, REQUESTS_FLOOR,
-        REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table, TokioClock,
+        LIVE_PER_HOST, LIVE_PER_RELAY, LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND,
+        OTHER_SOCKETS, Part, REQUESTS_FLOOR, REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table,
+        TokioClock, VISIT,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
@@ -132,7 +133,8 @@ mod addr {
         let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
                                    every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
                                    new goes out |";
-        let rows: [(&str, usize, usize); 13] = [
+        let part_of_live = "| of these, the part of live | 6 to a relay, 30 to a host | — | — |";
+        let rows: [(&str, usize, usize); 15] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -159,6 +161,8 @@ mod addr {
                 60,
                 CONNECTIONS_PER_HOST,
             ),
+            (part_of_live, 6, LIVE_PER_RELAY),
+            (part_of_live, 30, LIVE_PER_HOST),
             (
                 "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute |",
                 18,
@@ -308,6 +312,100 @@ mod addr {
         clock.advance(Duration::from_secs(30 * 60));
         assert_eq!(waiting.join_next().await.unwrap().unwrap(), Kind::Other);
         assert_eq!(metrics.connections_opened.get(), 61);
+    }
+
+    /// The connections of `kind` that the table lets through now, one dial after the other to each of `to` in turn,
+    /// until none goes; each socket closes at once. A dial that waits, waits for the end of the hour, `left` away.
+    fn opened(table: &Table, to: &[RelayUrl], kind: Kind, left: Duration) -> usize {
+        let mut n = 0;
+        loop {
+            let before = n;
+            for url in to {
+                match table.try_admit(url, &at(0), kind) {
+                    Ok(places) => n += places.len(),
+                    Err(wait) => assert_eq!(wait, Some(left)),
+                }
+            }
+            if n == before {
+                return n;
+            }
+        }
+    }
+
+    /// Property: with a history pool, history opens no connection of the part of live in an hour, 6 of the 12 to a
+    /// relay and 30 of the 60 to a host, whatever came before it; live opens what the others and history left; and the
+    /// next hour starts again. Source of truth: docs/spec/collect.md#limits, each count by hand. Hostile: every history
+    /// socket closes at once, so each request of history dials. Race: live dials before history and after it.
+    /// Restricted: the CLI took most of the hour, or all of it.
+    #[test]
+    fn history_leaves_the_part_of_live() {
+        let half = Duration::from_secs(30 * 60);
+        // What the others opened; then the dials of live, of history, and of live again.
+        let one = |others, live| (vec![relay(0, 0)], (others, 0), live);
+        let ten = |on_host, live| {
+            let relays = (0..10).map(|n| relay(n, 0)).collect();
+            (relays, (0, on_host), live)
+        };
+        for ((relays, (of_relay, of_host), live), history, after) in [
+            (one(2, 0), 4, 6),
+            (one(2, 1), 4, 5),
+            (one(2, 6), 4, 0),
+            (one(2, 8), 2, 0),
+            (one(0, 0), 6, 6),
+            (one(5, 1), 1, 5),
+            (one(7, 0), 0, 5),
+            (one(12, 0), 0, 0),
+            (ten(10, 0), 20, 30),
+            (ten(10, 10), 20, 20),
+            (ten(10, 40), 10, 0),
+            (ten(40, 0), 0, 20),
+        ] {
+            let clock = FakeClock::new();
+            let (table, _) = table(&clock);
+            table.history_pool(1);
+            let case = format!("others {of_relay} {of_host}, live {live}");
+            for hour in 0..2 {
+                let start_ms = UNIX0_MS + hour * 3_600_000;
+                for url in &relays {
+                    table.others(url, start_ms, of_relay, of_host);
+                }
+                clock.advance(half);
+                for n in 0..live {
+                    let url = &relays[n % relays.len()];
+                    assert_eq!(table.try_admit(url, &at(0), Kind::Live).unwrap().len(), 1);
+                }
+                let got = opened(&table, &relays, Kind::Other, half);
+                assert_eq!(got, history, "{case}: history");
+                let got = opened(&table, &relays, Kind::Live, half);
+                assert_eq!(got, after, "{case}: live after it");
+                clock.advance(half);
+            }
+        }
+    }
+
+    /// Property: a relay is in the visit of its history socket from the dial of that socket for 15 min, also behind an
+    /// idle time, and no longer than the socket has its place; a live socket makes no visit. Source of truth:
+    /// docs/spec/collect.md#limits ("History sockets"), the instants by hand.
+    #[test]
+    fn visit_of_a_history_socket() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        table.history_pool(2);
+        let (a, b) = (relay(0, 0), relay(1, 1));
+        let dial = |url, kind| table.try_admit(url, &at(0), kind).unwrap();
+        let live = dial(&a, Kind::Live);
+        assert!(!table.visits(&a));
+        let first = dial(&a, Kind::Other);
+        clock.advance(VISIT - Duration::from_millis(1));
+        let second = dial(&b, Kind::Other);
+        assert!(table.visits(&a) && table.visits(&b));
+        clock.advance(Duration::from_millis(1));
+        assert!(!table.visits(&a) && table.visits(&b));
+        drop((first, second));
+        assert!(!table.visits(&b));
+        let _again = dial(&a, Kind::Other);
+        assert!(table.visits(&a));
+        drop(live);
     }
 
     #[derive(Clone, Debug)]

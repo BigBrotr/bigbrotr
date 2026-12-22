@@ -1222,6 +1222,11 @@ impl Runner {
                 class,
                 cursor,
                 served: self.served.get(&relay).copied().unwrap_or(0),
+                visited: self
+                    .parts
+                    .board
+                    .url(relay)
+                    .is_some_and(|u| self.parts.table.visits(&u)),
                 wanted,
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: covered.remove(&relay).unwrap_or_default(),

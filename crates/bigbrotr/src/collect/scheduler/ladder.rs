@@ -240,6 +240,7 @@ mod tests {
             class: Class::Paged,
             cursor: Some(to),
             served,
+            visited: false,
             wanted: 0,
             depth_limit: Some(from),
             covered: Vec::new(),

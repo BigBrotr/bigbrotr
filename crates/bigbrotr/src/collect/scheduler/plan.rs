@@ -46,6 +46,8 @@ pub(crate) struct Relay {
     pub(crate) cursor: Option<u64>,
     /// Bytes this relay served in the last 24 h.
     pub(crate) served: u64,
+    /// Its history socket is in its visit (`net::addr::Table::visits`): its next session needs no new connection.
+    pub(crate) visited: bool,
     /// Its `wanted` rows: ids it announced by NIP-77 whose body no relay gave yet.
     pub(crate) wanted: u64,
     /// `relay_status.depth_limit`: no history below it until the next probe.
@@ -126,12 +128,13 @@ pub(crate) enum Assign {
     },
 }
 
-/// The next step of the plan. Credit goes in order of bytes served in 24 h, fewest first (rule 3); each relay gets
-/// the newest part of what `left` gives it, inside one month; a window opens in the current or the previous month, in a
-/// hot month of history, or in a new month while fewer than `HISTORY_MONTHS` other months are open (rule 2), and is cut
-/// until its load fits the memory left (`fit_around`). A NIP-77 relay without the broad-filters flag gets a window whose
-/// top is the top of a `refused_size` window by paged `REQ` (docs/spec/collect.md#history-asks), also while new NIP-77
-/// sessions are held (`Inputs::nip77`), when it gets no other session.
+/// The next step of the plan. Credit goes first to the relays in a visit, then to the others, each in order of bytes
+/// served in 24 h, fewest first (rule 3); each relay gets the newest part of what `left` gives it, inside one month; a
+/// window opens in the current or the previous month, in a hot month of history, or in a new month while fewer than
+/// `HISTORY_MONTHS` other months are open (rule 2), and is cut until its load fits the memory left (`fit_around`). A
+/// NIP-77 relay without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged
+/// `REQ` (docs/spec/collect.md#history-asks), also while new NIP-77 sessions are held (`Inputs::nip77`), when it gets no
+/// other session.
 pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
     let clock = inputs.clock;
     let mut steps = Vec::new();
@@ -177,7 +180,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
             Class::Paged => true,
         })
         .collect();
-    queue.sort_by_key(|r| (r.served, r.id));
+    queue.sort_by_key(|r| (!r.visited, r.served, r.id));
     let mut memory = inputs.memory;
     let mut slots = inputs.slots;
     for relay in queue {
@@ -620,6 +623,7 @@ mod tests {
             class,
             cursor: None,
             served,
+            visited: false,
             wanted: 0,
             depth_limit: None,
             covered: Vec::new(),
@@ -1016,6 +1020,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    // Property: a relay in its visit gets its next session before a relay that served fewer bytes; with nothing left to
+    // ask, or out of its visit, it does not keep the slot from that relay. Source of truth: docs/spec/collect.md#scheduler
+    // rule 3 (one free socket, the relay that gets it by hand). Restricted: one slot.
+    #[test]
+    fn visit_goes_first() {
+        let got = |visited: bool, done: bool| {
+            let mut rich = relay(1, Class::Paged, 900);
+            rich.visited = visited;
+            if done {
+                rich.covered = vec![w(0, NOW)];
+            }
+            let mut input = inputs(vec![rich, relay(2, Class::Paged, 10)]);
+            input.slots = 1;
+            let got: Vec<u32> = sessions(&next(&input)).iter().map(|(r, _)| r.0).collect();
+            got
+        };
+        assert_eq!(got(true, false), [1]);
+        assert_eq!(got(true, true), [2]);
+        assert_eq!(got(false, false), [2]);
     }
 
     // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay at 1,000,000

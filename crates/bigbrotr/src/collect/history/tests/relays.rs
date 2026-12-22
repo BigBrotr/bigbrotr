@@ -341,6 +341,61 @@ async fn spent_hour_holds_no_history_socket() {
     role.stop().await;
 }
 
+// Property: with fewer history sockets than relays, history opens at most 4 connections in an hour to each relay: a live
+// socket that drops in minute 35 comes back, and history goes on. Source of truth: docs/spec/collect.md#limits (12 an
+// hour, 6 of them of live, 2 of the census), the upgrades and the live subscriptions that the replay relays count, on
+// the clock of the plan: step 1 is 00:00 UTC and 120 steps are an hour. That live is back in the same hour is
+// `history_dial::live_comes_back_beside_history` of net, on a clock that waits for the sockets. Restricted: 6 relays with
+// work at each step and 2 sockets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_leaves_live_its_connections() {
+    const SINCE: u64 = 1_577_836_800; // 2020-01-01
+    const DROPS: usize = 3;
+    let db = TempDb::new().await;
+    let events = (SINCE..NOV_1)
+        .step_by(10 * 86_400)
+        .flat_map(|at| synthetic_at(3, at + 3_600))
+        .collect();
+    let net = replay(6, events, ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let wiring = Wiring {
+        step_s: 30,
+        plan_net: true,
+        sockets: Sockets {
+            live: 6,
+            history: 2,
+        },
+        ..discovered(6)
+    };
+    let mut role = Role::start_with(&db, &relays, SINCE, wiring).await;
+    let (steps, table) = (Arc::clone(&role.steps), role.table.clone());
+    let tapped = Arc::clone(&role.tapped);
+    // The part of the census in the first hour, as `collect::budget` tells it at each of its reads; the step that runs.
+    let step = || {
+        let hour_ms = i64::try_from(START_S * 1_000).unwrap();
+        for (_, url) in &relays {
+            table.others(url, hour_ms, 2, 10);
+        }
+        steps.load(Ordering::SeqCst)
+    };
+    let last = || tapped.lock().unwrap().opened.last().map_or(0, |(_, n)| *n);
+    role.until("minute 35", || async { step() > 70 }).await;
+    net.kill(DROPS).await;
+    net.restart(DROPS).await.unwrap();
+    role.until("live again, and a session after minute 50", || async {
+        step() > 100 && net.live_subscriptions(DROPS) == 1 && last() > 100
+    })
+    .await;
+    // A slow run ends in a later hour, whose census part nobody tells: history has 6 there.
+    let later = usize::try_from(step().saturating_sub(1) / 120).unwrap();
+    for i in 0..relays.len() {
+        let upgrades = net.counters(i).upgrades.len();
+        let live = if i == DROPS { 6 } else { 1 };
+        assert!(upgrades <= live + 4 + 6 * later, "relay {i}: {upgrades}");
+    }
+    role.stop().await;
+}
+
 // Property: a relay that leaves the registry and comes back in the same run starts from the gap that its first actor
 // left: its live `pos` is the end of the last live session, the first recovery asks from it − 120 s, and `pos` stays
 // until that recovery gets its `EOSE`. Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "A relay has

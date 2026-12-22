@@ -852,7 +852,13 @@ pub(super) mod tests {
         for n in 0..bodies {
             let mut id = [0; 32];
             id[..8].copy_from_slice(&n.to_le_bytes());
-            shares.copy(relay, &EventId(id), Method::Live, Some(created_s), unix_ms(at));
+            shares.copy(
+                relay,
+                &EventId(id),
+                Method::Live,
+                Some(created_s),
+                unix_ms(at),
+            );
         }
         let rows = Rows::start(
             Coordination::connect(&db.postgres_url()).await.unwrap(),

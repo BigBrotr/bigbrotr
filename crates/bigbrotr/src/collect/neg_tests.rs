@@ -553,6 +553,7 @@ async fn unserved_id_covers_window() {
             class: Class::Nip77,
             cursor: None,
             served: 0,
+            visited: false,
             wanted: 0,
             depth_limit: None,
             covered,

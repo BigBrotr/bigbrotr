@@ -2,9 +2,10 @@
 //! every actor and by `dial`. It bounds the opens and the sockets on one resolved address, and the new connections,
 //! the requests and the refusal pause of one host; it spaces the opens of the process by the gap of its pace. A limit
 //! that is reached makes only that address or host wait; the pace makes each open wait for its turn. The history
-//! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open. Each role
-//! dials on the table of its own process, which holds it to its part of the other sockets of an address and of the
-//! requests of a host (`Part`): the parts of collect and of the census add up to the totals of the installation.
+//! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open, and leave
+//! live its part of the new connections of an hour (`LIVE_PER_RELAY`, `LIVE_PER_HOST`). Each role dials on the table of
+//! its own process, which holds it to its part of the other sockets of an address and of the requests of a host
+//! (`Part`): the parts of collect and of the census add up to the totals of the installation.
 //!
 //! The opens, the requests and the pace count on sliding windows of the monotonic clock: a limit of `n` in a span
 //! holds for every span, not only for aligned ones. The new connections of a relay and of a host count in the UTC
@@ -53,6 +54,14 @@ pub const RISE_EVERY: Duration = Duration::from_secs(600);
 pub const CONNECTIONS_PER_RELAY: usize = 12;
 /// New connections per host in one UTC clock hour, all relays of the host and all roles and the CLI together.
 pub const CONNECTIONS_PER_HOST: usize = 60;
+/// Of `CONNECTIONS_PER_RELAY`, the part of live: no history socket of collect opens one of them, so a live socket that
+/// drops has them left (docs/spec/collect.md#limits, "The part of live").
+pub const LIVE_PER_RELAY: usize = 6;
+/// Of `CONNECTIONS_PER_HOST`, the part of the live sockets of all relays of the host.
+pub const LIVE_PER_HOST: usize = 30;
+/// The visit of a history socket to its relay, from its dial (`Table::visits`): with one dial each 15 min a relay stays
+/// inside the 4 connections of an hour that the part of live and the census leave to history.
+pub const VISIT: Duration = Duration::from_secs(900);
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -201,12 +210,14 @@ impl Drop for SocketSlot {
 /// One place in the pool of the history sockets (`Table::history_pool`), from the dial to the end of its socket.
 struct Pooled {
     table: Arc<Inner>,
+    relay: String,
 }
 
 impl Drop for Pooled {
     fn drop(&mut self) {
         let mut state = self.table.state();
         state.pool.held = state.pool.held.saturating_sub(1);
+        state.pool.since.remove(&self.relay);
         drop(state);
         self.table.room.notify_waiters();
     }
@@ -214,9 +225,14 @@ impl Drop for Pooled {
 
 /// The history sockets of the process: at most `max` hold a place, open or in their dial, and the ones with no work
 /// give theirs when another relay needs it, the one idle longest first (docs/spec/collect.md#limits).
+#[derive(Default)]
 struct Pool {
-    max: usize,
+    /// `None`: a process with no history pool, as the census and the CLI. Nothing bounds its sockets, and live has no
+    /// part in its new connections.
+    max: Option<usize>,
     held: usize,
+    /// When the socket of each relay took its place, on the monotonic clock: a relay has one history socket.
+    since: HashMap<String, Duration>,
     /// The sockets that were asked to close and still hold their place.
     closing: usize,
     /// The sockets with no work that nobody asked to close, by the order in which they became idle.
@@ -225,23 +241,23 @@ struct Pool {
     next: u64,
 }
 
-impl Default for Pool {
-    /// No bound: a process with no history pool, as the census and the CLI.
-    fn default() -> Self {
-        Self {
-            max: usize::MAX,
-            held: 0,
-            closing: 0,
-            idle: BTreeMap::new(),
-            next: 0,
+impl Pool {
+    fn full(&self) -> bool {
+        self.max.is_some_and(|max| self.held >= max)
+    }
+
+    /// What a dial of `kind` leaves of `part`, the part of live in the new connections of an hour.
+    fn leaves(&self, kind: Kind, part: usize) -> usize {
+        match kind {
+            Kind::Other if self.max.is_some() => part,
+            _ => 0,
         }
     }
-}
 
-impl Pool {
     /// Asks as many idle sockets to close as the pool needs for `more` places.
     fn free(&mut self, more: usize) {
-        while self.held.saturating_sub(self.closing).saturating_add(more) > self.max
+        let Some(max) = self.max else { return };
+        while self.held.saturating_sub(self.closing).saturating_add(more) > max
             && let Some((_, close)) = self.idle.pop_first()
         {
             self.closing += 1;
@@ -346,7 +362,10 @@ impl Window {
 struct Hourly {
     /// The start of the hour, in Unix milliseconds.
     start_ms: i64,
-    own: usize,
+    /// The live connections of this process.
+    live: usize,
+    /// Its connections that are not live.
+    rest: usize,
     others: usize,
 }
 
@@ -354,7 +373,8 @@ impl Default for Hourly {
     fn default() -> Self {
         Self {
             start_ms: i64::MIN,
-            own: 0,
+            live: 0,
+            rest: 0,
             others: 0,
         }
     }
@@ -372,10 +392,18 @@ impl Hourly {
         }
     }
 
-    /// `Ok` when the connections of the hour of `unix_ms` are fewer than `cap`; else the wait until that hour ends.
-    fn room(&mut self, unix_ms: i64, cap: usize) -> Result<(), Duration> {
+    /// `Ok` when the connections of the hour of `unix_ms` are fewer than `cap`; else the wait until that hour ends. The
+    /// live ones count with the `waiting` that will come, and as `part` when they are fewer: a dial that is not live
+    /// opens none of those.
+    fn room(
+        &mut self,
+        unix_ms: i64,
+        cap: usize,
+        (waiting, part): (usize, usize),
+    ) -> Result<(), Duration> {
         self.at(hour_of(unix_ms));
-        if self.own.saturating_add(self.others) < cap {
+        let live = self.live.saturating_add(waiting).max(part);
+        if live.saturating_add(self.rest).saturating_add(self.others) < cap {
             return Ok(());
         }
         let left = self
@@ -385,6 +413,13 @@ impl Hourly {
         Err(Duration::from_millis(
             u64::try_from(left).unwrap_or(0).max(1),
         ))
+    }
+
+    fn count(&mut self, kind: Kind) {
+        match kind {
+            Kind::Live => self.live += 1,
+            Kind::Other => self.rest += 1,
+        }
     }
 }
 
@@ -659,10 +694,11 @@ impl Table {
     /// From now on at most `sockets` history sockets (`Kind::Other`) are open or in their dial at one time: a dial over
     /// it waits for a place, and the socket idle longest closes for it. Under a lower bound the idle sockets over it
     /// close now, and the others when their work ends. A relay with a socket never waits for a second one, so work on
-    /// fewer than `sockets` relays always goes on. A table with no such call has no bound.
+    /// fewer than `sockets` relays always goes on. These sockets also leave live its part of the new connections of an
+    /// hour (`LIVE_PER_RELAY`, `LIVE_PER_HOST`). A table with no such call has neither bound.
     pub fn history_pool(&self, sockets: usize) {
         let mut state = self.inner.state();
-        state.pool.max = sockets;
+        state.pool.max = Some(sockets);
         state.pool.free(0);
         drop(state);
         self.inner.room.notify_waiters();
@@ -678,7 +714,7 @@ impl Table {
         pool.next += 1;
         pool.idle.insert(n, Arc::clone(&close));
         pool.free(0);
-        let full = pool.held >= pool.max;
+        let full = pool.full();
         drop(state);
         if full {
             self.inner.room.notify_waiters();
@@ -688,6 +724,16 @@ impl Table {
             n,
             close,
         }
+    }
+
+    /// Whether the history socket of `relay` holds its place of the pool for less than `VISIT` now. Work of this relay
+    /// needs no new connection, and the work of another relay can close the socket: collect gives this one its work
+    /// first.
+    pub fn visits(&self, relay: &RelayUrl) -> bool {
+        let now = self.inner.clock.now();
+        let state = self.inner.state();
+        let since = state.pool.since.get(relay.as_str());
+        since.is_some_and(|since| now.saturating_sub(*since) < VISIT)
     }
 
     /// The history sockets that hold a place of the pool now, for the tests of the pool.
@@ -925,9 +971,9 @@ impl Table {
     /// connections of the other roles (`others`), a full one until the hour ends; then a place on each address that
     /// has one (none for `Kind::Other`: the wait for a returned place), and for `Kind::Other` one in the pool of the
     /// history sockets (`history_pool`): a full one asks its longest idle socket to close, and waits. A connection that
-    /// is not live leaves the places of the live connections that wait on the host count. With no `addrs` there is no
-    /// address to have a place on, and the answer has no slot (`admit_proxied`). The connection goes to
-    /// `new_connections` in the step that counts it, so it goes there once.
+    /// is not live leaves the places of the live connections that wait on the host count, and with a pool the part of
+    /// live in both counts. With no `addrs` there is no address to have a place on, and the answer has no slot
+    /// (`admit_proxied`). The connection goes to `new_connections` in the step that counts it, so it goes there once.
     fn step(
         &self,
         relay: &RelayUrl,
@@ -935,7 +981,7 @@ impl Table {
         kind: Kind,
         waiter: &mut Waiter<'_>,
     ) -> Result<Places, Option<Duration>> {
-        let unix_ms = self.inner.clock.unix_ms();
+        let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
         let mut guard = self.inner.state();
         let state = &mut *guard;
         let cap = state.cap(kind);
@@ -955,24 +1001,23 @@ impl Table {
             return Err(Some(wait));
         }
         let hour = state.relays.entry(relay.as_str().to_owned()).or_default();
-        if let Err(wait) = hour.room(unix_ms, CONNECTIONS_PER_RELAY) {
+        let part = state.pool.leaves(kind, LIVE_PER_RELAY);
+        if let Err(wait) = hour.room(unix_ms, CONNECTIONS_PER_RELAY, (0, part)) {
             waiter.keep(host, false, &self.inner.room);
             waiter.wants(Wants::Hour);
             return Err(Some(wait));
         }
-        let kept = match kind {
+        let waiting = match kind {
             Kind::Live => 0,
             Kind::Other => host.live_waiting,
         };
-        let counted = match CONNECTIONS_PER_HOST.checked_sub(kept) {
-            Some(cap) if cap > 0 => host.connections.room(unix_ms, cap).map_err(Some),
-            _ => Err(None),
-        };
+        let live = (waiting, state.pool.leaves(kind, LIVE_PER_HOST));
+        let counted = host.connections.room(unix_ms, CONNECTIONS_PER_HOST, live);
         if let Err(wait) = counted {
             // Only here does a live connection wait on the host count alone: here it keeps its place.
             waiter.keep(host, true, &self.inner.room);
             waiter.wants(Wants::Hour);
-            return Err(wait);
+            return Err(Some(wait));
         }
         if no_place {
             waiter.wants(Wants::Address);
@@ -980,20 +1025,23 @@ impl Table {
         }
         let pooled = match kind {
             Kind::Live => None,
-            Kind::Other if state.pool.held >= state.pool.max => {
+            Kind::Other if state.pool.full() => {
                 state.pool.free(1);
                 return Err(None);
             }
             Kind::Other => {
+                let relay = relay.as_str().to_owned();
                 state.pool.held += 1;
+                state.pool.since.insert(relay.clone(), now);
                 Some(Arc::new(Pooled {
                     table: Arc::clone(&self.inner),
+                    relay,
                 }))
             }
         };
         waiter.keep(host, false, &self.inner.room);
-        hour.own += 1;
-        host.connections.own += 1;
+        hour.count(kind);
+        host.connections.count(kind);
         self.inner.metrics.connections_opened.inc();
         let new = NewConnection {
             relay: relay.clone(),

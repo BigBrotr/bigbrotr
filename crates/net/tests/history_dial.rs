@@ -31,7 +31,9 @@ mod history_dial {
     use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, SocketSlot};
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 
-    use crate::common::actor::{POOL_BYTES, Run, config, replay, spawn_probe, turn};
+    use crate::common::actor::{
+        BASE_MS, POOL_BYTES, Run, config, replay, spawn, spawn_probe, turn,
+    };
     use crate::common::tap::{Play, Tap, Up};
 
     /// The session of the work under test.
@@ -687,6 +689,70 @@ mod history_dial {
             drop(run.stop(Stop::Clean).await);
         }
         assert_eq!(table.history_sockets(), 0);
+    }
+
+    /// Property: the live socket of a relay that drops in minute 35 of the hour is open again within a minute, though two
+    /// relays share a pool of one history socket and each asks a body at each minute, so each request takes the socket of
+    /// the other one: history opens 4 connections to each relay and waits for the next hour, where it goes on. Source of
+    /// truth: docs/spec/collect.md#limits (12 an hour to a relay, 6 of them of live, 2 of the census); the upgrades and
+    /// the live subscriptions of the replay relays, on the paused clock. Race: requests of history wait for the hour when
+    /// the live socket drops, and again when it drops once more at the end of the wait. Restricted: the smallest pool.
+    #[tokio::test(start_paused = true)]
+    async fn live_comes_back_beside_history() {
+        const HOUR_MS: i64 = 3_600_000;
+        let net = replay(config(fixtures::synthetic(EVENTS), 2, Vec::new())).await;
+        let first = spawn(Some((&net, 0)), None);
+        let second = first.beside_probe(net.addr(1));
+        let (clock, table) = (first.clock.clone(), first.table.clone());
+        table.history_pool(1);
+        // The next hour: the wall clock steps to its start.
+        let hour_ms = BASE_MS - BASE_MS.rem_euclid(HOUR_MS) + HOUR_MS;
+        clock.step(hour_ms - clock.unix_ms());
+        let mut runs = [first, second];
+        let urls = [runs[0].url.clone(), runs[1].url.clone()];
+        // Up to `minute` of the hour, with a body request to each relay at each minute from `from` on.
+        let mut pass = async |from: i64, minute: i64| {
+            for m in from..minute {
+                for (run, url) in runs.iter_mut().zip(&urls) {
+                    let now = clock.unix_ms();
+                    table.others(url, now - now.rem_euclid(HOUR_MS), 2, 10);
+                    run.actor.fetch(vec![EventId([0xee; 32])], SESSION);
+                }
+                let end = Duration::from_millis(
+                    u64::try_from(hour_ms + (m + 1) * 60_000 - clock.unix_ms()).unwrap(),
+                );
+                let [a, b] = &mut runs;
+                // The channels stay empty: a full one holds the actor.
+                let _ = tokio::time::timeout(end, async {
+                    loop {
+                        tokio::select! {
+                            r = a.reports.recv() => drop(r.unwrap()),
+                            r = b.reports.recv() => drop(r.unwrap()),
+                        }
+                    }
+                })
+                .await;
+            }
+        };
+        let upgrades = || [0, 1].map(|i| net.counters(i).upgrades.len());
+        pass(0, 35).await;
+        assert_eq!(net.live_subscriptions(0), 1);
+        assert_eq!(upgrades(), [1 + 4, 4]);
+        for (from, minute, drops) in [(35, 36, 1), (36, 37, 2)] {
+            net.kill(0).await;
+            net.restart(0).await.unwrap();
+            pass(from, minute).await;
+            assert_eq!(net.live_subscriptions(0), 1, "drop {drops}");
+            assert_eq!(upgrades(), [1 + 4 + drops, 4], "drop {drops}");
+        }
+        pass(37, 60).await;
+        assert_eq!(upgrades(), [1 + 4 + 2, 4], "to the end of the hour");
+        pass(60, 65).await;
+        let [_, more] = upgrades();
+        assert!(more > 4, "history goes on in the next hour");
+        for run in runs {
+            drop(run.stop(Stop::Clean).await);
+        }
     }
 
     /// The case that #1861 measured: twelve relays on the address of a thirteenth hold its twelve history places

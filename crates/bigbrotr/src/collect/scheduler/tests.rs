@@ -93,6 +93,7 @@ async fn overflow_window_covers() {
                 class,
                 cursor: covered.iter().map(|c| c.t_from).min(),
                 served: 0,
+                visited: false,
                 wanted: 0,
                 depth_limit: None,
                 covered,

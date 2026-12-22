@@ -294,6 +294,7 @@ async fn whole_range_is_no_cut() {
             class: Class::Paged,
             cursor: Some(cursor),
             served: u64::from(id),
+            visited: false,
             wanted: 0,
             depth_limit: None,
             covered: Vec::new(),
