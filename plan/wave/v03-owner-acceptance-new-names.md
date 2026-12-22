@@ -2,7 +2,7 @@ Title: Owner: the held-out scripts call status history, status collect, rebuild,
 Type: Task
 Labels: needs-owner
 Milestone: v0.3
-Depends on: v03-app-status-parts, v03-store-schema-migrate-dry-run, v03-store-ops-operator-flags
+Depends on: v03-app-status-parts, v03-app-rebuild-command, v03-store-schema-migrate-dry-run, v03-store-ops-operator-flags
 
 **Goal.** The scripts of `tests/acceptance/` call each command by its one name, in the pull request train that renames it.
 
@@ -18,7 +18,7 @@ sed -i 's/migrate --plan/migrate --dry-run/g' v0.3-upgrade.sh v1.0-upgrade.sh
 sed -i 's/restore --list/backup list/g' v0.3-restore.sh v1.0-restore.sh
 ```
 
-Each `sed` goes with the issue that removes the old name: the first two lines with #v03-app-status-parts, the third with #v03-store-schema-migrate-dry-run, the fourth with #v03-store-ops-operator-flags; read each changed line once, because `restore --list --from <url>` becomes `backup list --from <url>`.
+Each `sed` goes with the issue that removes the old name: the first line with #v03-app-status-parts, the second with #v03-app-rebuild-command, the third with #v03-store-schema-migrate-dry-run, the fourth with #v03-store-ops-operator-flags; read each changed line once, because `restore --list --from <url>` becomes `backup list --from <url>`.
 
 **Acceptance**
 - [ ] `git grep -n -e "--why" -e "--stages" -e "maintain rebuild" -e "restore --list" -e "migrate --plan" -- tests/acceptance` finds nothing, and `sh -n` passes on each changed script

@@ -15,4 +15,4 @@ Depends on: #622
 - [ ] `notify::test_reaches_both_targets` (local receivers): the receiver of `notify_url` gets one post of type `test`, the heartbeat receiver one GET; the text is one line per target with `200`; exit 0
 - [ ] `notify::test_names_a_dead_target`: a receiver that answers 404 gives exit 1 and a line with `404`; no line holds a byte of either URL
 - [ ] `notify::test_with_no_target`: both files missing gives exit 2 and names the two files
-- [ ] `alert_state` has the same rows before and after `notify test`
+- [ ] `notify::test_writes_no_alert_state`: `alert_state` has the same rows before and after `notify test`

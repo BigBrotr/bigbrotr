@@ -1,19 +1,19 @@
-Title: relay check replaces relay probe, relay sync takes --month or --since and --until, and a confirmation names the whole command
-Type: Task
+Title: A relay is named by its URL, its host or its number; relay check replaces relay probe; a confirmation names the whole command
+Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: app, collect
-Depends on: v03-app-relay-reference
 
-**Goal.** The relay commands have one name per action and one spelling per flag, and a refusal says the command to run.
+**Goal.** `bigbrotr relay show nos.lol` and `bigbrotr relay show 17` answer as the full URL does, and the relay commands have one name per action and one spelling per flag.
 
-**Context.** `docs/spec/cli.md#command-tree` (`relay check`, `relay sync`), `#relay` (the paragraph on `relay check` and `relay sync`, the example of `relay block` outside a terminal, `--confirm` takes the host or the canonical URL, `--dry-run`, `relay normalize` in words), `#rules` (`--dry-run` on every command that changes what is collected), `docs/spec/collect.md#class`. Today: `relay probe` (`crates/bigbrotr/src/probe.rs`, the document `bigbrotr.relay.probe/1`), `relay sync --window` (`cli::parse_window`; the handler is #1439), `relay block` outside a terminal prints the fix `--confirm=nos.lol` alone, and `relay normalize` prints `clearnet · R2 R7`.
+**Context.** `docs/spec/cli.md#grammar` (a relay reference), `#command-tree` (`relay check`, `relay sync`), `#relay` (the header line with the relay number, `relay block` outside a terminal, `--confirm` takes the host or the canonical URL, `--dry-run`, `relay normalize` in words). Seen on 2026-12-22: `status relay nos.lol` exits 2; logs name a relay by its number only and no command takes it; `relay probe` (`crates/bigbrotr/src/probe.rs`); `relay sync --window` (it parses and is not built: #1439 was closed as not planned); `relay block` outside a terminal prints `--confirm=nos.lol` alone; `relay normalize` prints `R2 R7`.
 
-**Design.** `relay probe` becomes `relay check` with every consumer (the command, the module name, the tests, `collect.md`); the document keeps its name, `bigbrotr.relay.probe/1`; v0.5 adds the census checks to the same command (#748). `relay sync` takes `--month`, or `--since` with `--until`, by the parsers of the other commands; `--window` goes. `cli::confirm` prints the whole command with its flag as the way forward, and accepts the host or the canonical URL. `relay block --dry-run` prints the lines above the question and exits 0. `relay normalize` prints each rule that applied in words with its number. No old name stays. Out of scope: `relay alias` (v0.4), the checks of v0.5.
+**Design.** One function `cli::relay_reference` reads the argument of `relay show`, `relay block`, `relay unblock`, `relay check`, `relay sync` and `status relay`: digits only are a `relay_id`, looked up in the registry (not there: exit 4); a text with no scheme is read as `wss://` and then goes through the URL rules. Each answer starts with the canonical URL and `relay <relay_id>`; `bigbrotr.relay/1` carries `relay_id`. `relay add` and `relay normalize` keep the strict form. `relay probe` becomes `relay check` with every consumer; its document keeps the name `bigbrotr.relay.probe/1`. `relay sync` takes `--month`, or `--since` with `--until`; `--window` goes. `cli::confirm` prints the whole command as the way forward and accepts the host or the canonical URL; `relay block --dry-run` prints the plan and exits 0. `relay normalize` prints each rule in words with its number. Out of scope: `relay alias`, the checks of v0.5.
 
 **Acceptance**
-- [ ] `relay check wss://<replay relay>` prints the class as `relay probe` did, `--json` prints `bigbrotr.relay.probe/1`, and `relay probe` exits 2
-- [ ] `cli::relay_sync_window_flags`: `--month 2026-11` and `--since 2026-11-01 --until 2026-11-30` give the same window; `--window` exits 2; `--since` alone exits 2
-- [ ] `relay::block_refusal_names_the_command`: outside a terminal `relay block wss://nos.lol` exits 2 and prints `bigbrotr relay block wss://nos.lol --confirm=nos.lol`; `--confirm=wss://nos.lol` is accepted too
-- [ ] `relay::block_dry_run_changes_nothing`: `relay block <relay> --dry-run` prints the plan, exits 0, and the registry row is unchanged
-- [ ] `relay normalize 'wss://Relay.Example.org/'` prints `lower case (R2) · no final slash (R7)` with the words of `docs/spec/census.md#url-rules`
+- [ ] `relay::reference_forms` (real engines): `wss://nos.lol`, `nos.lol`, `NOS.lol/` and the `relay_id` of that relay give the same document from `relay show --json`; `relay show 999999` exits 4; `relay add nos.lol` is rejected as today
+- [ ] `relay::header_names_url_and_number`: the first line of `relay show`, `status relay` and the question of `relay block` hold the canonical URL and `relay <relay_id>`
+- [ ] `relay::check_replaces_probe`: `relay check <replay relay>` prints the class and `--json` prints `bigbrotr.relay.probe/1`; `relay probe` exits 2
+- [ ] `cli::relay_sync_window_flags`: `--month 2026-11` and `--since 2026-11-01 --until 2026-11-30` give the same window; `--window` exits 2
+- [ ] `relay::block_refusal_and_dry_run`: outside a terminal `relay block wss://nos.lol` prints `bigbrotr relay block wss://nos.lol --confirm=nos.lol`; `--confirm=wss://nos.lol` is accepted; `--dry-run` changes no registry row
+- [ ] `relay::normalize_in_words`: `relay normalize 'wss://Relay.Example.org/'` prints `lower case (R2) · no final slash (R7)`

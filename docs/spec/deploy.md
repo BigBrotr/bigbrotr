@@ -68,7 +68,7 @@ $ docker compose up -d
 $ ./bigbrotr status
 ```
 
-`init` writes `compose.yaml` itself: the image holds the file of its release, the same bytes as the release attachment, so the version is named once and no second download can bring another one. `init` runs in a container and cannot see the Docker version, so the check is the first line; an older Docker fails later, at `docker compose up -d`, with the network error of [When something goes wrong](#troubleshooting). `./bigbrotr config check` is not a step: `init` has checked the file that it wrote.
+`init` writes `compose.yaml` itself, so the version is named once and no second download can bring another one. An image cannot hold a file that names its own digest, so a release is built in three steps: the runtime image (the binary, the one that every service runs); then `compose.yaml`, which pins that image and the engines by digest; then the image of the tag, `ghcr.io/bigbrotr/bigbrotr:<version>`, which is the runtime image plus one layer with the file at `/usr/share/bigbrotr/compose.yaml`. `init` copies that file: its bytes are the release attachment, and the digest in it is that of the runtime image, built before. The services of the installation run the runtime image by its digest; the image of the tag runs only `init`. Test: `release::tag_image_holds_the_release_compose` (the file in the image of the tag equals the attachment, and its `image:` line names the digest of the runtime image, which is the image of the tag less its last layer). `init` runs in a container and cannot see the Docker version, so the check is the first line; an older Docker fails later, at `docker compose up -d`, with the network error of [When something goes wrong](#troubleshooting). `./bigbrotr config check` is not a step: `init` has checked the file that it wrote.
 
 `--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it.
 
@@ -76,7 +76,7 @@ $ ./bigbrotr status
 
 | File | Written by | Edit by hand |
 |---|---|---|
-| `compose.yaml` | `init`, from the image of the release (the bytes of the release attachment); `bigbrotr upgrade` replaces it and keeps the old one as `compose.yaml.<old version>` | never. It holds every image digest |
+| `compose.yaml` | `init`, which copies it from the image of the tag (the bytes of the release attachment); `bigbrotr upgrade` replaces it and keeps the old one as `compose.yaml.<old version>` | never. It holds every image digest |
 | `bigbrotr.toml` | `init`, once; then you | yes. No command writes it ([cli.md#rules](cli.md#rules)) |
 | `.env` | `init` writes your lines once; `config env` writes only the marked block | your lines yes; the block never |
 | `secrets/` | `init`, `init --secrets`, the `key` commands | you add `backup_credentials`, and copy keys in on a restore |
@@ -119,6 +119,8 @@ Release: v0.3
 
 <a id="compose-yaml"></a>
 ## compose.yaml
+
+Built today: `#564` adds the variables of the terminal to the `cli` service of the text below, which a gate test reads (`tests/deploy/cli.rs`).
 
 The one `compose.yaml` of the product, as attached to the release (v0.6 form; each service shows its first release in a comment).
 
@@ -281,8 +283,7 @@ secrets:
 
 `config env` writes each limit into the `.env` block in bytes, because Compose reads the suffix `m` as MiB: `mem_limit: 2480m` becomes 2,600,468,480 B, 5% more than the 2.48 GB share (measured with `docker compose config`). The block above holds the limits for `memory = "11GB"` ([config.md#shares](config.md#shares)); the fixed limits of census and maintain are 1 GiB. `mem_limit: ${BIGBROTR_MEM_COLLECT:?…}` reads the byte value as it is (measured with `docker compose config`, Compose v5.8.1).
 
-The `cli` service also passes the variables of the terminal of the person: `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS`, each named with no value in its `environment`, so Compose gives the container the value of the shell that runs `./bigbrotr`. So `NO_COLOR` holds through the wrapper, a locale that is not UTF-8 gives the ASCII marks, and the binary knows the width ([cli.md#output](cli.md#output)). The block above gets these names in the pull request of the release Compose, with the test that reads the block (`deploy::cli_service_terminal_and_config`).
-
+The `cli` service also passes the variables of the terminal of the person: `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS`, each named with no value in its `environment`, so Compose gives the container the value of the shell that runs `./bigbrotr`. So `NO_COLOR` holds through the wrapper, a locale that is not UTF-8 gives the ASCII marks, and the binary knows the width ([cli.md#output](cli.md#output)). 
 Compose merges the files of `COMPOSE_FILE` deeply: a later file adds `environment` variables, `secrets` and `volumes` entries, and replaces single values such as `scale`. A YAML merge key (`<<`) inside one file is shallow, so each service writes its own `secrets` list in full and a service that adds a variable merges the shared ones with `<<: *bbenv`. Compose interpolates the variables of every service, also those of a profile that is off, so a required variable (`${VAR:?…}`) in the `proxy` service would stop every `docker compose` command, the `bigbrotr` wrapper included, on an installation without a domain. The `proxy` service therefore reads `${BIGBROTR_DOMAIN:-}`, and `config check` exits 2 when `COMPOSE_PROFILES` holds `proxy` and `BIGBROTR_DOMAIN` is empty.
 
 The ClickHouse health check calls `/ping`, which needs no user, because `deploy/clickhouse/users.d` removes the passwordless `default` user. The one user without a password that remains, `canon_loader`, is accepted only from inside the ClickHouse container (its `networks` are `127.0.0.1` and `::1`): a login from the host port or from another container fails with `AUTHENTICATION_FAILED` ([Secrets](#secrets)). So the HTTP port can be published on `127.0.0.1`: every user reachable through it needs its password, and the port is a second wall, not the boundary ([security.md#public-mode](security.md#public-mode)). `bigbrotr sql` needs no published port (the `cli` service is on the Compose network); the port is for BI tools and the ClickHouse MCP server on the host ([api.md#mcp](api.md#mcp)). PostgreSQL publishes no port. The `edge` subnet is declared, not guessed; if it collides with a network of the host, the operator sets another one in `compose.override.yaml`. Which addresses of it serve trusts is one rule in [security.md#public-mode](security.md#public-mode).
@@ -799,7 +800,7 @@ setup     backup none · notify off · heartbeat off
 | `/metrics` | Prometheus metrics, names `bb_<part>_…` after the part of the product that each measures ([code.md#metrics](code.md#metrics)), no per-relay label |
 | `bigbrotr health <role>` | the same check from inside the container, for the Compose healthcheck; no curl in the image |
 
-In Compose the endpoints listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships. A Prometheus outside Compose reads the roles through a published port, which only `compose.override.yaml` opens: `services: {collect: {ports: ["127.0.0.1:9464:9464"]}}`, and the same for 9465 (census) and 9467 (maintain); the metrics hold the version (`bb_build_info`), the verdict (`bb_verdict`) and each firing alert (`bb_alert_firing`), so that Prometheus needs no rules file to show what `status` shows.
+In Compose the endpoints listen on the container address, never published on the host: `BIGBROTR_METRICS_LISTEN` (an address and port) sets the address, default `0.0.0.0` with the port of the role in the table of services, so a test or a second role on one host takes a port of its own. Graphs are optional: the `observe` profile adds Prometheus with its history in `${BIGBROTR_DATA}/prometheus` (a folder that `config env` creates when the profile is on) and the product rules exported as a file in `deploy/observe/rules/`; own rules go into `local/observe/rules/`. The alerts leave the host through maintain only. No Grafana dashboard ships. A Prometheus outside Compose reads the roles through a published port, which only `compose.override.yaml` opens: `services: {collect: {ports: ["127.0.0.1:9464:9464"]}}`, and the same for 9465 (census) and 9467 (maintain); the metrics hold the version (the info family `bb_build`), the verdict (`bb_verdict`) and each firing alert (`bb_jobs_alerts_firing`), so that Prometheus needs no rules file to show what `status` shows.
 
 Release: v0.1 (`bigbrotr health <role>`), v0.2 (`/metrics`, `/healthz` and `/readyz` of collect), v0.3 (verdict, the `setup` line, alert evaluation in maintain, `notify_url`, `heartbeat_url`, `BIGBROTR_INSTANCE`, the endpoints of the other roles, the Compose health checks, `observe`)
 
@@ -892,9 +893,8 @@ Release: v0.3
 
 Everything of an installation on the host is in two folders, and nothing of it is under `/var/lib/docker` but the images:
 
-1. `docker compose down` in the install folder: the containers and the networks go.
+1. `docker compose down --rmi all` in the install folder: the containers, the networks and the images that this installation uses go, and no image of another project.
 2. Delete the install folder, and the data folder when `BIGBROTR_DATA` is outside it. The files belong to the operator, so no `sudo` is needed.
-3. `docker image prune -a` removes the images when no other project uses them.
 
 What stays outside the host: the backups at the backup target, until the operator deletes them there; the off-host copy of the keys; the checks at the receivers of `notify_url` and `heartbeat_url` (a dead-man service alarms when the requests stop: remove the check there first). The events that an installation published stay on the relays that took them; no command of BigBrotr removes them.
 

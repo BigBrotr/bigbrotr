@@ -2,8 +2,8 @@ Title: CollectionPaused fires when collect stops its live subscriptions at the c
 Type: Feature
 Labels: critical
 Milestone: v0.3
-Lane: app, collect
-Depends on: #558
+Lane: app, collect, core
+Depends on: #558, v03-app-status-first-screen
 
 **Goal.** When live collection stops for a full disk, the verdict is `fail`, the heartbeat stops and one `firing` post goes out at that moment.
 
@@ -15,4 +15,4 @@ Depends on: #558
 - [ ] `alerts::collection_paused_is_critical` (real engines, injected free space): below the collection guard collect writes `paused`, the next tick of maintain fires `CollectionPaused`, `status --json` has verdict `fail` with that reason and `roles.collect.state` `paused`; above the guard the state is `running` and the rule resolves
 - [ ] `alerts::heartbeat_stops_when_unhealthy` holds with `CollectionPaused`: no heartbeat request while it fires
 - [ ] `alerts::rules_match_spec` reads the row `CollectionPaused` of `docs/spec/flow.md#alerts` with its severity, what it says and its fix
-- [ ] `render::golden_texts`: the document of `docs/spec/cli.md#errors` renders to its `status` example, with `○ paused` on the collect line
+- [ ] `render::status_paused`: a document with `roles.collect.state` `paused` and a firing `CollectionPaused` renders the verdict line and the collect line of the example of `docs/spec/cli.md#errors` (`○ paused`)

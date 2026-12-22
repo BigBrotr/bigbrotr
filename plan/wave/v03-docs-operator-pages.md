@@ -14,4 +14,4 @@ Depends on: #653, v03-app-texts-name-the-site, v03-app-notify-chat-and-test
 - [ ] `texts::docs_urls_exist`: each page and anchor of the closed list of the binary exists in `docs/guide/`
 - [ ] `docs/guide/check` exits 0 with the new pages, and its docs job runs the install block (the Docker check, `init --yes --relays seeds:20 --since 7d`, `docker compose up -d`, `./bigbrotr status`) and the remove block with exit 0
 - [ ] The docs job runs `notify test` against a local receiver from the `setup` page and reads `text` in the post
-- [ ] `docs/guide/requirements.md` holds the cost table, and each of its numbers equals the number of `docs/spec/deploy.md#compose`
+- [ ] `docs::cost_table_equals_the_spec`: `docs/guide/requirements.md` holds the cost table, and each of its numbers equals the number of `docs/spec/deploy.md#compose`

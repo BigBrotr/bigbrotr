@@ -323,7 +323,9 @@ Release: v0.3
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
 
-`config check --kinds <list>` explains which rule decides each kind of the list:
+`config check --kinds <list>` explains which rule decides each kind of the list.
+
+Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (`the `--kind` example test of `tests/config/check.rs``).
 
 ```
 $ bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 30023 --kind 20001 --kind 24133 --kind 45000
@@ -811,7 +813,48 @@ It prints:
 - whether the `.env` block that `config env` owns matches the file, and whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder));
 - for each change against the running file: its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise from `meta` will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles to restart.
 
-Example, the default installation:
+Example, the default installation.
+
+Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (`check_origins of `tests/config/check.rs``).
+
+```
+$ bigbrotr config check
+✓ bigbrotr.toml · hash 5e1d07c2
+key                                   value                                              origin
+collect.relays                        discovered → 1,812 active relays                   bigbrotr.toml:9
+collect.networks                      clearnet                                           default
+collect.since                         all                                                default
+collect.keep                          off                                                default
+collect.provenance                    all                                                default
+collect.default                       full                                               default
+collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
+ephemeral kinds                       skip → 20000-29999                                 default
+collect.auth                          off                                                default
+census.publish.enabled                false                                              default
+rank.seeds                            none: no ranking                                   default
+rank.publish.enabled                  false                                              default
+resources.memory                      11GB                                               bigbrotr.toml:44
+resources.connections                 2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
+resources.disk_free_min               10 GB                                              computed: auto, the 10 GB floor (no partition yet)
+resources.bandwidth                   5MB/s                                              default
+resources.transfer_per_month          no limit                                           default
+resources.new_connections_per_second  20/s → collect 67 ms · census 200 ms between opens  default
+filters   live and history ask for all kinds; skipped kinds are dropped at admission
+relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators), no operator contact
+memory    11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62 · postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect   needs 2.46 of its 2.48 GB: sockets 2,212 × 576 KiB = 1.30 GB · message pool 0.07 · dedupe map 0.38 (3.0 M events a day) · work 0.50 · pool floor 0.20
+          every active relay has a live socket; history pool 400 (room for 2,250 sockets)
+disk      inserts refused at 10 GB free · history stops at 16.7 GB · live at 13.3 GB · ./data has 3.6 TB free
+          at 3.0 M events a day the guard grows to about 31 GB: history stops at about 52 GB free (estimate)
+traffic   live about 2.2 TB a month (estimate) · history at most 5MB/s: at most 37 to 74 TB once, about 20 to 33 days, set by the largest hosts (estimate)
+estimate  about 481 B per event · history about 673 GB once · then about 44 GB a month · history guard in about 5 years (estimate; seeds.txt 2027-10-01)
+note      encrypted content is not stored; to keep it: encrypted = "full" in [collect.kinds]
+setup     backup none · notify off · heartbeat off (BIGBROTR_BACKUP_URL: deploy.md#backup; secret files notify_url, heartbeat_url: deploy.md#monitoring)
+files     .env generated block matches · bind sources under ./data owned by uid 1000
+0 errors, 0 warnings
+```
+
+The same file as `v03-app-config-check-screen` prints it: under the tables of the file, in 80 columns.
 
 ```
 $ bigbrotr config check
@@ -936,7 +979,7 @@ Release: v0.1; origins, the computed values and the effects of changes at v0.3; 
 
 A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start.
 
-**One way to apply any change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key needs another command. `config env` writes into `deploy/compose.yaml`, for each role, the hash of the values of the keys that the role reads (the last column of the table below is that list), as the environment value `BIGBROTR_CONFIG_HASH` of its service. So a changed key changes the Compose definition of exactly the roles that read it, and `docker compose up -d` recreates those roles and no other: a change of `[serve]` does not close a socket of collect. Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. Until `config env` has run, `status` and `config check` say that the file changed and is not applied. Tests: `deploy::config_hash_per_role` (for each row of the table: a change of the key changes `BIGBROTR_CONFIG_HASH` of the roles of its last column and of no other service), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since`, `config env` and `docker compose up -d`, the container of collect is new and those of census and maintain are the same). A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
+**One way to apply any change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key needs another command. `config env` writes into `deploy/compose.yaml`, for each role, the hash of the values of the keys that the role reads (the last column of the table below is that list), as the environment value `BIGBROTR_CONFIG_HASH` of its service. So a changed key changes the Compose definition of exactly the roles that read it, and `docker compose up -d` recreates those roles and no other: a change of `[serve]` does not close a socket of collect. Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. Until both commands have run, `status` and `config check` name the roles that the file is not applied to. Tests: `deploy::config_hash_per_role` (for each row of the table: a change of the key changes `BIGBROTR_CONFIG_HASH` of the roles of its last column and of no other service), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since`, `config env` and `docker compose up -d`, the container of collect is new and those of census and maintain are the same). A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
 
 | Key | Effect | Roles that restart |
 |---|---|---|
@@ -957,11 +1000,12 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `[serve]` | access, origins, proxies, surfaces | serve |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 
-Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
+What `applied` compares. A role starts with `BIGBROTR_CONFIG_HASH`, the hash of the keys that it reads, and writes it into its status row. `status`, `doctor` and `config check` compute the same hash for each role from the file on disk: the configuration is `applied` when every running role has the hash that `config env` would write now, and else the roles that differ are named. The hash of the whole file only names the file (`config 7a1d…e04b`); it is not what is compared, because a change of `[serve]` leaves the hash of collect as it was, and collect is not restarted for it.
 
 ```
-bigbrotr 0.5.0 · config 5be0…91c2 (file changed: 7a1d…e04b, not applied)
-! bigbrotr.toml differs from the running configuration. Review: bigbrotr config check
+bigbrotr 0.5.0 · config 7a1d…e04b · not applied: collect
+! bigbrotr.toml has keys that collect does not run with.
+  apply: bigbrotr config env && docker compose up -d
 ```
 
 There is no hot reload. It is a reserved mechanism with a trigger: a load test shows that a collect restart on the whole network takes more than one minute, or coverage shows gaps from restarts.
