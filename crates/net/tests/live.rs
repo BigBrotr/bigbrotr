@@ -755,6 +755,33 @@ mod live {
         assert_eq!(held_copy(&mut run, &old[399]).await, Method::Live);
     }
 
+    /// Each live `REQ` of one socket has its own 30 s and its own count of old events. A relay sends 199 of them and
+    /// refuses the subscription with `rate-limited:`; the `REQ` goes out again on the same socket after the pause of
+    /// 60 s or more, and gets 199 others 10 s later. All are `req` copies, and the two answers do not add up to a page
+    /// of the store: the next connection gets `limit:0` alone. Source of truth: the frames that a scripted relay reads,
+    /// and the reports.
+    #[tokio::test(start_paused = true)]
+    async fn second_req_of_one_socket() {
+        let old = fixtures::synthetic_at(398, unix_s(BASE_MS) - 3_600);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        for e in &old[..199] {
+            write(&mut relay, &event_msg("live", e)).await;
+            assert_eq!(held_copy(&mut run, e).await, Method::Req);
+        }
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow"]"#).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for e in &old[199..] {
+            write(&mut relay, &event_msg("live", e)).await;
+            assert_eq!(held_copy(&mut run, e).await, Method::Req);
+        }
+        drop(relay);
+        assert_eq!(read(&mut accept(&listener).await).await, PLAIN);
+    }
+
     /// A scripted relay that reads only the upgrade: its receive buffer is at the kernel minimum, so the actor's
     /// send buffer holds the rest of what the actor writes.
     async fn deaf_relay(

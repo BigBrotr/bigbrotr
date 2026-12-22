@@ -1245,8 +1245,7 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, also one that replaces a subscription, a `COUNT`, a `NEG-OPEN`, a `REQ`
-/// by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
+/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
 /// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
 /// after the send: the wait for the slot is not silence. `Err` as `write`.
 pub(super) async fn request(
