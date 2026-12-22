@@ -209,17 +209,19 @@ fn check_and_collect_agree() {
         "{problem}"
     );
 
-    // A value that the check marks not applied in this build (a pace of new connections, #1918) passes both.
+    // A value that the check marks not applied in this build (the canary of the census, #1759) passes both.
     let unapplied = named(
-        "agree-connection-pace",
-        &format!("{relays}[resources]\nmemory = \"6GB\"\nnew_connections_per_second = 40\n"),
+        "agree-canary",
+        &format!(
+            "{relays}[resources]\nmemory = \"6GB\"\n[census]\ncanary = [\"wss://canary.example\"]\n"
+        ),
     );
     let (out, doc) = check(&unapplied, &[]);
     assert_eq!(out.status.code(), Some(0), "{doc}");
     let values = doc["values"].as_array().unwrap();
-    let marked = values.iter().any(|v| {
-        v["key"] == "resources.new_connections_per_second" && v["not_applied"].is_string()
-    });
+    let marked = values
+        .iter()
+        .any(|v| v["key"] == "census.canary" && v["not_applied"].is_string());
     assert!(marked, "{doc}");
     let (code, problem) = collect_verdict(&unapplied);
     assert_eq!(

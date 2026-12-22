@@ -17,9 +17,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         "resources.connections" => Some(
             "collect of this build opens a live socket to every listed relay and caps no socket count (#645)",
         ),
-        "resources.new_connections_per_second" => {
-            Some("collect of this build paces new connections per address only (#1918)")
-        }
         _ => None,
     }
 }

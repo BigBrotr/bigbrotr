@@ -28,8 +28,7 @@ const MB: u64 = 1_000_000;
 const LIVE_POOL_MIN: u64 = 16 * MB;
 const HISTORY_CAP_MAX: u64 = GB;
 const COLD_TOTAL_MAX: u64 = 512 * MB;
-/// The most cold bytes of one relay. collect still stops a relay at this cap until it reads `Collect::cold_per_relay`
-/// (#1918).
+/// The most cold bytes of one relay (`Collect::cold_per_relay`).
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.

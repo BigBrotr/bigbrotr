@@ -15,7 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net_status};
-use bigbrotr_net::addr::Table;
+use bigbrotr_net::addr::{Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
@@ -119,8 +119,8 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(map),
-        (None, true),
-        net,
+        (None, Duration::ZERO, true),
+        (Arc::new(TokioClock::default()), net),
     )
 }
 
@@ -267,6 +267,7 @@ async fn guard_closes_subscriptions() {
         Pool::new(0, 1, 0).credit(),
         Arc::clone(&actors),
         shares.clone(),
+        config::COLD_PER_RELAY,
     );
 
     let mut live_open = HashSet::new();
@@ -413,6 +414,7 @@ fn cold_hold_keeps_the_governor_credit() {
         wanted.clone(),
         Arc::default(),
         Shares::default(),
+        config::COLD_PER_RELAY,
     );
     let mut cold = ColdBytes::default();
     wanted.set(800);
@@ -725,6 +727,8 @@ struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
     cold_quota: u64,
+    /// The part of it that stops the reads of one relay.
+    cold_per_relay: u64,
     clock: Arc<dyn store_chain::Clock>,
     /// The clock of the admission stage: its ticks, the expiry of the dedupe map, the times of the tally.
     stage: Arc<dyn store_chain::Clock>,
@@ -742,6 +746,7 @@ impl Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
+            cold_per_relay: config::COLD_PER_RELAY,
             clock: Arc::new(store_chain::Wall),
             stage: Arc::new(store_chain::Wall),
             checks: false,
@@ -772,6 +777,7 @@ impl Role {
             cold: writer.cold(),
             acks: acks.clone(),
             running: writer.chain_running(),
+            cold_per_relay: wiring.cold_per_relay,
         };
         let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
         let store = Arc::new(db.store_as("collect").await);
@@ -1459,6 +1465,7 @@ async fn lost_schema_lock_seen_at_once() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2029,6 +2036,7 @@ async fn status_rows_pinned_and_invalid() {
     let wiring = || Wiring {
         hot: Hot::History(BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: true,
@@ -2381,6 +2389,7 @@ async fn live_permits_wait_for_their_epoch() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2457,6 +2466,7 @@ async fn governor_sees_a_stalled_chain() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2568,7 +2578,7 @@ async fn governor_sees_a_stalled_chain() {
 async fn bandwidth_caps_history() {
     const RELAYS: usize = 20;
     const EVENTS: usize = 2_500;
-    let derived = bandwidth_config("2MB/s");
+    let derived = config_with("memory = \"6GB\"\nbandwidth = \"2MB/s\"");
     assert_eq!(derived.bandwidth, Some(2_000_000));
     let rate = derived.bandwidth.unwrap();
     let corpus = synthetic(EVENTS);
@@ -2603,8 +2613,8 @@ async fn bandwidth_caps_history() {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        (derived.bandwidth, true),
-        &net_metrics,
+        (derived.bandwidth, Duration::ZERO, true),
+        (Arc::new(TokioClock::default()), &net_metrics),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     pool.credit().set(64 << 20);
@@ -2785,18 +2795,21 @@ fn answer_events(corpus: &[bigbrotr_core::Event], req: &bigbrotr_replay::Req) ->
         .unwrap_or(0)
 }
 
-/// The limits of a configuration with `bandwidth` and the start values of every other key.
-fn bandwidth_config(bandwidth: &str) -> config::Derived {
+/// The limits of a configuration with the keys `resources` of its `[resources]` and the start values of every other key.
+fn config_with(resources: &str) -> config::Derived {
+    static FILES: AtomicU64 = AtomicU64::new(0);
     let seeds = config::seeds::parse(
         "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
     )
     .unwrap();
-    let path = std::env::temp_dir().join(format!("bigbrotr-flow-{}.toml", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "bigbrotr-flow-{}-{}.toml",
+        std::process::id(),
+        FILES.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(
         &path,
-        format!(
-            "[collect]\nrelays = [\"wss://relay.damus.io\"]\n\n[resources]\nmemory = \"6GB\"\nbandwidth = \"{bandwidth}\"\n"
-        ),
+        format!("[collect]\nrelays = [\"wss://relay.damus.io\"]\n\n[resources]\n{resources}\n"),
     )
     .unwrap();
     let checked = config::check(
@@ -2811,5 +2824,6 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
 mod chain;
 mod dedupe;
 mod evidence;
+mod pace;
 mod stages;
 mod transfer;

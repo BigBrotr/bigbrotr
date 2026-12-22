@@ -622,8 +622,8 @@ impl Role {
             Arc::clone(&ids),
             (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
             admit::fingerprints(&map),
-            (None, true),
-            &NetMetrics::default(),
+            (None, Duration::ZERO, true),
+            (Arc::new(TokioClock::default()), &NetMetrics::default()),
         );
         if wiring.plan_net {
             let clock = |table| -> Arc<dyn NetClock> {

@@ -22,6 +22,8 @@ mod record;
 mod relay;
 mod render;
 mod status;
+#[cfg(test)]
+mod turns;
 
 use std::process::ExitCode;
 

@@ -161,8 +161,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let pools = (
         pool,
         limits_of_governor,
-        derived.bandwidth,
-        derived.collect.cold_total,
+        (derived.bandwidth, derived.collect_gap),
+        (derived.collect.cold_total, derived.collect.cold_per_relay),
     );
     let setup = history::Setup {
         listed: urls
@@ -228,9 +228,12 @@ struct Started {
     map: Map,
 }
 
+/// The byte pools of the actors, the limits of the governor that sets their credit, `bandwidth` with the gap between
+/// two opens of the role, and the cold quota of the chain with the part of it that one relay may hold.
+type Pools = (Pool, governor::Limits, (Option<u64>, Duration), (u64, u64));
+
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
-/// admits its copies with beside the map, the limits and the kind policy; `pools`, the byte pools of the actors, the
-/// limits of the governor that sets their credit, `bandwidth`, and the total cold quota of the chain. The pools count
+/// admits its copies with beside the map, the limits and the kind policy; and the `Pools`, which count
 /// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
 /// it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`; each start writes
 /// `logged` (`start`).
@@ -239,7 +242,7 @@ struct Inputs<'a> {
     pg: &'a str,
     urls: Vec<RelayUrl>,
     admitting: (Limits, Arc<KindPolicy>),
-    pools: (Pool, governor::Limits, Option<u64>, u64),
+    pools: Pools,
     setup: history::Setup,
     tally: stages::Tally,
     logged: ConfigStart,
@@ -252,7 +255,7 @@ async fn run(
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    pools: (Pool, governor::Limits, Option<u64>, u64),
+    pools: Pools,
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
     handles: &Handles,
 ) -> Result<Stopped, Ended> {
@@ -293,7 +296,7 @@ impl Inputs<'_> {
     /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
     async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
+        let (pool, governed, (bandwidth, gap), (cold_quota, cold_per_relay)) = self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -328,8 +331,8 @@ impl Inputs<'_> {
             }),
             self.admitting.clone(),
             admit::fingerprints(&map),
-            (bandwidth, provenance),
-            &handles.net,
+            (bandwidth, gap, provenance),
+            (Arc::new(TokioClock::default()), &handles.net),
         );
 
         let (reports, reports_rx) = mpsc::channel(QUEUE);
@@ -354,6 +357,7 @@ impl Inputs<'_> {
             cold: writer.cold(),
             acks: acks_rx.clone(),
             running: writer.chain_running(),
+            cold_per_relay,
         };
         let keys = writer.wanted_keys();
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
@@ -656,24 +660,27 @@ where
     gone(store, ticks).await;
 }
 
-/// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
+/// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`, bytes a
 /// second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start,
-/// on the clock of the table; and with `samples` each NIP-77 session asks the samples of its spot checks, which
-/// provenance `off` has not (docs/spec/collect.md#nip77). The role and the tests build it here.
+/// on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in the role
+/// (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With `samples` each
+/// NIP-77 session asks the samples of its spot checks, which provenance `off` has not (docs/spec/collect.md#nip77). The
+/// role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    (bandwidth, samples): (Option<u64>, bool),
-    net: &NetMetrics,
+    (bandwidth, gap, samples): (Option<u64>, Duration, bool),
+    (clock, net): (Arc<dyn Clock>, &NetMetrics),
 ) -> Shared<R> {
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    let table = Table::new(Arc::clone(&clock), net);
+    table.pace(gap);
     Shared {
         guard,
         resolver,
-        table: Table::new(Arc::clone(&clock), net),
+        table,
         bandwidth: bandwidth.and_then(|b| Bandwidth::new(b, Arc::clone(&clock))),
         clock,
         ids,
@@ -725,7 +732,13 @@ fn governed_flow(
     );
     flow::Flow {
         governor,
-        steer: flow::Steer::new(summary.pool.credit(), wanted, actors, shares),
+        steer: flow::Steer::new(
+            summary.pool.credit(),
+            wanted,
+            actors,
+            shares,
+            chain.cold_per_relay,
+        ),
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
@@ -1553,8 +1566,8 @@ mod tests {
             pools: (
                 flow::pools(&derived, &handles.core),
                 flow::limits(&derived, config.disk_free_min),
-                None,
-                derived.collect.cold_total,
+                (None, derived.collect_gap),
+                (derived.collect.cold_total, derived.collect.cold_per_relay),
             ),
             setup: history::Setup {
                 listed: BTreeSet::new(),

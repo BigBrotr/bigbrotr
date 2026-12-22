@@ -798,8 +798,8 @@ pub(super) async fn runner_alone(
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
-        (None, false),
-        &NetMetrics::default(),
+        (None, Duration::ZERO, false),
+        (Arc::new(TokioClock::default()), &NetMetrics::default()),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     let (sink, reports) = mpsc::channel(512);

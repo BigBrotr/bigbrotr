@@ -25,5 +25,5 @@ memory = "6GB"
 # disk_free_min = "auto"             # max(10 GB, 1.2 x the largest record partition): a merge needs one partition free
 # bandwidth = "5MB/s"                # the ceiling of history and audit downloads; live has none
 # transfer_per_month = "0"           # no limit; config check prints the expected live traffic of a month
-# new_connections_per_second = 20    # not applied in this build (#1918): collect paces new connections per address
+# new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
 # connections = "auto"               # not applied in this build (#645): a live socket per listed relay, no cap

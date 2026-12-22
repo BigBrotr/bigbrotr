@@ -6,7 +6,7 @@
 //!
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
-//! - a relay with `COLD_PER_RELAY` bytes in the cold buffers is not read until they go out;
+//! - a relay at its part of the cold total (`ChainOut::cold_per_relay`) is not read until its cold rows go out;
 //! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
 //!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
 //!
@@ -261,6 +261,8 @@ pub(super) struct Steer {
     pub(super) wanted: Credit,
     pub(super) actors: Actors,
     pub(super) shares: Shares,
+    /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
+    cold_per_relay: u64,
     /// The relays whose reads wait for their cold rows, and those whose live subscription is closed.
     held: HashSet<RelayId>,
     closed: HashSet<RelayId>,
@@ -268,12 +270,19 @@ pub(super) struct Steer {
 }
 
 impl Steer {
-    pub(super) fn new(credit: Credit, wanted: Credit, actors: Actors, shares: Shares) -> Steer {
+    pub(super) fn new(
+        credit: Credit,
+        wanted: Credit,
+        actors: Actors,
+        shares: Shares,
+        cold_per_relay: u64,
+    ) -> Steer {
         Steer {
             credit,
             wanted,
             actors,
             shares,
+            cold_per_relay,
             held: HashSet::new(),
             closed: HashSet::new(),
             live: Live::Reading,
@@ -286,13 +295,13 @@ impl Steer {
             .set(if cold.hold { 0 } else { self.wanted.get() });
     }
 
-    /// Each relay at `COLD_PER_RELAY` cold bytes or more stops its reads; below, it reads again.
+    /// Each relay at `cold_per_relay` cold bytes or more stops its reads; below, it reads again.
     pub(super) fn cold(&mut self, cold: &ColdBytes) {
         for (relay, actor) in read_actors(&self.actors).iter() {
             let over = cold
                 .relays
                 .get(relay)
-                .is_some_and(|&b| b >= config::COLD_PER_RELAY);
+                .is_some_and(|&b| b >= self.cold_per_relay);
             if over != self.held.contains(relay) {
                 actor.hold_reads(over);
                 if over {
@@ -336,12 +345,15 @@ impl Steer {
     }
 }
 
-/// What the writer gives the governor: its cold bytes, the acknowledgements of its chain, and the time at which the
-/// chain took the epoch in flight (`Writer::chain_running`), from which the governor reads a stalled chain.
+/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, the
+/// acknowledgements of its chain, and the time at which the chain took the epoch in flight (`Writer::chain_running`),
+/// from which the governor reads a stalled chain.
 pub(super) struct ChainOut {
     pub(super) cold: watch::Receiver<ColdBytes>,
     pub(super) acks: watch::Receiver<Option<Ack>>,
     pub(super) running: watch::Receiver<Option<SystemTime>>,
+    /// The most of these cold bytes that one relay may hold and still be read.
+    pub(super) cold_per_relay: u64,
 }
 
 /// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
