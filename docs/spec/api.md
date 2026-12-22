@@ -345,6 +345,7 @@ Rules:
 | `bigbrotr.config.check/1` | `bigbrotr config check` | — | [config.md#config-check](config.md#config-check) |
 | `bigbrotr.status.census/1` | `bigbrotr status census` | — | [cli.md#census](cli.md#census) |
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
+| `bigbrotr.candidates/1` | `bigbrotr relay list --candidates` (v0.3) | — | [cli.md#relay](cli.md#relay) |
 | `bigbrotr.backups/1` | `bigbrotr backup list` (`bigbrotr.backup.list/1` until [#names](#names)) | — | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.backup.run/1` | `bigbrotr backup run` | `id` (the backup id, as `backup list` and `restore` name it) | [cli.md#backup](cli.md#backup) |
 | `bigbrotr.export/1` | `bigbrotr export` (the manifest) | — | [Export files](#export) |
