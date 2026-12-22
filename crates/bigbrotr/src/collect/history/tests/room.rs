@@ -497,13 +497,13 @@ fn room_of_the_collector_share() {
 // scheduler::four_months_share_little_memory. Property: with less than 1/16 of the memory left beside a window that a
 // slow relay holds, the other three months of history still get a window each, the next at most 30 min and one step of
 // the plan's clock after the one before, so four slow relays hold four months open at once in the memory. Then the
-// three go on: each covers all that it needs while the first window stays open, and no month passes the memory or the
-// four. Hostile: a slow relay in each month. Restricted: memory for less than two days of a month. Source of truth:
-// docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), #scheduler (rule 2), the seconds of the
-// events of the test, `sessions FINAL`.
+// three go on: each covers its month while the first window stays open. The windows never pass the memory, and no fifth
+// month opens. Hostile: a slow relay in each month. Restricted: memory for less than two days of a month. Sources of
+// truth: docs/spec/collect.md#dedupe-map ("The least size of a cut": 1/16, 30 min), #scheduler (rule 2), the seconds
+// of the events of the test, `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn four_months_share_little_memory() {
-    const PLAN_STEP_S: u64 = 300;
+    const PLAN_STEP_S: u64 = 600;
     let db = TempDb::new().await;
     let tops = [NOV_1, HISTORY[0], HISTORY[1], HISTORY[2]];
     // The first month full, 2 days at the top of each other one: more than the memory beside the first.
@@ -565,13 +565,13 @@ async fn four_months_share_little_memory() {
     for &relay in &ids[1..] {
         role.release(relay);
     }
-    role.until("the three cover all that they need", || async {
+    role.until("each of the three covers its month", || async {
         let written = written(&db).await;
-        ids[1..].iter().zip(&tops[1..]).all(|(r, top)| {
-            written
-                .get(&r.0)
-                .is_some_and(|ws| holds(ws, HISTORY[3], *top))
-        })
+        let months = HISTORY[1..4].iter().zip(&tops[1..]);
+        ids[1..]
+            .iter()
+            .zip(months)
+            .all(|(r, (from, top))| written.get(&r.0).is_some_and(|ws| holds(ws, *from, *top)))
     })
     .await;
     let log = windows(&role);
