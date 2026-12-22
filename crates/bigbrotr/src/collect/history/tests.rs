@@ -46,6 +46,16 @@ const NOV_1: u64 = 1_698_796_800;
 const DEC_1: u64 = 1_701_388_800;
 /// 2023-10-15 00:00: the events of the older month start here; `synthetic` starts at 2023-11-14.
 const OCT_15: u64 = 1_697_328_000;
+/// The months of history of the plan at its first step, the newest first: the start of 2023-10 back to 2023-06, and
+/// each as the chain names it.
+const HISTORY: [u64; 5] = [
+    OCT_1,
+    1_693_526_400,
+    1_690_848_000,
+    1_688_169_600,
+    1_685_577_600,
+];
+const MONTHS: [u32; 5] = [202_310, 202_309, 202_308, 202_307, 202_306];
 /// The clock of the plan at its first step: 2023-12-05 00:00.
 const START_S: u64 = DEC_1 + 4 * 86_400;
 /// Each step moves the plan's clock on by this: one past the 10 min of `plan::CLOSE_AFTER_S`.
@@ -178,6 +188,8 @@ struct Wiring {
     credit: u64,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// `[collect] relays` is `"discovered"`, not the list of the relays of the role.
+    discovered: bool,
     /// What the dedupe map may hold.
     room: Room,
 }
@@ -216,6 +228,7 @@ impl Default for Wiring {
             wanted_limit: None,
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
+            discovered: false,
             room: ROOM,
         }
     }
@@ -229,6 +242,24 @@ async fn relays(db: &TempDb, net: &bigbrotr_replay::Handle) -> Vec<(RelayId, Rel
         out.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
     }
     out
+}
+
+/// One event in each month of `HISTORY`, in that order.
+fn one_a_month() -> Vec<Event> {
+    HISTORY
+        .iter()
+        .flat_map(|&start| synthetic_at(1, start + 14 * 86_400))
+        .collect()
+}
+
+/// Probes the relays of `ids`, of `class`, and covers each down to the end of its own month of `HISTORY`, in their
+/// order: the plan asks each the seconds of that month and below. Its rows take the epochs from 2 on.
+async fn asks_one_month_each(db: &TempDb, ids: &[RelayId], class: Class) {
+    let tops = std::iter::once(NOV_1).chain(HISTORY);
+    for ((n, &relay), top) in (2..).zip(ids).zip(tops) {
+        asks::write_class(db, relay, class).await;
+        asks::covered_from(db, n, relay, top).await;
+    }
 }
 
 /// What the tap between the actors and the stage saw, and the reports it holds back.
@@ -359,6 +390,9 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Samples { session, .. } => sessions.get(session).copied(),
     }
 }
+
+/// The months of history that the runner gave the chain, one entry per change (`Role::hot_months`).
+type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
@@ -792,7 +826,8 @@ impl Role {
                 keys,
             },
             Setup {
-                listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+                listed: (!wiring.discovered)
+                    .then(|| relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
                 networks: vec![Network::Clearnet],
                 since: Some(since),
                 provenance: true,
@@ -835,6 +870,20 @@ impl Role {
             stage,
             chain,
         }
+    }
+
+    /// Every change of the hot months from now on, in order, and the task that writes it.
+    fn hot_months(&self) -> (SeenMonths, JoinHandle<()>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut hot, to) = (self.hot.clone(), Arc::clone(&seen));
+        let watcher = tokio::spawn(async move {
+            while hot.changed().await.is_ok() {
+                if let Hot::History(months) = hot.borrow_and_update().clone() {
+                    to.lock().unwrap().push(months);
+                }
+            }
+        });
+        (seen, watcher)
     }
 
     /// The held NEG ends and the held fetch end of `relay` go to the stage, and its later NEG ends pass.
@@ -2137,29 +2186,21 @@ async fn attempts(db: &TempDb, relay: RelayId) -> Vec<i16> {
 // scheduler::rate_limited_fetch_ends (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "Wanted rows and the
 // body fetch"; #history-wait). Property: a body request refused with a host pause ends its NEG session `refused`, adds
 // no attempt to the wanted row, and the pause, not the history wait, holds the relay back: no session of it starts
-// while its pause runs, and its window closes, so another relay gets that month of the hot set. Three NIP-77 replay
-// relays of one server hold one event in each of 2023-10, 2023-09 and 2023-08. A and B answer every `REQ` with `ids`
-// with `CLOSED rate-limited:` and 1 h as their own wait (`Refusal::RateLimitedIds`); C serves. A session row of the
-// test covers each relay down to its month (A 2023-10, B 2023-09, C 2023-08), so each is the sole announcer of the
-// event of its month; A and B have the lower registry ids, so the plan gives them the 2 months of history first, and
-// C, in a third month, waits for a window to close. Hostile: the refused fetch. Race: the refusal of A and of B in
-// the same steps. Oracles: the opens and final rows that the tap saw at their plan steps; the host pause of each relay
-// at each step (`Table::paused` on the plan's clock); the hot months that the runner gives; the request log of each
+// while its pause runs, and its window closes, so another relay gets that month of the hot set. Five NIP-77 replay
+// relays of one server hold one event in each month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED
+// rate-limited:` and 1 h as their own wait (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test
+// covers each relay down to its month (the four 2023-10 to 2023-07, the fifth 2023-06), so each is the sole announcer
+// of the event of its month; the four have the lower registry ids, so the plan gives them the 4 months of history
+// first, and the fifth waits for a window to close. Hostile: the refused fetch. Race: the refusals of the four in the
+// same steps. Oracles: the opens and final rows that the tap saw at their plan steps; the host pause of each relay at
+// each step (`Table::paused` on the plan's clock); the hot months that the runner gives; the request log of each
 // replay relay; the `wanted` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rate_limited_fetch_ends() {
-    const SEP_1: u64 = 1_693_526_400;
-    const AUG_1: u64 = 1_690_848_000;
-    const JAN_1: u64 = 1_704_067_200;
-    /// The months of A, B and C as the chain names them.
-    const MONTHS: [u32; 3] = [202_310, 202_309, 202_308];
-    /// The pauses of A and of B that the test runs through.
+    /// The pauses of each of the four that the test runs through.
     const PAUSES: usize = 3;
     let db = TempDb::new().await;
-    let corpus: Vec<Event> = [OCT_15, SEP_1 + 14 * 86_400, AUG_1 + 14 * 86_400]
-        .iter()
-        .flat_map(|&at| synthetic_at(1, at))
-        .collect();
+    let corpus = one_a_month();
     let refuse = Hostile::Refuse(bigbrotr_replay::Refusal::RateLimitedIds {
         retry_ms: Some(3_600_000),
     });
@@ -2167,83 +2208,31 @@ async fn rate_limited_fetch_ends() {
         corpus: corpus.clone(),
         relays: 1,
         rate: Rate::off(),
-        hostile: vec![refuse.clone(), refuse],
-        classes: vec![ReplayClass::Nip77(Nip77::default()); 3],
+        hostile: vec![refuse; 4],
+        classes: vec![ReplayClass::Nip77(Nip77::default()); 5],
         served_log: None,
     })
     .await
     .unwrap();
-    // Replay relays 1 and 2 (A and B) first: the lower ids.
+    // The replay relays that refuse, 1 to 4, first: the lower ids.
     let mut relays = Vec::new();
-    for i in [1, 2, 0] {
+    for i in [1, 2, 3, 4, 0] {
         let url = canonical(&format!("ws://r{i}.replay.test:{}", net.addr(i).port())).unwrap();
         relays.push((db.store().relay_id(&url, "operator").await.unwrap(), url));
     }
-    let [a, b, c] = [relays[0].0, relays[1].0, relays[2].0];
-    let probed = UNIX_EPOCH + Duration::from_secs(START_S);
-    let (start_ms, jan_ms) = (
-        i64::try_from(START_S * 1000).unwrap(),
-        i64::try_from(JAN_1 * 1000).unwrap(),
-    );
-    let mut epoch = testkit::epoch(1);
-    for (n, (relay, from)) in [(a, NOV_1), (b, OCT_1), (c, SEP_1)].into_iter().enumerate() {
-        let probe = Probe {
-            class: Some(Class::Nip77),
-            probed_at: Some(probed),
-            page: Some(500),
-            auth_required: Some(false),
-            broad_filters_refused: Some(false),
-        };
-        db.store().write_probe(relay, probed, &probe).await.unwrap();
-        epoch.push_session(SessionRow {
-            // Far from the ids that the writer gives the runner's sessions.
-            id: SessionId(1 << 40 | u64::try_from(n).unwrap()),
-            relay,
-            access: bigbrotr_core::Access::Anon,
-            method: SessionMethod::Neg,
-            filter: "{}".into(),
-            t_from: from,
-            // A history row starts at its `t_to` or later (`Store::covered`): the plan's clock never reaches it.
-            t_to: JAN_1,
-            started_ms: jan_ms,
-            ended_ms: jan_ms + 1_000,
-            found: 0,
-            missing: 0,
-            remote_ids: 0,
-            bytes: 0,
-            messages: 0,
-            pages: 0,
-            rejected: Vec::new(),
-            unserved: Vec::new(),
-            tls: false,
-            status: Status::Ok,
-        });
-    }
-    let mut writer = db.writer().await;
-    testkit::seal(&mut epoch, start_ms, start_ms);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
+    let ids: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
+    let (four, fifth) = (&ids[..4], ids[4]);
+    asks_one_month_each(&db, &ids, Class::Nip77).await;
 
-    // Steps of 1 s: at the start the history sockets of A and B open after the 3 live ones, at 4 opens a second on one
+    // Steps of 1 s: at the start the history sockets of the four open after the 5 live ones, at 4 opens a second on one
     // address (`net::addr::OPENS_PER_SECOND`), a wait of tokio's clock.
     let wiring = Wiring {
         every: Duration::from_secs(1),
         plan_net: true,
         ..Wiring::default()
     };
-    let mut role = Role::start_with(&db, &relays, AUG_1, wiring).await;
-    // Every change of the hot months, in order.
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let watcher = {
-        let (mut hot, seen) = (role.hot.clone(), Arc::clone(&seen));
-        tokio::spawn(async move {
-            while hot.changed().await.is_ok() {
-                if let Hot::History(months) = hot.borrow_and_update().clone() {
-                    seen.lock().unwrap().push(months);
-                }
-            }
-        })
-    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[4], wiring).await;
+    let (seen, watcher) = role.hot_months();
     let tapped = Arc::clone(&role.tapped);
     let refused = |relay: RelayId| {
         tapped
@@ -2255,11 +2244,11 @@ async fn rate_limited_fetch_ends() {
             .count()
     };
     role.until(
-        "3 refused sessions of A and of B, C's session ended",
+        "3 refused sessions of each of the four, the session of the fifth ended",
         || async {
-            refused(a) >= PAUSES
-                && refused(b) >= PAUSES
-                && tapped.lock().unwrap().ended.iter().any(|(r, ..)| *r == c)
+            let of_the_fifth = |(r, ..): &(RelayId, Status, u64)| *r == fifth;
+            four.iter().all(|&r| refused(r) >= PAUSES)
+                && tapped.lock().unwrap().ended.iter().any(of_the_fifth)
         },
     )
     .await;
@@ -2276,7 +2265,7 @@ async fn rate_limited_fetch_ends() {
     let paused_at = role.paused_at.lock().unwrap().clone();
     let paused =
         |relay: RelayId, step: u64| paused_at[usize::try_from(step - 1).unwrap()].contains(&relay);
-    for (relay, i, event) in [(a, 1, &corpus[0]), (b, 2, &corpus[1])] {
+    for ((&relay, i), event) in four.iter().zip(1..).zip(&corpus) {
         let starts: Vec<u64> = opened
             .iter()
             .filter(|(r, _)| *r == relay)
@@ -2310,8 +2299,9 @@ async fn rate_limited_fetch_ends() {
                     next - free <= 1,
                     "{relay:?}: pause over at step {free}, next start at {next}"
                 );
+                // The pause runs from the refusal, which came between the start and the final row.
                 assert!(
-                    role.plan_s(next) - role.plan_s(end) >= 3_600,
+                    role.plan_s(next) - role.plan_s(starts[n]) >= 3_600,
                     "{relay:?}: {starts:?} {ends:?}"
                 );
             }
@@ -2329,26 +2319,20 @@ async fn rate_limited_fetch_ends() {
         );
         assert_eq!(attempts(&db, relay).await, vec![0], "{relay:?}");
     }
-    // Both windows close, then C's month is hot: never 3 months of history at once.
+    // The windows of the four close, then the month of the fifth is hot: never 5 months of history at once.
     let seen = seen.lock().unwrap().clone();
-    let first_c = seen
+    let first_of_it = seen
         .iter()
-        .position(|m| m.contains(&MONTHS[2]))
-        .unwrap_or_else(|| panic!("2023-08 never hot: {seen:?}"));
+        .position(|m| m.contains(&MONTHS[4]))
+        .unwrap_or_else(|| panic!("2023-06 never hot: {seen:?}"));
+    let of_the_four = BTreeSet::from_iter(MONTHS[..4].iter().copied());
+    assert!(seen[..first_of_it].contains(&of_the_four), "{seen:?}");
+    assert!(seen.iter().any(|m| m.is_disjoint(&of_the_four)), "{seen:?}");
+    assert!(seen.iter().all(|m| m.len() <= 4), "{seen:?}");
     assert!(
-        seen[..first_c]
+        ended
             .iter()
-            .any(|m| m.contains(&MONTHS[0]) && m.contains(&MONTHS[1])),
-        "{seen:?}"
-    );
-    assert!(
-        seen.iter()
-            .any(|m| !m.contains(&MONTHS[0]) && !m.contains(&MONTHS[1])),
-        "{seen:?}"
-    );
-    assert!(seen.iter().all(|m| m.len() <= 2), "{seen:?}");
-    assert!(
-        ended.iter().any(|(r, s, _)| *r == c && *s == Status::Ok),
+            .any(|(r, s, _)| *r == fifth && *s == Status::Ok),
         "{ended:?}"
     );
     role.stop().await;
@@ -2435,6 +2419,8 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod endpoints;
+mod months;
 mod neg;
 mod room;
 mod spot;

@@ -1462,7 +1462,7 @@ Release: v0.4
 <a id="headline-log"></a>
 ### headline_log
 
-The record of what this installation showed: the DDL and the rule of the table are in [data.md#small-record](data.md#small-record). One row per (`insert_day`, `name`, `start`): the value of the headline `name` for the period that starts on `start`, as the `bb.*` views gave it at the cut `insert_day`, with the coverage of the period. The headlines are a fixed list in the job (`crates/jobs/sql/headline.sql`, one `SELECT` per name over the `bb.*` views); a new name starts on the day it is added.
+The record of what this installation showed: the DDL and the rule of the table are in [data.md#small-record](data.md#small-record). One row per (`insert_day`, `name`, `start`): the value of the headline `name` for the period that starts on `start`, as the `bb.*` views gave it at the cut `insert_day`, with the coverage of the period. The headlines are a fixed list in the job (`crates/jobs/sql/headline.sql`, one `SELECT` per name over the `bb.*` views); a new name starts on the day it is added. Which headline stands for which question of the API, and how the log is read, is in [api.md#res-stats-index](api.md#res-stats-index).
 
 **When a row is written.** The job writes the rows of day *d* at the end of the job of day *d*, before any table starts day *d* + 1. A name is written only while each table that it reads stands at exactly *d*: a table of the day job has `done_ins = d`; a monthly or whole table has had its newest run that is due at *d*. Else the name has no row for *d*, and none is written later: several tables keep only their last state, so a value read after the pass of *d* + 1 would be the value of another cut, in a table that no rebuild corrects. A day that the job passed with a table behind has no row for the names of that table. After a restore the days after the backup have no row: the log says what was shown.
 
@@ -1475,7 +1475,7 @@ The record of what this installation showed: the DDL and the rule of the table a
 | `authors_new_month`, `authors_note_month` | the last ended month and the month before | authors whose first month it is; authors with a kind 1 event | `author_cohort`, `author_volume_month` |
 | `relays_month` | the last ended month and the month before | relays with an event of the month | `holder_month` (`rank` rows) |
 | `relays_half`, `relays_90` | the same | the smallest number of relays, in the order of size, that hold half and 90% of the events | `holder_month` (`cover` rows) |
-| `one_relay_share`, `relays_p50` | the same | the share of events seen on one relay; the median relays per event, kind 1 | `replication` |
+| `one_relay_share`, `relays_p50` | the same | of kind 1: the share of the events seen on one relay, and the median relays per event | `replication` |
 | `relays_answered` (v0.5) | the last ended census day and the day before | relays with an answered round | `relay_census_day` |
 
 Two rows of one (`name`, `start`) at two cuts give the revision of a past period; two rows of one (`insert_day`, `name`) give the change against the period before. A change is read only between two ended periods of one grain, and with the coverage of both. A value that rests on the entity tables (`authors_total` and its two neighbours) covers the months still in the record after a `prune` or `keep` ([#rebuild](#rebuild), step 5): its row keeps the oldest kept month in `start`. About 45 rows per insert day (estimate).

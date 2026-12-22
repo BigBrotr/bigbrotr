@@ -166,10 +166,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     );
     let since = oldest_asked(derived.since);
     let setup = history::Setup {
-        listed: urls
-            .iter()
-            .map(|u| u.as_str().to_owned())
-            .collect::<BTreeSet<_>>(),
+        listed: Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
         networks: config.networks.clone(),
         since,
         provenance: config.provenance,
@@ -1564,7 +1561,7 @@ mod tests {
                 derived.collect.cold_total,
             ),
             setup: history::Setup {
-                listed: BTreeSet::new(),
+                listed: Some(BTreeSet::new()),
                 networks: config.networks.clone(),
                 since: None,
                 provenance: true,
