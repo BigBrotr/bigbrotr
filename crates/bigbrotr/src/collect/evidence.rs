@@ -14,9 +14,9 @@
 //! reports a bucket at its end, the live part also at the end of a socket and the history part at the end of a work
 //! item: the reports of one relay and bucket add up into one row. The row goes out at the first tick of the stage after
 //! its bucket ends on the clock of the actors, so a census round reads it one epoch after the bucket, and at the end of
-//! the stage (a clean stop, a pause) for each bucket that has not gone out. A report that comes behind that tick adds
-//! nothing, and its `at`, `last_at` and `events` are in no row: never two rows for one relay and bucket, also across a
-//! plain restart (`Evidence::after_restart`).
+//! the stage (a clean stop, a pause) for each bucket that has not gone out. A report that comes after the row of its
+//! bucket went out adds nothing, and its `at`, `last_at` and `events` are in no row: never two rows for one relay and
+//! bucket, also across a plain restart (`Evidence::after_restart`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
