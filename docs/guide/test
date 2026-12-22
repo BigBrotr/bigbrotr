@@ -48,6 +48,29 @@ sys.stdout.write(out); sys.stderr.write(r.stderr); sys.exit(r.returncode)
 '''
 
 
+# A binary with the command forms of v0.1.0, copied from what its release file prints: schema json without a name is an
+# error of clap, the problem of an unknown name lists the documents, and the words of a name are separate arguments.
+V010 = r'''#!/usr/bin/env python3
+import json, sys
+a = sys.argv[1:]
+names = ["status", "backup run"]
+if a == ["--version"]:
+    print("bigbrotr 0.1.0")
+elif a[-1:] == ["--help"]:
+    print("Usage: bigbrotr\n\nCommands:\n  schema  References\n" if len(a) == 1 else "Usage: " + " ".join(a[:-1]))
+elif a[:3] == ["--json", "config", "check"]:
+    print(json.dumps({"ok": True, "values": [{"key": "serve.addr", "value": "127.0.0.1", "origin": "default"}]}))
+elif a == ["schema", "metrics"]:
+    print("| Metric | Type |\n|---|---|\n| `bb_up` | gauge |")
+elif a == ["--json", "schema", "json", "_"]:
+    print(json.dumps({"detail": "the commands with a document: " + ", ".join(names)})); sys.exit(2)
+elif a[:2] == ["schema", "json"] and " ".join(a[2:]) in names:
+    print(json.dumps({"title": "the document of " + " ".join(a[2:])}))
+else:
+    print("error: the following required arguments were not provided:\n  <COMMAND>...", file=sys.stderr); sys.exit(2)
+'''
+
+
 # The text of each file of the root of the check tests. Every file holds the command of the marker test, so only its
 # name decides whether it is a test script.
 HELD = """#!/bin/sh
@@ -250,7 +273,10 @@ class Build(unittest.TestCase):
                 self.assertEqual([p for p in out.rglob("*") if p.is_file()], [])
 
     def test_the_pages_hold_no_script_and_no_link_to_a_missing_file(self):
-        for page in html_files(self.site):
+        self.assert_pages_are_whole(self.site)
+
+    def assert_pages_are_whole(self, site):
+        for page in html_files(site):
             text = page.read_text()
             self.assertNotRegex(text, r"(?i)<script", page)
             for href in re.findall(r'(?:href|src)="([^"#]+)"', text):
@@ -299,6 +325,24 @@ class Build(unittest.TestCase):
                 guide.build(out, BIN, [], MDBOOK)
         self.assertEqual((keep / "file").read_text(), "mine")
 
+    def test_a_tag_with_the_commands_of_its_time_builds_with_the_guide_of_its_time(self):
+        # The source of truth: the tree of the tag v0.1.0, which never changes, and the forms of its binary. A later
+        # build has to go on calling the build_book of that tree.
+        self.assertTrue(guide.has_guide(ROOT, "v0.1.0"), "this checkout has no tag v0.1.0: git fetch --tags")
+        binary = Path(tempfile.mkdtemp(dir=self.tmp)) / "bigbrotr"
+        binary.write_text(V010)
+        binary.chmod(0o755)
+        site = guide.build(self.tmp / "older", BIN, [("v0.1.0", binary)], MDBOOK)
+        page = (site / "docs/0.1/reference/schemas.html").read_text()
+        for name, file in (("status", "status.json"), ("backup run", "backup.run.json")):
+            self.assertIn("bigbrotr %s</a></h2>" % name, page)
+            schema = json.loads((site / "docs/0.1/reference/schemas" / file).read_text())
+            self.assertEqual(schema, {"title": "the document of " + name})
+        self.assertIn("documents for 0.1", page)
+        self.assertEqual((site / "docs/dev/reference/schemas.html").read_text(),
+                         (self.site / "docs/dev/reference/schemas.html").read_text())
+        self.assert_pages_are_whole(site)
+
     def test_a_tag_builds_its_version_beside_dev_from_its_own_tree(self):
         repo = self.tmp / "repo"
         repo.mkdir()
@@ -316,11 +360,18 @@ class Build(unittest.TestCase):
         head = index.read_text().replace("# Documents", "# Documents of the head")
         index.write_text(index.read_text() + "\nHeld at the tag:\n\n<!-- test: v9.9-held.sh -->\n```sh\nbigbrotr --version\n```\n")
         held.write_text(HELD)
+        # Its guide.py reads a file that only the tag has, and that no list of the head can name.
+        own, code = repo / "docs/guide/guide.py", (GUIDE / "guide.py").read_text()
+        own.write_text(code + '\nassert (ROOT / "only/at-the-tag").read_text() == "kept"\n')
+        (repo / "only").mkdir()
+        (repo / "only/at-the-tag").write_text("kept")
         subprocess.run(git + ["add", "-A"], check=True)
         subprocess.run(git + ["commit", "-qm", "tag"], check=True)
         subprocess.run(git + ["tag", "v0.3.0"], check=True)
         index.write_text(head)
+        own.write_text(code)
         held.unlink()
+        (repo / "only/at-the-tag").unlink()
         subprocess.run(git + ["commit", "-qam", "head"], check=True)
         # Each binary names the commit of its own tree, as the artefact of a push run does; the plain version of a
         # release passes too. The binary of the head for the tag is one of another commit.
@@ -330,7 +381,7 @@ class Build(unittest.TestCase):
         plain = self.fake()
         with self.assertRaises(SystemExit) as e:
             guide.build(self.tmp / "mixed", of("HEAD"), [("v0.3.0", of("HEAD"))], MDBOOK, root=repo)
-        self.assertIn("build both from one commit", str(e.exception))
+        self.assertRegex(str(e.exception), r"/docs/0\.3/:\n.*build both from one commit")
         guide.build(self.tmp / "released", plain, [("v0.3.0", plain)], MDBOOK, root=repo)
         site = guide.build(self.tmp / "tagged", of("HEAD"), [("v0.2.0", plain), ("v0.3.0", of("v0.3.0"))], MDBOOK,
                            root=repo)
