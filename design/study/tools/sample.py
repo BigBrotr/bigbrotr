@@ -341,6 +341,9 @@ DRAWN.update({
 # group stats: the statistics index, the question pages, the headline numbers
 # end of group stats
 # group operator: status, configuration, about, login
+DRAWN.update({
+    "/status?refresh=off": "status-paused.html",
+})
 # end of group operator
 # group new: compare, kinds, the map tab, the error pages
 # the stored pairs of the overlap table for the six relays with the most events of MONTH (bb.overlap): the events of
