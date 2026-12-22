@@ -28,7 +28,7 @@ use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::checks::{HOST_GAP, Net, PARALLEL, system_time};
+use crate::checks::{Net, PARALLEL, system_time};
 
 /// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
 /// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
@@ -54,8 +54,9 @@ pub enum Outcome {
     Late,
 }
 
-/// One attempt on `url` at `at_ms` (the instant of its count): the budget of its host, then steps 1 to 3 on `net`.
-/// A refused answer writes its pause into the rows of the host, for collect.
+/// One attempt on `url` at `at_ms` (the instant of its count): the budget of its host, then steps 1 to 3 on `net` in
+/// the turn of the host (`Net::turn`), `HOST_GAP` after any other open of the census to it. A refused answer writes
+/// its pause into the rows of the host, for collect.
 pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
     let at = system_time(at_ms);
     let coordination = &net.coordination;
@@ -78,7 +79,11 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
         }
         Ok(None) => {}
     }
-    match steps::attempt(url, &net.guard, &net.resolver, &net.table).await {
+    // The attempt is one open of the census to its host: it holds the turn of the host to its end.
+    let turn = net.turn(url).await;
+    let step = steps::attempt(url, &net.guard, &net.resolver, &net.table).await;
+    drop(turn);
+    match step {
         Step::Pass => Outcome::Passed,
         Step::Fail(f) if matches!(f.reason, CheckReason::NotApplicable | CheckReason::Monitor) => {
             Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS)))
@@ -166,10 +171,11 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 }
 
 /// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
-/// other, `HOST_GAP` apart, at most `PARALLEL` hosts at once; each outcome is written as soon as its attempt ends,
-/// with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay
-/// block`, a listed URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`).
-/// Returns the tally of the pass, which its log line gives; `Err` at the first read or write that fails.
+/// other, each in the turn of the host, at most `PARALLEL` hosts at once; each outcome is written as soon as its
+/// attempt ends, with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile
+/// (a `relay block`, a listed URL), or whose count another attempt changed meanwhile, gets no write
+/// (`CensusLock::validated`). Returns the tally of the pass, which its log line gives; `Err` at the first read or
+/// write that fails.
 pub async fn pass<R: Resolve + Sync>(
     net: &Net<R>,
     store: &Store,
@@ -208,7 +214,7 @@ pub async fn pass<R: Resolve + Sync>(
     Ok(tally)
 }
 
-/// The attempts of the due candidates of one host, `HOST_GAP` apart when one dialled.
+/// The attempts of the due candidates of one host, one after the other; each takes the turn of the host.
 async fn host<R: Resolve + Sync>(
     net: &Net<R>,
     lock: &CensusLock,
@@ -216,14 +222,9 @@ async fn host<R: Resolve + Sync>(
     candidates: Vec<Candidate>,
 ) -> Result<Tally, Error> {
     let mut tally = Tally::default();
-    let mut dialed = false;
     for c in candidates {
-        if dialed {
-            net.clock.sleep(HOST_GAP).await;
-        }
         let at_ms = clock.now_ms();
         let outcome = attempt(net, &c.url, at_ms).await;
-        dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
         let Some(v) = written(c.attempts, &outcome, at_ms) else {
             tally.late += 1;
             continue;

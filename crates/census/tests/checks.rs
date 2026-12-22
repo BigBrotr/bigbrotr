@@ -165,7 +165,7 @@ async fn commit(
     finished: i64,
 ) {
     let round = Round::open(number, bigbrotr_census::cycle::MONITOR);
-    let mut e = held.epoch(&round, checked.rows).await.unwrap();
+    let (mut e, subjects) = held.epoch(&round, checked.rows).await.unwrap();
     e.push_round(
         round,
         RoundRow {
@@ -173,7 +173,7 @@ async fn commit(
             finished_ms: finished,
             canary_ok: true,
             unknown: false,
-            subjects: 0,
+            subjects,
             families: None,
             vantage: String::new(),
             vantage_asn: None,

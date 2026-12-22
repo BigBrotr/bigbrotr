@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
@@ -55,8 +55,10 @@ pub const OPEN_READ_MS: i64 = 1_800_000;
 pub const DORMANT_MS: i64 = 86_400_000;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
 pub const PARALLEL: usize = 200;
-/// Between two connection starts on one host (start value, docs/spec/census.md#pace, rule 2). The census keeps one
-/// connection to a host at a time, under the 2 of the rule.
+/// Between two connection starts of the census on one host (start value, docs/spec/census.md#pace, rule 2), whatever
+/// starts them: a check of a round or a validation attempt, in one pass or in two. Each takes the turn of its host
+/// (`Net::turn`), which counts the gap from the end of the open before: the start of a connection is inside its
+/// open, after the waits of the table.
 pub const HOST_GAP: Duration = Duration::from_secs(1);
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
@@ -68,13 +70,28 @@ const HOUR_MS: i64 = 3_600_000;
 const SUCCESS_MS: i64 = 86_400_000;
 
 /// What the checks of a round and the validation attempts dial with: the one guard, resolver and per-address table of
-/// the process, its clock (the waits between two starts on a host), and the coordination rows of the shared budget.
+/// the process, its clock (the waits between two starts on a host), the coordination rows of the shared budget, and
+/// the turns of the hosts (`Net::turn`), which all the passes of the run share.
 pub struct Net<R> {
     pub(crate) guard: Guard,
     pub(crate) resolver: R,
     pub(crate) table: Table,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) coordination: Coordination,
+    turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
+}
+
+/// The turn of a host for one open of the census: no other open of the census to the host starts while it is held,
+/// nor `HOST_GAP` after it ends. Dropped, it keeps its end (on the clock of `Net`) as the last start of the host.
+pub(crate) struct Turn {
+    last: tokio::sync::OwnedMutexGuard<Option<Duration>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.last = Some(self.clock.now());
+    }
 }
 
 impl<R> Net<R> {
@@ -99,6 +116,36 @@ impl<R> Net<R> {
             table,
             clock,
             coordination,
+            turns: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Waits for the turn of the host of `url` (docs/spec/census.md#pace, rule 2): until no open of the census to the
+    /// host is held, and `HOST_GAP` has passed since the end of the last one; the opens that wait go in the order they
+    /// came. The caller holds the turn over its open, from before the waits of the table to its end, so the gap between
+    /// two real starts is at least `HOST_GAP` whatever those waits were. Host names are those of the URL rules.
+    pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
+        let host = {
+            let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+            // A host that nobody holds or waits for, and whose gap has passed, has nothing left to keep.
+            let now = self.clock.now();
+            turns.retain(|_, t| {
+                Arc::strong_count(t) > 1
+                    || t.try_lock()
+                        .is_ok_and(|last| last.is_some_and(|l| now < l + HOST_GAP))
+            });
+            Arc::clone(turns.entry(url.host().to_owned()).or_default())
+        };
+        let last = host.lock_owned().await;
+        if let Some(free) = last.map(|l| l + HOST_GAP) {
+            let now = self.clock.now();
+            if free > now {
+                self.clock.sleep(free - now).await;
+            }
+        }
+        Turn {
+            last,
+            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -334,7 +381,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         self.first_done.extend(seen.first);
     }
 
-    /// The checks of the due relays of one host, one after the other, `HOST_GAP` apart.
+    /// The checks of the due relays of one host, one after the other; each open takes the turn of the host.
     async fn host(
         &self,
         relays: Vec<CensusRelay>,
@@ -344,18 +391,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         finished: i64,
     ) -> (Vec<CensusRelay>, Vec<Done>) {
         let mut done = Vec::with_capacity(relays.len());
-        let mut dialed = false;
         for r in &relays {
-            if dialed {
-                self.net.clock.sleep(HOST_GAP).await;
-            }
             let collect = live_on.get(&r.host).copied().unwrap_or(0);
-            let d = self
-                .relay(r, statuses.get(r.url.as_str()), collect, clock, finished)
-                .await;
-            // A check whose host was paused, or that waits, started no connection.
-            dialed = matches!(&d, Done::Rows(rows) if rows[0].status != CheckStatus::Skip);
-            done.push(d);
+            done.push(
+                self.relay(r, statuses.get(r.url.as_str()), collect, clock, finished)
+                    .await,
+            );
         }
         (relays, done)
     }
@@ -468,11 +509,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             .max()
     }
 
-    /// The `open` on a fresh connection and, when it opened, the `read` on its socket; and whether the `REQ` of the
-    /// read went out.
+    /// The `open` on a fresh connection, in the turn of its host, and, when it opened, the `read` on its socket; and
+    /// whether the `REQ` of the read went out. The turn ends with the open: the read holds no other open back.
     async fn open_read(&self, url: &RelayUrl, host_sockets: u16) -> (Open, Option<Read>, bool) {
         let net = &self.net;
-        match dial::dial(
+        let turn = net.turn(url).await;
+        let dialed = dial::dial(
             url,
             &net.guard,
             &net.resolver,
@@ -480,8 +522,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             Kind::Other,
             monitor::MESSAGE_MAX,
         )
-        .await
-        {
+        .await;
+        drop(turn);
+        match dialed {
             Err(failed) => {
                 let failed = *failed;
                 let open = Open {
