@@ -1052,6 +1052,84 @@ async fn one_host_gap_across_passes() {
     }
 }
 
+// Property: a check whose room for a request goes to another pass while it waits for the turn of its host gives its turn
+// back and opens once there is room again: with two validation attempts and a check of a round at one host at once, the
+// attempts open at 0 and 1 s, and the check, which had room when it came, opens 60 s after the first, in the next
+// minute. Each `REQ` goes out at the instant of its upgrade: no socket waits open and idle for it. The clock leaves 0
+// only once the check waits for the turn: the round comes to `one.test` before `two.test`, whose check has its answer
+// then. Source of truth: the census column of docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace,
+// rule 2 (1 s between two starts on a host); the upgrades and the `REQ`s that the replay relays counted, on tokio's
+// paused clock.
+#[tokio::test]
+async fn no_socket_waits_for_room() {
+    let db = TempDb::new().await;
+    let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+    let mut hosts = Fixed::default();
+    let mut urls = Vec::new();
+    for (i, name) in ["one.test", "two.test"].into_iter().enumerate() {
+        hosts
+            .0
+            .insert(name.into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        let url = format!("ws://{name}:{}", net.addr(i).port());
+        register(&db, &format!("{url}/a")).await;
+        urls.push(url);
+    }
+    let [first, second] = ["/c", "/e"].map(|p| canonical(&format!("{}{p}", urls[0])).unwrap());
+    let store = db.store_as("census").await;
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let paused = Paused::start();
+    let clock: Arc<dyn Clock> = paused.turns.clone();
+    let dialer = Net::new(
+        Guard::default(),
+        hosts,
+        Table::new(Arc::clone(&clock), &NetMetrics::default()),
+        clock,
+        coordination,
+        Duration::from_millis(200),
+    );
+    let mut checks = Checks::new(&dialer, None);
+    // Until `two.test` answers, its check waits for the pace beside the second attempt, which waits for the gap.
+    let drive = paused.drive(|sleeping| {
+        let answered = |i: usize| {
+            let c = net.counters(i);
+            (usize::try_from(c.eoses).unwrap() == c.requests.len()).then_some(c.eoses)
+        };
+        match (answered(0), answered(1)) {
+            (Some(1), Some(0)) => sleeping >= 2,
+            (Some(1..), Some(1)) => sleeping >= 1,
+            _ => false,
+        }
+    });
+    let all = async {
+        tokio::join!(
+            Box::pin(validate::attempt(&dialer, &first, T0)),
+            Box::pin(validate::attempt(&dialer, &second, T0)),
+            Box::pin(checks.round(&store, paused.turns.as_ref(), T0, T0 + 5 * MIN)),
+        )
+    };
+    let (one, two, checked) = tokio::select! {
+        all = all => all,
+        () = drive => unreachable!(),
+    };
+    let counters = net.counters(0);
+    let ms = |at: Vec<Tick>| -> Vec<i64> {
+        at.into_iter()
+            .map(|at| paused.turns.unix_ms(at) - T0)
+            .collect()
+    };
+    let (starts, reqs) = (ms(counters.upgrades), ms(counters.requests));
+    paused.end().await;
+    assert_eq!(
+        (one, two),
+        (validate::Outcome::Passed, validate::Outcome::Passed)
+    );
+    assert_eq!(opens(&checked.unwrap()).len(), 2);
+    assert_eq!(starts, reqs);
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert!((1_000..2_000).contains(&starts[1]), "{starts:?}");
+    assert!((60_000..61_000).contains(&starts[2]), "{starts:?}");
+}
+
 // Property: a check that makes no connection leaves no gap on its host: with the relay at its hourly ceiling of 12, its
 // check in the round is late (no row), and the validation attempt of the candidate on the same host, after it, starts at
 // once, at the start of the paused clock. Source of truth: docs/spec/census.md#pace, rule 2 (the gap is between two

@@ -14,7 +14,9 @@
 //! Budget: each test takes the turn of its host (`Net::turn`), which the round and the validation attempts take too,
 //! then dials inside the budget of the host, as a candidate does (`validate::budget`). A paused host, or one at its
 //! hourly ceiling, gets no test in the pass, and the next pass tries again; a refused answer pauses the host for both
-//! roles. The keys of one host are tested one after the other, at most `PARALLEL` hosts at once.
+//! roles. The keys of one host are tested one after the other, at most `PARALLEL` hosts at once. The sockets and the
+//! requests of the tests are in the census part of the shared limits (`Net::new`), beside those of the checks and of
+//! the validation attempts: 4 sockets on an address, 2 requests to a host in any minute.
 //!
 //! The scope of a pass is read at its start: a relay set `dormant` meanwhile leaves its key in that pass, and the next
 //! pass, after the next stored epoch, reads it.

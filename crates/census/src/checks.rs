@@ -30,7 +30,7 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Table};
+use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Part, Table};
 use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
@@ -42,7 +42,7 @@ use bigbrotr_store::pg::rows::relay_status::{
     Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState,
 };
 use bigbrotr_store::writer::{CheckKind, CheckRow};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -115,7 +115,9 @@ impl<R> Net<R> {
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
     /// every dial path of the census takes this `Net`. The wait for a turn is outside the open timeout and `ms`
     /// (`net::dial::dial`), so a check that waits is late, never failed; its `at` stays the start of the check, the
-    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero.
+    /// instant of its count. A zero gap paces nothing: the role passes the gap of `config check`, never zero. Here too
+    /// the table takes the census part of the shared limits (`Part::CENSUS`, rules 2 and 3): 4 check sockets on an
+    /// address, 2 requests to a host in any minute; a socket or a request beyond waits for its place.
     pub fn new(
         guard: Guard,
         resolver: R,
@@ -125,6 +127,7 @@ impl<R> Net<R> {
         gap: Duration,
     ) -> Net<R> {
         table.pace(gap);
+        table.part(Part::CENSUS);
         Net {
             guard,
             resolver,
@@ -135,12 +138,26 @@ impl<R> Net<R> {
         }
     }
 
+    /// Waits for the room of one request to the host of `url` (`Table::request_room`), then for the turn of the host.
+    /// The caller then reads what its dial must obey (the budget, the pause, the sockets of the host), which can change
+    /// in these waits, and dials in `Turn::open`. The room comes before the open, its slot after it: a socket does not
+    /// wait idle for the slot, which a relay or a proxy can close. It comes before the turn too: a wait of a minute for
+    /// room holds no turn. A turn that comes once another open took the room is given back.
+    pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
+        loop {
+            self.table.request_room(url).await;
+            let turn = self.host_turn(url).await;
+            if self.table.request_room(url).now_or_never().is_some() {
+                return turn;
+            }
+        }
+    }
+
     /// Waits for the turn of the host of `url` (docs/spec/census.md#pace, rule 2): until no open of the census to the
     /// host is held, and `HOST_GAP` has passed since the end of the last one; the opens that wait go in the order they
-    /// came. The caller then reads what its dial must obey (the budget, the pause, the sockets of the host), which can
-    /// change in the wait, and dials in `Turn::open`, from before the waits of the table to its end, so the gap between
-    /// two real starts is at least `HOST_GAP` whatever those waits were. Host names are those of the URL rules.
-    pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
+    /// came. The turn holds from before the waits of the table to the end of the open, so the gap between two real
+    /// starts is at least `HOST_GAP` whatever those waits were. Host names are those of the URL rules.
+    async fn host_turn(&self, url: &RelayUrl) -> Turn {
         let host = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
             // A host that nobody holds or waits for, and whose gap has passed, has nothing left to keep.
@@ -555,13 +572,14 @@ impl<R: Resolve + Sync> Net<R> {
         match dialed.await {
             Err(failed) => {
                 let failed = *failed;
+                let peer = failed.peer.map(|p| p.ip());
                 let open = Open {
                     failure: Some(failed.reason),
                     phases: failed.phases,
                     families: failed.families.settled().await,
-                    peer: None,
+                    peer,
                     kept: failed.kept,
-                    cdn: None,
+                    cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
                 (open, None, false)
