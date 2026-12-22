@@ -350,16 +350,16 @@ FOLLOWERS_SQL = (f"SELECT count() AS followers\nFROM bb.follow_span\nWHERE targe
 
 
 def counts_part(cut):
-    """The measured counts in the order of web.md#author: followers, muted by, reports, posts, replies, reactions
+    """The measured counts in the order of web.md#author: followers, muted by, reports, notes, replies, reactions
     received, first created_at, the cut."""
     c = COUNTS
-    return (W.figs([("Followers", n(c["followers"]), "in-edges of the run's graph" if cut == "run" else f"current kind {d(3)} lists"),
+    return (W.figs([("Followers", n(c["followers"]), "in-edges of the graph of the run" if cut == "run" else f"current kind {d(3)} lists"),
                     ("Muted by", n(c["muted_by"]), f"current public kind {d(10000)} lists"),
                     ("Reports received", n(c["reports_recd"]), f"{n(c['reports_sent'])} sent{SEP}kind {d(1984)}"),
-                    ("Posts", n(c["posts"]), f"kind {d(1)} with no <code>e</code> tag")], "Measured counts")
+                    ("Notes", n(c["posts"]), f"kind {d(1)} with no <code>e</code> tag")], "Measured counts")
             + W.facts([("replies", n(c["replies"]), f"kind {d(1)} with an <code>e</code> tag"),
                        ("reactions received", n(c["reactions_recd"]), f"kind {d(7)} of other authors"),
-                       ("first created_at", AU.when(c["first_created_at"])),
+                       ("first <code>created_at</code>", AU.when(c["first_created_at"])),
                        ("cut", f"insert day {W.day(RK.RUN['as_of'])}",
                         f"the cut of run {d(RK.RUN['run'])}" if cut == "run" else "the last closed day")]))
 
@@ -409,17 +409,10 @@ def follows_block():
 
 
 def author_with(rank_html, cut, file, state):
-    body = (W.title("Author", f'<span class="d">{W.esc(S.NAME)}</span>', json=AU.JSON,
-                    sub=[f'<span class="d" title="{S.NPUB}">{S.NPUB[:17]}…{S.NPUB[-7:]}</span>',
-                         f"pubkey {W.short(S.PUBKEY)}", f"{n(AU.TOTAL)} events stored"])
-            + "\n" + W.grid(AU.header(), AU.numbers())
-            + "\n" + W.grid(rank_block(rank_html, cut))
-            + "\n" + W.grid(follows_block())
-            + "\n" + W.grid(AU.kinds_block())
-            + "\n" + W.grid(AU.outbox_block())
-            + "\n" + W.grid(AU.activity_block())
-            + "\n" + W.grid(AU.latest_block()))
-    return W.Page(file, AU.PATH, f"Author {S.NAME}", body, json=AU.JSON, cli=f"bigbrotr author {S.NPUB}", state=state)
+    """The author page from v0.10, for a token holder: "Rank and counts" and "Follows gained and lost" stand after the
+    profile, the last blocks of the page."""
+    return AU.page(file, state, operator=True,
+                   after_profile=W.grid(rank_block(rank_html, cut)) + "\n" + W.grid(follows_block()))
 
 
 def author_rank_page():
