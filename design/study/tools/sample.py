@@ -329,6 +329,9 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 # group stats: the statistics index, the question pages, the headline numbers
 # end of group stats
 # group operator: status, configuration, about, login
+DRAWN.update({
+    "/status?refresh=off": "status-paused.html",
+})
 # end of group operator
 # group new: compare, kinds, the map tab, the error pages
 # end of group new

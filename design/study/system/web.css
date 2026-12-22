@@ -993,6 +993,48 @@ form.listform { margin: 0; }
 /* group stats: the statistics index, the question pages, the headline numbers */
 /* end of group stats */
 /* group operator: status, configuration, about, login */
+/* the verdict of the status page stands alone under the head: the ten-second answer, its reason and its fix */
+.verdict-s { margin-top: var(--s-5); }
+.verdict-s > .verdict-why { margin-top: var(--s-1); }
+.verdict-fix { margin-top: var(--s-1); color: var(--muted); max-width: var(--measure); }
+.verdict-fix code { color: var(--ink); }
+/* a command that a reader copies: one click selects it whole */
+code.sel { user-select: all; -webkit-user-select: all; }
+/* the first block of the status page: the first screen of `bigbrotr status`. A role has its state in its own
+   column, as on the terminal; every other line starts where the state starts */
+.block > p.say.screen-v { color: var(--ink-2); max-width: none; margin-bottom: var(--s-2); }
+.screen-v .d { color: var(--ink); }
+dl.facts.screen { --facts-label: 96px; grid-template-columns: minmax(var(--facts-label), max-content) minmax(0, 1fr); }
+dl.facts.screen > dt code { color: var(--ink); }
+dl.facts.screen > dd.role { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: var(--s-3); }
+dl.facts.screen > dd .st { white-space: nowrap; }
+dl.facts.screen > dd li { max-width: var(--measure); }
+dl.facts.screen > dd li + li { margin-top: var(--s-1); color: var(--ink-2); }
+dl.facts.screen > dd li .d, dl.facts.screen > dd li .q { color: var(--ink); }
+dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-left: var(--s-1); margin-right: 0; }
+@media (max-width: 560px) { dl.facts.screen > dd.role { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); } }
+.block > .screen + .cap { margin-top: var(--s-3); color: var(--ink); font-size: var(--text-md); line-height: var(--lh-md); }
+/* the alerts that fire, under the verdict: the fix of each is its last cell */
+.tbl.firing td code.sel { white-space: nowrap; }
+.block > .tbl.firing + dl.facts.setup { margin-top: var(--s-3); }
+/* the parts of the status page stand side by side: one label width, so the values of two blocks start at one edge */
+.parts dl.facts:not(.setup) { grid-template-columns: 184px minmax(0, max(var(--measure), 448px)); }
+@media (max-width: 560px) { .parts dl.facts:not(.setup) { grid-template-columns: minmax(0, 1fr); } }
+/* a part of the status page that is one block of a group: its chain facts under the lag table */
+.block > .tbl + h4:first-of-type, .block > .cap + h4:first-of-type { margin-top: var(--s-4); }
+/* the block "What an anonymous reader can open" of the configuration page, and the parts of About */
+.block > .say.big { font-size: var(--text-lg); line-height: var(--lh-lg); color: var(--ink); }
+.prose-b > p { max-width: var(--measure); color: var(--ink-2); }
+.prose-b > p + p { margin-top: var(--s-2); }
+.prose-b > p b { color: var(--ink); font-weight: 650; }
+/* a User-Agent in a list of facts breaks inside its cell */
+dl.facts > dd code.ua { white-space: normal; overflow-wrap: anywhere; }
+/* the two lists of "What an anonymous reader can open" share one label width; the head between them stands apart */
+dl.facts.anon { grid-template-columns: 184px minmax(0, max(var(--measure), 448px)); }
+@media (max-width: 560px) { dl.facts.anon { grid-template-columns: minmax(0, 1fr); } }
+.block > dl.facts + h3.minor:first-of-type { margin-top: var(--s-5); }
+/* a cite line as an example in a list of facts: the size of the cite line of a statistic, selected whole by one click */
+dl.facts > dd code.citeline { font-size: var(--text-sm); line-height: var(--lh-md); white-space: normal; overflow-wrap: break-word; user-select: all; -webkit-user-select: all; }
 /* end of group operator */
 /* group new: compare, kinds, the map tab, the error pages */
 /* end of group new */
