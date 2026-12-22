@@ -4,7 +4,7 @@ Labels: critical
 Milestone: v0.4
 Lane: data
 Locks: docs
-Depends on: #708, #700
+Depends on: #708, #700, #712, v04-io-manifest-dataset, v03-store-schema-view-names, v04-core-statistics-document-names
 
 **Goal.** A researcher finds, in one place each, the definition of every statistic, the limits of what one installation observes, the words to cite a number or a folder, and SQL that runs on the instance and on an export.
 

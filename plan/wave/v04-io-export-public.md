@@ -1,18 +1,23 @@
-Title: export --public writes a folder that may leave the machine: no secret path, no content of a marked event, no event of a withheld kind
+Title: export --public writes a folder that may leave the machine: no secret path, no content of a marked event, no row of a withheld kind
 Type: Feature
 Labels: critical
 Milestone: v0.4
 Lane: data-io
-Depends on: #712
+Depends on: #712, v04-io-manifest-dataset, v04-io-folder-views-stats
 
-**Goal.** An operator gives an export folder to a stranger and gives no more than `public` mode serves to an anonymous reader.
+**Goal.** An operator gives an export folder to a stranger and gives no more than `public` mode gives an anonymous reader.
 
-**Context.** `docs/spec/data.md#export` ("`export --public`", `left_out`, `access_mode`), `docs/spec/api.md#export` (the row "Public"), `docs/spec/README.md#vocabulary` (withheld kinds: the encrypted and the restricted kinds, 14). The complete folder of #712 holds the URL of each relay with `secret_path` (`docs/spec/census.md#url-rules`, R11: "never published"), the content of events that their author asked to delete, and every event of the withheld kinds. `import` counts a row without content as "not verifiable" (`docs/spec/data.md#import`).
+**Context.** `docs/spec/data.md#export` ("`export --public`"), `docs/spec/api.md#export` ("Public"), `docs/spec/README.md#vocabulary` ("withheld kinds"). The complete folder of #712 holds the URL of each relay with `secret_path` (`docs/spec/census.md#url-rules`, R11), the content of events that their author asked to delete, and the events of the withheld kinds, which `samples`, `transitions` and `sessions.unserved` name too.
 
-**Design.** `jobs::io::export` takes `public`. With it: a relay with `secret_path` is written with its path as `/…` in the `relays` file and in every file that names it; an event with `deletion_requested`, `vanish_requested` or `expired` has `content`, `tags` and `sig` NULL and keeps its `level`, and is left out of a JSONL folder; no event and no sighting of a withheld kind is written; the files of `stats/` are those of the complete folder. The manifest has `"access_mode": "public"` and `left_out {secret_paths, marked_events, withheld_kinds, withheld_events}`; without the flag `"access_mode": "private"` and the counts of what a public folder would leave out, and the plan prints the line of `docs/spec/cli.md#export` that names the flag. Ordinary cases: no secret path; a filter whose kinds are all withheld (an empty folder with its manifest); two public exports of one cut are byte-identical. Out of scope: serving a folder over HTTP.
+**Design.** `jobs::io::export` takes `public`. With it:
+- the URL of a relay with `secret_path` has its path as `/…` in every file, `MANIFEST.json` (`filter.relay`, `cite`) and `README.md` among them;
+- an event with `deletion_requested`, `vanish_requested` or `expired` is written at `level` `meta` (no content, `tags` `[]`, `sig` as at `meta`), so a JSONL folder leaves it out;
+- no row of `events`, `sightings`, `samples` or `transitions` names an event of a withheld kind, and `sessions.unserved` is `[]`;
+- `stats/` holds, of a withheld kind, only the rows over all relays of a day or a month that has ended at the cut (`kind_day`, `replication`): `relay_kind_month` has no such row, `relay_day` is not written, and with fewer than three collected relays no such row is written.
+
+The manifest has `"access_mode": "public"` and `left_out {secret_paths, marked_events, withheld_kinds, withheld_events}`; without the flag every count is 0 and the plan prints the line of `data.md#export`. Ordinary cases: no secret path; a filter whose kinds are all withheld. Out of scope: the import of such a folder (#v04-io-import-folder-forms); serving a folder over HTTP.
 
 **Acceptance**
-- [ ] `export::public_leaves_out`: a public export of a fixture with a secret path, a deleted event, a kind 4 event and a kind 30078 event holds none of the four as text in any file, and `left_out` counts each
-- [ ] `export::public_keeps_counts`: the files of `stats/` of the public folder equal those of the complete folder of the same cut
-- [ ] `export::private_plan_names_public`: the plan of an export without the flag prints the number of secret paths and marked events and the flag; `--dry-run` writes no file
-- [ ] `import::public_folder`: a public folder imports with its marked events counted "not verifiable", exit 0, and no row of a withheld kind
+- [ ] `export::public_leaves_out` (real engines): a public export of a fixture with a secret path (also as `--relay`), a deleted event, and events of kinds 4, 30078 and 1234 (one with a spot check) holds none of the five as text in any file, `left_out` counts each, and two such exports of one cut are byte-identical
+- [ ] `export::public_statistics`: `kind_day` equals that of the complete folder; `replication` but for a withheld kind in the month of the cut; `relay_kind_month` but for the replaced URLs and the withheld kinds; there is no `relay_day`; with two collected relays no file has a row of a withheld kind
+- [ ] `export::private_plan_names_public`: the plan of an export without the flag prints the number of relay URLs with a secret path and of withheld kinds in the filter, and the flag; its manifest has zeros in `left_out`
