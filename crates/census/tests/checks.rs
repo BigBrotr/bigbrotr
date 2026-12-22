@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -341,6 +342,85 @@ mod monitor {
 
         // The census time of each check, and its host.
         assert!(checked.rows.iter().all(|r| r.at_ms == T0 && r.host != 0));
+    }
+
+    // Property: the `open` `fail` row of a dial that connected TCP and then failed (HTTP 429; an answer to the
+    // `ClientHello` that is no TLS) holds the address that the relay serves on, its family, and the provider of the CDN
+    // range that holds it, empty outside every range; a dial that reached no address (a closed port, a name that does
+    // not exist) holds none of the three. Source of truth: the `open` row of docs/spec/census.md#checks, the `family`,
+    // `ip` and `cdn` rows of docs/spec/census.md#check-result; the addresses and the range typed here. Hostile: the
+    // refusal and the answer that is no TLS.
+    #[tokio::test]
+    async fn failed_open_holds_its_address() {
+        let db = TempDb::new().await;
+        let refuse = || {
+            Hostile::Refuse(Refusal::Upgrade {
+                status: 429,
+                retry_after_s: None,
+                headers: Vec::new(),
+            })
+        };
+        let (a, b) = (Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3));
+        let plain = Server::spawn_on(a, config(0, vec![refuse()]))
+            .await
+            .unwrap();
+        // 0 is closed, 1 refuses.
+        let edge = Server::spawn_on(b, config(1, vec![refuse()]))
+            .await
+            .unwrap();
+        edge.kill(0).await;
+        // It answers the `ClientHello` with no TLS record and holds the socket until the client ends it.
+        let no_tls = TcpListener::bind((b, 0)).unwrap();
+        let tls = no_tls.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut socket, _) = no_tls.accept().unwrap();
+            let _ = socket.read(&mut [0; 512]);
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            let _ = socket.read_to_end(&mut Vec::new());
+        });
+        use CheckReason as R;
+        let port = |net: &Handle, i| net.addr(i).port();
+        // Scheme, port, address of the name (`None`: no such name), reason, address and `cdn` of the row.
+        let cases = [
+            ("ws", port(&plain, 0), Some(a), R::Http, Some((a, ""))),
+            ("ws", port(&edge, 1), Some(b), R::Http, Some((b, "testcdn"))),
+            ("wss", tls, Some(b), R::Tls, Some((b, "testcdn"))),
+            ("ws", port(&edge, 0), Some(b), R::PortClosed, None),
+            ("ws", port(&edge, 1), None, R::Dns, None),
+        ];
+        let mut hosts = Fixed::default();
+        let mut ids = Vec::new();
+        for (i, (scheme, port, ip, ..)) in cases.iter().enumerate() {
+            let name = format!("f{i}.test");
+            let url = format!("{scheme}://{name}:{port}");
+            hosts.0.extend(ip.map(|ip| (name, vec![IpAddr::V4(ip)])));
+            ids.push(relay(&db, &url, "active", "up").await);
+        }
+        let cdn = CdnRanges::parse("127.0.0.3/32 testcdn https://cdn.example/ranges\n").unwrap();
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, cdn).await;
+        let store = db.store_as("census").await;
+        let checked = Checks::new(&dialer, None)
+            .round(&store, &clock, T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        let rows = by_relay(&checked);
+        for (id, (.., reason, address)) in ids.iter().zip(cases) {
+            let open = rows[&id.0][0];
+            assert_eq!(
+                (open.kind, open.status, open.reason),
+                (CheckKind::Open, CheckStatus::Fail, Some(reason)),
+                "{open:?}"
+            );
+            assert_eq!(
+                (open.ip, open.family, open.cdn.as_str()),
+                match address {
+                    Some((ip, cdn)) => (Some(ip.to_ipv6_mapped()), Some(Family::V4), cdn),
+                    None => (None, None, ""),
+                },
+                "{open:?}"
+            );
+        }
     }
 }
 

@@ -497,13 +497,14 @@ impl<R: Resolve + Sync> Net<R> {
         {
             Err(failed) => {
                 let failed = *failed;
+                let peer = failed.peer.map(|p| p.ip());
                 let open = Open {
                     failure: Some(failed.reason),
                     phases: failed.phases,
                     families: failed.families.settled().await,
-                    peer: None,
+                    peer,
                     kept: failed.kept,
-                    cdn: None,
+                    cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
                 (open, None, false)
