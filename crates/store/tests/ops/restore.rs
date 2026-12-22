@@ -609,7 +609,7 @@ async fn refuses_non_empty() {
 // `off` stays, and `doctor` leaves that day out: it counts 0 `events_without_sighting`. Source of truth: the two events
 // planted here in the pause of the backup, the `off` row planted with them, and the cut (`epoch.ins` of the manifest).
 //
-// Property (test `restore::rows_written_during_the_backup`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
+// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and
 // a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
 // gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, and
 // `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
@@ -798,34 +798,36 @@ async fn unwritable_config_stops_before_the_engines() {
     let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o644);
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
+    t.eq(e.exit_code(), 2);
     let Error::BackupRefused { reason, fix } = &e else {
         panic!("{e}")
     };
-    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
+    t.ok(reason.contains(file.to_str().unwrap()), reason);
     for word in [
         "one line",
         "owned by the user that runs bigbrotr",
         "mode 0600",
     ] {
-        assert!(fix.contains(word), "{fix}");
+        t.ok(fix.contains(word), fix);
     }
-    assert!(!format!("{reason}{fix}").contains(&user.password));
+    let shown = format!("{reason}{fix}").contains(&user.password);
+    t.ok(!shown, "the error holds the password");
     let rows: u64 = b
         .clickhouse()
         .query("SELECT count() FROM events")
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(rows, 0);
+    t.eq(rows, 0);
 
     t.case("both files are right");
     mode(0o600);
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
-    assert!(user.logs_in(&user.password).await);
+    t.ok(user.logs_in(&user.password).await, "the user has no login");
     clean(&target).await;
+    t.end();
 }
 
 // Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each

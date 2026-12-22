@@ -168,9 +168,9 @@ mod chain {
         epoch
     }
 
-    /// Every row that the inserts of the v0.3 chain left, before any merge, and the `batch` and `cursor` rows: the lines
-    /// of each table. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so neither
-    /// is compared.
+    /// Every row that the inserts of the v0.3 chain left, before any merge, and the `batch` and `cursor` rows: the
+    /// lines of each table. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so
+    /// neither is compared.
     async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
         let mut out = Vec::new();
         for table in V03_TABLES {
@@ -231,9 +231,10 @@ mod chain {
     // revoked for real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no
     // cursor, no sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
     // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
-    // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one pair;
-    // the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of truth: a
-    // twin pair that ran the same epochs with no fault, and the invariant queries of docs/spec/data.md#write-chain.
+    // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
+    // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
+    // truth: a twin pair that ran the same epochs with no fault, and the invariant queries of
+    // docs/spec/data.md#write-chain.
     #[tokio::test]
     async fn failure_at_each_step_acknowledges_nothing() {
         const EVENTS: usize = 40;

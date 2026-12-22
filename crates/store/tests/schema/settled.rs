@@ -264,12 +264,12 @@ fn compare_maps(
 }
 
 /// Every difference between the tables and dictionaries of the migrated `db` and their DDL in `md`, one line each,
-/// naming the table and the column. The DDL of `md` is built in the empty pair `spec_db`, so the engine reads both texts
-/// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
-/// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
-/// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
-/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With `changed_from`,
-/// only the objects whose text differs between it and `md` are built and compared.
+/// naming the table and the column. The DDL of `md` is built in the empty pair `spec_db`, so the engine reads both
+/// texts the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition
+/// expression, the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per
+/// column the type (with the enum values), the default and the codec; a dictionary by its whole definition. A column of
+/// `md` with a `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With
+/// `changed_from`, only the objects whose text differs between it and `md` are built and compared.
 async fn differences(
     db: &TempDb,
     spec_db: &TempDb,
@@ -404,12 +404,12 @@ const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
 // dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the
 // PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, their
-// order, every check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples
-// columns of epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the
-// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
-// PostgreSQL block, built by their engines in a pair of their own and read from the catalog. A copy of the spec with a
-// type, codec, partition, setting, key, check, default, null rule, column order, sequence and dictionary source changed
-// gives exactly the lines of those items: a case is one change, all of them in the one copy.
+// order, every check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns,
+// the samples columns of epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the `CREATE TABLE
+// bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the PostgreSQL
+// block, built by their engines in a pair of their own and read from the catalog. A copy of the spec with a type,
+// codec, partition, setting, key, check, default, null rule, column order, sequence and dictionary source changed gives
+// exactly the lines of those items: a case is one change, all of them in the one copy.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
@@ -800,8 +800,8 @@ fn pg_block(md: &str) -> &str {
 /// Every difference between the PostgreSQL tables and sequences of the migrated `db` and their DDL in `md`, one line
 /// each, naming the table and the column or rule. The PostgreSQL block of `md` is built in the empty pair `spec_db`, so
 /// the catalog reads both the same way: per column its type, default, null rule and identity kind; per table the order
-/// of its columns and every constraint and index by its definition; per sequence its parameters. A table or sequence of `md` that is not
-/// migrated is one of a later stage.
+/// of its columns and every constraint and index by its definition; per sequence its parameters. A table or sequence of
+/// `md` that is not migrated is one of a later stage.
 async fn pg_differences(db: &TempDb, spec_db: &TempDb, md: &str) -> Vec<String> {
     let mut out = Vec::new();
     if let Err(e) = spec_db.postgres().batch_execute(pg_block(md)).await {
@@ -1093,8 +1093,8 @@ async fn physical_hash_moves_on_physical_items_only() {
 // Property: the logical items that the migrations build hash to the value pinned at the v0.2 close, and the physical
 // items to the value of the v0.3 close once it is pinned. The logical hash stays on additive and physical changes (a
 // column with a default, an enum value at the end, a new table, another codec), and moves on a retyped key column.
-// Source of truth: the pinned constants, taken from the migrated engine when each set was settled, and the additive rule
-// of docs/spec/data.md#migrations, applied by hand to a migrated database.
+// Source of truth: the pinned constants, taken from the migrated engine when each set was settled, and the additive
+// rule of docs/spec/data.md#migrations, applied by hand to a migrated database.
 #[tokio::test]
 async fn frozen_ddl_hash() {
     let db = TempDb::new().await;

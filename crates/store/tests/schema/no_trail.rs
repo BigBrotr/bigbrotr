@@ -415,7 +415,8 @@ fn no_trail_finds_each_planted_case() {
     let whole_module = format!("#![allow(unused, {lint})]\n");
     let schema_file = format!("crates/store/schemas/planted-{}.json", 2);
     // (case, file, planted text, its finding: the line counted from the first planted line, the rule, a word of it)
-    let cases: [(&str, &str, &str, Option<(usize, u8, &str)>); 18] = [
+    type Planted<'a> = (&'a str, &'a str, &'a str, Option<(usize, u8, &'a str)>);
+    let cases: [Planted; 18] = [
         (
             "a second migration file",
             "migrations/postgres/0002_planted.sql",

@@ -136,12 +136,12 @@ mod chain {
 
     // Property: no sighting is without its body, and a `neg` sighting is written only through a `KnownId` that the
     // dedupe map gave. Over 50 random epochs (`rounds::rounds`) with a failure at a random step or none, each retried,
-    // `sightings_without_event` stays 0 after every failed and every acknowledged commit: with copies of new ids, of ids
-    // that the map knows (the sighting alone) and of stored ids that the map lost (the body again), from relays old and
-    // new to the writer, and also when an id is announced in the epoch that brings its body. The `neg` and `neg_auth`
-    // rows of the record are exactly the announcements of ids the map knew, by the access of the session, and an id the
-    // map did not know leaves no row. Source of truth: the anti-join of data.md#write-chain run by ClickHouse, and the
-    // announcements the test made.
+    // `sightings_without_event` stays 0 after every failed and every acknowledged commit: with copies of new ids, of
+    // ids that the map knows (the sighting alone) and of stored ids that the map lost (the body again), from relays old
+    // and new to the writer, and also when an id is announced in the epoch that brings its body. The `neg` and
+    // `neg_auth` rows of the record are exactly the announcements of ids the map knew, by the access of the session,
+    // and an id the map did not know leaves no row. Source of truth: the anti-join of data.md#write-chain run by
+    // ClickHouse, and the announcements the test made.
     #[test]
     fn announced_needs_known_id() {
         let rt = tokio::runtime::Builder::new_current_thread()

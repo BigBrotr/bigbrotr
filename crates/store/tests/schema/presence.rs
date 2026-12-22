@@ -390,8 +390,8 @@ fn case(name: impl std::fmt::Display, id: &'static str, at: i64, want: Answer) -
     }
 }
 
-/// Judges each case by the row of its relay in one read of `bb.presence_of` for its event and instant, which gives every
-/// relay; and by `bb.presence` for the relay of the first case of each read. Returns the reads.
+/// Judges each case by the row of its relay in one read of `bb.presence_of` for its event and instant, which gives
+/// every relay; and by `bb.presence` for the relay of the first case of each read. Returns the reads.
 async fn judge(
     db: &TempDb,
     t: &mut Cases,

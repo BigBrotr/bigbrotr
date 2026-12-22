@@ -170,9 +170,10 @@ mod log {
     }
 }
 
-/// The one line of an acknowledged epoch that a commit acknowledged with `ack` writes: at debug level, in the span of its
-/// epoch, and with no field but the rows of its `batch` row and the chain milliseconds of `ack`. The `chain_ms` of the
-/// `batch` row is not the source: after a lost answer it is that of the first attempt, and the `Ack` that of the retry.
+/// The one line of an acknowledged epoch that a commit acknowledged with `ack` writes: at debug level, in the span of
+/// its epoch, and with no field but the rows of its `batch` row and the chain milliseconds of `ack`. The `chain_ms` of
+/// the `batch` row is not the source: after a lost answer it is that of the first attempt, and the `Ack` that of the
+/// retry.
 async fn ack_line(db: &TempDb, ack: &Ack) -> log::Line {
     let row = db
         .postgres()

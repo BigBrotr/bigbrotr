@@ -118,8 +118,8 @@ fn at_most(ids: u64, peak: u64, bound: u64) {
 // with two sightings per id: at two counts just above a power of two, where a power-of-two table doubles its slots, and
 // at the count `FULL`, where one is full, at most 72 B per id. The table of `dev` before #1403 (std's HashMap of 57 B
 // slots) costs 114 B per id at 2^20 + 1 ids, above the bound at the first two counts. At 2^21 + 1 ids `FIXED` hides at
-// most 4 B per id above 64. Source of truth: the kernel's peak resident set of a process that does the start load alone,
-// against docs/spec/collect.md#dedupe-map.
+// most 4 B per id above 64. Source of truth: the kernel's peak resident set of a process that does the start load
+// alone, against docs/spec/collect.md#dedupe-map.
 #[tokio::test]
 async fn map_costs_64_bytes_per_id_at_any_count() {
     if let Some(ids) = measuring() {
