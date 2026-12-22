@@ -43,17 +43,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         true
     }
 
-    /// `OK true` to the `AUTH` of the socket, at `at`: from here on the relay can send what it sends to the key only,
-    /// so every session that reads anonymously on the socket ends, and each that opens on it has `access = auth`
-    /// (docs/spec/collect.md#auth: copies seen only behind AUTH never mix with anonymous ones). A live session goes on
-    /// at the same instant under the next id, with no gap, and one that waits for its start (`Live::next`) takes a new
-    /// id: the copies that came so far carry the old one. The live `REQ` that the relay refused goes out once more
-    /// when its slot comes (`asked`), and so does the recovery of the gap that is left, whether it was refused or ran
-    /// anonymously. A wish of collect that came meanwhile (`Handle::live`) still holds them. `Some` when a send
-    /// fails, which ends the socket.
+    /// `OK true` to the `AUTH` of the socket, at `at`, in time or after `auth_late`: from here on the relay can send
+    /// what it sends to the key only, so every session that reads anonymously on the socket ends, and each that opens
+    /// on it has `access = auth` (docs/spec/collect.md#auth: copies seen only behind AUTH never mix with anonymous
+    /// ones). A live session goes on at the same instant under the next id, with no gap, and one that waits for its
+    /// start (`Live::next`) takes a new id: the copies that came so far carry the old one. The live `REQ` that the
+    /// relay refused goes out once more when its slot comes (`asked`), and so does the recovery of the gap that is
+    /// left, whether it was refused or ran anonymously. A wish of collect that came meanwhile (`Handle::live`) still
+    /// holds them. `Some` when a send fails, which ends the socket.
     pub(super) async fn auth_ok(&mut self, c: &mut Conn, at: i64) -> Option<After> {
         c.access = Access::Auth;
-        let wait = c.auth_wait.take()?;
+        let live_refused = c.auth_wait.take().is_some_and(|w| w.live.is_some());
         if let Some(early) = c.live.early.take() {
             self.end(c, early, Status::Interrupted, at).await;
         }
@@ -72,7 +72,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 return Some(self.lost(c).await);
             }
         }
-        if wait.live.is_some() {
+        if live_refused {
             c.want_live = Some(c.live.filter.clone());
         }
         c.want_gap = self.gap_from_ms.is_some();
@@ -88,14 +88,13 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         Some(self.closed_socket(c, closed, at).await)
     }
 
-    /// The `OK` of the `AUTH` did not come in time (`auth_due`): as `OK false`, and a later `OK` of its id answers
-    /// nothing.
+    /// The `OK` of the `AUTH` did not come in time (`auth_due`): the refused requests wait no longer, as at `OK false`.
+    /// On a socket that reads on, a later `OK true` still authenticates it (`auth_ok`).
     pub(super) async fn auth_late(&mut self, c: &mut Conn) -> Option<After> {
         let now = self.ctx.shared.clock.now();
         if auth_due(c).is_none_or(|due| now < due) {
             return None;
         }
-        c.nip42.timed_out();
         let at = self.ctx.shared.clock.unix_ms();
         self.auth_failed(c, at).await
     }

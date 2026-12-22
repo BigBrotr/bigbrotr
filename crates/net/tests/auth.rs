@@ -497,6 +497,47 @@ mod auth {
         ended(end, &next, Status::Ok);
     }
 
+    /// The `OK` comes after `OK_WAIT`, on a live socket whose recovery alone was refused: the socket reads on
+    /// anonymously until then and sends nothing. A late `OK true` authenticates the connection as one in time does
+    /// (NIP-42), so an event after it comes in a live session with `access = auth`, and the recovery is asked once more.
+    /// A late `OK false` changes nothing.
+    #[tokio::test(start_paused = true)]
+    async fn late_ok_authenticates_the_live_socket() {
+        let plain = synthetic(1).remove(0);
+        for accepted in [true, false] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_auth(relay.addr, Some(BASE_MS - 3_600_000), Some(signer()));
+            let mut conn = challenged(&relay, "c-1").await;
+            hear(&mut conn).await;
+            hear(&mut conn).await;
+            let gap = run.open().await;
+            say(&mut conn, r#"["EOSE","live"]"#).await;
+            let live = run.open().await;
+            is(&live, Method::Live, Access::Anon);
+            say(&mut conn, r#"["CLOSED","gap","auth-required: sign in"]"#).await;
+            ended(&run.end().await, &gap, Status::RefusedAuth);
+            let auth = hear(&mut conn).await;
+            let quiet = tokio::time::timeout(OK_WAIT * 2, hear(&mut conn)).await;
+            assert!(quiet.is_err(), "{accepted}: {quiet:?}");
+            say_event(&mut conn, "live", &plain).await;
+            copy(&mut run, &plain, live.session).await;
+
+            say(&mut conn, &ok(&auth, accepted, "")).await;
+            say_event(&mut conn, "live", &private(1)).await;
+            if !accepted {
+                copy(&mut run, &private(1), live.session).await;
+                continue;
+            }
+            ended(&run.end().await, &live, Status::Ok);
+            let next = run.open().await;
+            is(&next, Method::Live, Access::Auth);
+            is(&run.open().await, Method::Req, Access::Auth);
+            copy(&mut run, &private(1), next.session).await;
+            let again = hear(&mut conn).await;
+            assert!(again.starts_with(r#"["REQ","gap-1","#), "{again}");
+        }
+    }
+
     /// The relay refuses the live `REQ` and serves the recovery anonymously, still without its `EOSE` when the `OK`
     /// comes: the anonymous recovery ends there, with its `CLOSE`, and the whole gap is asked again with the live `REQ`.
     /// Two refusals on one socket give one `AUTH`: with both refused, both go out once more after it.

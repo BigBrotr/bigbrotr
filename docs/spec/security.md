@@ -57,7 +57,6 @@ Release: v0.1 onward, as in the table.
 | Event JSON | strict: valid UTF-8, no duplicate key, seven fields with the right types and forms | rejected with its reason; an unknown extra key is dropped and counted | [collect.md](collect.md) |
 | Invalid share per relay | more than 1% invalid ids or signatures | disconnect, wait from 15 min; the state does not change | [collect.md](collect.md) |
 | Live rate per relay | 500 events/s, burst 5,000 | the actor stops reading; a pause longer than 10 s ends the live session (`interrupted`) and the gap is fetched again as `req` | [collect.md#live](collect.md#live) |
-| NIP-42 challenge | 1 KiB (start value) | not kept: the refused request gets no `AUTH`, as with no challenge | [collect.md#auth](collect.md#auth) |
 | Silence inside a request | 30 s | gap marker; permit returned | [collect.md](collect.md) |
 | Keepalive | ping every 60 s; two missed answers | socket closed | [collect.md](collect.md) |
 | NIP-77 announced ids without body | 1 M per relay | the relay loses its NIP-77 credit | [collect.md](collect.md) |

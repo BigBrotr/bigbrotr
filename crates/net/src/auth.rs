@@ -23,8 +23,8 @@ pub const KIND: Kind = Kind(22242);
 /// clearnet, from the `EVENT` to its `OK` (docs/spec/census.md#checks), start value.
 pub const OK_WAIT: Duration = Duration::from_secs(10);
 
-/// A challenge longer than this many bytes is none (docs/spec/security.md#input-limits), start value: each socket
-/// keeps its challenge outside every permit, and the `AUTH` sends it back.
+/// A challenge longer than this many bytes is none (docs/spec/collect.md#auth), start value: each socket keeps its
+/// challenge outside every permit, and the `AUTH` sends it back.
 pub const CHALLENGE_MAX: usize = 1_024;
 
 /// The answer to `challenge` of the relay at `relay`, signed by `signer` (NIP-42): kind 22242, the tags `relay` (the
@@ -59,18 +59,19 @@ pub(crate) struct Nip42 {
 enum Sent {
     #[default]
     None,
-    /// It went out with this id, and its `OK` is waited for: the caller holds the time, at most `OK_WAIT`.
+    /// It went out with this id, and no `OK` of it came. The caller waits `OK_WAIT` at most, but the id stays: the
+    /// relay can still accept it later on this socket, which is authenticated from then on.
     Waits(EventId),
     /// `OK true`: the socket is authenticated.
     Accepted,
-    /// `OK false`, or no `OK` by its time: the socket reads as before, and sends no other `AUTH`.
+    /// `OK false`: the socket reads as before, and sends no other `AUTH`.
     Failed,
 }
 
 impl Nip42 {
     /// A text frame of the relay. A challenge is kept; one above `CHALLENGE_MAX` leaves the socket with none, as it
-    /// ends the one before. `Some` with the answer of the relay to the `AUTH` that waits, at its `OK`; `None` for
-    /// every other frame, also an `OK` of another id.
+    /// ends the one before. `Some` with the answer of the relay to the `AUTH` of the socket, at its first `OK`, however
+    /// late; `None` for every other frame, also an `OK` of another id.
     pub(crate) fn read(&mut self, text: &[u8]) -> Option<bool> {
         match RelayMsg::reply(text)? {
             Reply::Auth { challenge } => {
@@ -113,14 +114,6 @@ impl Nip42 {
     /// The `AUTH` of the socket went out and its `OK` did not come yet.
     pub(crate) fn waits(&self) -> bool {
         matches!(self.sent, Sent::Waits(_))
-    }
-
-    /// The `OK` of the `AUTH` that waits did not come in time: the relay did not accept it, and a later `OK` of its id
-    /// is no answer.
-    pub(crate) fn timed_out(&mut self) {
-        if self.waits() {
-            self.sent = Sent::Failed;
-        }
     }
 
     /// The relay accepted the `AUTH` of the socket.
