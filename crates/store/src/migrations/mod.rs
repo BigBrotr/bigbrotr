@@ -325,6 +325,10 @@ enum On {
 /// Reads both ledgers and refuses before it applies anything: first a fingerprint that differs, then a newer
 /// schema (docs/spec/deploy.md#upgrade).
 async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<'a>, Error> {
+    // The mark before the ledgers: a reader holds no lock of `migrate`, and a `migrate` that ends between the two reads
+    // wrote its ledger row before it took its mark away. So a read that finds no mark is followed by a ledger that has
+    // the row, and a new database is never taken for one of another build.
+    let (open, tables) = clickhouse_open(store).await?;
     let postgres = match on {
         On::MigrateLock => postgres_ledger(store.postgres()).await?,
         On::Any => store.postgres_run(Again::Always, postgres_ledger).await?,
@@ -336,7 +340,6 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<
     for (engine, rows) in &ledgers {
         check_fingerprints(files, *engine, rows)?;
     }
-    let (open, tables) = clickhouse_open(store).await?;
     check_half_built(files, &ledgers[0].1, &open, tables)?;
     for (engine, rows) in &ledgers {
         let known = files.last(*engine);

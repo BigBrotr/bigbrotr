@@ -33,6 +33,8 @@ pub struct Manifest {
     pub schema: SchemaVersions,
     /// The schema files that made the database: `restore` and `backup verify` take the backup only when they are the
     /// files of their own binary. Empty in a manifest of a build before this key, which no build restores.
+    // `default`: a manifest with no such key, of a build before it, still reads, so `same_schema_files` refuses it
+    // with a message that names its build, and no command takes it for a file that is no manifest.
     #[serde(default)]
     pub schema_files: SchemaFiles,
     pub epoch: Cut,
@@ -68,7 +70,8 @@ impl Manifest {
     /// this binary, and a load into other tables stops half way or fills the wrong columns: the PostgreSQL `COPY`
     /// names no column. So the fingerprint of each file of the backup must be the one of this binary's file of that
     /// number, before anything is written (docs/spec/data.md#earlier-database). A backup of a newer build of the same
-    /// files passes here, and the schema number then refuses it.
+    /// files passes here: `restore` then refuses it by its schema number, and `backup verify` builds its scratch schema
+    /// from the files that it has.
     pub fn same_schema_files(&self) -> Result<(), Error> {
         for (engine, last, files) in [
             (

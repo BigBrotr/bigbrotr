@@ -286,13 +286,19 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
     let mut seen = vec![false; marks.len()];
     let words = words(spec);
     assert!(!words.is_empty(), "{SPEC}: no word in the line Words:");
-    for (path, text) in files.iter().filter(|(p, _)| product(p)) {
+    for (path, text) in files.iter().filter(|(p, _)| product(p) || routes(p)) {
         // The name of a committed schema file is a mark too.
         let name = in_crate(path, "schemas").then_some(path.as_str());
         for (i, line) in name.into_iter().chain(text.lines()).enumerate() {
             let number = i + usize::from(name.is_none());
             for (k, mark) in marks.iter().enumerate() {
-                if mark.name == "API path prefix" && !routes(path) {
+                // The API path prefix where the product has its routes, each other mark in the paths of the product.
+                let read = if mark.name == "API path prefix" {
+                    routes(path)
+                } else {
+                    product(path)
+                };
+                if !read {
                     continue;
                 }
                 for p in &mark.patterns {
@@ -384,7 +390,7 @@ fn no_trail() {
 // that is no mark of the product is no finding. Hostile: a second migration file; in the schema file an ALTER TABLE
 // with two blanks, one cut by a line end, one after another statement on its line, and one after a comment; a
 // document name with the number 2 in a source file and in the name of a schema file; an API prefix with the number
-// 2 in the API specification; a word of the list in a configuration key; the lint dead_code allowed with a reason,
+// 2 in the API specification and in a template of serve; a word of the list in a configuration key; the lint dead_code allowed with a reason,
 // expected over several lines, and allowed for a whole module after another lint; each planted in a copy of the
 // files in memory. Source of truth: the planted line of each case.
 #[test]
@@ -459,6 +465,13 @@ fn no_trail_finds_each_planted_case() {
             "document name",
         ),
         ("docs/spec/api.md", prefix.as_str(), 0, 2, "API path prefix"),
+        (
+            "crates/serve/templates/planted.html",
+            prefix.as_str(),
+            0,
+            2,
+            "API path prefix",
+        ),
         ("config/planted.toml", named.as_str(), 0, 3, word.as_str()),
         (
             "crates/store/src/planted.rs",
