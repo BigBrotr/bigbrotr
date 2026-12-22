@@ -20,11 +20,16 @@ mod statistics;
 mod users;
 mod views;
 
+#[path = "../common/cases.rs"]
+mod cases;
+
 use std::path::{Path, PathBuf};
 
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::{Migration, Target, list, statements};
 use bigbrotr_store::testkit::TempDb;
+
+use cases::Cases;
 
 /// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
 /// only from inside the ClickHouse container, `SELECT` on the map table only. An installation defines it in the
@@ -187,15 +192,12 @@ async fn undeclared_rewrites_pg(db: &TempDb, list: &[Migration]) -> Vec<String> 
 
 // Property: every file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
 // docs/spec/deploy.md#upgrade). Source of truth: what the engine itself records for each file: the mutations that
-// ClickHouse counts, the new data files of PostgreSQL tables. Three planted files after the file of each engine: an
-// online ADD COLUMN passes, an online type change is found, the same change declared heavy passes.
+// ClickHouse counts, the new data files of PostgreSQL tables. The files of the repository run first and give no
+// finding; of three planted files after them, an online ADD COLUMN passes, an online type change is found, and the same
+// change declared heavy passes.
 #[tokio::test]
 async fn rewriting_alter_is_declared_heavy() {
-    assert_eq!(
-        undeclared_rewrites(&TempDb::unmigrated().await, list(Engine::ClickHouse)).await,
-        Vec::<String>::new()
-    );
-
+    let db = TempDb::unmigrated().await;
     let mut planted: Vec<Migration> = list(Engine::ClickHouse)
         .iter()
         .map(|m| Migration {
@@ -221,15 +223,13 @@ async fn rewriting_alter_is_declared_heavy() {
             sql: "-- heavy\nALTER TABLE sessions MODIFY COLUMN filter String CODEC(ZSTD(3));\n",
         },
     ]);
-    assert_eq!(
-        undeclared_rewrites(&TempDb::unmigrated().await, &planted).await,
-        ["9998_retyped.sql"]
+    let mut t = Cases::default();
+    t.case(Engine::ClickHouse);
+    t.eq(
+        undeclared_rewrites(&db, &planted).await,
+        ["9998_retyped.sql"],
     );
 
-    assert_eq!(
-        undeclared_rewrites_pg(&TempDb::unmigrated().await, list(Engine::Postgres)).await,
-        Vec::<String>::new()
-    );
     let mut planted: Vec<Migration> = list(Engine::Postgres)
         .iter()
         .map(|m| Migration {
@@ -255,10 +255,12 @@ async fn rewriting_alter_is_declared_heavy() {
             sql: "-- heavy\nALTER TABLE repeats ALTER COLUMN rows TYPE bigint;\n",
         },
     ]);
-    assert_eq!(
-        undeclared_rewrites_pg(&TempDb::unmigrated().await, &planted).await,
-        ["9998_retyped.sql"]
+    t.case(Engine::Postgres);
+    t.eq(
+        undeclared_rewrites_pg(&db, &planted).await,
+        ["9998_retyped.sql"],
     );
+    t.end();
 }
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
