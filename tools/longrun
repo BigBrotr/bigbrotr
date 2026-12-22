@@ -1172,7 +1172,17 @@ def self_test():
                     "the user manager logged no kill, or stopped the job at it: %s" % (got,)
                 assert st == "ok" and sibling == ["0"] and events == ["oom_kill", "1"], "the job did not go on as one kill: %s" % (got,)
                 assert result.split()[3:5] == ["count=1", "limit=systemd"], got
-            got = oom_run()
+            def oom_ran(tries=3):
+                """The facts of the first try in which the process that allocates ended (hog). With none, the job never
+                came to the kill: a hosted runner did that once (run 51161895596), and the line of the try says how far it
+                came. A host with no bound does it at each try, so it stays red."""
+                for n in range(tries):
+                    got = oom_run()
+                    if got[2] is not None:
+                        break
+                    print("try %d of %d, no kill: %s" % (n + 1, tries, "no bound in %s" % words(cg) if words(cg) else "the scope did not start"))
+                return got
+            got = oom_ran()
             holds(got)
             if got[1] is None:
                 print("not run: no line in the user journal here: the act of the user manager on the kill")
@@ -1194,7 +1204,7 @@ def self_test():
                 f.write("#!/bin/sh\nexit 0\n")
             os.chmod(os.path.join(nojournal, "journalctl"), 0o755)
             saved_path, os.environ["PATH"] = os.environ["PATH"], nojournal + os.pathsep + os.environ["PATH"]
-            got = oom_run()
+            got = oom_ran()
             os.environ["PATH"] = saved_path
             assert got[1] is None, got
             holds(got)
