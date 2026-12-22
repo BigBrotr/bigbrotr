@@ -38,7 +38,7 @@ Release: v0.1
 | Item | Rule |
 |---|---|
 | Databases | `bigbrotr` holds the tables. `bb` holds the public views ([#views](#views)). |
-| Names | PostgreSQL tables are singular (`relay`, `host`). Their ClickHouse copies are plural (`relays`, `hosts`). One name per column on every surface: the CLI, the API and the views use the same column names as the tables. |
+| Names | PostgreSQL tables are singular (`relay`, `host`). Their ClickHouse copies are plural (`relays`, `hosts`). The tables have storage names (`ins`, `src`, `content_len`); the views have the names of the documents ([#views](#views), "Names and types"). |
 | Ids | Event id, pubkey and signature are binary (`FixedString(32)`, `FixedString(32)`, `FixedString(64)`), never hex. Views show lower-case hex. |
 | Prefixes | `id8`, `id4`: first 8 or 4 bytes of the event id. `pk8`, `pk4`: first 8 or 4 bytes of the pubkey. A prefix only locates a row; the full id in `events` decides every answer. |
 | `created_at` | `UInt64`. A relay can send any value up to 2^64 − 1, and it must enter without error. |
@@ -483,7 +483,7 @@ For a pair (E, R) and an instant T there are four answers, never two. R is a can
 | `absent` | A removal of (E, R) at or before T with no `back` after it: a `gone` transition, or a `retention` row of R whose `[t_from, t_min)` holds `created_at(E)`. Or: a closed session on R (any status but `open`: its written window `[t_from, t_to)` is exactly what it covers, [collect.md#sessions](collect.md#sessions)), method `req` or `neg`, a written window that covers `created_at(E)` outside a `saturated` second, `ended ≤ T`, the kind of E not skipped in its filter, E not one of its unserved ids, and no sighting of E on R before `ended`. A `neg` session's unserved ids are E when E is in its `unserved`, and any id when its `missing` is above the length of `unserved` (more than 100). |
 | `unknown` | Anything else. Unknown is not zero. It carries one reason: `not_asked` (no closed history session covers that time), `refused` (the sessions whose asked window, the `since` and `until` of their filter, holds that time ended `refused_auth`, `refused_size` or `refused_age`, [#sessions](#sessions)), `not_provable` (a session exists but cannot prove absence: a skipped kind, a saturated second, an `inconsistent` session, an unserved id of a `neg` session), `restricted_kind` (the kind is in the `restricted` set, see below; no session proves its absence), `removed` (see below). |
 
-Every answer carries its proof: the sighting (method, `src`, `first_seen`), the session, the transition or the retention row. An `absent` answer also carries `absent_as_of`, the end of the session that proves it (`ended` of the session, or `at` of the transition or retention row): a session proves absence at its end, and a later copy sent to R is not seen until the next session covers that time. So surfaces print "absent as of D" for one relay and "absent at the last check" in a summary, and never "absent" alone. A `served` or `announced` answer from rows with `src ≠ 0` says "imported" and names the import. `absent` is local evidence only: sessions, transitions and retention rows are never imported.
+Every answer carries its proof: the sighting (method, `import_id`, `first_seen`), the session, the transition or the retention row. An `absent` answer also carries `absent_as_of`, the end of the session that proves it (`ended` of the session, or `at` of the transition or retention row): a session proves absence at its end, and a later copy sent to R is not seen until the next session covers that time. So surfaces print "absent as of D" for one relay and "absent at the last check" in a summary, and never "absent" alone. A `served` or `announced` answer from rows with `src ≠ 0` says "imported" and names the import. `absent` is local evidence only: sessions, transitions and retention rows are never imported.
 
 Absence holds for one access class only. No session proves absence of a kind of the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)), anonymous or authenticated: relays serve those kinds only to a party of the event (NIP-17, NIP-78, and common relay software for kind 4), and the installation's keys are never a party. The set is part of the logical model ([#freeze](#freeze)). The `encrypted` group of [config.md#encrypted](config.md#encrypted) is a storage group only and plays no part here.
 
@@ -1616,7 +1616,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.sighting` | scan | `id, created_at, kind, relay, method, access, import_id, first_seen, insert_day` | one row per (id, canonical relay, method, access, import run), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `import_id` is NULL for a sighting of this installation, and the number of the import run for any other (`nullIf(src, 0)`) |
 | `bb.relay` | scan | `relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (`state` and `health` NULL when the URL has no log row, such as the placeholder relay of an import); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `relay` is the canonical relay of the URL, from the loaded relay map; `url` is the URL of the row |
 | `bb.coverage(relay, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a month that a `months`, `provenance` or `keep` row removed is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there); the other forms remove some events of a window, and it stays covered |
-| `bb.relay_check_latest` | scan | `relay, type, at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host |
+| `bb.relay_check_latest` | scan | `relay, type, checked_at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host; `reason` is NULL for a check that is `ok`, `health` NULL while the relay itself has no check |
 | `bb.relay_health_day` | scan | `relay`, then the columns of `relay_health_day` after `relay` | from `relay_health_day`, the relay as canonical URL (v0.5) |
 | `bb.event_by_id(id)` | lookup | as `bb.event` | through `id_index` (up to 8 rows of one 8-byte prefix), then the `events` key range of each row (kind, `pk4` as the pubkey prefix, `created_at`); the full id decides |
 | `bb.sightings_of(id)` | lookup | `id, relay, method, access, import_id, first_seen, delay_ms` (`delay_ms` for a live sighting of this installation only, else NULL) | through `id_index`, then the `sightings` key; 0 rows when provenance was off: the caller tells "not recorded" from "no relay" with `config_log` |
@@ -1625,9 +1625,9 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.tagged(name, value)` | lookup | `id, kind, pubkey, created_at` | through `tags`, then the `events` key range of each author of the tag rows (kind, `pk4` as the pubkey prefix, `created_at`), for up to 100 authors: the rows read do not grow with the kind (test `views::tagged_reads_its_authors_only`). With more, `events` is read over the kinds and months of the tag rows: the key finds no range for a list of prefixes, only for one constant prefix per term |
 | `bb.presence(relay, id, at)` | lookup | `id, relay, presence, reason, absent_as_of, cause, proof` | the presence rule ([#presence](#presence)); `presence` is `served`, `announced`, `absent` or `unknown` (the column is not named `state`: that word is the relay state); `reason` is one of the five reasons of `unknown`, else NULL; `absent_as_of` is the end of the proving session for `absent`, else NULL; `cause` is the removal cause of a removal proof, computed at read time with the rule of [statistics.md#removal-causes](statistics.md#removal-causes), else NULL |
 | `bb.presence_of(id, at)` | lookup | `id, relay, presence, reason, absent_as_of, cause, proof` | the presence of one event on every collected canonical relay at once, one row per relay: the sightings through `id_index` and the `sightings` key, the sessions through `coverage_span` (v0.4) or the `sessions` key per relay (v0.3); the `event` summary reads it |
-| `bb.transition` | scan | `id, created_at, relay, change, at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
-| `bb.retention` | scan | `relay, access, at, session, t_from, t_min, gone_events` | the `retention` rows, the relay as canonical URL (v0.5) |
-| `bb.session` | scan | the columns of `sessions`, with `url` (the URL that was asked) and `relay_id` (its registry number, the column `relay` of the table) | one row per session (`FINAL`, per partition); `ended` is NULL while the session is open (v0.3) |
+| `bb.transition` | scan | `id, created_at, relay, change, observed_at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
+| `bb.retention` | scan | `relay, access, observed_at, session, t_from, t_min, gone_events` | the `retention` rows, the relay as canonical URL (v0.5) |
+| `bb.session` | scan | the columns of `sessions`, with `url` (the URL that was asked) and `relay_id` (its registry number, the column `relay` of the table) | one row per session (`FINAL`, per partition); `ended` is NULL while the session is open, and `remote_ids`, the size of the set of the relay, is NULL for a method other than `neg` (v0.3) |
 | `bb.spot_check` | scan | `id, created_at, kind, relay, session, claim, outcome, asked_at, insert_day` | one row per spot check: the key of the raw table (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deletion_requested, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the columns of the item of the document that reads the table, by the rule "Names and types" below: a count under the name of what it counts (`events`, `relays`, `authors`), summed over the insert days; `month` and `day` as dates; a bucket as its two bounds; `as_of` (the cut, a `Date`); `relay` for a table with a relay column. So `bb.replication` gives `month, kind, relays, events` with the denominators, and `bb.overlap` gives `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`. These names hold. Where a section of [statistics.md](statistics.md) lists the columns of a view under the storage names of its table (`k`, `n`, `b`, `relay_url`, `r2_url`, `ins`, a month as `YYYYMM`), that list is an earlier one: [api.md#names](api.md#names) gives the names and the issue | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
@@ -1639,13 +1639,12 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; `bb.author_counts`: `pubkey, notes, replies, reactions_recd, reports_recd, reports_sent, first_created_at, as_of`, the counts summed and `first_created_at` the minimum over the insert days up to `as_of`; `notes` is every kind 1 event (the columns `posts` and `replies` of the table together) | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
 | `bb.help` | scan | `view, family, parameters, answers, cost, example` | one row per view of `bb`: its family (`lookup`, `statistics`, `scan`), its parameters, the question that it answers, what a read costs, and one query that runs; generated from the list that `bigbrotr schema docs` renders ([api.md#sql-views](api.md#sql-views)) (v0.3) |
-| `bb.derived_state` | scan | `table_name, as_of, epoch, canon, canon_removed, kept_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |
+| `bb.derived_state` | scan | `table_name, as_of, epoch, canon, canon_removed, kept_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months; `as_of` is the last insert day the table holds, NULL before the first; `kept_months` are dates, the first day of each month, with 1970-01-01 for every month before 2020 and 2040-01-01 for every month from 2040 (`mon` 0 and 1, [#conventions](#conventions)) |
 
 Rules:
 
-- **Names and types.** A column has the name of the field that holds the same value in a document ([README.md#vocabulary](README.md#vocabulary), [api.md#sql-views](api.md#sql-views)): `relay` is the canonical URL of a relay and `relay_id` its registry number; `insert_day` is the day a row entered, a `Date` (the raw tables keep the storage key `ins`, a day number, and `src` for `import_id`); a count has the name of what it counts (`gone_events`, `content_bytes`, never `n`); a bucket is its two bounds, `*_min` and `*_max` for a closed range of a count and `from_*` and `to_*` for a range of a measure; a month is the `Date` of its first day; a time of this installation is a `DateTime64(3)` with no suffix (`first_seen`). A column is never named by a reserved word of an engine that reads the views: `table_name`, not `table`, which DuckDB refuses as a column name.
-- **No sentinel.** Where a document has `null`, a view has NULL: `import_id` of a sighting of this installation, `ended` of an open session, `state` and `health` of a URL with no log row, `reason` and `cause` when there is none, `canon_removed` when no removed month is kept. A view never gives an empty string, a zero or the year 1970 for "no value". One exception: `tags` is never NULL, because the engine has no nullable array; at `meta` it holds only the tags that the level keeps ([#levels](#levels)), and `level` says that they are not the whole list.
-- **The views of today.** The views that the schema file holds were built before these two rules, with `relay_url`, `ins`, `src`, `content_len`, `deleted`, `vanished`, `n`, `tbl`, `done_ins` and a registry number under the name `relay`; the four definitions below show them as built. [api.md#names](api.md#names) lists each name with the issue that changes the schema file, the definitions below and the recipes together.
+- **Names and types.** A column has the name of the field that holds the same value in a document ([README.md#vocabulary](README.md#vocabulary), [api.md#sql-views](api.md#sql-views)): `relay` is the canonical URL of a relay and `relay_id` its registry number; `insert_day` is the day a row entered, a `Date` (the raw tables keep the storage key `ins`, a day number, and `src` for `import_id`); a count has the name of what it counts (`gone_events`, `content_bytes`, never `n`); a bucket is its two bounds, `*_min` and `*_max` for a closed range of a count and `from_*` and `to_*` for a range of a measure; a month is the `Date` of its first day; a time of this installation is a `DateTime64(3)` with no suffix (`first_seen`). A column is never named by a word that an engine of the views refuses with no quotes: `table_name`, not `table`; `checked_at` and `observed_at`, not `at`, which DuckDB 2.0.1 refuses in `SELECT at FROM ...` (measured).
+- **No sentinel.** Where a document has `null`, a view has NULL: `import_id` of a sighting of this installation, `ended` of an open session, `state` and `health` of a URL with no log row, `reason`, `state_reason` and `cause` when there is none, `canon_removed` when no removed month is kept. A view never gives an empty string, a zero or the year 1970 for "no value". One exception: `tags` is never NULL, because the engine has no nullable array; at `meta` it holds only the tags that the level keeps ([#levels](#levels)), and `level` says that they are not the whole list.
 - **Canonical relays.** Every view that names a relay applies the loaded relay map ([#canonical](#canonical)), except `bb.session.url` and `bb.relay.url`, which name the URL that was asked or registered.
 - **Not in a view.** The rows of `checks` have no view: the latest result per check is `bb.relay_check_latest`, and the reader reads `bigbrotr.checks` itself for the rows of one relay and day. Whether collect reads a relay now is a fact of the running role, not of the record, so `bb.relay` has no column for it: with `[collect] relays = "discovered"` and collect running, the collected relays are the rows with `state = 'active'`. The country of an address (the `geo` check, `ip_info`) has no view either; its counts are `/v1/relays/counts?by=country`.
 - **Scan views merge per partition.** A scan view with `FINAL` sets `do_not_merge_across_partitions_select_final = 1` in its own query, so `SELECT kind, count() FROM bb.event GROUP BY kind` runs per month under the reader's 4 GB cap ([#exact-counts](#exact-counts)). Still, a scan view reads everything it covers: the SQL reference starts with one page "question → view" that lists the statistics views first and marks each slow scan view with what to filter by ([api.md#sql-questions](api.md#sql-questions)). A slow scan view says the same in its comment (`Slow: give ...`), which `SCHEMA.md` shows: `bb.event` and `bb.sighting` need a kind and a `created_at` range, `bb.session` a relay (`sessions` is sorted by relay). The others read a small table or one row per relay and are not slow.
@@ -1655,44 +1654,45 @@ Four of the definitions (`bb.sighting` and `bb.current_profile` checked on Click
 ```sql
 CREATE VIEW bb.event AS
 SELECT lower(hex(id)) AS id, lower(hex(pubkey)) AS pubkey, kind, created_at, tags,
-       if(level = 'full', content, NULL) AS content, if(level = 'meta', NULL, lower(hex(sig))) AS sig, level, content_len, ins
+       if(level = 'full', content, NULL) AS content, if(level = 'meta', NULL, lower(hex(sig))) AS sig, level,
+       content_len AS content_bytes, toDate(ins) AS insert_day
 FROM bigbrotr.events FINAL
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'One row per event id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';
--- from v0.4 the view also joins the marks deleted, expired, vanished (data.md#current-state)
+-- from v0.4 the view also joins the marks deletion_requested, expired, vanish_requested (data.md#current-state)
 
 CREATE VIEW bb.sightings_of AS
 WITH loc AS (SELECT created_at FROM bigbrotr.id_index
              WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
-SELECT {id:String} AS id, r.url AS relay_url,
+SELECT {id:String} AS id, r.url AS relay,
        replaceOne(toString(s.method), '_auth', '') AS method,
        if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       s.src AS src, min(s.first_seen) AS first_seen,
-       if(method = 'live' AND src = 0,
+       nullIf(s.src, 0) AS import_id, min(s.first_seen) AS first_seen,
+       if(method = 'live' AND s.src = 0,
           toUnixTimestamp64Milli(min(s.first_seen)) - any(s.created_at) * 1000, NULL) AS delay_ms
 FROM bigbrotr.sightings AS s
 INNER JOIN bigbrotr.relays AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
 WHERE s.created_at IN (SELECT created_at FROM loc) AND s.id = unhex({id:String})
-GROUP BY relay_url, method, access, src
-COMMENT 'Which relays had event {id}, by method, access and source, first seen when. Reads about ten rows.';
+GROUP BY r.url, method, access, s.src
+COMMENT 'Which relays had event {id}, by method, access and import run, first seen when. Reads about ten rows.';
 
 CREATE VIEW bb.sighting AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, any(s.kind) AS kind, r.url AS relay_url,
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, any(s.kind) AS kind, r.url AS relay,
        replaceOne(toString(s.method), '_auth', '') AS method,
        if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       s.src AS src, min(s.first_seen) AS first_seen, min(s.ins) AS ins
+       nullIf(s.src, 0) AS import_id, min(s.first_seen) AS first_seen, toDate(min(s.ins)) AS insert_day
 FROM bigbrotr.sightings AS s
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
-GROUP BY s.created_at, s.id, relay_url, method, access, src
+GROUP BY s.created_at, s.id, r.url, method, access, s.src
 SETTINGS optimize_aggregation_in_order = 1
-COMMENT 'One row per event, canonical relay, method, access and source; first_seen is the first over the addresses of the relay.';
+COMMENT 'One row per event, canonical relay, method, access and import run; first_seen is the first over the addresses of the relay.';
 
 CREATE VIEW bb.current_profile AS
 SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
        (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')   -- toString drops trailing zero bytes
-         OR (a.target != '' AND a.del_ca >= e.created_at) AS deleted,
+         OR (a.target != '' AND a.del_ca >= e.created_at) AS deletion_requested,
        if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
 FROM bigbrotr.events AS e FINAL
 LEFT JOIN (SELECT target, author, max(del_ca) AS del_ca FROM bigbrotr.deletion
@@ -1703,13 +1703,13 @@ WHERE e.kind = 0
       (SELECT kind, pubkey, tupleElement(max(w), 1), bitNot(tupleElement(max(w), 2))
        FROM bigbrotr.current WHERE kind = 0 GROUP BY kind, pubkey, d)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The current kind 0 of each author (data.md#current-state), deleted when a kind 5 of the author targets it.';
+COMMENT 'The current kind 0 of each author (data.md#current-state); deletion_requested when a kind 5 of the author targets it.';
 -- bb.current_follows and bb.current_relay_list: the same as bb.current_profile with kind 3 and kind 10002
 ```
 
-`bb.sighting` groups in the order of the `sightings` key, so its `GROUP BY` streams under the reader's memory cap. The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deleted` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version).
+`bb.sighting` groups in the order of the `sightings` key, so its `GROUP BY` streams under the reader's memory cap. The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deletion_requested` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version).
 
-Release: v0.3 (the base views, `bb.presence_of`, `bb.sample`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at the tag `0.10.0`: from then a change keeps every existing column; frozen at v1.0.
+Release: v0.3 (the base views, `bb.presence_of`, `bb.spot_check`, `bb.help`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at the tag `0.10.0`: from then a change keeps every existing column; frozen at v1.0.
 
 <a id="current-state"></a>
 ## Current state: replaceable and addressable events
@@ -1726,11 +1726,11 @@ Every version is kept and marked. The views show the current version.
 | `e` deletion (kind 5) | Marks the event with that id if the deletion's author equals the event's author. No time cut. |
 | `a` deletion (kind 5) | Marks every version of the coordinate with `created_at` at or before the deletion's `created_at`, same author. |
 | Deletion of a deletion | No effect. |
-| Vanish (kind 62) | NIP-62: the request names the relays it is for in `relay` tags, or `ALL_RELAYS`. With `ALL_RELAYS` it marks every event of that author with `created_at` at or before the request (`vanished`). With a list of relays it marks those events only in the reads about those relays (presence and deletion compliance), never for the whole archive. A request with no `relay` tag is invalid (NIP-62: it "MUST include at least one `relay` value") and marks nothing. `deletion` keeps the scope of each request ([statistics.md#deletion](statistics.md#deletion)). |
+| Vanish (kind 62) | NIP-62: the request names the relays it is for in `relay` tags, or `ALL_RELAYS`. With `ALL_RELAYS` it marks every event of that author with `created_at` at or before the request (`vanish_requested`). With a list of relays it marks those events only in the reads about those relays (presence and deletion compliance), never for the whole archive. A request with no `relay` tag is invalid (NIP-62: it "MUST include at least one `relay` value") and marks nothing. `deletion` keeps the scope of each request ([statistics.md#deletion](statistics.md#deletion)). |
 | Expiration (NIP-40) | Marks the event when its `expiration` tag is in the past at read time. A huge value never wraps: it is read as `UInt64`, saturated. The value `0`, one with a minus sign and a text that is no number are no expiration. |
 | Order | Winner first, then deletion and expiration marks. Marks are computed at read time; nothing is deleted. |
 | Levels | Coordinates and the mark `expired` work at every level: `meta` keeps the tags `d` and `expiration` ([#levels](#levels)). Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
-| Where marks show | `bb.event`, `bb.event_by_id` and every export carry `deleted`, `expired` and `vanished` (v0.4). |
+| Where marks show | `bb.event`, `bb.event_by_id` and every export carry `deletion_requested`, `expired` and `vanish_requested` (v0.4). |
 
 Two paths:
 

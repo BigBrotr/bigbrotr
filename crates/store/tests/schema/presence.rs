@@ -5,15 +5,15 @@ use bigbrotr_store::testkit::TempDb;
 use crate::fixture::{self, AT, C1, E1, E2, E4, E5, E7, E8, F1, HOUR, INS, S0};
 
 /// One answer: relay, presence, reason, absent_as_of in ms, proof.
-pub(crate) type Answer = (String, String, String, Option<i64>, String);
+pub(crate) type Answer = (String, String, Option<String>, Option<i64>, String);
 
 pub(crate) async fn presence_of(db: &TempDb, id: &str, at: i64) -> Vec<Answer> {
     db.clickhouse_as(&db.reader().await)
         .query(&fixture::views(
             db,
             &format!(
-                "SELECT relay_url, presence, reason, toUnixTimestamp64Milli(absent_as_of), proof \
-                 FROM bb.presence_of(id = '{id}', at = {at}) ORDER BY relay_url"
+                "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of), proof \
+                 FROM bb.presence_of(id = '{id}', at = {at}) ORDER BY relay"
             ),
         ))
         .fetch_all()
@@ -26,8 +26,8 @@ pub(crate) async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec
         .query(&fixture::views(
             db,
             &format!(
-                "SELECT relay_url, presence, reason, toUnixTimestamp64Milli(absent_as_of), proof \
-                 FROM bb.presence(relay_url = '{relay}', id = '{id}', at = {at})"
+                "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of), proof \
+                 FROM bb.presence(relay = '{relay}', id = '{id}', at = {at})"
             ),
         ))
         .fetch_all()
@@ -35,6 +35,7 @@ pub(crate) async fn presence(db: &TempDb, relay: &str, id: &str, at: i64) -> Vec
         .unwrap()
 }
 
+/// The answer of a row, with `reason` empty for the NULL of a word that has none.
 pub(crate) fn answer(
     relay: &str,
     presence: &str,
@@ -45,7 +46,7 @@ pub(crate) fn answer(
     (
         relay.to_owned(),
         presence.to_owned(),
-        reason.to_owned(),
+        (!reason.is_empty()).then(|| reason.to_owned()),
         absent_as_of,
         proof.to_owned(),
     )
@@ -59,9 +60,10 @@ fn session(id: u64, method: &str, t_from: u64, t_to: u64, status: &str, ended_h:
     )
 }
 
-fn sighting(method: &str, src: u16, first_seen: i64) -> String {
+/// The proof of a sighting of this installation.
+fn sighting(method: &str, first_seen: i64) -> String {
     format!(
-        r#"{{"sighting":{{"method":"{method}","access":"anon","src":{src},"first_seen_ms":{first_seen}}}}}"#
+        r#"{{"sighting":{{"method":"{method}","access":"anon","import_id":null,"first_seen_ms":{first_seen}}}}}"#
     )
 }
 
@@ -83,19 +85,13 @@ async fn presence_view_cases() {
     assert_eq!(
         presence_of(&db, E1, AT).await,
         [
-            answer(
-                "wss://a.example",
-                "served",
-                "",
-                None,
-                &sighting("live", 0, F1)
-            ),
+            answer("wss://a.example", "served", "", None, &sighting("live", F1)),
             answer(
                 "wss://b.example",
                 "served",
                 "",
                 None,
-                &sighting("req", 0, F1 + 2_000)
+                &sighting("req", F1 + 2_000)
             ),
             answer(
                 "wss://c.example",
@@ -146,37 +142,23 @@ async fn presence_view_cases() {
 
     // half an hour after the sessions started: every relay is collected, none of their sessions has ended
     let early = S0 + HOUR / 2;
-    let words: Vec<(String, String, String)> = presence_of(&db, E1, early)
+    let words: Vec<(String, String, Option<String>)> = presence_of(&db, E1, early)
         .await
         .into_iter()
         .map(|(r, p, x, _, _)| (r, p, x))
         .collect();
-    let mut want: Vec<(String, String, String)> = ["c", "d", "e", "f", "g", "h", "i", "k"]
+    let mut want: Vec<(String, String, Option<String>)> = ["c", "d", "e", "f", "g", "h", "i", "k"]
         .iter()
         .map(|r| {
             (
                 format!("wss://{r}.example"),
                 "unknown".to_owned(),
-                "not_asked".to_owned(),
+                Some("not_asked".to_owned()),
             )
         })
         .collect();
-    want.insert(
-        0,
-        (
-            "wss://b.example".to_owned(),
-            "served".to_owned(),
-            String::new(),
-        ),
-    );
-    want.insert(
-        0,
-        (
-            "wss://a.example".to_owned(),
-            "served".to_owned(),
-            String::new(),
-        ),
-    );
+    want.insert(0, ("wss://b.example".to_owned(), "served".to_owned(), None));
+    want.insert(0, ("wss://a.example".to_owned(), "served".to_owned(), None));
     assert_eq!(words, want);
     // before any session started and before the first sighting: no relay is collected yet
     assert_eq!(presence_of(&db, E1, F1 - 1).await, Vec::<Answer>::new());
@@ -199,7 +181,7 @@ async fn presence_view_cases() {
             "announced",
             "",
             None,
-            &sighting("neg", 0, F1 + 20_000)
+            &sighting("neg", F1 + 20_000)
         )]
     );
     assert_eq!(
@@ -209,7 +191,7 @@ async fn presence_view_cases() {
             "served",
             "",
             None,
-            &sighting("req", 0, F1 + 7_000)
+            &sighting("req", F1 + 7_000)
         )],
         "a sighting on the alias address 3 only"
     );
@@ -255,7 +237,7 @@ async fn presence_view_cases() {
             "served",
             "",
             None,
-            &sighting("live", 0, S0 + 10 * HOUR)
+            &sighting("live", S0 + 10 * HOUR)
         )]
     );
     // before the sighting written after the prune arrived, the marker holds
@@ -436,7 +418,7 @@ async fn presence_unserved_not_absent() {
             "served",
             "",
             None,
-            &sighting("req", 0, served)
+            &sighting("req", served)
         )]
     );
 }
@@ -647,7 +629,7 @@ async fn presence_beside_a_running_prune() {
     let relays = ["wss://a.example", "wss://b.example", "wss://c.example"];
     let removed = |relay| answer(relay, "unknown", "removed", None, &removal(2, "keep", at));
     let served = |relay, method, first_seen| {
-        answer(relay, "served", "", None, &sighting(method, 0, first_seen))
+        answer(relay, "served", "", None, &sighting(method, first_seen))
     };
     let [a, b, c] = relays;
     for (state, on_a) in [("running", removed(a)), ("done", served(a, "live", F1))] {

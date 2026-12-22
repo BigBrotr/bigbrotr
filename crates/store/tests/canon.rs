@@ -205,7 +205,7 @@ async fn identity_until_aliases() {
     assert_eq!(through_dictionary(&db, &ids).await, identity);
     let view: Vec<(String, u64)> = db
         .clickhouse()
-        .query("SELECT relay_url, count() FROM bb_sighting GROUP BY relay_url ORDER BY relay_url")
+        .query("SELECT relay, count() FROM bb_sighting GROUP BY relay ORDER BY relay")
         .fetch_all()
         .await
         .unwrap();

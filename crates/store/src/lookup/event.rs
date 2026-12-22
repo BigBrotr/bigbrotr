@@ -138,7 +138,7 @@ impl Reads<'_> {
                 let arrival_ms = arrivals
                     .iter()
                     .find(|(id, _)| *id == body.id)
-                    .map_or((i64::from(body.ins) + 1) * DAY_MS, |(_, ms)| *ms);
+                    .map_or((i64::from(body.insert_day) + 1) * DAY_MS, |(_, ms)| *ms);
                 Version { body, arrival_ms }
             })
             .collect())
@@ -171,7 +171,7 @@ impl Reads<'_> {
     /// with provenance `off` holds some instant of its insert day (the newest row at or before the day's start, or a
     /// row inside the day) and no sighting of this installation was written on that day.
     pub(super) async fn provenance(&self, body: &Body) -> Result<Provenance, Error> {
-        let start = i64::from(body.ins) * DAY_MS;
+        let start = i64::from(body.insert_day) * DAY_MS;
         let periods: Vec<(i64, String)> = self
             .query(
                 "SELECT toUnixTimestamp64Milli(at), toString(provenance) FROM bigbrotr.config_log \
@@ -199,7 +199,7 @@ impl Reads<'_> {
             .query(&format!(
                 "SELECT count() FROM bigbrotr.sightings FINAL \
                  WHERE created_at = {} AND id = unhex('{}') AND src = 0 AND ins = {}",
-                body.created_at, body.id, body.ins
+                body.created_at, body.id, body.insert_day
             ))
             .fetch_one()
             .await
@@ -254,7 +254,7 @@ impl Reads<'_> {
                 sig: true,
                 at: VerifiedAt::Admission,
             },
-            ins: date(body.ins),
+            ins: date(body.insert_day),
             provenance,
             sightings,
             presence,
@@ -354,7 +354,7 @@ impl Reads<'_> {
         }
         let list: Vec<&String> = urls.iter().collect();
         let rows: Vec<(String, String)> = self
-            .query("SELECT url, canonical_url FROM bb.relay WHERE has(?, url)")
+            .query("SELECT url, relay FROM bb.relay WHERE has(?, url)")
             .bind(list)
             .fetch_all()
             .await
@@ -368,7 +368,7 @@ fn counts(rows: &[page::Row]) -> Option<SightingCounts> {
     let first_seen_ms = rows.iter().map(|r| r.first_seen_ms).min()?;
     let first_live_ms = rows
         .iter()
-        .filter(|r| r.method == "live" && r.src == 0)
+        .filter(|r| r.method == "live" && r.import_id.is_none())
         .map(|r| r.first_seen_ms)
         .min();
     let by = |m: &str| crate::count(rows.iter().filter(|r| r.method == m).count());

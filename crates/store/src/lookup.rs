@@ -263,12 +263,13 @@ struct Body {
     content: Option<String>,
     sig: Option<String>,
     level: String,
-    ins: u16,
+    /// Days since 1970-01-01.
+    insert_day: u16,
 }
 
 /// The columns of `Body`, as every view of a body names them.
 const BODY: &str =
-    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
+    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, insert_day";
 
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).

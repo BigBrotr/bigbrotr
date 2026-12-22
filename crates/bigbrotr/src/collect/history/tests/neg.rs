@@ -83,7 +83,7 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
         reads_threads: 1,
     }
     .statement(&format!(
-        "SELECT presence FROM bb.presence(relay_url = '{}', id = '{}', at = {at})",
+        "SELECT presence FROM bb.presence(relay = '{}', id = '{}', at = {at})",
         url.as_str(),
         hex::encode(id.0)
     ));

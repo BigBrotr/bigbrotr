@@ -355,7 +355,7 @@ async fn alerts(
 /// The addresses that the relay map counts under `url`, in URL order.
 async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
     reads
-        .query("SELECT url FROM bb.relay WHERE canonical_url = ? AND url != canonical_url ORDER BY url")
+        .query("SELECT url FROM bb.relay WHERE relay = ? AND url != relay ORDER BY url")
         .bind(url)
         .fetch_all()
         .await
@@ -394,10 +394,8 @@ struct Sessions {
 impl Sessions {
     async fn read(reads: &Reads<'_>, relay: u32, now_ms: i64) -> Result<Sessions, Error> {
         let open = "status = 'open'";
-        let day = format!(
-            "status != 'open' AND ended >= fromUnixTimestamp64Milli({})",
-            now_ms - DAY_MS
-        );
+        // no time for an open session: `ended` is NULL
+        let day = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
         reads
             .query(&format!(
                 "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
@@ -408,7 +406,7 @@ impl Sessions {
                    sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
                    sumIf(found, {day} AND method = 'neg') AS announced_d1, \
                    sumIf(found, status != 'open' AND method = 'neg') AS announced_total \
-                 FROM bb.session WHERE relay = ?"
+                 FROM bb.session WHERE relay_id = ?"
             ))
             .bind(relay)
             .fetch_one()

@@ -794,12 +794,12 @@ CREATE OR REPLACE VIEW bb.event (
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level: full keeps everything, lean drops content, meta also drops tags and sig.',
-  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
-  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level: days since 1970-01-01, UTC.'
+  content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
+  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.'
 ) AS
 SELECT lower(hex(id)) AS id, lower(hex(pubkey)) AS pubkey, kind, created_at, tags,
        if(level = 'full', content, NULL) AS content, if(level = 'meta', NULL, lower(hex(sig))) AS sig, level,
-       content_len, ins
+       content_len AS content_bytes, toDate(ins) AS insert_day
 FROM bigbrotr.events FINAL
 SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'One row per event id. Slow: give a kind and a created_at range; one id is bb.event_by_id. content is NULL unless level = full. Exact: rows merged with FINAL, per month.';
@@ -808,40 +808,48 @@ CREATE OR REPLACE VIEW bb.sighting (
   id         String        COMMENT 'Event id, lower-case hex.',
   created_at UInt64        COMMENT 'created_at of the event.',
   kind       UInt16        COMMENT 'Kind of the event.',
-  relay_url  String        COMMENT 'The canonical relay: the address, or the relay it is an alias of (relay map).',
+  relay      String        COMMENT 'The canonical relay: the address, or the relay it is an alias of (relay map).',
   method     String        COMMENT 'How the copy came: live, req, neg (announced by NIP-77, not served) or import.',
   access     String        COMMENT 'anon, or auth when the relay asked for NIP-42 AUTH.',
-  src        UInt16        COMMENT '0: this installation; N: the import run N.',
+  import_id  Nullable(UInt16) COMMENT 'The import run that brought the row; NULL for a sighting of this installation.',
   first_seen DateTime64(3) COMMENT 'First arrival over the addresses of the relay, UTC milliseconds; live: local receive time.',
-  ins        UInt16        COMMENT 'First insert day of the row: days since 1970-01-01, UTC.'
+  insert_day Date          COMMENT 'The UTC day the first row of the sighting entered.'
 ) AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, r.url AS relay_url,
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, r.url AS relay,
        replaceOne(toString(s.method), '_auth', '') AS method,
        if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       s.src AS src, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen, CAST(min(s.ins) AS UInt16) AS ins
+       nullIf(s.src, 0) AS import_id, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
+       toDate(min(s.ins)) AS insert_day
 FROM bigbrotr.sightings AS s
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
-GROUP BY s.created_at, s.id, relay_url, method, access, src
+GROUP BY s.created_at, s.id, r.url, method, access, s.src
 SETTINGS optimize_aggregation_in_order = 1
-COMMENT 'One row per event, canonical relay, method, access and source. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
+COMMENT 'One row per event, canonical relay, method, access and import run. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
 
 CREATE OR REPLACE VIEW bb.relay (
-  relay_id          UInt32                   COMMENT 'Registry id of the address.',
+  relay_id          UInt32                   COMMENT 'Registry number of the address.',
   url               String                   COMMENT 'The address: canonical URL with its path.',
-  canonical_url     String                   COMMENT 'The relay the address counts as in every other view (relay map): url itself unless an alias.',
+  relay             String                   COMMENT 'The relay that the address counts as in every other view (relay map): url itself unless an alias.',
   network           Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Network of the address; import for the pseudo relay of an import.',
-  state             Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State from the latest relay_state_log row; empty when the address has none.',
-  state_reason      String                   COMMENT 'Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay.',
-  health            Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health from the latest relay_state_log row.',
-  round_outcome     Enum8('' = 0, 'answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5) COMMENT 'Outcome of the latest census round that changed it; empty when no round wrote a row.',
-  alias_of_url      Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
+  state             Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State from the latest relay_state_log row; NULL when the address has none.',
+  state_reason      Nullable(String)         COMMENT 'Reason of the latest row that changed the state, such as down-7d or refused-30d for a dormant relay; NULL when no row did.',
+  health            Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health from the latest relay_state_log row; NULL when the address has none.',
+  round_outcome     Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) COMMENT 'Outcome of the latest census round that changed it; NULL when no round wrote a row.',
+  alias_of          Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
   discovered_at     DateTime64(3)            COMMENT 'When the address entered the registry, UTC milliseconds.',
   discovered_source String                   COMMENT 'Where the address was found first.'
 ) AS
-SELECT r.id AS relay_id, r.url AS url, c.url AS canonical_url, r.network AS network, l.state AS state,
-       toString(l.state_reason) AS state_reason, l.health AS health, l.round_outcome AS round_outcome,
-       if(l.state = 'alias', a.url, NULL) AS alias_of_url, r.discovered_at AS discovered_at,
+SELECT r.id AS relay_id, r.url AS url, c.url AS relay, r.network AS network,
+       CAST(nullIf(toString(l.state), '')
+            AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
+       nullIf(toString(l.state_reason), '') AS state_reason,
+       CAST(nullIf(toString(l.health), '')
+            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+       CAST(nullIf(toString(l.round_outcome), '')
+            AS Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)))
+         AS round_outcome,
+       if(l.state = 'alias', a.url, NULL) AS alias_of, r.discovered_at AS discovered_at,
        toString(r.discovered_source) AS discovered_source
 FROM bigbrotr.relays AS r FINAL
 LEFT JOIN (SELECT relay, argMax(to_state, at) AS state, argMaxIf(reason, at, from_state != to_state) AS state_reason,
@@ -853,22 +861,22 @@ LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GRO
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS a
        ON a.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.alias_of), l.alias_of)
 SETTINGS join_use_nulls = 0
-COMMENT 'One row per relay address, with its latest state. url is the address; canonical_url applies the relay map.';
+COMMENT 'One row per relay address, with its latest state. url is the address; relay applies the relay map.';
 
 CREATE OR REPLACE VIEW bb.session (
   id            UInt64                          COMMENT 'Session id, never reused.',
-  relay_url     String                          COMMENT 'The address that was asked (no relay map: the address is the fact).',
-  relay         UInt32                          COMMENT 'Registry id of the address.',
+  url           String                          COMMENT 'The address that was asked (no relay map: the address is the fact).',
+  relay_id      UInt32                          COMMENT 'Registry number of the address.',
   access        Enum8('anon' = 1, 'auth' = 2)   COMMENT 'anon, or auth after NIP-42 AUTH.',
   method        Enum8('live' = 1, 'req' = 2, 'neg' = 3) COMMENT 'live (arrival window), req (REQ walk) or neg (NIP-77).',
   filter        String                          COMMENT 'The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds.',
   t_from        UInt64                          COMMENT 'req, neg: start of the created_at window covered, included.',
   t_to          UInt64                          COMMENT 'req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing.',
   started       DateTime64(3)                   COMMENT 'When the session started; live: start of the arrival window covered.',
-  ended         DateTime64(3)                   COMMENT 'When the session ended; 1970-01-01 while open.',
+  ended         Nullable(DateTime64(3))         COMMENT 'When the session ended; NULL while it is open.',
   found         UInt64                          COMMENT 'Copies or ids found.',
   missing       UInt64                          COMMENT 'neg: ids unserved by the relay (docs/spec/collect.md#nip77).',
-  remote_ids    UInt64                          COMMENT 'neg: size of the set of the relay for the window; 0 for req and live.',
+  remote_ids    Nullable(UInt64)                COMMENT 'neg: size of the set of the relay for the window; NULL for req and live.',
   bytes         UInt64                          COMMENT 'Bytes received in the session.',
   messages      UInt64                          COMMENT 'Relay messages received.',
   pages         UInt32                          COMMENT 'REQ pages or NEG-MSG rounds.',
@@ -880,29 +888,31 @@ CREATE OR REPLACE VIEW bb.session (
                       'budget' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
-SELECT s.id AS id, r.url AS relay_url, s.relay AS relay, s.access AS access, s.method AS method, s.filter AS filter,
-       s.t_from AS t_from, s.t_to AS t_to, s.started AS started, s.ended AS ended, s.found AS found,
-       s.missing AS missing, s.remote_ids AS remote_ids, s.bytes AS bytes, s.messages AS messages, s.pages AS pages,
+SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,
+       s.t_from AS t_from, s.t_to AS t_to, s.started AS started,
+       if(s.status = 'open', NULL, s.ended) AS ended, s.found AS found, s.missing AS missing,
+       if(s.method = 'neg', s.remote_ids, NULL) AS remote_ids, s.bytes AS bytes, s.messages AS messages,
+       s.pages AS pages,
        CAST(s.rejected, 'Map(String, UInt32)') AS rejected, arrayMap(x -> lower(hex(x)), s.unserved) AS unserved,
        s.tls AS tls, s.status AS status, s.missing_known AS missing_known
 FROM bigbrotr.sessions AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
-COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay, the registry id. Exact: rows merged with FINAL.';
+COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay_id. Exact: rows merged with FINAL.';
 
-CREATE OR REPLACE VIEW bb.sample (
+CREATE OR REPLACE VIEW bb.spot_check (
   id         String        COMMENT 'The event id asked, lower-case hex.',
   created_at UInt64        COMMENT 'created_at of the event.',
   kind       UInt16        COMMENT 'Kind of the event.',
-  relay_url  String        COMMENT 'The canonical relay of the address asked (relay map).',
-  session    UInt64        COMMENT 'The session that sampled the id (bb.session).',
+  relay      String        COMMENT 'The canonical relay of the address asked (relay map).',
+  session    UInt64        COMMENT 'The session whose spot check asked the id (bb.session).',
   claim      Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) COMMENT 'Why the id was asked.',
   outcome    Enum8('served' = 1, 'not_served' = 2, 'not_checkable' = 3) COMMENT 'What the relay did with the request.',
   asked_at   DateTime64(3) COMMENT 'The last request for the id, UTC milliseconds.',
-  ins        UInt16        COMMENT 'Insert day of the epoch that wrote the row.'
+  insert_day Date          COMMENT 'The UTC insert day of the epoch that wrote the row.'
 ) AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, s.kind AS kind, r.url AS relay_url, s.session AS session,
-       s.claim AS claim, s.outcome AS outcome, s.asked_at AS asked_at, s.ins AS ins
+SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, s.kind AS kind, r.url AS relay, s.session AS session,
+       s.claim AS claim, s.outcome AS outcome, s.asked_at AS asked_at, toDate(s.ins) AS insert_day
 FROM bigbrotr.samples AS s FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
@@ -910,19 +920,21 @@ SETTINGS do_not_merge_across_partitions_select_final = 1
 COMMENT 'One row per id that a spot check asked a relay again, with the claim and the outcome. Exact: rows merged with FINAL, per month.';
 
 CREATE OR REPLACE VIEW bb.relay_check_latest (
-  relay_url String        COMMENT 'The canonical relay (relay map).',
-  type      Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8,
+  relay      String        COMMENT 'The canonical relay (relay map).',
+  type       Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5, 'dns' = 6, 'ssl' = 7, 'net' = 8,
                   'geo' = 9, 'stored' = 10, 'retained' = 11) COMMENT 'The check; dns, ssl, net and geo are checks of the host of the relay.',
-  at        DateTime64(3) COMMENT 'Start of the latest check of this type, UTC milliseconds.',
-  status    Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) COMMENT 'Result of the check.',
-  reason    String        COMMENT 'Why it failed or was skipped, from a closed list; empty when ok.',
-  ms        Nullable(UInt32) COMMENT 'Time of the check in milliseconds; NULL when not measured.',
-  health    Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health of the relay after its latest check.'
+  checked_at DateTime64(3) COMMENT 'Start of the latest check of this type, UTC milliseconds.',
+  status     Enum8('ok' = 1, 'fail' = 2, 'skip' = 3, 'unknown' = 4) COMMENT 'Result of the check.',
+  reason     Nullable(String) COMMENT 'Why it failed or was skipped, from a closed list; NULL when ok.',
+  ms         Nullable(UInt32) COMMENT 'Time of the check in milliseconds; NULL when not measured.',
+  health     Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health of the relay after its latest check; NULL when only its host was checked.'
 ) AS
 -- the latest row as one tuple: argMax of a Nullable column alone would skip a NULL ms
-SELECT r.url AS relay_url, l.type AS type, max(l.at) AS at,
+SELECT r.url AS relay, l.type AS type, max(l.at) AS checked_at,
        argMax(tuple(l.status, toString(l.reason), l.ms), l.at) AS latest,
-       latest.1 AS status, latest.2 AS reason, latest.3 AS ms, any(h.health) AS health
+       latest.1 AS status, nullIf(latest.2, '') AS reason, latest.3 AS ms,
+       CAST(nullIf(toString(any(h.health)), '')
+            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health
 FROM (SELECT relay, type, at, status, reason, ms FROM bigbrotr.relay_latest FINAL WHERE relay != 0
       UNION ALL
       SELECT x.id AS relay, l.type, l.at, l.status, l.reason, l.ms
@@ -935,22 +947,25 @@ LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay
                   argMax(health, at) AS health
            FROM bigbrotr.relay_latest FINAL WHERE relay != 0 GROUP BY c) AS h
        ON h.c = r.id
-GROUP BY relay_url, type
+GROUP BY r.url, l.type
 SETTINGS join_use_nulls = 0
 COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
 
 CREATE OR REPLACE VIEW bb.derived_state (
-  tbl           String        COMMENT 'The derived table.',
-  done_ins      UInt16        COMMENT 'The last insert day the table holds: days since 1970-01-01, UTC.',
-  epoch         UInt32        COMMENT 'Build epoch; a rebuild starts a new one.',
-  canon         UInt32        COMMENT 'Relay map version the table was built with.',
-  canon_removed UInt32        COMMENT 'Oldest relay map version of the rows kept for removed months; 0: none.',
-  kept_months   Array(UInt32) COMMENT 'Months (YYYYMM) kept because their source was removed.',
+  table_name    String           COMMENT 'The derived table.',
+  as_of         Nullable(Date)   COMMENT 'The last insert day that the table holds, UTC; NULL before the first.',
+  epoch         UInt32           COMMENT 'Build epoch; a rebuild starts a new one.',
+  canon         UInt32           COMMENT 'Relay map version the table was built with.',
+  canon_removed Nullable(UInt32) COMMENT 'Oldest relay map version of the rows kept for removed months; NULL when none is kept.',
+  kept_months   Array(Date)      COMMENT 'Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040.',
   state         Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) COMMENT 'ok, rebuilding or failed.',
-  updated       DateTime64(3) COMMENT 'When the row was written, UTC milliseconds.'
+  updated       DateTime64(3)    COMMENT 'When the row was written, UTC milliseconds.'
 ) AS
-SELECT toString(tbl) AS tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated
-FROM bigbrotr.derived_state FINAL
+SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch, canon,
+       nullIf(d.canon_removed, 0) AS canon_removed,
+       arrayMap(m -> multiIf(m = 0, toDate('1970-01-01'), m = 1, toDate('2040-01-01'),
+                             toDateOrZero(toString(m * 100 + 1))), d.kept_months) AS kept_months, state, updated
+FROM bigbrotr.derived_state AS d FINAL
 COMMENT 'Freshness of each derived table and the relay map version it was built with.';
 
 -- Lookup views: parametric, each hits a key. The id, author and value parameters are hex.
@@ -964,8 +979,8 @@ CREATE OR REPLACE VIEW bb.event_by_id (
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
-  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+  content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
+  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.'
 ) AS
 WITH
   -- the id_index rows of the 8-byte prefix: prefixes collide, so up to 8 events (a 64-bit multi-collision of 9 ids)
@@ -974,7 +989,8 @@ WITH
      LIMIT 8)) AS l
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_bytes,
+       toDate(e.ins) AS insert_day
 FROM bigbrotr.events AS e FINAL
 -- the events key range of each row, as in bb.feed: kind and created_at from the tuple in has(l, ...), the pubkey
 -- prefix from startsWith, one term per row
@@ -987,28 +1003,28 @@ COMMENT 'The event {id}, as bb.event: through id_index, then the events key. No 
 
 CREATE OR REPLACE VIEW bb.sightings_of (
   id         String           COMMENT 'Event id, lower-case hex.',
-  relay_url  String           COMMENT 'The canonical relay (relay map).',
+  relay      String           COMMENT 'The canonical relay (relay map).',
   method     String           COMMENT 'live, req, neg (announced, not served) or import.',
   access     String           COMMENT 'anon or auth.',
-  src        UInt16           COMMENT '0: this installation; N: the import run N.',
+  import_id  Nullable(UInt16) COMMENT 'The import run that brought the row; NULL for a sighting of this installation.',
   first_seen DateTime64(3)    COMMENT 'First arrival over the addresses of the relay, UTC milliseconds.',
-  delay_ms   Nullable(Int64)  COMMENT 'first_seen - created_at in milliseconds, for local live sightings only; else NULL.'
+  delay_ms   Nullable(Int64)  COMMENT 'first_seen - created_at in milliseconds, for a live sighting of this installation only; else NULL.'
 ) AS
 WITH loc AS (SELECT created_at FROM bigbrotr.id_index
              WHERE id8 = substring(unhex({id:String}), 1, 8))   -- every id8 match: prefixes collide
-SELECT lower({id:String}) AS id, r.url AS relay_url,
+SELECT lower({id:String}) AS id, r.url AS relay,
        replaceOne(toString(s.method), '_auth', '') AS method,
        if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       s.src AS src, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
+       nullIf(s.src, 0) AS import_id, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
        -- a created_at from year 10000 on has no delay that fits: NULL
-       if(method = 'live' AND src = 0 AND any(s.created_at) < 253402300800,
+       if(method = 'live' AND s.src = 0 AND any(s.created_at) < 253402300800,
           toUnixTimestamp64Milli(min(s.first_seen)) - toInt64(any(s.created_at)) * 1000, NULL) AS delay_ms
 FROM bigbrotr.sightings AS s
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
 WHERE s.created_at IN (SELECT created_at FROM loc) AND s.id = unhex({id:String})
-GROUP BY relay_url, method, access, src
-COMMENT 'Which relays had event {id}, by method, access and source, first seen when. No row when provenance was off: config_log tells not recorded from no relay.';
+GROUP BY r.url, method, access, s.src
+COMMENT 'Which relays had event {id}, by method, access and import run, first seen when. No row when provenance was off: config_log tells not recorded from no relay.';
 
 CREATE OR REPLACE VIEW bb.events_of (
   id          String                                       COMMENT 'Event id, lower-case hex.',
@@ -1019,12 +1035,13 @@ CREATE OR REPLACE VIEW bb.events_of (
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
-  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+  content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
+  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.'
 ) AS
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_bytes,
+       toDate(e.ins) AS insert_day
 FROM bigbrotr.events AS e FINAL
 WHERE e.pubkey = unhex({author:String})
   AND (has({kinds:Array(UInt16)}, e.kind)                     -- the events key, per kind
@@ -1044,8 +1061,8 @@ CREATE OR REPLACE VIEW bb.feed (
   content     Nullable(String)                             COMMENT 'The content; NULL unless level = full.',
   sig         Nullable(String)                             COMMENT 'Signature, lower-case hex; NULL at level meta.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'Storage level.',
-  content_len UInt32                                       COMMENT 'Bytes of content as received, at every level.',
-  ins         UInt16                                       COMMENT 'Insert day of the first body row of this id at its level.'
+  content_bytes UInt32                                     COMMENT 'Bytes of content as received, at every level.',
+  insert_day  Date                                         COMMENT 'The UTC day the first body row of this id at its level entered.'
 ) AS
 WITH
   -- The newest 100 locator rows of the kind. Unmerged parts hold a row any number of times (a replayed epoch, a level
@@ -1063,7 +1080,8 @@ WITH
             optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_enable_optimizations = 1) AS n
 SELECT lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, e.created_at AS created_at,
        e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content,
-       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_len, e.ins AS ins
+       if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, e.level AS level, e.content_len AS content_bytes,
+       toDate(e.ins) AS insert_day
 FROM bigbrotr.events AS e FINAL
 -- One key range of events per locator row: the kind, the pubkey prefix pk4, and created_at, which the engine takes
 -- from the tuple in has(n, ...). It finds no key range through substring(pubkey, 1, 4) or an array of prefixes, only
@@ -1169,7 +1187,7 @@ CREATE OR REPLACE VIEW bb.coverage (
 ) AS
 WITH
   target AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
-             WHERE url = {relay_url:String}),
+             WHERE url = {relay:String}),
   addresses AS (SELECT id FROM bigbrotr.relays
                 WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
   removed AS (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m FROM bigbrotr.prune_log FINAL
@@ -1207,18 +1225,18 @@ WITH
               FROM ordered)
 SELECT min(t_from) AS t_from, max(t_to) AS t_to, uniqExact(session) AS sessions
 FROM grouped GROUP BY g ORDER BY t_from
-COMMENT 'The created_at windows that the closed {method} sessions with access {access} covered on the relay {relay_url} and its aliases: the union of their written windows, less their saturated seconds and the removed months. A window not listed is not covered.';
+COMMENT 'The created_at windows that the closed {method} sessions with access {access} covered on the relay {relay} and its aliases: the union of their written windows, less their saturated seconds and the removed months. A window not listed is not covered.';
 
--- The presence rule of v0.3 (docs/spec/data.md#presence), for one canonical relay or, with relay_url = '', for every
+-- The presence rule of v0.3 (docs/spec/data.md#presence), for one canonical relay or, with relay = '', for every
 -- relay that collect read up to {at}: a session started, or a connection row of collect in checks. A neg session
 -- proves no absence of its unserved ids: the relay said that it holds them.
 CREATE OR REPLACE VIEW bb.presence (
   id           String                  COMMENT 'Event id, lower-case hex.',
-  relay_url    String                  COMMENT 'The canonical relay (relay map).',
+  relay        String                  COMMENT 'The canonical relay (relay map).',
   presence     String                  COMMENT 'served, announced (only NIP-77 announcements), absent, or unknown at the instant at.',
-  reason       String                  COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else empty.',
+  reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
   absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it; else NULL.',
-  cause        String                  COMMENT 'The removal cause of a removal proof (from v0.5); else empty.',
+  cause        Nullable(String)        COMMENT 'The removal cause of a removal proof (from v0.5); else NULL.',
   proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, or the prune_log row; {} when there is none.'
 ) AS
 WITH
@@ -1262,13 +1280,13 @@ WITH
   removal.1 AS removed,
   rs AS (SELECT DISTINCT c FROM (
            SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
-           FROM bigbrotr.sessions WHERE {relay_url:String} = '' AND started <= t
+           FROM bigbrotr.sessions WHERE {relay:String} = '' AND started <= t
            UNION ALL
            SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
-           FROM bigbrotr.checks WHERE {relay_url:String} = '' AND method >= 128 AND relay != 0 AND at <= t
+           FROM bigbrotr.checks WHERE {relay:String} = '' AND method >= 128 AND relay != 0 AND at <= t
            UNION ALL
            SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS c
-           FROM bigbrotr.relays WHERE url = {relay_url:String} AND {relay_url:String} != '')),
+           FROM bigbrotr.relays WHERE url = {relay:String} AND {relay:String} != '')),
   addr AS (SELECT id AS a, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS c
            FROM bigbrotr.relays WHERE c IN rs),
   -- sightings up to the instant. An action that is done has deleted all that it removes, so a sighting that is still
@@ -1277,7 +1295,7 @@ WITH
                    countIf(method NOT IN ('neg', 'neg_auth')) AS served,
                    countIf(method IN ('neg', 'neg_auth')) AS announced,
                    argMin(tuple(replaceOne(toString(method), '_auth', ''),
-                                if(endsWith(toString(method), '_auth'), 'auth', 'anon'), src,
+                                if(endsWith(toString(method), '_auth'), 'auth', 'anon'), nullIf(src, 0),
                                 toUnixTimestamp64Milli(first_seen)),
                           tuple(method IN ('neg', 'neg_auth'), first_seen)) AS first
             FROM (SELECT relay, method, src, min(first_seen) AS first_seen, min(ins) AS ins
@@ -1321,18 +1339,19 @@ WITH
             FROM sess GROUP BY c),
   -- the four restricted kinds of docs/spec/collect.md#restricted: no session proves their absence
   has([4, 1059, 78, 30078], k) AS restricted,
+  'Tuple(sighting Tuple(method String, access String, import_id Nullable(UInt16), first_seen_ms Int64))'
+    AS sighting_json,
   'Tuple(session Tuple(id UInt64, method String, access String, t_from UInt64, t_to UInt64, status String, ended_ms Int64))'
     AS session_json
-SELECT lower({id:String}) AS id, u.url AS relay_url,
+SELECT lower({id:String}) AS id, u.url AS relay,
        multiIf(g.served > 0, 'served', g.announced > 0, 'announced', removed > 0 OR restricted, 'unknown',
                f.proving > 0, 'absent', 'unknown') AS presence,
-       multiIf(presence != 'unknown', '', removed > 0, 'removed', restricted, 'restricted_kind',
+       multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind',
                f.unprovable > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
        if(presence = 'absent', f.absent_at, NULL) AS absent_as_of,
-       '' AS cause,
+       CAST(NULL AS Nullable(String)) AS cause,
        multiIf(presence IN ('served', 'announced'),
-                 toJSONString(CAST(tuple(g.first),
-                                   'Tuple(sighting Tuple(method String, access String, src UInt16, first_seen_ms Int64))')),
+                 toJSONString(CAST(tuple(g.first), sighting_json)),
                presence = 'absent', toJSONString(CAST(tuple(f.proving_session), session_json)),
                reason = 'removed',
                  toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
@@ -1345,16 +1364,94 @@ LEFT JOIN sight AS g ON g.c = rs.c
 LEFT JOIN facts AS f ON f.c = rs.c
 WHERE known = 1 OR removed > 0
 SETTINGS join_use_nulls = 0
-COMMENT 'Did the relay {relay_url} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay_url = '''' gives every relay that collect read up to {at}: bb.presence_of.';
+COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay that collect read up to {at}: bb.presence_of.';
 
 CREATE OR REPLACE VIEW bb.presence_of (
   id           String                  COMMENT 'Event id, lower-case hex.',
-  relay_url    String                  COMMENT 'The canonical relay (relay map).',
+  relay        String                  COMMENT 'The canonical relay (relay map).',
   presence     String                  COMMENT 'served, announced, absent or unknown at the instant at.',
-  reason       String                  COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else empty.',
+  reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
   absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it; else NULL.',
-  cause        String                  COMMENT 'The removal cause of a removal proof (from v0.5); else empty.',
+  cause        Nullable(String)        COMMENT 'The removal cause of a removal proof (from v0.5); else NULL.',
   proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
 ) AS
-SELECT * FROM bb.presence(relay_url = '', id = {id:String}, at = {at:DateTime64(3)})
+SELECT * FROM bb.presence(relay = '', id = {id:String}, at = {at:DateTime64(3)})
 COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.';
+
+-- The list of the views: one row per view of bb, this one included. `bigbrotr schema docs` renders it into SCHEMA.md
+-- with the comments of the views (docs/spec/api.md#sql-views). An example runs as it is, on an empty record too.
+CREATE OR REPLACE VIEW bb.help (
+  view       String           COMMENT 'The view.',
+  family     Enum8('lookup' = 1, 'statistics' = 2, 'scan' = 3) COMMENT 'lookup: takes parameters and reads a key; statistics: counts that a job made; scan: groups over the record.',
+  parameters Nullable(String) COMMENT 'The parameters of a lookup view with their types; NULL for a view that takes none.',
+  answers    String           COMMENT 'The question that the view answers.',
+  cost       String           COMMENT 'What a read costs; slow: with the columns to filter by.',
+  example    String           COMMENT 'A query that runs.'
+) AS
+SELECT view, family, parameters, answers, cost, example FROM values(
+  'view String, family Enum8(''lookup'' = 1, ''statistics'' = 2, ''scan'' = 3), parameters Nullable(String), answers String, cost String, example String',
+  ('bb.event_by_id', 'lookup', 'id String',
+   'Which event has this id?',
+   'ms: one key range of the events',
+   'SELECT pubkey, kind, created_at, level, content FROM bb.event_by_id(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'')'),
+  ('bb.sightings_of', 'lookup', 'id String',
+   'Which relays had this event, how did each copy come, and when was it first seen?',
+   'ms: the sightings of one event',
+   'SELECT relay, method, import_id, first_seen FROM bb.sightings_of(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'') ORDER BY first_seen'),
+  ('bb.presence', 'lookup', 'relay String, id String, at DateTime64(3)',
+   'Did this relay have this event at this instant, and what proves it?',
+   'ms: the sightings of one event and the sessions of one relay',
+   'SELECT presence, reason, absent_as_of FROM bb.presence(relay = ''wss://relay.damus.io'', id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'')'),
+  ('bb.presence_of', 'lookup', 'id String, at DateTime64(3)',
+   'On which of the relays that collect read was this event at this instant?',
+   'ms: the sightings of one event; its sessions grow with the relays',
+   'SELECT presence, reason, count() AS relays FROM bb.presence_of(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'') GROUP BY presence, reason ORDER BY relays DESC'),
+  ('bb.events_of', 'lookup', 'author String, kinds Array(UInt16)',
+   'Which events of these kinds did this author sign? An empty list gives every kind.',
+   'ms: the key ranges of one author',
+   'SELECT kind, count() AS events FROM bb.events_of(author = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'', kinds = []) GROUP BY kind ORDER BY events DESC'),
+  ('bb.feed', 'lookup', 'kind UInt16',
+   'What are the newest 100 events of this kind?',
+   'ms: one key range for each of the 100 events',
+   'SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10'),
+  ('bb.tagged', 'lookup', 'name String, value String',
+   'Which events have this single-letter tag with this value?',
+   'ms up to 100 authors; with more it reads the kinds and months of the events',
+   'SELECT kind, count() AS events FROM bb.tagged(name = ''t'', value = ''bitcoin'') GROUP BY kind ORDER BY events DESC'),
+  ('bb.coverage', 'lookup', 'relay String, method String, access String',
+   'Which created_at windows of this relay did the sessions cover?',
+   'ms: the sessions of one relay',
+   'SELECT t_from, t_to, sessions FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
+  ('bb.relay', 'scan', NULL,
+   'Which relays does the registry hold, and in which state is each?',
+   'ms: one row per relay address',
+   'SELECT state, count() AS relays FROM bb.relay GROUP BY state ORDER BY relays DESC'),
+  ('bb.relay_check_latest', 'scan', NULL,
+   'What did the latest check of each type say of a relay?',
+   'ms: a few rows per relay',
+   'SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay = ''wss://relay.damus.io'' ORDER BY type'),
+  ('bb.spot_check', 'scan', NULL,
+   'Which ids did the spot checks ask again, and what did each relay do?',
+   'ms: the spot checks of the months that a filter on asked_at leaves',
+   'SELECT claim, outcome, count() AS ids FROM bb.spot_check WHERE asked_at >= now() - INTERVAL 7 DAY GROUP BY claim, outcome ORDER BY claim, outcome'),
+  ('bb.event', 'scan', NULL,
+   'Anything else over events.',
+   'slow: always with a kind and a created_at range',
+   'SELECT kind, count() AS events FROM bb.event WHERE kind IN (0, 1, 3) AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY kind ORDER BY events DESC'),
+  ('bb.sighting', 'scan', NULL,
+   'Anything else over sightings.',
+   'slow: always with a kind and a created_at range',
+   'SELECT relay, uniqExact(id) AS events FROM bb.sighting WHERE kind = 1 AND created_at >= toUnixTimestamp(now() - INTERVAL 1 DAY) GROUP BY relay ORDER BY events DESC LIMIT 20'),
+  ('bb.session', 'scan', NULL,
+   'What did collect ask of a relay, over which window, and how did it end?',
+   'slow: always with a relay_id',
+   'SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GROUP BY method, status ORDER BY sessions DESC'),
+  ('bb.derived_state', 'scan', NULL,
+   'Up to which insert day is each derived table built?',
+   'ms: one row per derived table',
+   'SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name'),
+  ('bb.help', 'scan', NULL,
+   'Which view answers my question?',
+   'ms: this list',
+   'SELECT view, parameters, answers, cost FROM bb.help'))
+COMMENT 'The first query of a reader: one row per view of bb, with the question that it answers, what a read costs, and a query that runs.';
