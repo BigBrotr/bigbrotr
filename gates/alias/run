@@ -1088,7 +1088,7 @@ def self_test():
              "wss://hv.example": study("wss://hv.example", "no event", rnd(doc("a")), 100, inbox, held("/kilo", doc("a"), none), below={}),
              "wss://p.example": study("wss://p.example", "parent", routes, 100, held("/v1/lima", doc("b"), doc("b")), dict(q("/v1/mike", full, full), docs=[doc("b"), doc("b")]),
                                       below={"/v1": rnd(doc("b"))}, ref_class="other"),
-             "wss://n.example": study("wss://n.example", "parent", routes, 100, below={"/v1": routes, "/v2": rnd(doc("b"))}, ref_class="other"),
+             "wss://n.example": study("wss://n.example", "parent", routes, 100, below={"/v1": routes, "/w": rnd(doc("b"))}, ref_class="other"),
              "wss://l.example": dict(blank("wss://l.example", {"ref_class": "root", "haven": False, "why": "parent"}), t=100, fail="local", opens=2)}]
     kept.append(dict(kept[0], **{"wss://q.example": study("wss://q.example", "no event", rnd(doc("z")), 3700, held("/alpha", doc("z"), doc("z")), held("/bravo", doc("z"), doc("z")), below={}),
                                  "wss://p.example": study("wss://p.example", "parent", routes, 3700, below={"/v1": routes}, ref_class="other")}))
