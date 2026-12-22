@@ -554,7 +554,6 @@ fn restore_takes_only_rules() {
     let i = Inputs {
         rejected_total: Some(7),
         repeated_bodies: Some(0.02),
-        shares_read: true,
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -616,7 +615,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
 
 /// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
 /// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
-const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
+const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
     (
         "LiveLagHigh",
         |i| i.live_lag_p95_s = Some(9.0),
@@ -661,9 +660,16 @@ const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
     ),
     (
         "SeenOnNoOtherHigh",
-        |i| (i.seen_on_no_other, i.shares_read) = (Some((9, 0.5)), true),
-        |i| (i.seen_on_no_other, i.shares_read) = (None, false),
-        |i| (i.seen_on_no_other, i.shares_read) = (None, true),
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.5))]),
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, None)]),
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.25))]),
+    ),
+    // collect asks its relay no more: `relay block`.
+    (
+        "SeenOnNoOtherHigh",
+        |i| i.shares = BTreeMap::from([(8, None), (9, Some(0.5))]),
+        |i| i.shares = BTreeMap::from([(8, None), (9, None)]),
+        |i| i.shares = BTreeMap::from([(8, None)]),
     ),
     (
         "BackupLate",

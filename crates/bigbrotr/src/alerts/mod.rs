@@ -178,11 +178,9 @@ pub(crate) struct Inputs {
     /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
     /// `None` and `ClockOffset` does not hold.
     pub(crate) clock_offset_s: Option<f64>,
-    /// The relay with the highest seen-on-no-other share (docs/spec/flow.md#seen-on-no-other), and that share; `None`
-    /// while no relay has one.
-    pub(crate) seen_on_no_other: Option<(i32, f64)>,
-    /// Whether `seen_on_no_other` is an answer: `None` is then "no relay has a share", else "not known yet".
-    pub(crate) shares_read: bool,
+    /// The seen-on-no-other share of each relay that collect asks (docs/spec/flow.md#seen-on-no-other); `None` while
+    /// that share is not known.
+    pub(crate) shares: BTreeMap<i32, Option<f64>>,
     /// The hosts refused more than once on the day of the counters, and the hosts with a status row of that day.
     pub(crate) refused_hosts: (u32, u32),
     /// Each role with a status row: collect from the part of the `governor` row, the others from `role_status`.
@@ -237,6 +235,16 @@ fn in_rows(_: &Inputs, _: &Alert) -> bool {
 /// The value of the stored row `w` holds `word`.
 fn says(w: &Alert, word: &str) -> bool {
     w.value.as_deref().is_some_and(|v| v.contains(word))
+}
+
+/// The relay that the value of `SeenOnNoOtherHigh` in the row `w` names.
+fn relay_of(w: &Alert) -> Option<i32> {
+    let (relay, _) = w
+        .value
+        .as_deref()?
+        .strip_prefix("relay ")?
+        .split_once(':')?;
+    relay.parse().ok()
 }
 
 fn with_target(i: &Inputs) -> bool {
@@ -337,7 +345,11 @@ pub(crate) const RULES: &[Rule] = &[
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
         condition: |i| {
-            let (relay, share) = i.seen_on_no_other.filter(|(_, s)| *s > 0.25)?;
+            let (relay, share) = i
+                .shares
+                .iter()
+                .filter_map(|(relay, share)| Some((relay, share.filter(|s| *s > 0.25)?)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))?;
             Some(format!(
                 "relay {relay}: seen on no other {:.1}%",
                 share * 100.0
@@ -346,7 +358,10 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: |i, _| i.shares_read,
+        // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
+        read: |i, w| {
+            relay_of(w).is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
+        },
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
         fix: "`bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so",
@@ -668,23 +683,21 @@ pub(crate) fn inputs(
         (m.restarts, m.restarts_known) = (n, true);
     }
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
-    // for a relay that is blocked and unblocked meanwhile. A share that is not a number never hides another relay's.
+    // for a relay that is blocked and unblocked meanwhile, and the first tick of a new one writes the rows before its
+    // part. A share that is not a number is not known.
     let sample = collect.and_then(|c| c.no_other);
-    let seen_on_no_other = relays
+    let held: BTreeMap<i32, f64> = relays
         .iter()
-        .filter(|_| sample.is_some_and(|s| s.enough))
-        .filter(|l| beside.collected.contains(&l.row.tick.relay))
         .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.seen_on_no_other?))))
         .filter(|(_, share)| share.is_finite())
-        .max_by(|a, b| a.1.total_cmp(&b.1));
-    let shares_read = sample.is_some_and(|s| {
-        if s.enough {
-            // With no share at all the rows are newer than the part: the first tick of a new collect writes them first.
-            seen_on_no_other.is_some() || beside.collected.is_empty()
-        } else {
-            now_ms.saturating_sub(s.since_ms) >= DAY_MS
-        }
-    });
+        .collect();
+    let share = |relay: &i32| match sample? {
+        s if s.enough => held.get(relay).copied(),
+        // Too few new bodies in 24 h for a share: no relay floods.
+        s if now_ms.saturating_sub(s.since_ms) >= DAY_MS => Some(0.0),
+        _ => None,
+    };
+    let shares = beside.collected.iter().map(|r| (*r, share(r))).collect();
     let listed_down = beside
         .listed
         .iter()
@@ -716,8 +729,7 @@ pub(crate) fn inputs(
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
         clock_offset_s: None,
-        seen_on_no_other,
-        shares_read,
+        shares,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
         parts: g.parts.filter(|_| fresh),

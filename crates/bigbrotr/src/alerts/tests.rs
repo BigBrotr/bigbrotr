@@ -157,7 +157,7 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
     ("SeenOnNoOtherHigh", 0, |i, v| {
-        i.seen_on_no_other = Some((7, v))
+        i.shares = BTreeMap::from([(7, Some(v))])
     }),
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
@@ -443,8 +443,8 @@ fn conditions_at_start_values() {
         ),
         (
             "SeenOnNoOtherHigh",
-            |i| i.seen_on_no_other = Some((912, 0.2501)),
-            |i| i.seen_on_no_other = Some((912, 0.25)),
+            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.2501)), (913, None)]),
+            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.25)), (913, None)]),
             "relay 912: seen on no other 25.0%",
         ),
         (
@@ -491,7 +491,7 @@ fn conditions_at_start_values() {
         rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
-        seen_on_no_other: None,
+        shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
         parts: None,
         chain: None,
@@ -622,9 +622,9 @@ async fn inputs_from_status_rows() {
     let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
     let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
-        (i.seen_on_no_other, ages, i.rejected_total),
+        (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
-            Some((hostile.row.tick.relay, f64::from(0.004_f32))),
+            Some(f64::from(0.004_f32)),
             vec![("collect", 2_000)],
             Some(1)
         )
@@ -701,7 +701,7 @@ async fn inputs_hostile_and_race() {
         if stale {
             // The share is one that nobody renews.
             assert_eq!(holding(&i), ["RoleDown"], "part at {part_ms}");
-            assert_eq!((value, i.shares_read), (None, false));
+            assert_eq!((value, i.shares[&flood]), (None, None));
             continue;
         }
         assert_eq!(holding(&i), ["SeenOnNoOtherHigh"], "part at {part_ms}");

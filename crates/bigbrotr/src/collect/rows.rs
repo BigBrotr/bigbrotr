@@ -390,17 +390,6 @@ impl Rows {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let mut invalid = self.board.invalid_on(at);
-        // Only a running actor has a share: nothing renews the share of another relay, which would count as the one of
-        // now once the relay is `active` again. A relay that left while collect was down has a row and no snapshot.
-        let stale = rows
-            .values()
-            .map(|l| &l.row.tick)
-            .filter(|t| t.seen_on_no_other.is_some())
-            .filter(|t| !u32::try_from(t.relay).is_ok_and(|r| snapshots.contains_key(&RelayId(r))))
-            .map(|t| Tick {
-                seen_on_no_other: None,
-                ..t.clone()
-            });
         let ticks: Vec<Tick> = snapshots
             .iter()
             .filter_map(|(relay, s)| {
@@ -417,13 +406,40 @@ impl Rows {
                 };
                 Some(tick(key, rows.get(&key).map(|l| &l.row.tick), s, ours))
             })
-            .chain(stale)
             .collect();
         if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
             self.board.put_back(removed);
         }
+        self.clear_shares(&rows, &snapshots).await;
         seen
+    }
+
+    /// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
+    /// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
+    /// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
+    async fn clear_shares(
+        &self,
+        rows: &HashMap<i32, &Listed>,
+        snapshots: &BTreeMap<RelayId, Status>,
+    ) {
+        let mut left: BTreeMap<SystemTime, Vec<Tick>> = BTreeMap::new();
+        for l in rows.values() {
+            let t = &l.row.tick;
+            let written = u32::try_from(t.relay).is_ok_and(|r| snapshots.contains_key(&RelayId(r)));
+            if t.seen_on_no_other.is_some() && !written {
+                left.entry(l.row.at).or_default().push(Tick {
+                    seen_on_no_other: None,
+                    ..t.clone()
+                });
+            }
+        }
+        for (at, ticks) in left {
+            if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
+                tracing::warn!(error = %e, "old shares not cleared; the next tick clears them");
+                return;
+            }
+        }
     }
 
     /// The socket state of each of `snapshots` with the run of refused rounds of its row in `rows`, which the tick
@@ -751,8 +767,8 @@ pub(super) mod tests {
 
     // Property: only a running actor has a share. The tick after the actor of a relay stopped writes its last snapshot
     // with no share. A relay that left while collect was down gives the next collect no snapshot: its first tick takes
-    // the share of the earlier process away and keeps every other column, and the tick after writes nothing. The share
-    // of 0 of a relay that runs stays. Source of truth: docs/spec/flow.md#seen-on-no-other, the rows planted here.
+    // the share of the earlier process away and keeps every other column and the time of the row. The share of 0 of a
+    // relay that runs stays. Source of truth: docs/spec/flow.md#seen-on-no-other, the rows planted here.
     #[tokio::test]
     async fn only_a_running_actor_has_a_share() {
         let db = TempDb::new().await;
@@ -791,9 +807,42 @@ pub(super) mod tests {
         next.tick(&[runs], s(4)).await;
         row.seen_on_no_other = None;
         let taken = rows().await;
-        assert_eq!((&taken[0].row.tick, taken[0].row.at), (&row, s(4)));
-        next.tick(&[runs], s(5)).await;
-        assert_eq!(rows().await[0].row.at, s(4), "a row that did not change");
+        assert_eq!((&taken[0].row.tick, taken[0].row.at), (&row, s(3)));
+        assert_eq!(taken[1].row.at, s(4));
+    }
+
+    // Property: the reject counts of a day do not count in a later one, also when a collect of the later day took the
+    // share out of the row: the relay had 8 false signatures on day d and left while collect was down; a collect of day
+    // d + 1 starts without it, and a later one of that day has its actor again. Source of truth:
+    // docs/spec/data.md#postgresql (`invalid`: counts by reject reason today), the counts planted here.
+    #[tokio::test]
+    async fn a_cleared_share_keeps_the_day_of_its_row() {
+        let db = TempDb::new().await;
+        let url = canonical("wss://a.example.net").unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap();
+        let relay = i32::try_from(id.0).unwrap();
+        let invalid = async || {
+            let rows = relay_status::list(db.postgres()).await.unwrap();
+            let t = &rows[0].row.tick;
+            (t.invalid.clone(), t.seen_on_no_other)
+        };
+        let (d, bad) = (20_000, serde_json::json!({"bad_sig": 8}));
+
+        let collect = Collecting::start(&db).await;
+        collect.live(&[relay], 100_000, at(day_ms(d, 0)));
+        collect
+            .0
+            .board
+            .rejected(id, day_ms(d, 1), &counts(&[("bad_sig", 8)]));
+        collect.tick(&[relay], at(day_ms(d, 10_000))).await;
+        assert_eq!(invalid().await, (Some(bad.clone()), Some(1.0)));
+
+        let next = Collecting::start(&db).await;
+        next.tick(&[], at(day_ms(d + 1, 10_000))).await;
+        assert_eq!(invalid().await, (Some(bad), None));
+        let last = Collecting::start(&db).await;
+        last.tick(&[relay], at(day_ms(d + 1, 20_000))).await;
+        assert_eq!(invalid().await, (None, None));
     }
 
     /// `n` whole days and `ms` more after 1970-01-01, UTC.

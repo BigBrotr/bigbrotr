@@ -1070,6 +1070,76 @@ async fn an_old_share_starts_nothing() {
     unlock(m).await;
 }
 
+// alerts::a_block_ends_it_whatever_collect_does. Property: whatever collect does, a tick that does not know the share of
+// the relay that fired `SeenOnNoOtherHigh` keeps the alert with its `since`, and `relay block` ends it at the next tick:
+// a collect that runs; one with a new sample, before and after its first rows are all written; one that is down, with
+// the rows of its last tick. Source of truth: docs/spec/flow.md#seen-on-no-other (when the alert ends), the rows
+// planted here.
+#[tokio::test]
+async fn a_block_ends_it_whatever_collect_does() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let flood = canonical("wss://flood.example.net").unwrap();
+    let other = canonical("wss://other.example.org").unwrap();
+    let mut ids = Vec::new();
+    for url in [&flood, &other] {
+        let id = db.store().relay_id(url, "operator").await.unwrap();
+        ids.push(i32::try_from(id.0).unwrap());
+    }
+    // The rows at `now`, the part of collect `part_age` ms old, then a tick of maintain.
+    let tick = async |m: &mut Maintain<'_>, now: i64, state: (i64, bool, [Option<f32>; 2])| {
+        let (part_age, enough, shares) = state;
+        let rows: Vec<_> = ids
+            .iter()
+            .zip(shares)
+            .map(|(relay, share)| relay_status::Tick {
+                seen_on_no_other: share,
+                ..relay_status::Tick::new(*relay)
+            })
+            .collect();
+        relay_status::upsert_changed(pg, at(now), &rows)
+            .await
+            .unwrap();
+        let mut g = collect(now, now - part_age);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - part_age - HOUR, "enough": enough });
+        row::upsert(pg, &g).await.unwrap();
+        m.tick(at(now)).await;
+        let r = stored_row(&db, "SeenOnNoOtherHigh").await;
+        (r.state, r.since.map(unix_ms))
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    let clock = bigbrotr_store::chain::Wall;
+    let runs = (0, true, [Some(0.61), Some(0.0)]);
+    let mut now = NOW;
+    for (what, state) in [
+        ("runs", runs),
+        ("has a new sample", (0, false, [None, None])),
+        (
+            "wrote its first rows, not its part",
+            (0, true, [None, None]),
+        ),
+        ("writes its first rows", (0, true, [None, Some(0.0)])),
+        ("is down", (40_000, true, [Some(0.61), Some(0.0)])),
+    ] {
+        let since = now;
+        assert_eq!(tick(&mut m, now, runs).await, (firing, Some(since)));
+        // Past the 30 s that maintain gives a role after its own start.
+        now += 40_000;
+        let kept = tick(&mut m, now, state).await;
+        assert_eq!(kept, (firing, Some(since)), "collect {what}");
+        m.coordination.relay_block(&flood, &clock).await.unwrap();
+        now += 10_000;
+        let ended = tick(&mut m, now, state).await;
+        assert_eq!(ended, (resolved, Some(since)), "collect {what}");
+        let sql = "UPDATE relay SET state = 'active' WHERE id = $1";
+        pg.execute(sql, &[&ids[0]]).await.unwrap();
+        now += 10_000;
+    }
+    unlock(m).await;
+}
+
 // alerts::seen_on_no_other_ends. Property: `SeenOnNoOtherHigh` ends when collect knows that no relay is above 25%, and
 // only then. A NULL share of a sample that is new (a start of collect), and NULL shares beside a part that still says
 // "enough ids" (the first tick of a new collect wrote the rows and not yet its part), keep it, with its `since`; NULL
