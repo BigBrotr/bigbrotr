@@ -3,7 +3,7 @@
 //! the test saw.
 
 use bigbrotr_core::Class;
-use bigbrotr_net::addr::{CdnRanges, Clock};
+use bigbrotr_net::addr::CdnRanges;
 use bigbrotr_replay::{Header, Over};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -77,99 +77,6 @@ fn wide() -> governor::Limits {
     governor::Limits {
         max: 64 << 20,
         ..calm()
-    }
-}
-
-/// A clock that runs as tokio's, from `base_ms` on, and that the test moves forward: `now` and `unix_ms` jump by the
-/// move, and each sleep that the move passes ends at once. While halted it runs only by the moves of the test, so a
-/// check holds at a fixed time of the actors.
-#[derive(Clone)]
-struct Moved(Arc<Moving>);
-
-struct Moving {
-    start: tokio::time::Instant,
-    base_ms: i64,
-    moved: watch::Sender<Duration>,
-    halted: std::sync::Mutex<Halted>,
-}
-
-/// The tokio time at which the clock halted, if it is halted, and the tokio time of the halts before, which the
-/// clock does not count.
-#[derive(Default)]
-struct Halted {
-    since: Option<Duration>,
-    before: Duration,
-}
-
-impl Moved {
-    fn new(base_ms: i64) -> Moved {
-        Moved(Arc::new(Moving {
-            start: tokio::time::Instant::now(),
-            base_ms,
-            moved: watch::channel(Duration::ZERO).0,
-            halted: std::sync::Mutex::default(),
-        }))
-    }
-
-    fn forward(&self, by: Duration) {
-        self.0.moved.send_modify(|m| *m += by);
-    }
-
-    /// Moves the clock to `unix_ms`, which is ahead of it.
-    fn forward_to(&self, unix_ms: i64) {
-        let by = u64::try_from(unix_ms - self.unix_ms()).unwrap();
-        self.forward(Duration::from_millis(by));
-    }
-
-    fn halt(&self) {
-        let mut h = self.0.halted.lock().unwrap();
-        h.since.get_or_insert(self.0.start.elapsed());
-    }
-
-    /// The clock runs again from the time at which it halted.
-    fn resume(&self) {
-        let mut h = self.0.halted.lock().unwrap();
-        if let Some(since) = h.since.take() {
-            h.before += self.0.start.elapsed() - since;
-        }
-    }
-
-    /// The table of the actors on this clock, and the clock.
-    fn wiring(&self) -> Option<(Table, Arc<dyn Clock>)> {
-        let clock: Arc<dyn Clock> = Arc::new(self.clone());
-        Some((
-            Table::new(Arc::clone(&clock), &NetMetrics::default()),
-            clock,
-        ))
-    }
-}
-
-impl Clock for Moved {
-    fn now(&self) -> Duration {
-        let h = self.0.halted.lock().unwrap();
-        let ran = h.since.unwrap_or_else(|| self.0.start.elapsed()) - h.before;
-        ran + *self.0.moved.borrow()
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.0.base_ms + i64::try_from(self.now().as_millis()).unwrap()
-    }
-
-    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let (clock, until) = (self.clone(), self.now() + wait);
-        Box::pin(async move {
-            let mut moved = clock.0.moved.subscribe();
-            loop {
-                let now = clock.now();
-                if now >= until {
-                    return;
-                }
-                tokio::select! {
-                    () = tokio::time::sleep(until - now) => {}
-                    _ = moved.changed() => {}
-                }
-            }
-        })
     }
 }
 

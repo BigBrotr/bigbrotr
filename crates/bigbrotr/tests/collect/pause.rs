@@ -23,7 +23,10 @@ use super::common::role::{
     Collect, DEADLINE, RELAYS_AT, clickhouse_admin_url, count, epochs, live_open, postgres_url,
     replay, urls, wait_until,
 };
-use super::{assert_doctor_zero, assert_invariants_zero, invariants, live_only, lock_holder};
+use super::{
+    assert_doctor_zero, assert_invariants_zero, invariants, live_only, live_only_ticking,
+    lock_free, lock_holder,
+};
 
 /// The first second of 2024-11 and of 2025-01, UTC.
 const NOV_2024: u64 = 1_730_419_200;
@@ -224,7 +227,7 @@ async fn copy_after_prune_stores_its_body() {
         .map(|i| event_at(NOV_2024 + 86_400 + i, &format!("fill {i}")))
         .collect();
     let net = Arc::new(replay(2, Vec::new(), Rate::off()).await);
-    let c = live_only(&db, &urls(&net));
+    let c = live_only_ticking(&db, &urls(&net));
     live_open(&db, &c, 2).await;
     let ids = super::relay_ids(&db, &net).await;
     let (a, b) = (ids[0], ids[1]);
@@ -303,7 +306,7 @@ async fn cold_rows_go_before_the_drop() {
     let a = relay_of(&db, &list[0]).await;
     let e = event_at(NOV_2024 + 10 * 86_400, "a known copy in a cold buffer");
     plant(&db, &e, a).await;
-    let c = live_only(&db, &list);
+    let c = live_only_ticking(&db, &list);
     live_open(&db, &c, 1).await;
     net.publish(0, e.clone());
     wait_until("A's copy of E waits as a cold row", &c, || async {
@@ -490,29 +493,22 @@ async fn start_waits_for_the_pause() {
     let a = relay_of(&db, &list[0]).await;
     let e = event_at(NOV_2024 + 10 * 86_400, "stored before the prune");
     plant(&db, &e, a).await;
-    let first = live_only(&db, &list);
+    let first = live_only_ticking(&db, &list);
     live_open(&db, &first, 1).await;
     db.postgres()
         .execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
         .await
         .unwrap();
     logged(&first, "collect paused for a prune", 1).await;
-    // The connection of the lock closed with the writer; its backend ends a moment later.
-    wait_until("the paused collect holds no lock", &first, || async {
-        lock_holder(&db).await.is_none()
-    })
-    .await;
+    lock_free(&db, &first).await;
     first.kill();
 
     let written = (epochs(&db).await, record(&db).await);
-    let second = live_only(&db, &list);
+    let second = live_only_ticking(&db, &list);
     logged(&second, "collect waits for a prune", 1).await;
     // The start has taken the lock and let it go: it holds nothing and writes nothing while it waits, here and once
     // the prune waits for the pause too.
-    wait_until("the waiting start holds no lock", &second, || async {
-        lock_holder(&db).await.is_none()
-    })
-    .await;
+    lock_free(&db, &second).await;
     let waits = || async {
         assert_eq!(lock_holder(&db).await, None);
         assert_eq!((epochs(&db).await, record(&db).await), written);

@@ -1,11 +1,20 @@
-//! `bigbrotr event` and the `bigbrotr relay` commands as processes on the engines of compose.yaml
-//! (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test database, as the CLI
-//! reads it in an installation; the rows are written with the SQL of `common/record.rs`, never with product code.
+//! `bigbrotr event`, the `bigbrotr relay` commands and `bigbrotr backup list` as processes on the engines of
+//! compose.yaml (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
+//! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
+//! with product code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "read/backup.rs"]
+mod backup;
 mod common;
+#[path = "read/event.rs"]
+mod event;
+#[path = "read/pages.rs"]
+mod pages;
 #[path = "common/record.rs"]
 mod record;
+#[path = "read/relay.rs"]
+mod relay;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -163,7 +172,9 @@ async fn exit_codes() {
     }
     let out = bigbrotr(&["relay", "block", url], &env, "");
     assert!(
-        text(&out.stderr).contains("--confirm=spam.example.net"),
+        text(&out.stderr).contains(&format!(
+            "bigbrotr relay block {url} --confirm=spam.example.net"
+        )),
         "{}",
         text(&out.stderr)
     );

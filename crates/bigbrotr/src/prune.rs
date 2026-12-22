@@ -32,7 +32,8 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
         if ask {
-            let object = object(&args.action()?);
+            let action = args.action()?;
+            let object = object(&action);
             let plan = Args {
                 dry_run: true,
                 confirm: None,
@@ -43,7 +44,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
             let answer = out.ask(|style| render::ops(&plan, style), &prompt(object));
             match answer {
                 Some(answer) => args.confirm = Some(answer),
-                None => return Ok(Err(no_answer(object, &args.name()))),
+                None => return Ok(Err(no_answer(&action, &args.name()))),
             }
         }
         OpsCmd::Prune(args).run(&store).await.map(Ok)
@@ -92,12 +93,15 @@ fn prompt(object: &str) -> String {
     format!("Type the {object} to confirm: ")
 }
 
-/// The input of the terminal ended before an answer: nothing was changed. `name` is the answer it waited for.
-fn no_answer(object: &str, name: &str) -> Failure {
+/// The input of the terminal ended before `name`, the name of `action`: nothing was changed.
+fn no_answer(action: &Action, name: &str) -> Failure {
     Failure::usage(
-        format!("prune needs the {object} to go on"),
+        format!("prune needs the {} to go on", object(action)),
         "the input ended before an answer; nothing was changed".into(),
-        vec![format!("--confirm={name}")],
+        vec![format!(
+            "bigbrotr prune {} --confirm={name}",
+            action.flags()
+        )],
     )
 }
 
@@ -128,8 +132,8 @@ mod tests {
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
     // month of `--before` and of `--provenance`, the kind of `--kind` also beside `--before`, the npub of an author
     // given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm: 2025-01",
-    // "Type the kind to confirm: 4"; name: the month, the import number, the kind, the npub or the id) and the key
-    // pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
+    // "Type the kind to confirm: 4"; name: the month, the import number, the kind, the npub or the id), #rules (a way
+    // forward is a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -153,18 +157,20 @@ mod tests {
             .args;
             args.since = Some(History::LiveOnly);
             args.stores = Some(bigbrotr_core::Level::Lean);
-            let asked = super::object(&args.action().unwrap());
+            let action = args.action().unwrap();
             assert_eq!(
-                prompt(asked),
+                prompt(super::object(&action)),
                 format!("Type the {object} to confirm: "),
                 "{line:?}"
             );
-            let problem = no_answer(asked, &args.name()).problem;
+            let problem = no_answer(&action, &args.name()).problem;
+            // The command names an author by the npub, as the question does.
+            let flags = line.join(" ").replace(hex, name);
             assert_eq!(
                 (problem.title, problem.fix),
                 (
                     format!("prune needs the {object} to go on"),
-                    vec![format!("--confirm={name}")]
+                    vec![format!("bigbrotr prune {flags} --confirm={name}")]
                 ),
                 "{line:?}"
             );
