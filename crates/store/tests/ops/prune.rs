@@ -1,9 +1,9 @@
-//! `prune --before` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months it drops, the refusals, the restart
+//! `prune` (docs/spec/cli.md#prune, docs/spec/data.md#prune): the months `--before` drops, the refusals, the restart
 //! after a kill, the `removed` marker as `bb.presence` reads it, a second prune and collect beside it, and the SQL
-//! users that may not drop. The record is planted through the writer and with SQL written here; the checks read the
+//! users that may not drop; then the forms of v0.5 (`--provenance`, `--kind [--to]`, `--author`, `--id`). The record is planted through the writer and with SQL written here; the checks read the
 //! engine (`system.parts`, the tables, `prune_log`, `job`) with SQL written here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
@@ -14,7 +14,7 @@ use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
-use bigbrotr_store::ops::prune::{self, Args, History, Month, PruneDoc};
+use bigbrotr_store::ops::prune::{self, Action, Args, History, Month, Poorer, PruneDoc};
 use bigbrotr_store::ops::{Hooks, Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
@@ -289,10 +289,17 @@ async fn refuses_while_since_asks() {
     assert!(fix.starts_with("since = \"2025-01-01\""), "{fix}");
 
     let cmd = OpsCmd::Prune(Args {
-        before: month(M),
+        before: Some(month(M)),
+        provenance: false,
+        kind: None,
+        to: None,
+        author: None,
+        id: None,
         dry_run: false,
         confirm: Some(M.to_owned()),
         since: None,
+        sightings: None,
+        stores: None,
     });
     assert_eq!(cmd.run(db.store()).await.unwrap_err().exit_code(), 2);
 
@@ -305,9 +312,11 @@ async fn refuses_while_since_asks() {
 // Property: a `prune --before` killed after step 0, 2 or 3 leaves a `running` row; `doctor` then exits 0 with the
 // warning `prune in progress: months 2024-11 → 2024-12, step <n> of 3` and does not count the two invariants of the
 // write chain (after step 2 the events of the months have no sighting); maintain's start (`finish_running`) runs the
-// next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both invariants are 0, `prune_keys` holds no row of the run, and the record
-// and the row equal those of the same prune without a kill on a twin record. Source of truth: docs/spec/data.md#prune-restart
-// (the test `prune::restart_after_crash`), the twin record pruned here without a kill.
+// next steps, also on a store whose PostgreSQL session ended meanwhile (#1574); after it the row is `done`, both
+// invariants are 0, `prune_keys` holds no row of the run, and the record and the row equal those of the same prune
+// without a kill on a twin record. `--kind`: `restart_after_crash_kind`, a test of its own so that each stays under
+// the hard limit of one test (docs/spec/code.md#test-budget). Source of truth: docs/spec/data.md#prune-restart (the
+// test `prune::restart_after_crash`), the twin record pruned here without a kill.
 #[tokio::test]
 async fn restart_after_crash() {
     let (twin, _, _) = setup().await;
@@ -1881,4 +1890,1189 @@ async fn pause_freed_only_by_its_session() {
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("done", 3));
     assert!(!prune::pause_held(db.store()).await.unwrap());
+}
+
+// The forms of v0.5 (#764): `--provenance --before`, `--kind [--to] [--before]`, `--author`, `--id`.
+
+/// The months of the record of the v0.5 forms.
+const FORM_MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
+
+/// Per month of `FORM_MONTHS`, per author of the first three test keys and per kind 1 and 4, one event with content
+/// and two tags: 24 events, at distinct seconds.
+fn form_events() -> Vec<Event> {
+    let keys = bigbrotr_replay::fixtures::keys();
+    let mut out = Vec::new();
+    for m in FORM_MONTHS {
+        for (k, key) in (0u64..).zip(keys.iter().take(3)) {
+            for kind in [1u16, 4] {
+                out.push(bigbrotr_replay::fixtures::signed(
+                    key,
+                    month(m).start_s() + 1_000 + 10 * k + u64::from(kind),
+                    bigbrotr_core::Kind(kind),
+                    vec![
+                        vec!["t".to_owned(), "prune".to_owned()],
+                        vec!["e".to_owned(), "aa".repeat(32)],
+                    ],
+                    format!("event {m} of author {k}, kind {kind}"),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The record of `form_events()` as collect writes it: two relays serve every event, at level full.
+pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
+    let db = TempDb::new().await;
+    let events = form_events();
+    record(&db, &events).await;
+    (db, events)
+}
+
+/// The events of `events` that `keep` holds, by reference.
+fn of(events: &[Event], keep: impl Fn(&Event) -> bool) -> Vec<&Event> {
+    events.iter().filter(|e| keep(e)).collect()
+}
+
+/// The rows of `rows` (`record_rows`) that name none of the events `gone`: each row names its id in upper-case hex.
+fn without(rows: &[String], gone: &[&Event]) -> Vec<String> {
+    let ids: Vec<String> = gone.iter().map(|e| hex::encode_upper(e.id.0)).collect();
+    rows.iter()
+        .filter(|r| !ids.iter().any(|id| r.contains(id.as_str())))
+        .cloned()
+        .collect()
+}
+
+/// `prune_log` after the merge: what, arg, tables joined by a comma, state, step.
+async fn forms_logged(db: &TempDb) -> Vec<(String, String, String, String, u8)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(what), arg, arrayStringConcat(tables, ','), toString(state), step FROM prune_log FINAL \
+             ORDER BY id",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The partitions with a prune since their last compaction: `repeats` rows with `pruned_at`, as `(tbl, part)`.
+async fn marked(db: &TempDb) -> BTreeSet<(String, i32)> {
+    db.postgres()
+        .query(
+            "SELECT tbl, part FROM repeats WHERE pruned_at IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect()
+}
+
+/// `(tbl, part)` for each table of `tables` and each partition of `parts`.
+fn marks(tables: &[&str], parts: &[i32]) -> BTreeSet<(String, i32)> {
+    tables
+        .iter()
+        .flat_map(|t| parts.iter().map(|p| ((*t).to_owned(), *p)))
+        .collect()
+}
+
+/// The prune of `action`, confirmed with its name.
+async fn confirmed(store: &Store, action: Action) -> PruneDoc {
+    let name = action.name();
+    prune::apply(store, action, Some(&name), false)
+        .await
+        .unwrap()
+}
+
+/// `prune` from the command tree with `flags`, as the binary passes them with the facts of the file.
+async fn command(store: &Store, flags: &[&str]) -> Result<PruneDoc, Error> {
+    #[derive(clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+    let mut args = <Cli as clap::Parser>::try_parse_from(
+        std::iter::once("prune").chain(flags.iter().copied()),
+    )
+    .unwrap()
+    .args;
+    args.since = Some(History::LiveOnly);
+    match OpsCmd::Prune(args).run(store).await? {
+        OpsReport::Prune(doc) => Ok(doc),
+        other => panic!("not a prune document: {}", super::json(&other)),
+    }
+}
+
+/// The count of `prune_keys` rows of every run.
+async fn keys_left(db: &TempDb) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM prune_keys")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// `doctor` exits 0 with no finding, and both invariants of the write chain are 0.
+async fn doctor_clean(db: &TempDb) {
+    let (code, doc) = doctor(db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert!(doc.findings.is_empty(), "{:?}", doc.findings);
+    let inv = doc.invariants.unwrap();
+    assert_eq!(
+        (inv.sightings_without_event, inv.events_without_sighting),
+        (0, 0)
+    );
+}
+
+// Property: `--author` (hex, then npub) and `--id` (hex, then nevent with a relay hint and the author) remove exactly
+// their events with their sightings: the record is the record before without the rows of those ids, and nothing else;
+// a dry run gives the counts and changes nothing; each action is one `prune_log` row `done` at step 3 with the rows it
+// removed, no `prune_keys` row is left, every locator is queued for rebuild, the touched partitions of `events` and
+// `sightings` are marked for compaction, and `doctor` exits 0. An id removed already, or never stored, removes
+// nothing and writes no row. Source of truth: docs/spec/config.md#prune (what each form deletes), docs/spec/data.md#prune
+// (the steps, the marks, the rebuild of the locators), the fixture's events and `record_rows` before the prunes, and
+// the NIP-19 encodings of the `nostr` crate.
+#[tokio::test]
+async fn author_and_id_exact() {
+    use nostr::nips::nip19::{Nip19Event, ToBech32};
+    use nostr::prelude::{EventId, PublicKey, RelayUrl};
+
+    let (db, events) = form_setup().await;
+    let before = record_rows(&db).await;
+    let author = |e: &Event| e.pubkey;
+    let (a0, a1) = (author(&events[0]), author(&events[2]));
+    assert_ne!(a0, a1);
+    let hex0 = hex::encode(a0.0);
+
+    let plan = command(db.store(), &["--author", &hex0, "--dry-run"])
+        .await
+        .unwrap();
+    assert_eq!(
+        (plan.what.as_str(), plan.events, plan.rows),
+        ("author", Some(8), 24)
+    );
+    assert_eq!(plan.months, vec![202_411, 202_412, 202_501, 202_502]);
+    assert_eq!((plan.id, plan.dry_run), (None, true));
+    assert!(plan.bytes > 0);
+    let text = plan.render(Marks::PIPE);
+    assert!(text.contains("can arrive again from relays"), "{text}");
+    assert_eq!(record_rows(&db).await, before);
+    assert!(log(&db).await.is_empty());
+
+    let npub0 = PublicKey::from_slice(&a0.0).unwrap().to_bech32().unwrap();
+    let npub1 = PublicKey::from_slice(&a1.0).unwrap().to_bech32().unwrap();
+    // The confirmation of --author is the npub, also for a hex reference.
+    assert!(
+        command(
+            db.store(),
+            &["--author", &hex0, &format!("--confirm={hex0}")]
+        )
+        .await
+        .is_err()
+    );
+    let doc = command(
+        db.store(),
+        &["--author", &hex0, &format!("--confirm={npub0}")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (doc.id, doc.rows, doc.author.as_deref()),
+        (Some(1), 24, Some(npub0.as_str()))
+    );
+    let gone0 = of(&events, |e| e.pubkey == a0);
+    assert_eq!(record_rows(&db).await, without(&before, &gone0));
+    command(
+        db.store(),
+        &["--author", &npub1, &format!("--confirm={npub1}")],
+    )
+    .await
+    .unwrap();
+    let mut gone = gone0;
+    gone.extend(of(&events, |e| e.pubkey == a1));
+    assert_eq!(record_rows(&db).await, without(&before, &gone));
+
+    // Author 2: kind 1 of 2024-12 by hex, kind 4 of 2025-02 by nevent.
+    let by_hex = of(&events, |e| {
+        e.pubkey != a0 && e.pubkey != a1 && e.kind.0 == 1
+    })[1];
+    let by_nevent = of(&events, |e| {
+        e.pubkey != a0 && e.pubkey != a1 && e.kind.0 == 4
+    })[3];
+    let hex_id = hex::encode(by_hex.id.0);
+    command(
+        db.store(),
+        &["--id", &hex_id, &format!("--confirm={hex_id}")],
+    )
+    .await
+    .unwrap();
+    let mut nevent = Nip19Event::new(EventId::from_slice(&by_nevent.id.0).unwrap());
+    nevent.author = Some(PublicKey::from_slice(&by_nevent.pubkey.0).unwrap());
+    nevent.relays = vec![RelayUrl::parse("wss://relay0.example.com").unwrap()];
+    let nevent = nevent.to_bech32().unwrap();
+    let nevent_hex = hex::encode(by_nevent.id.0);
+    let doc = command(
+        db.store(),
+        &["--id", &nevent, &format!("--confirm={nevent_hex}")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (doc.events, doc.rows, doc.months.clone()),
+        (Some(1), 3, vec![202_502])
+    );
+    gone.extend([by_hex, by_nevent]);
+    assert_eq!(record_rows(&db).await, without(&before, &gone));
+    assert_eq!(gone.len(), 18);
+
+    // Removed already, and never stored: nothing to remove, no row.
+    let again = command(
+        db.store(),
+        &["--id", &hex_id, &format!("--confirm={hex_id}")],
+    )
+    .await
+    .unwrap();
+    assert_eq!((again.id, again.events), (None, Some(0)));
+    assert!(again.render(Marks::PIPE).contains("nothing to remove"));
+    let unknown = hex::encode([0xab; 32]);
+    let none = command(
+        db.store(),
+        &["--id", &unknown, &format!("--confirm={unknown}")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(none.id, None);
+
+    let author0 = format!("\"{hex0}\"");
+    let rows = |w: &str, arg: &str| {
+        (
+            w.to_owned(),
+            arg.to_owned(),
+            "sightings,events".to_owned(),
+            "done".to_owned(),
+            3u8,
+        )
+    };
+    assert_eq!(
+        forms_logged(&db).await,
+        vec![
+            rows("author", &author0),
+            rows("author", &format!("\"{}\"", hex::encode(a1.0))),
+            rows("id", &format!("[\"{hex_id}\"]")),
+            rows("id", &format!("[\"{nevent_hex}\"]")),
+        ]
+    );
+    assert_eq!(
+        log(&db).await.iter().map(|r| r.5).collect::<Vec<_>>(),
+        vec![24, 24, 3, 3]
+    );
+    assert_eq!(keys_left(&db).await, 0);
+    assert_eq!(
+        jobs(&db)
+            .await
+            .iter()
+            .map(|j| j.0.clone())
+            .collect::<Vec<_>>(),
+        [
+            "rebuild:by_author",
+            "rebuild:by_time",
+            "rebuild:id_index",
+            "rebuild:tags"
+        ]
+    );
+    assert_eq!(
+        marked(&db).await,
+        marks(
+            &["events", "sightings"],
+            &[202_411, 202_412, 202_501, 202_502]
+        )
+    );
+    doctor_clean(&db).await;
+}
+
+// Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
+// a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune is refused (exit 2) and
+// changes nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the
+// mark written here.
+#[tokio::test]
+async fn id_while_index_incomplete() {
+    let (db, events) = form_setup().await;
+    let unknown = Action::Id(bigbrotr_core::EventId([0xab; 32]));
+    assert_eq!(confirmed(db.store(), unknown).await.id, None);
+    bigbrotr_store::pg::rows::marked_day::mark(
+        db.postgres(),
+        bigbrotr_store::pg::rows::marked_day::Locator::IdIndex,
+        20_797,
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    let name = unknown.name();
+    let e = prune::apply(db.store(), unknown, Some(&name), false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    // A stored id is found through the index while a day is marked.
+    let doc = confirmed(db.store(), Action::Id(events[5].id)).await;
+    assert_eq!(doc.events, Some(1));
+    assert_eq!(forms_logged(&db).await.len(), 1);
+}
+
+// Property: the `--kind` part of `prune::restart_after_crash` (v0.5): a `prune --kind 4` killed after step 0, 1, 2 or 3
+// leaves a `running` row; `doctor` then exits 0 with the warning `prune in progress: kind 4, step <n> of 3` and does
+// not count the two invariants (after step 2 the events of kind 4 have no sighting); the start of maintain
+// (`finish_running`), on a store whose PostgreSQL session ended, finishes it: the row is `done`, both invariants are
+// 0, `prune_keys` holds no row, and the record and the row equal those of the same prune without a kill on a twin
+// record. Source of truth: docs/spec/data.md#prune-restart (the test `prune::restart_after_crash` with `--kind`), the
+// twin pruned here without a kill.
+#[tokio::test]
+async fn restart_after_crash_kind() {
+    let action = Action::Kind {
+        kind: 4,
+        to: None,
+        before: None,
+        stores: bigbrotr_core::Level::Skip,
+    };
+    let (twin, events) = form_setup().await;
+    let before = record_rows(&twin).await;
+    confirmed(twin.store(), action).await;
+    let want = record_rows(&twin).await;
+    assert_eq!(want, without(&before, &of(&events, |e| e.kind.0 == 4)));
+    let want_log = log(&twin).await;
+    assert_eq!(want_log[0].1, r#"{"kinds":[4]}"#);
+
+    for stop in [0u8, 1, 2, 3] {
+        let (db, _) = form_setup().await;
+        prune::apply_with(db.store(), action, Hooks::killed(stop))
+            .await
+            .unwrap();
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0, "step {stop}: {doc:?}");
+        let warning: Vec<_> = doc.findings.iter().map(|f| f.detail.clone()).collect();
+        assert_eq!(
+            warning,
+            vec![format!("prune in progress: kind 4, step {stop} of 3")]
+        );
+        assert!(doc.findings.iter().all(|f| f.severity == Severity::Warning));
+        let raised = doc.invariants.unwrap().events_without_sighting;
+        assert_eq!(raised > 0, stop == 2, "step {stop}: {raised}");
+        let progress = doc.prune.unwrap();
+        assert_eq!((progress.what.as_str(), progress.step), ("kind", stop));
+
+        end_session(&db).await;
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+        doctor_clean(&db).await;
+        assert_eq!(keys_left(&db).await, 0, "step {stop}");
+        assert_eq!(record_rows(&db).await, want, "step {stop}");
+        assert_eq!(log(&db).await, want_log, "step {stop}");
+        assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    }
+}
+
+/// One row of `events` after the merge of its key.
+#[derive(Clone, Debug, PartialEq, clickhouse::Row, serde::Deserialize)]
+struct Body {
+    kind: u16,
+    id: String,
+    level: String,
+    content: String,
+    tags: Vec<Vec<String>>,
+    /// The signature is 64 zero bytes.
+    zero_sig: bool,
+    content_len: u32,
+    ins: u16,
+}
+
+/// Every row of `events` after the merge of each key, by id.
+async fn bodies(db: &TempDb) -> Vec<Body> {
+    db.clickhouse()
+        .query(
+            "SELECT kind, hex(id) AS id, toString(level) AS level, content, tags, sig = toFixedString('', 64) AS zero_sig, \
+             content_len, ins FROM events FINAL ORDER BY id SETTINGS do_not_merge_across_partitions_select_final = 1",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The sightings of `record_rows`.
+async fn sightings_rows(db: &TempDb) -> Vec<String> {
+    record_rows(db)
+        .await
+        .into_iter()
+        .filter(|r| r.starts_with("sightings"))
+        .collect()
+}
+
+// Property: `--kind 4 --to lean` writes each row of kind 4 again at `lean`: after the merge each of the 12 rows has
+// no content and keeps its tags, signature, `content_len` and `ins`; kind 1 and the sightings are as before; its plan
+// names `full → lean`, 12 rows in 4 partitions, and changes nothing. Then `--to meta` takes them from `lean` to `meta`
+// (no tags, a signature of zeros) and queues the rebuild of `tags`, whose rows a meta row has not; a third run finds
+// nothing to rewrite and writes no row. Each run marks the partitions of `events` that it rewrote. Source of truth:
+// docs/spec/data.md#levels (the columns of each level), docs/spec/data.md#prune (insert, then delete; same `ins`),
+// the rows read before the prunes.
+#[tokio::test]
+async fn level_rewrites_in_place() {
+    let (db, _) = form_setup().await;
+    let before = bodies(&db).await;
+    let sightings = sightings_rows(&db).await;
+    let to = |to, stores| Action::Kind {
+        kind: 4,
+        to: Some(to),
+        before: None,
+        stores,
+    };
+    let lean = to(Poorer::Lean, bigbrotr_core::Level::Lean);
+    let plan = prune::apply(db.store(), lean, None, true).await.unwrap();
+    assert_eq!(
+        (plan.what.as_str(), plan.events, plan.from.clone()),
+        ("level", Some(12), vec!["full".to_owned()])
+    );
+    let text = plan.render(Marks::PIPE);
+    assert!(
+        text.contains("plan     kind 4 full → lean · 12 rows in 4 partitions (2024-11 → 2025-02)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("check    bigbrotr.toml stores kind 4 as lean ok"),
+        "{text}"
+    );
+    assert_eq!(bodies(&db).await, before);
+
+    let doc = confirmed(db.store(), lean).await;
+    assert_eq!((doc.rows, doc.rebuilds.len()), (12, 0));
+    let at = |level: &str, b: &Body| match (b.kind, level) {
+        (4, "lean") => Body {
+            level: "lean".to_owned(),
+            content: String::new(),
+            ..b.clone()
+        },
+        (4, _) => Body {
+            level: "meta".to_owned(),
+            content: String::new(),
+            tags: Vec::new(),
+            zero_sig: true,
+            ..b.clone()
+        },
+        _ => b.clone(),
+    };
+    let want: Vec<Body> = before.iter().map(|b| at("lean", b)).collect();
+    assert_eq!(bodies(&db).await, want);
+    assert_eq!(want.iter().filter(|b| b.level == "lean").count(), 12);
+    assert_eq!(sightings_rows(&db).await, sightings);
+    assert_eq!(
+        marked(&db).await,
+        marks(&["events"], &[202_411, 202_412, 202_501, 202_502])
+    );
+
+    let meta = to(Poorer::Meta, bigbrotr_core::Level::Skip);
+    let doc = confirmed(db.store(), meta).await;
+    assert_eq!(
+        (doc.rows, doc.from.clone(), doc.rebuilds.clone()),
+        (12, vec!["lean".to_owned()], vec!["rebuild:tags".to_owned()])
+    );
+    let want: Vec<Body> = before.iter().map(|b| at("meta", b)).collect();
+    assert_eq!(bodies(&db).await, want);
+    assert_eq!(confirmed(db.store(), meta).await.id, None);
+    assert_eq!(
+        forms_logged(&db).await,
+        vec![
+            (
+                "level".to_owned(),
+                r#"{"kinds":[4],"to":"lean"}"#.to_owned(),
+                "events".to_owned(),
+                "done".to_owned(),
+                3
+            ),
+            (
+                "level".to_owned(),
+                r#"{"kinds":[4],"to":"meta"}"#.to_owned(),
+                "events".to_owned(),
+                "done".to_owned(),
+                3
+            ),
+        ]
+    );
+    doctor_clean(&db).await;
+}
+
+/// `--provenance --before M` with `since` at M and `provenance = "all"`.
+fn provenance(before: &str) -> Action {
+    Action::Provenance {
+        month: month(before),
+        since: History::From(month(before).start_s()),
+        sightings: Some(true),
+    }
+}
+
+// Property: `--provenance --before 2025-01` drops the sightings of 2024-11 and 2024-12 and keeps every event: its dry
+// run gives those months and their rows and changes nothing; it writes one `provenance` row with the two months, queues
+// no rebuild (no locator reads sightings) and marks no partition (a drop frees its space at once); `doctor` exits 0
+// and counts no event of the two months as one without a sighting (outside removed months), while an event of a kept
+// month with no sighting still counts. Source of truth: docs/spec/config.md#prune ("sightings of whole months before
+// that month; events stay"), docs/spec/data.md#write-chain (`events_without_sighting` outside removed months), the
+// fixture.
+#[tokio::test]
+async fn provenance_drops_sightings_only() {
+    let (db, events) = form_setup().await;
+    let before = record_rows(&db).await;
+    let plan = prune::apply(db.store(), provenance(M), None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (plan.what.as_str(), plan.months.clone(), plan.rows),
+        ("provenance", vec![202_411, 202_412], 24)
+    );
+    assert!(plan.render(Marks::PIPE).contains("the events stay"));
+    assert_eq!(record_rows(&db).await, before);
+
+    let doc = confirmed(db.store(), provenance(M)).await;
+    assert_eq!((doc.id, doc.rows, doc.rebuilds.len()), (Some(1), 24, 0));
+    let text = doc.render(Marks::PIPE);
+    assert!(
+        text.contains("ok dropped the sightings of 2 months · 24 rows"),
+        "{text}"
+    );
+    let removed: Vec<String> = before
+        .iter()
+        .filter(|r| {
+            r.starts_with("sightings")
+                && r.split(' ').nth(1).unwrap().parse::<u64>().unwrap() < m_start()
+        })
+        .cloned()
+        .collect();
+    assert_eq!(removed.len(), 24);
+    let kept: Vec<String> = before
+        .iter()
+        .filter(|r| !removed.contains(r))
+        .cloned()
+        .collect();
+    assert_eq!(record_rows(&db).await, kept);
+    assert_eq!(
+        forms_logged(&db).await,
+        vec![(
+            "provenance".to_owned(),
+            "[202411,202412]".to_owned(),
+            "sightings".to_owned(),
+            "done".to_owned(),
+            3
+        )]
+    );
+    assert!(jobs(&db).await.is_empty());
+    assert!(marked(&db).await.is_empty());
+    doctor_clean(&db).await;
+
+    // An event of 2025-01 that loses its sightings by hand is still a fault.
+    let e = of(&events, |e| e.created_at >= m_start())[0];
+    db.clickhouse()
+        .query("DELETE FROM sightings WHERE id = unhex(?)")
+        .bind(hex::encode(e.id.0))
+        .execute()
+        .await
+        .unwrap();
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 3, "{doc:?}");
+    assert_eq!(doc.invariants.unwrap().events_without_sighting, 1);
+}
+
+// Property (race, restricted): a form that removes events (`--id`) waits for the writer of collect inside the pause,
+// so beside a holder of the collect lock it exits 1 at the bound and writes no row; the forms that keep the bodies
+// (`--provenance`, `--to lean`) take no pause and run to `done` beside the same holder. Source of truth:
+// docs/spec/collect.md#prune-pause (step 1: "A form that keeps the bodies takes no pause"), `prune_log` and
+// `pg_locks` through `pause_held`.
+#[tokio::test]
+async fn only_forms_that_remove_events_pause() {
+    let (db, events) = form_setup().await;
+    let holder = another_store(&db).await;
+    let lock = holder.collect_lock().await.unwrap();
+    let before = record_rows(&db).await;
+    let e = prune::apply_with(
+        db.store(),
+        Action::Id(events[0].id),
+        Hooks::bounded(Duration::ZERO),
+    )
+    .await
+    .unwrap_err();
+    assert_collect_not_stopped(&e);
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    assert!(log(&db).await.is_empty());
+    assert_eq!(record_rows(&db).await, before);
+
+    for action in [
+        provenance(M),
+        Action::Kind {
+            kind: 4,
+            to: Some(Poorer::Lean),
+            before: None,
+            stores: bigbrotr_core::Level::Lean,
+        },
+    ] {
+        let doc = prune::apply_with(db.store(), action, Hooks::bounded(Duration::ZERO))
+            .await
+            .unwrap();
+        assert!(doc.id.is_some(), "{action:?}");
+    }
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.clone(), r.3.clone()))
+            .collect::<Vec<_>>(),
+        [("provenance", "done"), ("level", "done")].map(|(w, s)| (w.to_owned(), s.to_owned()))
+    );
+    drop(lock);
+}
+
+// Property: `--kind 4 --to lean` while the file stores kind 4 `full`, `--kind 4` while it stores kind 4 `lean`,
+// `--provenance --before M` while `provenance = "all"` and `since` asks history for months before M, `--kind` from the
+// command tree without the level of the file, a confirmation that is not the name, and (restricted) `--author` and
+// `--to lean` as the SQL user `collect`, each exit 2 and change nothing: no row, no job, no mark, the record as
+// before. Source of truth: docs/spec/config.md#prune (the stops of
+// `prune`), docs/spec/cli.md#exit-codes (2: `prune` refused).
+#[tokio::test]
+async fn refusals_exit_2() {
+    let (db, events) = form_setup().await;
+    let before = record_rows(&db).await;
+    let kind = |to, stores| Action::Kind {
+        kind: 4,
+        to,
+        before: None,
+        stores,
+    };
+    let cases = [
+        (kind(Some(Poorer::Lean), bigbrotr_core::Level::Full), "4"),
+        (kind(None, bigbrotr_core::Level::Lean), "4"),
+        (
+            Action::Provenance {
+                month: month(M),
+                since: History::From(m_start() - 86_400),
+                sightings: Some(true),
+            },
+            M,
+        ),
+        (provenance(M), "2024-12"),
+        (Action::Id(events[0].id), "4"),
+    ];
+    for (action, confirm) in cases {
+        let e = prune::apply(db.store(), action, Some(confirm), false)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::PruneRefused { .. }), "{action:?}: {e}");
+        assert_eq!(e.exit_code(), 2, "{action:?}");
+    }
+    let Error::PruneRefused { reason, fix } = prune::apply(
+        db.store(),
+        kind(Some(Poorer::Lean), bigbrotr_core::Level::Full),
+        Some("4"),
+        false,
+    )
+    .await
+    .unwrap_err() else {
+        panic!("not a refusal")
+    };
+    assert!(reason.contains("still stores kind 4 as full"), "{reason}");
+    assert!(fix.starts_with("\"4\" = \"lean\""), "{fix}");
+    let e = command(db.store(), &["--kind", "4", "--confirm=4"])
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    // Restricted: the SQL user of collect may delete nothing either.
+    let collect = db.store_as("collect").await;
+    for action in [
+        Action::Author(events[0].pubkey),
+        kind(Some(Poorer::Lean), bigbrotr_core::Level::Lean),
+    ] {
+        let name = action.name();
+        let e = prune::apply(&collect, action, Some(&name), false)
+            .await
+            .unwrap_err();
+        assert_may_not_drop(&e, "collect");
+    }
+
+    assert_eq!(record_rows(&db).await, before);
+    assert!(log(&db).await.is_empty());
+    assert!(jobs(&db).await.is_empty());
+    assert!(marked(&db).await.is_empty());
+}
+
+// Property: each form writes its `prune_log` row with its `what` and `arg`, and each form with a lightweight delete
+// marks exactly the partitions of the tables where it removed rows: `--provenance --before 2024-12` drops the
+// sightings of 2024-11 and marks nothing; `--kind 1 --before 2025-01` marks the events of 2024-11 and 2024-12 and the
+// sightings of 2024-12 only; `--kind 4 --to lean --before 2024-12` rewrites the 3 rows of 2024-11; `--author` of
+// author 2 adds the events and sightings of 2025-01 and 2025-02; `--id` of an event of 2025-02 adds nothing new. Source of truth: the arg shapes of docs/spec/data.md#small-record, "Every form with a lightweight delete
+// sets repeats.pruned_at for each partition it touched" (docs/spec/data.md#prune), and the fixture.
+#[tokio::test]
+async fn removed_marker() {
+    let (db, events) = form_setup().await;
+    let a2 = events[4].pubkey;
+    confirmed(db.store(), provenance("2024-12")).await;
+    assert!(marked(&db).await.is_empty());
+    confirmed(
+        db.store(),
+        Action::Kind {
+            kind: 1,
+            to: None,
+            before: Some(month(M)),
+            stores: bigbrotr_core::Level::Skip,
+        },
+    )
+    .await;
+    let mut want = marks(&["events"], &[202_411, 202_412]);
+    want.extend(marks(&["sightings"], &[202_412]));
+    assert_eq!(marked(&db).await, want);
+    let lean = confirmed(
+        db.store(),
+        Action::Kind {
+            kind: 4,
+            to: Some(Poorer::Lean),
+            before: Some(month("2024-12")),
+            stores: bigbrotr_core::Level::Lean,
+        },
+    )
+    .await;
+    assert_eq!((lean.rows, lean.months.clone()), (3, vec![202_411]));
+    assert_eq!(marked(&db).await, want);
+    let doc = confirmed(db.store(), Action::Author(a2)).await;
+    // Author 2 keeps kind 1 of 2025-01 and 2025-02 and kind 4 of every month; the sightings of 2024-11 are gone.
+    assert_eq!(doc.events, Some(6));
+    want.extend(marks(&["events"], &[202_501, 202_502]));
+    want.extend(marks(&["sightings"], &[202_501, 202_502]));
+    assert_eq!(marked(&db).await, want);
+    let id = of(&events, |e| {
+        e.pubkey == events[0].pubkey && e.created_at > month("2025-02").start_s()
+    })[0];
+    confirmed(db.store(), Action::Id(id.id)).await;
+    assert_eq!(marked(&db).await, want);
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.clone(), r.1.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("provenance".to_owned(), "[202411]".to_owned()),
+            (
+                "kind".to_owned(),
+                r#"{"kinds":[1],"before":202501}"#.to_owned()
+            ),
+            (
+                "level".to_owned(),
+                r#"{"kinds":[4],"to":"lean","before":202412}"#.to_owned()
+            ),
+            ("author".to_owned(), format!("\"{}\"", hex::encode(a2.0))),
+            ("id".to_owned(), format!("[\"{}\"]", hex::encode(id.id.0))),
+        ]
+    );
+    doctor_clean(&db).await;
+}
+
+/// The engine refusal of `events` at `bytes`, as maintain writes it from `disk_free_min` (docs/spec/flow.md#disk).
+async fn engine_refusal(db: &TempDb, bytes: u64) {
+    db.clickhouse()
+        .query(&format!(
+            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {bytes}"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property (restricted: a full disk; the reviews of #2192): with the engine refusal of `events` above the free space,
+// so free space is under the collection guard, `--kind 4 --to lean` and `--author` are refused with exit 1 (not
+// enough disk), as a dry run too, and write no row. A `--to lean` stopped after step 0 then waits for room: `prune
+// --before 2024-12` drops its month beside it, the start of maintain (`finish_running`) finishes nothing and returns,
+// and `doctor` exits 0 with the warning. A third prune while the drop runs exits 1 and names both rows: the drop
+// runs in another process, the rewrite waits for room. Once the engine has room the next start finishes the rewrite,
+// and each row of kind 4 left is `lean`. A form by key stopped after step 2 waits the same way, without a pause of
+// collect. Before the fix, the drop and the start ran the insert of the waiting row first and failed with it. Source
+// of truth: docs/spec/flow.md#disk ("The guards must not block the way out"; a rewrite "never under the collection
+// guard"; a drop "under every guard"), docs/spec/cli.md#exit-codes (1: not enough disk), docs/spec/data.md#prune-restart
+// ("prune exits 1 and names it"), and the rows read here.
+#[tokio::test]
+async fn level_on_a_full_disk() {
+    let (db, events) = form_setup().await;
+    let before = bodies(&db).await;
+    let lean = Action::Kind {
+        kind: 4,
+        to: Some(Poorer::Lean),
+        before: None,
+        stores: bigbrotr_core::Level::Lean,
+    };
+    let author = Action::Author(events[2].pubkey);
+    engine_refusal(&db, u64::MAX / 2).await;
+    for action in [lean, author] {
+        for dry_run in [true, false] {
+            let name = action.name();
+            let e = prune::apply(db.store(), action, Some(&name), dry_run)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, Error::PruneNoRoom { .. }), "{action:?}: {e}");
+            assert_eq!(e.exit_code(), 1);
+            assert!(e.to_string().contains("collection guard"), "{e}");
+            assert!(e.to_string().ends_with("nothing was changed"), "{e}");
+        }
+    }
+    assert!(forms_logged(&db).await.is_empty());
+    assert_eq!(bodies(&db).await, before);
+
+    engine_refusal(&db, 0).await;
+    prune::apply_with(db.store(), lean, Hooks::killed(0))
+        .await
+        .unwrap();
+    engine_refusal(&db, u64::MAX / 2).await;
+    let third = async {
+        let e = prune::apply(db.store(), author, Some(&author.name()), false)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::PruneRunning { .. }), "{e}");
+        assert_eq!(e.exit_code(), 1);
+        assert_eq!(
+            e.to_string(),
+            "prune in progress: level kind 4 → lean, step 0 of 3, waits for room; prune in progress: months \
+             2024-11, step 2 of 3, in another process; this prune changed nothing"
+        );
+    };
+    let doc = prune::before_with(
+        db.store(),
+        month("2024-12"),
+        History::LiveOnly,
+        Hooks::awaiting(2, third),
+    )
+    .await
+    .unwrap();
+    assert_eq!((doc.finished, doc.months), (Vec::new(), vec![202_411]));
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("level".to_owned(), 0))
+    );
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str()))
+            .collect::<Vec<_>>(),
+        [("level", "running"), ("months", "done")]
+    );
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    let fours: Vec<Body> = bodies(&db)
+        .await
+        .into_iter()
+        .filter(|b| b.kind == 4)
+        .collect();
+    // 2024-11 is dropped: three months of three authors are left.
+    assert_eq!(fours.len(), 9);
+    assert!(
+        fours
+            .iter()
+            .all(|b| b.level == "lean" && b.content.is_empty())
+    );
+    doctor_clean(&db).await;
+
+    prune::apply_with(db.store(), author, Hooks::killed(2))
+        .await
+        .unwrap();
+    engine_refusal(&db, u64::MAX / 2).await;
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![3]);
+    let left: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events WHERE pubkey = unhex(?)")
+        .bind(hex::encode(events[2].pubkey.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    doctor_clean(&db).await;
+}
+
+/// The rows of `events` of `pubkey` and of `sightings` of its events, each stored copy (no `FINAL`).
+async fn rows_of_author(db: &TempDb, pubkey: bigbrotr_core::PubKey) -> (u64, u64) {
+    let hex = hex::encode(pubkey.0);
+    let events: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events WHERE pubkey = unhex(?)")
+        .bind(&hex)
+        .fetch_one()
+        .await
+        .unwrap();
+    let sightings: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM sightings WHERE (created_at, id) IN \
+             (SELECT created_at, id FROM events WHERE pubkey = unhex(?))",
+        )
+        .bind(&hex)
+        .fetch_one()
+        .await
+        .unwrap();
+    (events, sightings)
+}
+
+// Property (restricted: the disk fills during a run; the review of #2192): a form by key that loses its room before a
+// partition of a step stops there with exit 1 (not enough disk), names its row, frees the pause of collect and leaves
+// its row `running` at its last step: here `--author` with the engine refusal raised after step 2, so the author's
+// sightings are gone and its 8 events are still there, and `doctor` exits 0 with the warning. A start with no room
+// leaves the row as it is and takes no pause for it (the token of the collect fence stays); with room it finishes it,
+// the events go and `doctor` is clean. Source of truth:
+// docs/spec/data.md#prune ("Rewrites under a full disk"), docs/spec/cli.md#exit-codes, docs/spec/collect.md#prune-pause
+// (the pause is freed when no step runs), and the fixture: 4 months × 2 kinds per author, two sightings each.
+#[tokio::test]
+async fn stop_for_room_keeps_the_row() {
+    let (db, events) = form_setup().await;
+    let author = events[2].pubkey;
+    assert_eq!(rows_of_author(&db, author).await, (8, 16));
+    let e = prune::apply_with(
+        db.store(),
+        Action::Author(author),
+        Hooks::awaiting(2, engine_refusal(&db, u64::MAX / 2)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    let text = e.to_string();
+    assert!(text.contains("stopped for room"), "{text}");
+    assert!(
+        text.ends_with("its prune_log row 1 stays running at step 2 of 3"),
+        "{text}"
+    );
+    assert!(!prune::pause_held(db.store()).await.unwrap());
+    assert_eq!(rows_of_author(&db, author).await, (8, 0));
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str(), r.4))
+            .collect::<Vec<_>>(),
+        [("author", "running", 2)]
+    );
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("author".to_owned(), 2))
+    );
+    let token = fence_token(&db).await;
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert_eq!(fence_token(&db).await, token);
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_ne!(fence_token(&db).await, token);
+    assert_eq!(rows_of_author(&db, author).await, (0, 0));
+    assert_eq!(forms_logged(&db).await[0].3, "done");
+    doctor_clean(&db).await;
+}
+
+/// The rows of kind 4 at `level`, each stored copy (no `FINAL`).
+async fn fours_at(db: &TempDb, level: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM events WHERE kind = 4 AND level = ?")
+        .bind(level)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Starts or stops the background merges of `events`, so a count of stored copies sees each copy written.
+async fn merges(db: &TempDb, verb: &str) {
+    db.clickhouse()
+        .query(&format!("SYSTEM {verb} MERGES events"))
+        .execute()
+        .await
+        .unwrap();
+}
+
+// Property (the review of #2192): `--to lean` writes only the copies still missing. The lean copies of 2024-12, and of
+// one row of 2025-01, are there before it, as a run that stopped after that partition and in the middle of the next
+// leaves them; the run then loses its room before its first partition and exits 1 with nothing written, and the
+// start with room writes the 8 copies left: before its deletes each of the 12 rows of kind 4 has one lean copy, no
+// more, and after it the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
+// counted, so a doubled copy cannot merge away. Source of truth: docs/spec/data.md#prune ("Order of `--to`"; a step
+// that runs again writes only what is missing), the fixture (3 rows of kind 4 per month), and the copies written here
+// with SQL.
+#[tokio::test]
+async fn level_writes_only_missing_copies() {
+    let (db, events) = form_setup().await;
+    // Author 0, kind 4, 2025-01 (`form_events`).
+    let one = &events[13];
+    assert_eq!(one.kind.0, 4);
+    merges(&db, "STOP").await;
+    db.clickhouse()
+        .query(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT kind, pubkey, created_at, id, sig, tags, '', content_len, 'lean', ins FROM events FINAL \
+             WHERE kind = 4 AND (created_at >= ? AND created_at < ? OR id = unhex(?))",
+        )
+        .bind(month("2024-12").start_s())
+        .bind(month("2025-01").start_s())
+        .bind(hex::encode(one.id.0))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        (fours_at(&db, "lean").await, fours_at(&db, "full").await),
+        (4, 12)
+    );
+    let lean = Action::Kind {
+        kind: 4,
+        to: Some(Poorer::Lean),
+        before: None,
+        stores: bigbrotr_core::Level::Lean,
+    };
+    let e = prune::apply_with(
+        db.store(),
+        lean,
+        Hooks::awaiting(0, engine_refusal(&db, u64::MAX / 2)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("step 0 of 3"), "{e}");
+    assert_eq!(fours_at(&db, "lean").await, 4);
+
+    engine_refusal(&db, 0).await;
+    let copies = async {
+        assert_eq!(fours_at(&db, "lean").await, 12);
+        merges(&db, "START").await;
+    };
+    assert_eq!(
+        prune::finish_running_with(db.store(), Hooks::awaiting(2, copies))
+            .await
+            .unwrap(),
+        vec![1]
+    );
+    assert_eq!(
+        (fours_at(&db, "lean").await, fours_at(&db, "full").await),
+        (12, 0)
+    );
+    doctor_clean(&db).await;
+}
+
+/// The levels of the rows of kind 4 after the merge of each key (`FINAL`), with the rows at each.
+async fn fours_merged(db: &TempDb) -> BTreeMap<String, usize> {
+    let mut levels = BTreeMap::new();
+    for b in bodies(db).await.into_iter().filter(|b| b.kind == 4) {
+        *levels.entry(b.level).or_insert(0) += 1;
+    }
+    levels
+}
+
+// Property (the review of #2192): `--to lean` that loses its room after its copies (step 2) stops before the first
+// delete of step 3 with exit 1 and names its row at step 2. Each of the 12 rows of kind 4 has one lean copy at that
+// point (merges stopped, so no copy can merge away), and after the stop its full row still wins by the version rule:
+// nothing was deleted. The row stays `running` and `doctor` exits 0 with the warning. A start with no room finishes
+// nothing; with room it deletes the full rows: 12 lean, 0 full. Merges run again before the stop, as the deletes need
+// them. Source of truth: docs/spec/data.md#prune ("Rewrites under a full disk", "Order of `--to`": the richer row wins
+// until the delete), docs/spec/cli.md#exit-codes (1: not enough disk), and the fixture (3 rows of kind 4 per month).
+#[tokio::test]
+async fn level_stops_for_room_before_its_deletes() {
+    let (db, _) = form_setup().await;
+    merges(&db, "STOP").await;
+    let lean = Action::Kind {
+        kind: 4,
+        to: Some(Poorer::Lean),
+        before: None,
+        stores: bigbrotr_core::Level::Lean,
+    };
+    let copied = async {
+        assert_eq!(
+            (fours_at(&db, "full").await, fours_at(&db, "lean").await),
+            (12, 12)
+        );
+        merges(&db, "START").await;
+        engine_refusal(&db, u64::MAX / 2).await;
+    };
+    let e = prune::apply_with(db.store(), lean, Hooks::awaiting(2, copied))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, Error::PruneNoRoom { .. }), "{e}");
+    assert_eq!(e.exit_code(), 1);
+    assert!(e.to_string().contains("step 2 of 3"), "{e}");
+    assert_eq!(
+        fours_merged(&db).await,
+        BTreeMap::from([("full".to_owned(), 12)])
+    );
+    assert_eq!(
+        forms_logged(&db)
+            .await
+            .iter()
+            .map(|r| (r.0.as_str(), r.3.as_str(), r.4))
+            .collect::<Vec<_>>(),
+        [("level", "running", 2)]
+    );
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+    assert_eq!(
+        doc.prune.map(|p| (p.what, p.step)),
+        Some(("level".to_owned(), 2))
+    );
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    assert_eq!(
+        fours_merged(&db).await,
+        BTreeMap::from([("full".to_owned(), 12)])
+    );
+
+    engine_refusal(&db, 0).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    assert_eq!(
+        (fours_at(&db, "full").await, fours_at(&db, "lean").await),
+        (0, 12)
+    );
+    doctor_clean(&db).await;
+}
+
+// Property (the owner's test of a form that removes bodies, the #764 comment of 2026-12-15): a copy of an id that
+// `--id` removed, arriving after `done`, brings its body and a sighting again: collect resumes after the pause with a
+// new dedupe map, so the id is new to it. The record holds the body once, at its level with its content, one
+// sighting, no `prune_keys` row, and `doctor` exits 0. The collect side, the new map after the pause, is tested in
+// `crates/bigbrotr/tests/collect/pause.rs` (lane collect) for `--before`. Source of truth: that comment,
+// docs/spec/collect.md#prune-pause, and the event of the fixture.
+#[tokio::test]
+async fn removed_id_comes_back() {
+    let (db, events) = form_setup().await;
+    let e = &events[7];
+    confirmed(db.store(), Action::Id(e.id)).await;
+    let pruned_ms: i64 = db
+        .clickhouse()
+        .query("SELECT toUnixTimestamp64Milli(max(updated)) FROM prune_log FINAL")
+        .fetch_one()
+        .await
+        .unwrap();
+    let relays = super::relays(&db, 1).await;
+    let mut again = testkit::epoch(2);
+    again.push(copy(e, relays[0], pruned_ms + 86_400_000), Seen::New);
+    testkit::seal(&mut again, pruned_ms + 86_400_000, pruned_ms + 86_400_000);
+    db.writer().await.commit(&again).await.unwrap();
+
+    let id = hex::encode_upper(e.id.0);
+    let back: Vec<Body> = bodies(&db)
+        .await
+        .into_iter()
+        .filter(|b| b.id == id)
+        .collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0].level.as_str(), back[0].content.as_str()),
+        ("full", e.content.as_str())
+    );
+    let seen: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE id = unhex(?)")
+        .bind(hex::encode(e.id.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(seen, 1);
+    assert_eq!(keys_left(&db).await, 0);
+    doctor_clean(&db).await;
 }
