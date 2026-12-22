@@ -10,7 +10,7 @@ Depends on: #712
 
 **Design.** One owner pull request, with the one of #v04-owner-acceptance-export-names.
 - `v0.4-export.sh` takes the start window of the round trip (22:20 to 23:15 UTC; outside it, exit 1 at once with the window). After the stop of collect it runs `export` once and passes only when the command exits 2 and the target folder does not exist. Then it waits until the UTC day has ended and every `derived` row of A has state ok and its done day at that day, as step 6 of `v0.4-roundtrip.sh` waits; then the two exports and the import as today.
-- `v0.4-roundtrip.sh` waits the same way before its export, and `T` is the first second after `cut.as_of`. Its step 6 then waits for the day of the import, which is the next UTC day: about 26 h in all, and its header says so.
+- `v0.4-roundtrip.sh` waits the same way before its export, and `T` is the first second after `cut.as_of`. Its step 6 then waits on B for the relay map only, and A06 and A07 run on A and in DuckDB on the folder: about 2 h in all, and its header says so.
 
 **Acceptance**
 - [ ] `v0.4-export.sh` fails when the export before the closed day exits 0 or leaves a folder, and passes on the head of #712 inside its window
