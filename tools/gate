@@ -246,11 +246,8 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the lower value of each unit in the runs 50661960866 and 50667027669 by hand (2026-12-20), but
-# for --test deploy. Its tests start servers of their own, which take the cores from the tests beside them: in the
-# second run its share was planned at 1,786 test seconds and took 2,950, and the units beside it took 2 to 3 times
-# their seconds of the first run (schema 807 for 357, collect_lock 437 for 154). So deploy weighs its own 482 test
-# seconds and the 1,160 that it added: it gets a share with little beside it.
+# slowest test. Here: the run 51112959930 (2026-12-22). With the weights before it the shares took 106, 218, 274 and
+# 467 s: units grew (collect, the unit tests of bigbrotr) and deploy fell from 482 to 208 test seconds.
 # Take the weights from a hosted run: those of 2026-12-17 came from a busy local host and put chain at 659 s against
 # 74 s hosted, so share 4 took 484 s and share 1 145 s. Until 2026-12-20 a weight was the seconds of the test binary
 # under cargo test, and went stale as a binary grew (deploy: weight 13, 103 to 177 s).
@@ -262,49 +259,67 @@ prune() {
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='
---test deploy 1642
---test ops 1383
---bin bigbrotr 621
---test collect 472
---test schema 357
---test chain_2 260
---test generate 238
---test chain_4 228
---test chain_1 213
---test bandwidth 208
---test collect_lock 154
---test live_pause 146
---test chain_3 133
---test loadtest 122
---test dedupe_memory 115
---test migrate 105
---test lookup 104
---test pg 92
---test census_epoch 76
---test walk 74
---lib 72
---test neg 70
---test dedupe 58
---test logs 38
---test cli 34
---test governor 34
---test status 30
---test coordination 24
---test coverage 21
---test testkit 20
---test canon 18
---test url 17
---test census_doors 16
---test store 14
---test disk 13
---test differential 10
---test probe 10
---test limit 8
+--test ops 1268
+--test collect 966
+--bin bigbrotr 914
+--test schema 765
+--test loadtest 281
+--test chain_1 269
+--test cycle 256
+--test chain_4 243
+--test lookup 226
+--test generate 222
+--test deploy 208
+--test bandwidth 169
+--test chain_2 166
+--test collect_lock 166
+--test live_pause 135
+--lib 126
+--test pg 113
+--test chain_3 113
+--test dedupe_memory 93
+--test neg 75
+--test migrate 73
+--test census 64
+--test coverage 62
+--test catch_all 60
+--test governor 56
+--test census_epoch 51
+--test registry 48
+--test logs 47
+--test dedupe 46
+--test cli 43
+--test walk 42
+--test plan 35
+--test checks 31
+--test testkit 27
+--test sql 20
+--test url 20
+--test coordination 19
+--test live 19
+--test census_doors 17
+--test config 17
+--test status 16
+--test rank 15
+--test user_agent 14
+--test differential 13
+--test store 13
+--test validate 13
+--test canon 13
+--test actor 12
+--test recipes 11
+--test probe 8
 --test verify 8
---test actor 7
---test live 7
---test metrics 6
+--test run 7
+--test read 7
+--test fetch 7
+--test disk 7
+--test limit 7
+--test rebuild 6
+--test endpoints 5
 --test replay 5
+--test metrics 5
+--test census_reads 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
