@@ -132,6 +132,7 @@ The other flags, which no question asks:
 | `--data <dir>` | nothing in `bigbrotr.toml`: the data folder goes into `.env` ([deploy.md#compose](deploy.md#compose)) |
 | `--yes` | nothing: no questions; every question takes its flag or its default |
 | `--force` | nothing: `init` writes the files on a machine below the smallest supported memory, for another host ([Machine detection](#detection)) |
+| `--backup <url>` | nothing in `bigbrotr.toml`: the backup target goes into `.env` as `BIGBROTR_BACKUP_URL` ([deploy.md#backup](deploy.md#backup)); a URL that is not `file://` or `s3://` exits 2 |
 
 `--store meta` also writes `encrypted = "meta"`, and `--store nothing` and `--kinds` also write `encrypted = "skip"`, because `encrypted` ranks above `default` ([Kinds](#kinds)): without that line the encrypted kinds would stay `lean` and be stored richer than every other kind. `--encrypted` wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`. `--store meta` and `--kinds` write kinds 5 and 62 at `lean` because a replaceable or addressable kind kept without its deletion and vanish requests shows deleted events as live ([Filters](#filters)); so the file that `init` writes carries no warning. The file then says the truth on its own.
 
@@ -322,7 +323,7 @@ Release: v0.3
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
 
-`config check --kind` explains which rule decides a kind:
+`config check --kinds <list>` explains which rule decides each kind of the list:
 
 ```
 $ bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 30023 --kind 20001 --kind 24133 --kind 45000
@@ -794,7 +795,7 @@ Release: v0.1
 It prints:
 
 - the hash of the file, and the hash each running role logged at start;
-- every value used, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed: <inputs>` for `connections` and `disk_free_min`;
+- every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` with its inputs for `connections` and `disk_free_min`. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
@@ -809,38 +810,66 @@ Example, the default installation:
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5e1d07c2
-key                                   value                                              origin
-collect.relays                        discovered → 1,812 active relays                   bigbrotr.toml:9
-collect.networks                      clearnet                                           default
-collect.since                         all                                                default
-collect.keep                          off                                                default
-collect.provenance                    all                                                default
-collect.default                       full                                               default
-collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
-ephemeral kinds                       skip → 20000-29999                                 default
-collect.auth                          off                                                default
-census.publish.enabled                false                                              default
-rank.seeds                            none: no ranking                                   default
-rank.publish.enabled                  false                                              default
-resources.memory                      11GB                                               bigbrotr.toml:44
-resources.connections                 2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
-resources.disk_free_min               10 GB                                              computed: auto, the 10 GB floor (no partition yet)
-resources.bandwidth                   5MB/s                                              default
-resources.transfer_per_month          no limit                                           default
-resources.new_connections_per_second  20/s → collect 67 ms · census 200 ms between opens  default
-filters   live and history ask for all kinds; skipped kinds are dropped at admission
-relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators), no operator contact
-memory    11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62 · postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect   needs 2.46 of its 2.48 GB: sockets 2,212 × 576 KiB = 1.30 GB · message pool 0.07 · dedupe map 0.38 (3.0 M events a day) · work 0.50 · pool floor 0.20
-          every active relay has a live socket; history pool 400 (room for 2,250 sockets)
-disk      inserts refused at 10 GB free · history stops at 16.7 GB · live at 13.3 GB · ./data has 3.6 TB free
-          at 3.0 M events a day the guard grows to about 31 GB: history stops at about 52 GB free (estimate)
-traffic   live about 2.2 TB a month (estimate) · history at most 5MB/s: at most 37 to 74 TB once, about 20 to 33 days, set by the largest hosts (estimate)
-estimate  about 481 B per event · history about 673 GB once · then about 44 GB a month · history guard in about 5 years (estimate; seeds.txt 2027-10-01)
-note      encrypted content is not stored; to keep it: encrypted = "full" in [collect.kinds]
-setup     backup none · notify off · heartbeat off (BIGBROTR_BACKUP_URL: deploy.md#backup; secret files notify_url, heartbeat_url: deploy.md#monitoring)
-files     .env generated block matches · bind sources under ./data owned by uid 1000
+✓ bigbrotr.toml · hash 5e1d07c2 · 2 keys set, every other one a default
+[collect]
+  relays        discovered → 1,812 active relays          bigbrotr.toml:9
+  networks      clearnet                                  default
+  since         all                                       default
+  keep          off                                       default
+  provenance    all                                       default
+  default       full                                      default
+  auth          off                                       default
+[collect.kinds]
+  encrypted     lean                                      default
+                → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+                  30024, 31234
+  ephemeral     skip → 20000-29999                        default
+[census.publish]
+  enabled       false                                     default
+[rank]
+  seeds         none: no ranking                          default
+[rank.publish]
+  enabled       false                                     default
+[resources]
+  memory        11GB                                      bigbrotr.toml:44
+  connections   2,212 → 1,812 live + 400 history          computed
+                from: active relays, bandwidth
+  disk_free_min 10GB                                      computed
+                from: auto, the 10 GB floor (no partition yet)
+  bandwidth     5MB/s                                     default
+  transfer_per_month
+                no limit                                  default
+  new_connections_per_second
+                20 → collect 67 ms · census 200 ms        default
+                between opens
+filters     live and history ask for all kinds;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 2.46 of its 2.48 GB
+            sockets 2,212 × 576 KiB = 1.30 GB · message pool 0.07
+            dedupe map 0.38 (3.0 M events a day) · work 0.50
+            pool floor 0.20
+            every active relay has a live socket; history pool 400
+            (room for 2,250 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB · ./data has 3.6 TB free
+            at 3.0 M events a day the guard grows to about 31 GB:
+            history stops at about 52 GB free (estimate)
+traffic     live about 2.2 TB a month (estimate)
+            history at most 5MB/s: at most 37 to 74 TB once,
+            about 20 to 33 days, set by the largest hosts (estimate)
+estimate    about 481 B per event · history about 673 GB once
+            then about 44 GB a month · history guard in about 5 years
+            (estimate; seeds.txt 2027-10-01)
+note        encrypted content is not stored
+            to keep it: encrypted = "full" in [collect.kinds]
+setup       backup none · notify off · heartbeat off
+            how: https://bigbrotr.com/docs/0.6/setup
+files       .env generated block matches
+            bind sources under ./data owned by uid 1000
 0 errors, 0 warnings
 ```
 
@@ -866,8 +895,9 @@ changes against the running configuration
   collect.kinds."7"  full → skip                                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   restart collect: docker compose restart collect
-        live sockets close for a few seconds; the gap is fetched again as req
+apply   bigbrotr config env && docker compose up -d
+        it restarts collect: live sockets close for a few seconds,
+        and the gap is fetched again as req
 ```
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
@@ -879,7 +909,20 @@ $ bigbrotr config check
 warning: bigbrotr.toml:9:1: default = "skip" keeps replaceable kinds 0, 3, 10002 but not kinds 5 and 62: deleted and vanished events show as live in bb.current_*; add "5" = "lean" and "62" = "lean"
 ```
 
-`--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kind N` explains the level of kind N ([Kinds](#kinds)). `-q` prints only warnings and errors.
+`--json` prints one `bigbrotr.config.check/1` document ([cli.md#json-contract](cli.md#json-contract)); each value carries `origin`. `--strict` treats warnings as errors (exit 3). `--kinds <list>` explains the level of each kind of the list ([Kinds](#kinds)). `-q` prints only warnings and errors.
+
+A file that is refused prints its errors and the count line, and nothing that the file would have decided (no `relays see` line, no `setup` line). A file that is not there is one error with the two ways to name a file:
+
+```
+$ bigbrotr config check
+error: no configuration file at /etc/bigbrotr/bigbrotr.toml
+  in an install folder: ./bigbrotr config check
+  another file:         bigbrotr config check <FILE>
+$ echo $?
+2
+```
+
+Tests: `check::text_fits_80_columns` (the default file, a file with 200 relays and each example file of [Example files](#examples): no line of the text is longer than 80 columns, and `--json` holds every relay), `check::refused_file_prints_only_errors`, `check::missing_file_is_one_error`, `check::values_print_as_written`.
 
 Release: v0.1; origins, the computed values and the effects of changes at v0.3; the `refetch` line at v0.5
 
@@ -888,26 +931,26 @@ Release: v0.1; origins, the computed values and the effects of changes at v0.3; 
 
 A file change applies when the role that reads it restarts. There is one code path: quotas and reserves are computed at start.
 
-**The steps after a change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`; when it says that the generated files are stale (the last column of the table below names `config env`), `bigbrotr config env` and then `docker compose up -d`, which recreates the services whose Compose definition changed; then `docker compose restart <role>` for each role of the Restart column that `up -d` did not recreate. `docker compose up -d` alone does not restart a role whose container is unchanged, so a change of `bigbrotr.toml` alone needs the restart. A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
+**One way to apply any change**, the same on every surface (the `apply` line of `config check`, the `fix` lists of `status`, the configuration page, [deploy.md#troubleshooting](deploy.md#troubleshooting)): `bigbrotr config check`, to read what the change does; then `bigbrotr config env && docker compose up -d`. No key needs another command. `config env` writes into `deploy/compose.yaml`, for each role, the hash of the values of the keys that the role reads (the last column of the table below is that list), as the environment value `BIGBROTR_CONFIG_HASH` of its service. So a changed key changes the Compose definition of exactly the roles that read it, and `docker compose up -d` recreates those roles and no other: a change of `[serve]` does not close a socket of collect. Why not `docker compose restart <role>`: a person had to choose the command from the key, and `docker compose up -d` alone after an edit of `bigbrotr.toml` applied nothing and said nothing. Until `config env` has run, `status` and `config check` say that the file changed and is not applied. Tests: `deploy::config_hash_per_role` (for each row of the table: a change of the key changes `BIGBROTR_CONFIG_HASH` of the roles of its last column and of no other service), `deploy::up_recreates_only_changed_roles` (after a change of `[collect] since`, `config env` and `docker compose up -d`, the container of collect is new and those of census and maintain are the same). A restart closes live sockets for a few seconds; open sessions end `interrupted`, and the gap is fetched again as `req` from the watermark minus 120 s. No acknowledged data is lost: the write chain is at least once, and cursors move only after the data is written. Registry state from the CLI applies at once.
 
-| Key | Effect | Restart |
+| Key | Effect | Roles that restart |
 |---|---|---|
 | `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay | collect, census |
-| `networks` | turns a network on or off | collect, census, and `config env` + `docker compose up -d` for the proxy service |
+| `networks` | turns a network on or off | collect, census; the `tor` service starts or stops |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back | maintain |
 | `provenance` | from now on; rows already written stay | collect |
-| `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
+| `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`) | collect |
 | `max_event_size`, `auth` | from now on | collect |
 | `[identity]` | the `User-Agent` and the kind 0 | collect, census |
-| `memory` | new limits for every service | `config env`, then `docker compose up -d` |
+| `memory` | new limits for every service | every service |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `[census]` | probe, publishing, databases | census |
 | `[rank]`, `[rank.publish]` | seeds, NIP-85 publication | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
-| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared | maintain; `config env` for the `admin` profile |
+| `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 
 Every role logs the hash of the file at start. `status` compares it with the file on disk and flags a file that changed and was not applied:
 
@@ -938,7 +981,7 @@ Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
 
 The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. There is one automatic form, `keep`, and it is off by default.
 
-Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr maintain rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
+Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 
@@ -957,7 +1000,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 
 The rewriting forms delete rows with a lightweight delete, which frees no space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
 
-`--to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
+`--to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. `prune` and `status disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
 
 `prune` stops (exit 2) when the file still collects what it would delete:
 
@@ -1055,9 +1098,9 @@ error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = 
 At start, a role with an invalid file logs the same messages as JSON lines on stderr and exits 2:
 
 ```
-collect-1 | {"level":"ERROR","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
-collect-1 | {"level":"ERROR","msg":"connections = 6000 needs 3.54 GB of socket reserve …; write connections <= 2250, \"auto\", or memory >= \"19GB\""}
-collect-1 | {"level":"INFO","msg":"not started; run: bigbrotr config check"}
+collect-1 | {"level":"error","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
+collect-1 | {"level":"error","msg":"connections = 6000 needs 3.54 GB of socket reserve …; write connections <= 2250, \"auto\", or memory >= \"19GB\""}
+collect-1 | {"level":"info","msg":"not started; run: bigbrotr config check"}
 collect-1 exited with code 2
 ```
 

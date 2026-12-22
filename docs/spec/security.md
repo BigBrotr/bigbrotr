@@ -110,7 +110,7 @@ The complete list of connections an installation opens to other hosts. Nothing e
 
 | To | Opened by | When | What it sends | Guard |
 |---|---|---|---|---|
-| Relays (WebSocket upgrade, REQ, NIP-77) | collect, census; the CLI for `relay add` (validation), `relay probe`, `relay sync` and `relay check` | always (the CLI only when the operator runs one of these) | the requests of the collection; `User-Agent` below. The CLI dials through the same per-relay and per-host connection budget as the roles ([collect.md#limits](collect.md#limits)) | dial guard |
+| Relays (WebSocket upgrade, REQ, NIP-77) | collect, census; the CLI for `relay add` (validation), `relay check` and `relay sync` | always (the CLI only when the operator runs one of these) | the requests of the collection; `User-Agent` below. The CLI dials through the same per-relay and per-host connection budget as the roles ([collect.md#limits](collect.md#limits)) | dial guard |
 | Relay NIP-11 documents and relay directories (HTTPS) | census | from v0.5 | a GET; `User-Agent` below | dial guard |
 | Relays listed for a publication (`[census.publish] relays`, `[rank.publish] relays`) | census | only when that publication is on and its list is not empty (NIP-66 v0.5, NIP-85 v0.10) | own events: NIP-66 signed by the `identity_key` (or `key_file`), NIP-85 signed by a service key derived from `nip85_key` ([nip66.md#own-events](nip66.md#own-events)) | dial guard |
 | Tor | collect, census through the `tor` service | only when `networks` holds `"tor"` (v0.5) | relay traffic to `.onion` relays | SOCKS5, names never resolved |
