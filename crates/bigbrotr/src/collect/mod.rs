@@ -1174,7 +1174,7 @@ mod tests {
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
     use bigbrotr_store::testkit::TempDb;
-    use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
+    use bigbrotr_store::writer::{Ack, Claim, SampleOutcome, SampleRow};
 
     use super::*;
 
@@ -1316,14 +1316,16 @@ mod tests {
         assert!(first.elapsed() >= ENGINES_WAIT);
     }
 
-    /// A wait on the engines that passes this is a failure, never a pass.
-    const DEADLINE: Duration = Duration::from_secs(60);
-
-    /// The chain of collect on a writer of `db` with `provenance`, and the sender of its rows, which the stage holds.
+    /// The chain of collect on a writer of `db` with `provenance`, the sender of its rows, which the stage holds, and
+    /// its acknowledgements.
     async fn chain_of(
         db: &TempDb,
         provenance: Provenance,
-    ) -> (mpsc::Sender<chain::Item>, JoinHandle<Result<(), Error>>) {
+    ) -> (
+        mpsc::Sender<chain::Item>,
+        JoinHandle<Result<(), Error>>,
+        watch::Receiver<Option<Ack>>,
+    ) {
         let store = db.store();
         let lock = store.collect_lock().await.unwrap();
         let writer = store
@@ -1332,8 +1334,16 @@ mod tests {
             .unwrap()
             .with_provenance(provenance);
         let (items, items_rx) = mpsc::channel(1);
-        let (acks, _) = watch::channel(None);
-        (items, tokio::spawn(chain::run(items_rx, writer, acks)))
+        let (acks, acks_rx) = watch::channel(None);
+        let chain = tokio::spawn(chain::run(items_rx, writer, acks));
+        (items, chain, acks_rx)
+    }
+
+    /// Waits until the chain of `acks` has ended, a fact and no wall-clock bound (#2204): `chain::run` drops the sender
+    /// of the acknowledgements as it returns, in the last poll of its task. A test of one thread polls this only after
+    /// that poll, so its task has ended then.
+    async fn chain_end(mut acks: watch::Receiver<Option<Ack>>) {
+        while acks.changed().await.is_ok() {}
     }
 
     /// The end of `stop_end` with `how` on a chain of `db` that has committed its last epoch and ended while the join
@@ -1343,16 +1353,11 @@ mod tests {
         db: &TempDb,
         how: Result<Stopped, flow::Pause>,
     ) -> (Result<Outcome, Ended>, (bool, i64)) {
-        let (items, chain) = chain_of(db, Provenance::All).await;
+        let (items, chain, acks) = chain_of(db, Provenance::All).await;
         // The stage has ended: the chain writes its last epoch and its mark, then ends.
         drop(items);
-        tokio::time::timeout(DEADLINE, async {
-            while !chain.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the chain did not end in time");
+        chain_end(acks).await;
+        assert!(chain.is_finished());
         // The join of one actor, held until the test lets it end.
         let (release, held) = oneshot::channel::<()>();
         let actor = tokio::spawn(async move {
@@ -1385,9 +1390,11 @@ mod tests {
     }
 
     /// The end of `stop_end` on a chain of `db` that ended with `ProvenanceOffRow` while the stage still sends, with
-    /// joins that never end.
+    /// joins that never end: the stop ends at its first poll after the end of the chain. One more poll is let pass, as
+    /// the task budget of tokio can hold a join handle that is ready for one poll; a stop that waits for the joins
+    /// never ends, so the verdict is by polls, not by the wall clock (#2204).
     async fn chain_error(db: &TempDb) -> Result<Outcome, Ended> {
-        let (items, chain) = chain_of(db, Provenance::Off).await;
+        let (items, chain, acks) = chain_of(db, Provenance::Off).await;
         let sample = SampleRow {
             relay: RelayId(1),
             session: SessionId(1),
@@ -1399,12 +1406,12 @@ mod tests {
             asked_at_ms: 1_796_860_000_000,
         };
         items.send(chain::Item::Sample(sample)).await.unwrap();
-        let end = tokio::time::timeout(
-            DEADLINE,
-            stop_end(Ok(Stopped::Term), std::future::pending(), chain, None, None),
-        )
-        .await
-        .expect("the stop waited for the joins after an error of the chain");
+        chain_end(acks).await;
+        let end = tokio::select! {
+            biased;
+            end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, None, None) => end,
+            () = tokio::task::yield_now() => panic!("the stop waited for the joins after an error of the chain"),
+        };
         drop(items);
         end
     }

@@ -67,14 +67,14 @@ async fn live_rows(db: &TempDb) -> Vec<(u32, String, u64)> {
         .unwrap()
 }
 
-/// Moves the chain clock to the end of the open epoch and waits for an acknowledgement.
+/// Moves the chain clock to the end of the open epoch and waits for an acknowledgement. The acknowledgement is the fact:
+/// the chain commits each epoch that it seals, again after a failed commit, so a loaded engine makes the wait longer,
+/// never wrong. No wall-clock bound decides it (#2204: one of 60 s failed at a host load of 60 to 106); a chain that
+/// never commits is stopped by the hard limit of the test runner (docs/spec/code.md#test-budget).
 async fn epoch(role: &mut Role, clock: &Manual) {
     let due = (*clock.deadline().borrow()).unwrap_or_else(|| clock.now());
     clock.set(due.max(clock.now()));
-    tokio::time::timeout(DEADLINE, role.acks.changed())
-        .await
-        .expect("no epoch acknowledged in time")
-        .unwrap();
+    role.acks.changed().await.expect("the chain ended");
 }
 
 /// Records each cold value that the writer published and the test saw, until the writer ends.
