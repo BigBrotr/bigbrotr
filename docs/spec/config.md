@@ -620,10 +620,12 @@ history floor   = 20 sockets
 socket room     = (collect share − message pool − dedupe map − working memory − pool floor) ÷ R
 live sockets    = min(active relays in networks with at most 32 per non-CDN address,
                       socket room − history floor)
-history pool    = min(relays, 80 per MB/s of bandwidth, socket room − live sockets)   # 400 at 5MB/s
+history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
+                      socket room − live sockets)                                   # 400 at 5MB/s
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
-computed need   = ((active relays + min(relays, 80 per MB/s)) × R + message pool + dedupe map
+computed need   = ((active relays + min(relays, max(80 per MB/s, history floor))) × R
+                   + message pool + dedupe map
                    + working memory + pool floor) ÷ 0.28 + fixed
 ```
 

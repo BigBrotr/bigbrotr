@@ -1,6 +1,7 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
 //! relays of `plan::next`, so its window closes 10 min after its last session (rule 2) and another month gets work.
+//! The probes of the class have a `Ladder` of their own, where a failed probe is a failure and a result covers.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
 //! each end. This wait shares no state with the failure ladder of the live loop.
@@ -82,6 +83,11 @@ impl Ladder {
         self.relays
             .get(&relay)
             .is_some_and(|runs| now_ms < runs.until_ms)
+    }
+
+    /// The failures of `relay` in a row; 0: no run.
+    pub(crate) fn failures(&self, relay: RelayId) -> u32 {
+        self.relays.get(&relay).map_or(0, |runs| runs.failures)
     }
 
     /// Drops the runs of every relay for which `in_registry` is false: a relay that leaves the registry loses them,
@@ -656,9 +662,8 @@ mod tests {
     }
 
     impl Model {
-        fn until(&self, relay: RelayId) -> u64 {
-            let run: Vec<Ended> = self
-                .log
+        fn run(&self, relay: RelayId) -> Vec<Ended> {
+            self.log
                 .iter()
                 .filter(|(r, _)| *r == relay)
                 .rev()
@@ -678,16 +683,22 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
-                .collect();
-            let failures: Vec<&Ended> = run
-                .iter()
-                .filter(|(_, k, _)| {
-                    matches!(
-                        k,
-                        Kind::Dial | Kind::Lost | Kind::Silence | Kind::Closed | Kind::OwnUnsent
-                    )
-                })
-                .collect();
+                .collect()
+        }
+
+        fn failures(&self, relay: RelayId) -> Vec<Ended> {
+            let mut run = self.run(relay);
+            run.retain(|(_, k, _)| {
+                matches!(
+                    k,
+                    Kind::Dial | Kind::Lost | Kind::Silence | Kind::Closed | Kind::OwnUnsent
+                )
+            });
+            run
+        }
+
+        fn until(&self, relay: RelayId) -> u64 {
+            let (run, failures) = (self.run(relay), self.failures(relay));
             let violations = run
                 .iter()
                 .filter(|(_, k, _)| matches!(k, Kind::Violation | Kind::UnservedAbove));
@@ -714,7 +725,7 @@ mod tests {
     proptest! {
         // Property: over random ends of 3 relays (every kind of #history-wait), registry leaves and clock steps that
         // cross 1 h and 24 h of a run, a relay waits exactly while a wait of the model runs, checked at each step and
-        // at the last millisecond of the model's wait and the one after. No failure: `ok`, `refused`, `budget`,
+        // at the last millisecond of the model's wait and the one after, and has the failures of the model. No failure: `ok`, `refused`, `budget`,
         // `violation`, unserved ids, an `unsent` id of another holder, a stop, a live recovery. Hostile: a run of
         // only failures and violations never ends, however long. Source of truth: docs/spec/collect.md#history-wait;
         // the model folds the ends again with `core::retry` (the waits of docs/spec/collect.md#backoff).
@@ -741,6 +752,8 @@ mod tests {
                 for r in (1..=3).map(RelayId) {
                     let until = model.until(r);
                     prop_assert_eq!(ladder.waits(r, at), at < until, "{:?} at {}", r, at);
+                    let failures = usize::try_from(ladder.failures(r)).unwrap();
+                    prop_assert_eq!(failures, model.failures(r).len(), "{:?} at {}", r, at);
                     if until > at {
                         prop_assert!(ladder.waits(r, until - 1) && !ladder.waits(r, until), "{:?}", r);
                     }

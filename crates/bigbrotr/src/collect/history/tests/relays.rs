@@ -2,6 +2,7 @@
 //! runner starts every actor from the registry, as with `relays = "discovered"`. The live subscriptions are those that
 //! each replay relay counts; the sessions and the cursors are read with the SQL of this file.
 
+use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
 use bigbrotr_replay::fixtures;
 
 use super::*;
@@ -197,9 +198,26 @@ async fn full_address_waits_for_a_place() {
     role.stop().await;
 }
 
-// Property: with a history pool of one socket, one relay at a time has a probe or a history session, and every relay
-// gets its history. Source of truth: docs/spec/flow.md#permits (the sockets of the history pool are those that the
-// share holds); the sessions by SQL: none starts before the one before it ended. Restricted: the smallest pool.
+/// The open connections of the relays of `net`, as the kernel counts them: their ends at the relay.
+fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> usize {
+    let ports: Vec<String> = (0..relays)
+        .map(|i| format!(":{:04X}", net.addr(i).port()))
+        .collect();
+    let tcp = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+    tcp.lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            let (local, state) = (fields.next().unwrap(), fields.nth(1).unwrap());
+            state == "01" && ports.iter().any(|p| local.ends_with(p.as_str()))
+        })
+        .count()
+}
+
+// Property: with a history pool of one socket, one relay at a time has a probe or a history session, every relay gets
+// its history, and at most one history socket is open beside the live ones: the idle socket of a relay closes when the
+// next relay needs its place. Source of truth: docs/spec/flow.md#permits (the sockets of the history pool are those that
+// the share holds); the sessions by SQL: none starts before the one before it ended; the open connections in the table of
+// the kernel. Restricted: the smallest pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_history_socket_serves_all() {
     let db = TempDb::new().await;
@@ -214,7 +232,9 @@ async fn one_history_socket_serves_all() {
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let nov_14 = fixtures::SYNTHETIC_BASE;
+    let most = AtomicUsize::new(0);
     role.until("2023-11 of every relay", || async {
+        most.fetch_max(open_sockets(&net, 4), Ordering::SeqCst);
         let windows = written(&db).await;
         relays.iter().all(|(r, _)| {
             windows
@@ -224,6 +244,7 @@ async fn one_history_socket_serves_all() {
     })
     .await;
     role.stop().await;
+    assert_eq!(most.into_inner(), 5, "4 live places and a pool of 1");
     let rows: Vec<(u32, i64, i64)> = db
         .clickhouse()
         .query(
@@ -237,6 +258,87 @@ async fn one_history_socket_serves_all() {
     for pair in rows.windows(2) {
         assert!(pair[0].2 <= pair[1].1, "two at once: {pair:?}");
     }
+}
+
+// Property: a relay that is down, with no class and the lowest id, does not hold the only history socket until its new
+// connections of the hour are over: its failed probe leaves the socket, and no probe goes while its live part is in
+// backoff, so a relay that turns `active` later gets its probe and its history. Source of truth:
+// docs/spec/collect.md#class (when a probe waits) and #backoff; the connections that the table of the process counts,
+// the windows by SQL. Hostile: the relay refuses every connection. Restricted: a pool of one socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn down_relay_leaves_the_history_pool() {
+    let db = TempDb::new().await;
+    let net = replay(2, synthetic(20), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    let up = relays[1].0;
+    net.kill(0).await;
+    set_state(&db, up, "dormant").await;
+    let wiring = Wiring {
+        sockets: Sockets {
+            live: 2,
+            history: 1,
+        },
+        ..discovered(2)
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    // More steps than the relay has new connections in an hour: a probe at each step uses them all.
+    let steps = Arc::clone(&role.steps);
+    role.until("20 steps with the relay down", || async {
+        steps.load(Ordering::SeqCst) >= 20
+    })
+    .await;
+    assert!(!role.table.unconnected(&relays[0].1), "its hour is used up");
+    set_state(&db, up, "active").await;
+    role.until("the history of the relay that is up", || async {
+        written(&db).await.contains_key(&up.0)
+    })
+    .await;
+    role.stop().await;
+}
+
+// Property: work that waits for the new connections of the hour holds no history socket: a relay with none left, which
+// can wait for the rest of the hour, leaves the only one to the next relay. Source of truth:
+// docs/spec/collect.md#limits ("History sockets"), the windows by SQL. Race: both relays turn `active` in one step, the
+// one that waits first. Restricted: a pool of one socket and no connection left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spent_hour_holds_no_history_socket() {
+    let db = TempDb::new().await;
+    let net = replay(2, synthetic(20), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    for (relay, _) in &relays {
+        set_state(&db, *relay, "dormant").await;
+    }
+    let wiring = Wiring {
+        sockets: Sockets {
+            live: 2,
+            history: 1,
+        },
+        ..discovered(2)
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let (table, spent) = (role.table.clone(), relays[0].1.clone());
+    // The census took the new connections of this hour, and of the next one if the test meets its start.
+    let spend = || {
+        let now = now_ms();
+        let all = CONNECTIONS_PER_RELAY;
+        table.others(&spent, now - now.rem_euclid(3_600_000), all, all);
+    };
+    spend();
+    for (relay, _) in &relays {
+        set_state(&db, *relay, "active").await;
+    }
+    role.until("the probe that waits for the hour", || async {
+        spend();
+        table.unconnected(&spent)
+    })
+    .await;
+    role.until("the history of the other relay", || async {
+        spend();
+        written(&db).await.contains_key(&relays[1].0.0)
+    })
+    .await;
+    assert!(table.unconnected(&spent), "it still waits");
+    role.stop().await;
 }
 
 // Property: a relay that leaves the registry and comes back in the same run starts from the gap that its first actor

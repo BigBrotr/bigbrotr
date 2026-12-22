@@ -66,7 +66,7 @@ use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
-use bigbrotr_net::actor::status::Socket;
+use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
@@ -362,8 +362,12 @@ pub(super) struct Runner {
     ladder: Ladder,
     neg_errors: HashMap<RelayId, u32>,
     probing: HashSet<RelayId>,
-    /// The relays that wait for their probe: a probe takes a socket of the history pool.
-    unprobed: BTreeSet<RelayId>,
+    /// The relays that wait for their probe, the ones with the fewest failed probes in a row first: a probe takes a
+    /// socket of the history pool.
+    unprobed: BTreeSet<(u32, RelayId)>,
+    /// The failed probes in a row of each relay, with their wait. Not `ladder`: a probe covers no window, so it ends no
+    /// run of failed sessions, and a run of failed sessions does not hold the probe that NIP-77 errors ask for.
+    unreached: Ladder,
     /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
     /// `judge` has read it back.
     failed: BTreeMap<RelayId, u64>,
@@ -423,6 +427,7 @@ impl Runner {
             neg_errors: HashMap::new(),
             probing: HashSet::new(),
             unprobed: BTreeSet::new(),
+            unreached: Ladder::default(),
             failed: BTreeMap::new(),
             probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             probed_tx,
@@ -604,11 +609,13 @@ impl Runner {
             }
         }
         self.placed = placed;
+        self.parts.table.history_pool(self.history_pool());
         self.start_actors(start).await?;
         self.started = true;
         let placed = &self.placed;
-        self.ladder
-            .retain(|r| placed.live.contains(&r) || placed.revisit.contains_key(&r));
+        for ladder in [&mut self.ladder, &mut self.unreached] {
+            ladder.retain(|r| placed.live.contains(&r) || placed.revisit.contains_key(&r));
+        }
         Ok(())
     }
 
@@ -805,7 +812,7 @@ impl Runner {
         self.fetch.stop_relay(stop.relay);
         self.asked.remove(&stop.relay);
         self.probing.remove(&stop.relay);
-        self.unprobed.remove(&stop.relay);
+        self.unprobed.retain(|(_, r)| *r != stop.relay);
         let at = i64::try_from(stop.at).unwrap_or(i64::MAX);
         for session in stop.interrupted {
             let Some(run) = self.runs.get_mut(&session) else {
@@ -848,9 +855,14 @@ impl Runner {
         });
     }
 
-    /// The relays with a socket of the history pool in use: a session, a body request or a probe. The socket of a relay
-    /// whose work ended stays open up to 10 min (`net::actor::history`, `IDLE`), which no count here knows.
+    /// The relays whose work uses a socket of the history pool: a session, a body request or a probe. Not the work that
+    /// waits for room at its relay, host or address: it has no socket, and its wait can last the rest of the hour. Nor
+    /// the idle socket of a relay whose work ended: it closes when other work needs its place (`Table::history_pool`).
     fn history_sockets(&self) -> usize {
+        let waits = |r: &RelayId| {
+            let url = self.parts.board.url(*r);
+            url.is_some_and(|u| self.parts.table.unconnected(&u))
+        };
         self.runs
             .values()
             .filter(|r| r.ended.is_none())
@@ -858,14 +870,20 @@ impl Runner {
             .chain(self.asked.keys().copied())
             .chain(self.probing.iter().copied())
             .collect::<HashSet<_>>()
-            .len()
+            .into_iter()
+            .filter(|r| !waits(r))
+            .count()
+    }
+
+    /// The sockets of the history pool for the relays that collect reads now.
+    fn history_pool(&self) -> usize {
+        let relays = self.placed.live.len() + self.placed.revisit.len();
+        self.setup.sockets.split(relays).history
     }
 
     /// The history sockets that no work uses.
     fn history_room(&self) -> usize {
-        let relays = self.placed.live.len() + self.placed.revisit.len();
-        let pool = self.setup.sockets.split(relays).history;
-        pool.saturating_sub(self.history_sockets())
+        self.history_pool().saturating_sub(self.history_sockets())
     }
 
     /// The probe fields of the running relays; probes each relay with no class, an old probe, or a run of NIP-77
@@ -889,6 +907,7 @@ impl Runner {
                 (p.relay, p)
             })
             .collect();
+        self.unprobed.clear();
         for relay in relays {
             let p = probes.get(&relay);
             let old = p
@@ -898,9 +917,8 @@ impl Runner {
                 || old
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
             if due && !self.probing.contains(&relay) {
-                self.unprobed.insert(relay);
-            } else {
-                self.unprobed.remove(&relay);
+                self.unprobed
+                    .insert((self.unreached.failures(relay), relay));
             }
         }
         self.probe_next(now);
@@ -954,23 +972,47 @@ impl Runner {
         }
     }
 
-    /// Probes the relays that wait for it, as many as the history pool has sockets.
+    /// Probes the relays that wait for it, as many as the history pool has sockets. A relay that cannot be probed now
+    /// leaves its turn to the next one, until the next read of the probes.
     fn probe_next(&mut self, now: SystemTime) {
-        for _ in 0..self.history_room() {
-            let Some(relay) = self.unprobed.pop_first() else {
-                return;
-            };
-            self.probe(relay, now);
+        // At credit 0 no step of a probe goes out.
+        if self.parts.credit.get() == 0 {
+            return;
         }
+        let mut room = self.history_room();
+        while room > 0
+            && let Some((_, relay)) = self.unprobed.pop_first()
+        {
+            if self.may_probe(relay, now) {
+                self.probe(relay, now);
+                room -= 1;
+            }
+        }
+    }
+
+    /// Whether a probe of `relay` goes out now (docs/spec/collect.md#class): not in the pause of its host, and, when its
+    /// last new connection failed, not in the wait of its live part or of its failed probes. A relay that answered
+    /// since is up, whatever waits.
+    fn may_probe(&self, relay: RelayId, now: SystemTime) -> bool {
+        let paused = |u| self.parts.table.paused(&u).is_some();
+        if self.parts.board.url(relay).is_some_and(paused) {
+            return false;
+        }
+        let Some(status) = read_actors(&self.parts.actors)
+            .get(&relay)
+            .map(Acting::status)
+        else {
+            return false;
+        };
+        let at_ms = u64::try_from(unix_ms(now)).unwrap_or(0);
+        !(matches!(status.outcome, Some(Outcome::Failed(_)))
+            && (status.socket == Socket::Backoff || self.unreached.waits(relay, at_ms)))
     }
 
     /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h
     /// (`Store::newest_id`); of a relay that gave none, ids of the last 24 h that other relays gave
     /// (`samples::probe_window`). A read that fails probes nothing: the next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
-        if !read_actors(&self.parts.actors).contains_key(&relay) {
-            return;
-        }
         self.probing.insert(relay);
         let until = unix_s(now).saturating_sub(PROBE_BEFORE_S);
         let (store, actors) = (
@@ -1007,10 +1049,29 @@ impl Runner {
         });
     }
 
-    /// The probe of `relay` ended: a result goes to its status row; none (a refusal, a pause, no credit, a failed
-    /// dial) is tried again at the next read.
+    /// The probe of `relay` ended: a result goes to its status row; none is tried again at the next read (a refusal, a
+    /// pause, no credit), or after the wait of the failure ladder when the relay was not reached.
     async fn probed(&mut self, relay: RelayId, probed: Option<Probed>) {
         self.probing.remove(&relay);
+        let failed = read_actors(&self.parts.actors)
+            .get(&relay)
+            .is_some_and(|a| matches!(a.status().outcome, Some(Outcome::Failed(_))));
+        let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+        let (status, covered) = match probed {
+            Some(_) => (Status::Ok, true),
+            None => (Status::Interrupted, false),
+        };
+        let spread = self.spread(relay, at_ms);
+        self.unreached.end(
+            relay,
+            ladder::End {
+                at_ms,
+                status,
+                covered,
+                own_close: failed,
+                spread,
+            },
+        );
         self.probe_next(self.now);
         let Some(p) = probed else {
             return;

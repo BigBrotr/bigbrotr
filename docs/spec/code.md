@@ -293,6 +293,9 @@ pub enum Report {
     Samples { session: SessionId, reply: oneshot::Sender<Samples> },  // NIP-77 with Shared::samples, after its last
                                   // piece: it waits on `reply`, asks the ids by id, then ends with their result; a reply
                                   // dropped unanswered gives no ids (collect.md#spot-checks)
+    Checked { session: SessionId, served: Vec<EventId>, not_served: Vec<EventId>, not_checkable: Vec<EventId> },
+                                  // a spot check of Checkpoint or Samples is over: what came of each id asked, before
+                                  // the session goes on or ends; none when no request of the check went out
     Dial(Box<Dial>),              // with Shared::evidence: each dial of the live or history socket; a revisit (no live
                                   // place) tried no connection and gives none (collect.md#backoff, the `open` row)
     Answered { relay: RelayId, asked_ms: i64, ms: Option<i64>, answer: FirstAnswer },  // with Shared::evidence: the

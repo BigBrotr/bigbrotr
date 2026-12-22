@@ -239,8 +239,8 @@ pub enum Report {
     },
     /// NIP-77, with `Shared::samples`: every piece of `session` is reconciled, its `Need`, `Have` and `Piece` came
     /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
-    /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered gives no ids: nothing to test, so the
-    /// checks pass.
+    /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered
+    /// gives no ids: nothing to test, so the checks pass.
     Samples {
         session: SessionId,
         reply: oneshot::Sender<Samples>,

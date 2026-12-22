@@ -777,7 +777,7 @@ async fn auth_refusal_not_checkable() {
         relays: 0,
         rate: Rate::off(),
         hostile: vec![Hostile::AuthIds { hide: true }; 3],
-        classes: vec![nip77.clone(), ReplayClass::Paged, nip77],
+        classes: vec![nip77, ReplayClass::Paged, nip77],
         served_log: None,
     })
     .await
