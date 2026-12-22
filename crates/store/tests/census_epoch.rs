@@ -482,7 +482,7 @@ async fn inserts_carry_the_census_id() {
     let ids: Vec<(String, String)> = db
         .query_log(
             "SELECT splitByChar('.', tables[1])[2], query_id FROM system.query_log WHERE current_database = ? \
-             AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' ORDER BY event_time_microseconds",
+             AND endsWith(user, '_census') AND query_kind = 'Insert' AND type = 'QueryFinish' ORDER BY event_time_microseconds",
             STEPS.len(),
         )
         .await;
@@ -517,7 +517,7 @@ async fn census_inserts(db: &TempDb, n: usize) -> Vec<(String, i64, i64, u64)> {
     db.query_log(
         "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
          toUnixTimestamp64Micro(event_time_microseconds), written_rows FROM system.query_log \
-         WHERE current_database = ? AND user = 'census' AND query_kind = 'Insert' AND type = 'QueryFinish' \
+         WHERE current_database = ? AND endsWith(user, '_census') AND query_kind = 'Insert' AND type = 'QueryFinish' \
          ORDER BY query_start_time_microseconds",
         n,
     )
@@ -534,7 +534,7 @@ async fn refused_inserts(db: &TempDb, table: &str) -> u64 {
         .unwrap();
     db.clickhouse()
         .query(
-            "SELECT count() FROM system.query_log WHERE current_database = ? AND user = 'census' \
+            "SELECT count() FROM system.query_log WHERE current_database = ? AND endsWith(user, '_census') \
              AND exception_code = 497 AND startsWith(query, ?)",
         )
         .bind(db.name())

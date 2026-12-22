@@ -247,13 +247,15 @@ fn config(db: &TempDb, urls: &[String], live: bool) -> PathBuf {
     path
 }
 
-/// The ClickHouse URL of the test pair as `user`, with the password of the engine URL (docs/spec/code.md#isolation).
+/// The ClickHouse URL of the test pair as `TempDb::user(user)`, with the password of the engine URL
+/// (docs/spec/code.md#isolation).
 pub(crate) fn clickhouse_url(db: &TempDb, user: &str) -> String {
     let base = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
     let (scheme, rest) = base.split_once("://").unwrap();
     let (_, at) = rest.split_once('@').unwrap();
     format!(
-        "{scheme}://{user}:{}@{}/{}",
+        "{scheme}://{}:{}@{}/{}",
+        db.user(user),
         db.clickhouse_password(),
         at.trim_end_matches('/'),
         db.name()

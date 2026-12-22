@@ -1043,8 +1043,9 @@ fn refused_login_names_the_url() {
 #[tokio::test]
 async fn missing_grant_names_the_grant_and_migrate() {
     let db = TempDb::new().await;
+    let user = db.user("collect");
     db.clickhouse()
-        .query(&format!("REVOKE SELECT ON {}.* FROM collect", db.name()))
+        .query(&format!("REVOKE SELECT ON {}.* FROM {user}", db.name()))
         .execute()
         .await
         .unwrap();
@@ -1052,7 +1053,7 @@ async fn missing_grant_names_the_grant_and_migrate() {
     let (scheme, rest) = ch.split_once("://").unwrap();
     let (head, host) = rest.split_once('@').unwrap();
     let (_, password) = head.split_once(':').unwrap();
-    let ch = format!("{scheme}://collect:{password}@{host}");
+    let ch = format!("{scheme}://{user}:{password}@{host}");
     let out = bigbrotr(
         &["migrate", "--json"],
         &[

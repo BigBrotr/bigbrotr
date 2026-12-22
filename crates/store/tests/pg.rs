@@ -2012,8 +2012,8 @@ fn pg_url_as(db: &TempDb, name: &str) -> String {
     )
 }
 
-/// The ClickHouse URL of this database as `user`, a user that a migration created (the password of the engine URL),
-/// or as the admin user of the engine URL.
+/// The ClickHouse URL of this database as `TempDb::user(user)` (the password of the engine URL), or as the admin user
+/// of the engine URL.
 fn ch_url(db: &TempDb, user: Option<&str>) -> String {
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
@@ -2022,7 +2022,7 @@ fn ch_url(db: &TempDb, user: Option<&str>) -> String {
     let (admin, password) = userinfo.split_once(':').unwrap();
     format!(
         "{scheme}://{}:{password}@{host}/{}",
-        user.unwrap_or(admin),
+        user.map_or_else(|| admin.to_owned(), |user| db.user(user)),
         db.name()
     )
 }

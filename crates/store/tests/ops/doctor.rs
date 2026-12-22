@@ -2478,7 +2478,7 @@ pub(crate) async fn processes_reads(db: &TempDb, user: &str) -> u64 {
              AND user = ? AND startsWith(query, 'SELECT count() FROM system.processes WHERE startsWith(query_id')",
         )
         .bind(db.name())
-        .bind(user)
+        .bind(db.user(user))
         .fetch_one()
         .await
         .unwrap()

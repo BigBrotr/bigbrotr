@@ -326,7 +326,7 @@ async fn chain_order_events_first() {
         .query_log(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
              toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
-             WHERE current_database = ? AND user = 'collect' AND query_kind = 'Insert' AND type = 'QueryFinish'",
+             WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' AND type = 'QueryFinish'",
             10,
         )
         .await;

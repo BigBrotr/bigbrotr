@@ -333,8 +333,9 @@ async fn walk_check_unread_covers_nothing() {
     })
     .await;
     role.hold_chain.send_replace(true);
+    let user = db.user("collect");
     let grant =
-        |verb: &str, to: &str| format!("{verb} SELECT ON {}.sightings {to} collect", db.name());
+        |verb: &str, to: &str| format!("{verb} SELECT ON {}.sightings {to} {user}", db.name());
     db.clickhouse()
         .query(&grant("REVOKE", "FROM"))
         .execute()

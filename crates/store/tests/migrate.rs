@@ -305,10 +305,13 @@ const CASES_AT_ONCE: usize = 4;
 // stopped, and the mark of the file is gone. The files before the stopped one are applied with their ledger rows,
 // and the stopped one has its mark, as a real run leaves them.
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
-// pair migrated in one run.
+// pair that the test migrated in one run, whose grants are of the same users.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
 async fn stopped_file_finishes() {
-    let whole = Arc::new(ch_schema(&TempDb::new().await).await);
+    let once = TempDb::unmigrated().await;
+    migrate(once.store(), Mode::Apply).await.unwrap();
+    let whole = Arc::new(ch_schema(&once).await);
+    drop(once);
     assert!(
         whole
             .iter()
