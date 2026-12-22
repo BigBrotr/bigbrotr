@@ -110,6 +110,9 @@ pub enum Error {
     BackupRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
+    /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
+    /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
+    BackupNotFound { detail: String, fix: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
     /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
     PruneRefused { reason: String, fix: String },
@@ -119,6 +122,10 @@ pub enum Error {
     /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
     /// `running`. `detail` says which and the state left; `fix` is the way on.
     PruneNoRoom { detail: String, fix: String },
+    /// A prune that pauses collect gave up its wait for the writer of collect to stop, before its first step
+    /// (docs/spec/collect.md#prune-pause, step 3). `detail` names what still ran: the collect lock, or inserts of the
+    /// chain with that lock free.
+    CollectNotStopped { detail: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
     /// this writer after a lost connection, or a query of another user. It holds no engine text, which holds the id and
@@ -159,7 +166,7 @@ pub enum Error {
 
 impl Error {
     /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine, 3 for a schema
-    /// behind this binary, as `doctor` exits on it, 130 for Ctrl-C.
+    /// behind this binary, as `doctor` exits on it, 4 for a backup that is not there, 130 for Ctrl-C.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Url { .. }
@@ -180,12 +187,14 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }
+            | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. } => 1,
             Error::Behind { .. } => 3,
+            Error::BackupNotFound { .. } => 4,
             Error::Interrupted { .. } => 130,
         }
     }
@@ -230,9 +239,13 @@ impl fmt::Display for Error {
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
             Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
             Error::BackupFailed { detail, .. } => f.write_str(detail),
+            Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
             Error::PruneNoRoom { detail, .. } => f.write_str(detail),
+            Error::CollectNotStopped { detail } => {
+                write!(f, "{detail}; the prune removed nothing more")
+            }
             Error::ChainHeld { table, form } => write!(
                 f,
                 "clickhouse: a query with the {form} id of {table} still runs and was not stopped"
@@ -284,9 +297,11 @@ impl std::error::Error for Error {
             | Error::Behind { .. }
             | Error::BackupRefused { .. }
             | Error::BackupFailed { .. }
+            | Error::BackupNotFound { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }
+            | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
