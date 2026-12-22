@@ -50,8 +50,6 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | Read replica; ClickHouse object storage disk | an installation outgrows one host or one disk |
 | Bitmaps of sightings | a direct count over sightings is measured too slow |
 | NIP-46 remote signing | a publisher of NIP-66 or NIP-85 will not keep the key on the host |
-| The recipe "two points of view" (two export folders in DuckDB: relays, health, events and absences over the relay-months that both cover) | a user imports the export of a second installation |
-| NIP-45 HyperLogLog in the `COUNT` answers of the archive relay | a client developer asks to merge counts across relays |
 | Stand-alone dashboard; client libraries; Helm chart; Grafana dashboards; packages; crates.io | a user asks, or a maintainer offers |
 
 ## Studies
@@ -125,6 +123,5 @@ Each is a `needs-owner` issue of its stage.
 | The small upstream NIP-66 PR, after v0.5 ships; close PR #2241 when it is ready | v0.6 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
 | Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
-| The old site redirects `/operators` to the operators page on GitHub Pages (done 2026-12-22; it stays until the step below) | v0.3 |
-| Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
+| Point `bigbrotr.com` at the Pages site (`/operators` redirects); `docs.bigbrotr.com` redirects | v1.0 |
 | The production install and its `identity_key` | v1.0 |
