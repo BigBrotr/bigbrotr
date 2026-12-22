@@ -121,6 +121,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
+      # The engines of a job hold test data only, and each table waits for the disk at each write (fsync). Without write
+      # barriers an fsync still writes to the disk, but it does not wait until the disk has emptied its own cache.
+      - name: The test engines do not wait for a flush of the disk cache
+        run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
