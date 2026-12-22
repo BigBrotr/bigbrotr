@@ -280,10 +280,7 @@ impl Filter {
 
 /// `400 invalid-filter` with these fields.
 pub(crate) fn invalid(errors: Vec<ProblemField>) -> ReadError {
-    ReadError::InvalidFilter {
-        status: 400,
-        errors,
-    }
+    ReadError::InvalidFilter { errors }
 }
 
 fn too_many() -> String {

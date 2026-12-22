@@ -1,8 +1,9 @@
 {
   "format": "bigbrotr.count/1",
   "count": 409,
-  "basis": "distinct ids, tags path",
+  "basis": "distinct_ids",
   "skipped_kinds": [],
   "missing": {},
+  "plan": "tags",
   "as_of_ms": 1796812937104
 }

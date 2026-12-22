@@ -4,7 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Answer, Missing, Page};
+use super::NoParams;
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
 
@@ -12,17 +13,23 @@ format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeletionsDoc {
     pub format: DeletionsFormat,
-    pub items: Vec<Deletions>,
-    /// Null with `not kept per insert day` in an answer whose `as_of` is before the current cut: `deletion` keeps
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    /// The question has no read parameter: `{}`.
+    pub params: NoParams,
+    /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps
     /// only its last state (docs/spec/api.md#cut).
     pub targets: Option<Targets>,
     /// Null when `targets` is, with the same word: `current` keeps only its last state.
     pub marked: Option<Marked>,
+    pub items: Vec<Deletions>,
     pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// The events of kind 5 or 62 with `created_at` in the month: one request can name many targets.
@@ -43,14 +50,14 @@ pub struct Targets {
     /// No stored event has the id, so its author is not known.
     pub id_not_stored: u64,
     /// The coordinate names the request's author.
-    pub address: u64,
+    pub coordinate: u64,
     pub vanish: u64,
 }
 
 /// The current winners of `current` that a request marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Marked {
-    pub deleted_by_id: u64,
-    pub deleted_by_address: u64,
-    pub vanished: u64,
+    pub deletion_requested_by_id: u64,
+    pub deletion_requested_by_coordinate: u64,
+    pub vanish_requested: u64,
 }

@@ -1,5 +1,5 @@
 //! `backup list` and `restore --list` (docs/spec/cli.md#backup): one row per complete backup, newest first, from
-//! `bigbrotr.backup.list/1`. The manifests are files of the target, so their strings pass `inert`.
+//! `bigbrotr.backups/1`. The manifests are files of the target, so their strings pass `inert`.
 
 use bigbrotr_store::ops::backup::list::ListDoc;
 

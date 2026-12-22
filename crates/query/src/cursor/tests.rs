@@ -19,10 +19,7 @@ fn key() -> Key {
 /// The field and reason of a cursor text that `parse` refuses.
 fn refused(text: &str) -> String {
     match Cursor::parse(text) {
-        Err(ReadError::InvalidFilter {
-            status: 400,
-            errors,
-        }) => {
+        Err(ReadError::InvalidFilter { errors }) => {
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].field, "cursor");
             errors[0].reason.clone()

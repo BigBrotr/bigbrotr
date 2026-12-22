@@ -44,16 +44,13 @@ pub struct Snapped {
     pub part: Part,
     /// Unix milliseconds.
     pub at_ms: i64,
-    /// The same time as `YYYY-MM-DDTHH:MM:SSZ`.
-    pub at_utc: String,
 }
 
 /// Every row, the newest snapshot last.
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Snapped>, Error> {
     let at = "read the part snapshot";
     c.query(
-        "SELECT tbl, partition, min_block, max_block, rows, (extract(epoch FROM at) * 1000)::bigint, \
-           to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+        "SELECT tbl, partition, min_block, max_block, rows, (extract(epoch FROM at) * 1000)::bigint \
          FROM part_snapshot ORDER BY at",
         &[],
     )
@@ -70,7 +67,6 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Snapped>, Error> {
                 rows: get(r, 4, at)?,
             },
             at_ms: get(r, 5, at)?,
-            at_utc: get(r, 6, at)?,
         })
     })
     .collect()
