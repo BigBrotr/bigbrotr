@@ -2,15 +2,20 @@
 //! WebSocket bounds the frame, and every byte that the codec keeps is a byte of the frame. The event of an `EVENT`
 //! is a part of the frame itself, never a copy; `core::verify::admit` reads it (the core target `event_parse`).
 //! `event_sub` reads the first bytes of a message that the limit dropped: on a whole `EVENT` it names the same
-//! subscription as `parse`.
+//! subscription as `parse`. `reply` reads the `AUTH` and `OK` frames that `parse` gives as `Other`.
 #![no_main]
 
-use bigbrotr_net::msg::RelayMsg;
+use bigbrotr_net::msg::{RelayMsg, Reply};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let head_sub = RelayMsg::event_sub(data);
     assert!(head_sub.as_ref().is_none_or(|sub| sub.len() <= data.len()));
+    if let Some(reply) = RelayMsg::reply(data) {
+        assert_eq!(RelayMsg::parse(data), Ok(RelayMsg::Other));
+        let (Reply::Auth { challenge: kept } | Reply::Ok { message: kept, .. }) = reply;
+        assert!(kept.len() <= data.len());
+    }
     let Ok(msg) = RelayMsg::parse(data) else {
         return;
     };

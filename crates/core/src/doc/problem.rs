@@ -18,6 +18,9 @@ pub struct ProblemDoc {
     pub status: u16,
     pub detail: String,
     // The fields of a type are absent in a problem of another type.
+    /// `invalid-filter`: one entry per refused field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ProblemField>,
     /// `query-too-broad`: the request budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Budget")]
@@ -50,10 +53,32 @@ impl ProblemDoc {
             title,
             status,
             detail,
+            errors: Vec::new(),
             budget: None,
             estimate: None,
             fix,
             request_id: None,
+        }
+    }
+}
+
+/// An error echoes input only as a JSON string cut at this many characters (docs/spec/api.md#errors).
+const ECHO_CHARS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProblemField {
+    /// The name of the parameter, `#t` for a tag; empty when the whole filter is refused.
+    pub field: String,
+    /// Why it is refused; never the value.
+    pub reason: String,
+}
+
+impl ProblemField {
+    /// `field` is input, as an unknown name can be any text: it is cut. `reason` is not.
+    pub fn new(field: &str, reason: String) -> ProblemField {
+        ProblemField {
+            field: field.chars().take(ECHO_CHARS).collect(),
+            reason,
         }
     }
 }

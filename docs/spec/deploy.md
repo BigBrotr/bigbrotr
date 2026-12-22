@@ -700,9 +700,9 @@ At start each role compares the last migration applied in each engine, and the f
 
 **How it is proven.** The commands and mechanisms of this section (`upgrade`, the schema lock, `migration_announce`, the backup check) are built at v0.3, each with a fast proof on a small data set at its stage: the gate tests named here, `upgrade_during_backup` included. From v0.4 each stage table tests the mechanism only: `migrate` applies every migration to an empty database, and on a database of the stage before it exits 2, writes nothing and names the rebuild ([../EXIT.md#upgrades](../EXIT.md#upgrades)). The proofs with data kept are rows of the v1.0 exit in [../EXIT.md#v1.0](../EXIT.md#v1.0), from the v0.10 tag: the upgrade and the rollback, with the rollback steps of [Restore](#restore) in the same job; the upgrade during a backup at size. Their pass values live there.
 
-Before v1.0 the tags and release notes of a stage say "for trying the stage", and the binary says so at start.
+Before v1.0 a tag and its release notes say "for trying the stage", and the binary says so at start.
 
-The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and the name of the release (`v0.3.0 · keep`); the tag is `v0.3.0`, and the program prints only the number (`bigbrotr 0.3.0`).
+The release notes have four sections: what you can do now, upgrade (migrations with type and estimate, new keys, Compose changes, which roles restart, "downgrade: restore the backup taken before the upgrade"), measured (the close numbers with their marks), known limits. They are written by hand. A release title is the number and the name of the release (`v1.0.0 · validate`); the tag is `v1.0.0`, and the program prints only the number (`bigbrotr 1.0.0`).
 
 Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `migration_announce`, the backup check, background heavy migrations, each with its fast proof); v0.2 (one schema file per engine, edited in place until the tag `0.10.0`); v1.0 (the upgrade promise, the upgrade and rollback with data kept from the v0.10 tag)
 
