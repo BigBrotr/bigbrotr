@@ -21,7 +21,7 @@ use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
     self, Attempt, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
 };
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
@@ -320,7 +320,8 @@ impl Judge {
     /// Takes out of `found` the failed connections of collect to the relays that only the family `lost` reaches, in a
     /// round whose canary lost it (docs/spec/census.md#canary, "Per family"). A row of collect does not say which
     /// families it tried, so the resolver of the checks says which ones the host has; a host with no answer keeps its
-    /// rows.
+    /// rows. So does a relay of an overlay network: no address family reaches it, and its name is never resolved
+    /// (docs/spec/census.md#dial-guard, rule 1).
     pub async fn without<R: Resolve + Sync>(
         &self,
         net: &Net<R>,
@@ -339,6 +340,7 @@ impl Judge {
             .iter()
             .filter(|(_, e)| e.attempts.iter().any(failed))
             .filter_map(|(id, _)| Some((*id, self.known.get(id)?.url.clone())))
+            .filter(|(_, url)| url.network() == Network::Clearnet)
             .collect();
         let only = futures_util::stream::iter(urls)
             .map(|(id, url)| async move {

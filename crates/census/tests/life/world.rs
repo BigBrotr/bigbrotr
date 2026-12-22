@@ -34,6 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::common::Canaries;
+use crate::wait::LongWait;
 
 /// 2026-12-09 00:00:00 UTC: a day, an hour and a slice boundary.
 pub(crate) const T0: i64 = 1_796_774_400_000;
@@ -70,6 +71,8 @@ impl Resolve for Hosts {
 }
 
 /// The clock of the dialers: the time of the rounds plus each wait of the table and of the checks, which ends at once.
+/// The longest wait of a census dial is the minute of the requests of its host: a longer one is for the next hour,
+/// which no dial may do (`LongWait`).
 struct Virtual {
     rounds: Manual,
     waited_ms: AtomicU64,
@@ -86,6 +89,9 @@ impl Clock for Virtual {
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if wait > Duration::from_secs(60) {
+            return Box::pin(LongWait::default());
+        }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
         self.waited_ms.fetch_add(ms, Ordering::SeqCst);
         Box::pin(async {})

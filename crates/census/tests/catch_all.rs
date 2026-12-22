@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,8 @@ use bigbrotr_store::migrations::{
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::accept_hdr;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -697,8 +699,10 @@ async fn in_the_run() {
     }
 }
 
-/// A host that accepts each TCP connection and never answers, so a census dial holds its connection until its open
-/// timeout (10 s) ends it. It counts the connections open at once, and keeps the request path of each closed one.
+/// A host that answers each WebSocket upgrade and then nothing, so a census connection stays open until its read
+/// timeout (10 s) ends it: one that never answers the upgrade would hold the turn of the host for its whole open, and no
+/// second connection would start beside it. It counts the connections open at once, and keeps the request path of each
+/// closed one.
 #[derive(Default)]
 struct Silent {
     open: AtomicUsize,
@@ -715,28 +719,30 @@ impl Silent {
         let of = Arc::clone(&silent);
         std::thread::spawn(move || {
             for tcp in listener.incoming() {
-                let Ok(mut tcp) = tcp else { return };
+                let Ok(tcp) = tcp else { return };
                 let of = Arc::clone(&of);
-                std::thread::spawn(move || {
-                    let now = of.open.fetch_add(1, Ordering::SeqCst) + 1;
-                    of.most.fetch_max(now, Ordering::SeqCst);
-                    let mut head = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    while let Ok(n @ 1..) = tcp.read(&mut buf) {
-                        head.extend_from_slice(&buf[..n]);
-                    }
-                    of.open.fetch_sub(1, Ordering::SeqCst);
-                    // `GET <path> HTTP/1.1`
-                    let path = String::from_utf8_lossy(&head)
-                        .split(' ')
-                        .nth(1)
-                        .unwrap_or_default()
-                        .to_owned();
-                    of.closed.lock().unwrap().push(path);
-                });
+                std::thread::spawn(move || of.hold(tcp));
             }
         });
         (addr, silent)
+    }
+
+    /// One connection, from its accept to the end that the census gives it.
+    fn hold(&self, tcp: TcpStream) {
+        let now = self.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        // Read past the handshake on the socket itself: a WebSocket reader would answer the close frame.
+        let mut raw = tcp.try_clone().unwrap();
+        let mut path = String::new();
+        let up = accept_hdr(tcp, |req: &Request, answer: Response| {
+            path = req.uri().path().to_owned();
+            Ok(answer)
+        });
+        let mut buf = [0u8; 4096];
+        while let Ok(1..) = raw.read(&mut buf) {}
+        drop(up);
+        self.open.fetch_sub(1, Ordering::SeqCst);
+        self.closed.lock().unwrap().push(path);
     }
 
     fn closed(&self) -> Vec<String> {
@@ -745,9 +751,12 @@ impl Silent {
 }
 
 // Property: a census run with `relays = "discovered"` keeps at most 2 connections to one host at a time, when a round
-// checks a relay of the host, a candidate of the host is due, and step 1 is due on its endpoint, each connection held
-// open by a host that never answers. Source of truth: docs/spec/census.md#pace, rule 2 ("at most 2 connections to one
-// host at the same time"); the connections counted by the listener of the test.
+// checks a relay of the host, two candidates of the host are due, and step 1 is due on its endpoint, each connection
+// held open by a host that never answers its `REQ`; and it does hold 2 at once, so a third would show. A candidate
+// holds the turn of the host for its 10 s, in which every pass that runs comes to wait for it: a step 1 that ran beside
+// the validation would then open there next to the round, and the next candidate would be the third connection. Source
+// of truth: docs/spec/census.md#pace, rule 2 ("at most 2 connections to one host at the same time"); the connections
+// counted by the listener of the test.
 #[tokio::test]
 async fn two_connections_per_host_at_most() {
     let db = TempDb::new().await;
@@ -755,7 +764,7 @@ async fn two_connections_per_host_at_most() {
     let port = addr.port();
     let mut hosts = Fixed::default();
     hosts.name("held.test");
-    // `/a` and `/b` make step 1 due; `/d` is `dormant` and due in the first round; `/c` is a due candidate.
+    // `/a` and `/b` make step 1 due; `/d` is `dormant` and due in the first round; `/c` and `/e` are due candidates.
     pair(&db, "held.test", port).await;
     relay(&db, &format!("ws://held.test:{port}/d"), "dormant").await;
     db.postgres()
@@ -769,8 +778,8 @@ async fn two_connections_per_host_at_most() {
     let dialer = dialer(&db, &clock, hosts).await;
     let store = db.store_as("census").await;
     let held = cycle::start(&store, &clock).await.unwrap();
-    let candidate = canonical(&format!("ws://held.test:{port}/c")).unwrap();
-    assert_eq!(held.seed(&[candidate], "test", T0).await.unwrap(), 1);
+    let candidates = ["/c", "/e"].map(|p| canonical(&format!("ws://held.test:{port}{p}")).unwrap());
+    assert_eq!(held.seed(&candidates, "test", T0).await.unwrap(), 2);
     let (stop, stopped) = oneshot::channel::<()>();
     let run = {
         let clock = clock.clone();
@@ -799,8 +808,9 @@ async fn two_connections_per_host_at_most() {
     loop {
         let closed = silent.closed();
         if closed.iter().any(|p| random_below(p, ""))
-            && closed.iter().any(|p| p == "/c")
-            && closed.iter().any(|p| p == "/d")
+            && ["/c", "/d", "/e"]
+                .iter()
+                .all(|p| closed.iter().any(|c| c == p))
         {
             break;
         }
@@ -809,7 +819,7 @@ async fn two_connections_per_host_at_most() {
     }
     stop.send(()).unwrap();
     run.await.unwrap().unwrap();
-    assert!(silent.most.load(Ordering::SeqCst) <= 2, "{:?}", silent.most);
+    assert_eq!(silent.most.load(Ordering::SeqCst), 2);
 }
 
 /// The sessions of this database that hold an advisory lock in shared mode on a named connection, by name, sorted:

@@ -5,6 +5,7 @@ use bigbrotr_census::canary::{Canary, POOL};
 use bigbrotr_census::cycle::SLICE_MS;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_replay::{Handle, Hostile, Over, Refusal, Server};
+use bigbrotr_store::writer::CheckRow;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -134,8 +135,8 @@ async fn pool_by_hand() {
     assert_eq!(listed, (0..4).collect());
 }
 
-/// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`; the
-/// registry has them, each `active` and `unknown`.
+/// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`;
+/// the registry has them, each `active` and `unknown`.
 async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Relay>) {
     let mut w = World::new().await;
     let mut list = Vec::new();
@@ -200,6 +201,7 @@ async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
 
 const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+const ONION: &str = "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
 /// An address of this host where no relay listens.
 const CLOSED: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 
@@ -239,12 +241,13 @@ async fn families_stored(w: &World) -> Vec<String> {
         .unwrap()
 }
 
-// Property: a relay whose IPv4 address does not answer keeps its health, and loses no family of this host: the other
-// relays are asked over IPv4 too. When no relay answers over IPv4 the family is lost: `families` is `v6`, and the
-// relays keep their health. Each connection of a probe, the second one to a relay too, is in the counters of the relay
-// (`conns_day`, `requests_day`) and has its `open` row, and each `REQ` its `read` row. Source of truth:
-// docs/spec/census.md#canary ("Per family"), #health-evidence ("Both address families"), docs/spec/data.md#postgresql
-// ("Day counters"); the rows read with SQL.
+// Property: one relay of a list of 3 whose IPv4 address does not answer loses no family of this host: another relay is
+// asked over IPv4, and `families` stays `v4v6`. When no relay answers over IPv4 the family is lost, also in a list that
+// asks one relay first: `families` is `v6`, and a relay reachable only over IPv4 keeps its health, its failure
+// `unknown` with `tcp_v4 = monitor`. The relays of the list keep theirs in both cases. Each connection of a probe, the
+// second one to a relay too, is in the counters of the relay (`conns_day`, `requests_day`) and has its `open` row, and
+// each `REQ` its `read` row. Source of truth: docs/spec/census.md#canary ("Per family"), #health-evidence ("Both
+// address families"), docs/spec/data.md#postgresql ("Day counters"); the rows read with SQL.
 #[tokio::test]
 async fn the_ipv4_of_the_canary() {
     let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
@@ -253,16 +256,20 @@ async fn the_ipv4_of_the_canary() {
         routes.push(Route6::open(net.addr(i).port()).await);
     }
     let (mut w, relays) = listed(&net, 3, &[V6, V4]).await;
+    // Its check points: slices 1, 7 and 13.
+    let v4_only = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let only = w.relay(&url(&v4_only, 0, "only.test"), 1, T0 - MIN).await;
     w.start().await;
     w.judge(T0 + SLICE_MS).await;
-    // The second relay of the next probes is one of them with its IPv4 address closed, then the others in turn.
+    // Each relay has the first turn of one of the next three probes.
     w.hosts.set("list0.test", vec![V6, CLOSED]);
     for k in 2..=4 {
         w.judge(T0 + k * SLICE_MS).await;
     }
     w.judge(T0 + HOUR).await;
-    for i in 1..3 {
-        w.hosts.set(&format!("list{i}.test"), vec![V6, CLOSED]);
+    for host in ["list1.test", "list2.test", "only.test"] {
+        let v6 = (host != "only.test").then_some(V6);
+        w.hosts.set(host, v6.into_iter().chain([CLOSED]).collect());
     }
     for k in 13..=15 {
         w.judge(T0 + k * SLICE_MS).await;
@@ -274,6 +281,10 @@ async fn the_ipv4_of_the_canary() {
         ["v4v6", "v4v6", "v4v6", "v4v6", "v4v6", "v6", "v6", "v6"]
     );
     assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+    assert_eq!(w.health(&only).await.1, "up");
+    let last = families(&w, &only).await.pop().unwrap();
+    let of_monitor = ["unknown", "monitor", "monitor", ""].map(str::to_owned);
+    assert_eq!(<[String; 4]>::from(last), of_monitor);
     for r in &relays {
         assert_eq!(w.health(r).await.1, "up", "{}", r.url);
         assert!(w.log(r).await.iter().all(|l| l.2 == "up"), "{}", r.url);
@@ -289,8 +300,13 @@ async fn the_ipv4_of_the_canary() {
                 .unwrap();
         let counted = day(&w, r).await;
         // The probe at the end of the last round has no stored row: its round is open at the stop.
-        assert!(counted.0 - i64::try_from(rows.0).unwrap() <= 2);
-        assert!(counted.1 - i64::try_from(rows.1).unwrap() <= 2);
+        for (counted, rows) in [(counted.0, rows.0), (counted.1, rows.1)] {
+            let of_open_round = counted - i64::try_from(rows).unwrap();
+            assert!(
+                (0..=2).contains(&of_open_round),
+                "{counted} for {rows} rows"
+            );
+        }
         assert_eq!(rows.0, rows.2, "two rows of one time");
     }
 }
@@ -310,59 +326,113 @@ async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>, i64) {
     (row.get(0), row.get(1), row.get(2), row.get(3))
 }
 
-// Property: when the census process has used the hour of the relays of a list that the registry does not have, no probe
-// waits for the next hour: each round is stored, and no relay gets more than 12 connections. The budget rows count none
-// of them. Source of truth: docs/spec/census.md#canary ("Canary relays": a relay at its ceiling is left out), #pace
-// (rule 2); the upgrades that the relays counted, and the rows read with SQL.
+// Property: when the process has used the hour of the relays of a list that the registry does not have, no probe waits
+// for the next hour: each round is stored, `unknown` when no relay with a connection left answers, and the first probe
+// of the next hour passes. The budget rows count none of these connections. Relay 0 stopped, and the IPv4 address of
+// the others does not answer, so a probe takes 3 or 4 connections: worked out by hand, relays 1 and 2 have made 12 each
+// after the 9th probe. Source of truth: docs/spec/census.md#canary ("Canary relays": a relay at its ceiling is left
+// out; "Canary probe": a probe that can ask no relay fails), #pace (rule 2); the rows read with SQL.
 #[tokio::test]
 async fn a_full_hour_holds_no_round() {
     let mut w = World::new().await;
     let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    net.kill(0).await;
     let mut routes = Vec::new();
     let mut urls = Vec::new();
     for i in 0..3 {
         let host = format!("other{i}.test");
-        routes.push(Route6::open(net.addr(i).port()).await);
-        // Each probe makes a second connection to settle IPv4, so the 12 of a relay do not last for the hour.
-        w.hosts.set(&host, vec![V6, CLOSED]);
+        let ips = if i == 0 { vec![V6] } else { vec![V6, CLOSED] };
+        w.hosts.set(&host, ips);
         urls.push(canonical(&url(&net, i, &host)).unwrap());
+        if i > 0 {
+            routes.push(Route6::open(net.addr(i).port()).await);
+        }
     }
     let hosts = w.hosts.clone();
     w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
     w.start().await;
-    for k in 1..=11 {
+    for k in 1..=13 {
         w.judge(T0 + k * SLICE_MS).await;
     }
-    let hour = upgrades(&net, 3);
-    w.judge(T0 + 12 * SLICE_MS).await;
-    w.judge(T0 + 13 * SLICE_MS).await;
     w.stop().await;
-    assert!(hour.iter().all(|n| *n <= 12), "{hour:?}");
     let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
-    assert_eq!(of.len(), 13);
-    assert_eq!((of[0].as_str(), of[12].as_str()), ("ok", "ok"), "{of:?}");
+    let mut want = ["ok"; 13];
+    want[9..11].fill("unknown");
+    assert_eq!(of, want);
 }
 
-// Property: a probe asks one relay of a host at most, so three URLs of one host in `[census] canary` get one connection
-// a probe, and its answer passes the round. Source of truth: docs/spec/census.md#canary ("Canary relays"), #pace (rule
-// 2: at most 2 connections of the census to one host at the same time); the upgrades that the relays counted.
+/// Sets the connections of this hour of `relays` in the shared budget, as another role that dialled them leaves it.
+async fn used(w: &World, relays: &[Relay], conns: i16) {
+    for r in relays {
+        w.db.postgres()
+            .execute(
+                "INSERT INTO relay_status (relay, at, socket, attempts, hour_start, conns_hour) \
+                 VALUES ($1, $2, 'idle', 0, date_trunc('hour', $2::timestamptz, 'UTC'), $3) \
+                 ON CONFLICT (relay) DO UPDATE SET hour_start = excluded.hour_start, conns_hour = excluded.conns_hour",
+                &[&r.id.0.cast_signed(), &at(w.clock.now()), &conns],
+            )
+            .await
+            .unwrap();
+    }
+}
+
+// Property: a relay whose 12 connections of the hour are used, by collect too, gets none of a probe: the next relay of
+// the list is asked, and with none left the round is `unknown`; the next hour the probes pass again. Source of truth:
+// docs/spec/census.md#canary ("Canary relays"), #pace (rule 2: the budget that the roles share); the upgrades that the
+// relays counted, and the rows read with SQL.
 #[tokio::test]
-async fn one_relay_of_a_host_a_probe() {
-    let mut w = World::new().await;
+async fn a_relay_at_its_ceiling_is_left_out() {
     let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
-    let urls: Vec<RelayUrl> = (0..3)
-        .map(|i| canonical(&url(&net, i, "one.test")).unwrap())
-        .collect();
-    w.hosts.set("one.test", vec![V4]);
+    let (mut w, relays) = listed(&net, 3, &[V4]).await;
+    w.start().await;
+    let before = upgrades(&net, 3);
+    used(&w, &relays[..2], 12).await;
+    w.judge(T0 + SLICE_MS).await;
+    let one = upgrades(&net, 3);
+    assert_eq!(one, [before[0], before[1], before[2] + 1]);
+    used(&w, &relays, 12).await;
+    w.judge(T0 + 2 * SLICE_MS).await;
+    assert_eq!(upgrades(&net, 3), one);
+    w.judge(T0 + HOUR).await;
+    w.stop().await;
+    let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
+    assert_eq!(of, ["ok", "unknown", "ok"]);
+}
+
+// Property: a list whose URLs are all on one host gives each round a verdict when one of them stopped: the others of
+// the host are asked. No probe opens a connection to a host while it holds another one there. Source of truth:
+// docs/spec/census.md#canary ("Canary relays"), #pace (rule 2: at most 2 connections of the census to one host, with
+// the one of a validation pass); `host_sockets` of the `open` rows, docs/spec/data.md#census-tables, read with SQL.
+#[tokio::test]
+async fn relays_of_one_host() {
+    let net = Server::spawn(replay(6, Vec::new())).await.unwrap();
+    net.kill(0).await;
+    let mut w = World::new().await;
+    let mut urls = Vec::new();
+    for i in 0..6 {
+        let r = w.relay(&url(&net, i, "one.test"), 5, T0 - MIN).await;
+        urls.push(canonical(&r.url).unwrap());
+    }
     let hosts = w.hosts.clone();
     w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
     w.start().await;
-    for (probes, k) in (1..=3).enumerate() {
+    for k in 1..=4 {
         w.judge(T0 + k * SLICE_MS).await;
-        assert_eq!(upgrades(&net, 3).iter().sum::<usize>(), probes + 1);
     }
     w.stop().await;
     assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+    let probed: (u64, u16) =
+        w.db.clickhouse()
+            .query(
+                "SELECT count(), max(host_sockets) FROM checks \
+                 WHERE type = 'open' AND method < 128 AND at >= fromUnixTimestamp64Milli(?)",
+            )
+            .bind(T0 + SLICE_MS)
+            .fetch_one()
+            .await
+            .unwrap();
+    // The probes at the ends of rounds 1 to 3, with 2 relays each.
+    assert_eq!(probed, (6, 0));
 }
 
 // Property: a canary relay that answers its check and then refuses the upgrade of a probe with 429 has that refusal in
@@ -388,8 +458,9 @@ async fn a_refused_probe_is_counted() {
 
 // Property: when the canary passes and 6 of the 10 relays that were `up` and had a round fail it, the round is `unknown`
 // with `canary` `ok`, and no relay changes state or health: once by the checks of the census, once by connections of
-// collect; and the 6 wait for their next check point. When the same 6 fail their fresh connections and deliver on the sockets of collect, the round is `ok` and
-// they are `limited`. Source of truth: docs/spec/census.md#canary ("Mass-failure guard").
+// collect; and the 6 wait for their next check point. When the same 6 fail their fresh connections and deliver on the
+// sockets of collect, the round is `ok` and they are `limited`. Source of truth: docs/spec/census.md#canary
+// ("Mass-failure guard", "Checks taken back").
 #[tokio::test]
 async fn mass_failure_guard() {
     let mut w = World::new().await;
@@ -523,8 +594,10 @@ async fn families(w: &World, r: &Relay) -> Vec<(String, String, String, String)>
 // the round goes from `v4v6` to `v4` and the round counts: a relay with only an IPv6 address keeps its health, by its
 // check (`unknown` `monitor` with `tcp_v6 = monitor`) and by three failed connections of collect; a relay with both
 // addresses answers over IPv4, its IPv6 failure `monitor` too; and a relay with only an IPv4 address that stops in the
-// same round is `flaky`. Source of truth: docs/spec/census.md#canary ("Per family"), docs/spec/data.md#census-tables
-// (`families`); the relays, reached over a proxy on `::1` that the test closes.
+// same round is `flaky`. A relay of the Tor network has no address family: three failed connections of collect make it
+// `flaky` too, though the resolver of the test would give its name an IPv6 address. Source of truth:
+// docs/spec/census.md#canary ("Per family"), #dial-guard (rule 1: an overlay name is never resolved),
+// docs/spec/data.md#census-tables (`families`); the relays, reached over a proxy on `::1` that the test closes.
 #[tokio::test]
 async fn ipv6_route_lost() {
     let mut w = World::new().await;
@@ -545,6 +618,16 @@ async fn ipv6_route_lost() {
     let [six, both, four] = &relays[..] else {
         panic!("three relays")
     };
+    // No check of the census dials it.
+    let onion = w.relay(ONION, 0, T0 - MIN).await;
+    w.hosts.set(canonical(ONION).unwrap().host(), vec![v6]);
+    w.db.postgres()
+        .batch_execute(
+            "UPDATE host SET network = 'tor' WHERE name LIKE '%.onion'; \
+             UPDATE relay SET network = 'tor', health = 'up' WHERE url LIKE '%.onion'",
+        )
+        .await
+        .unwrap();
     let mut routes = Vec::new();
     for i in 0..2 {
         routes.push(Route6::open(net.addr(i).port()).await);
@@ -575,6 +658,16 @@ async fn ipv6_route_lost() {
         );
     }
     assert!(rows.iter().all(|r| r.family.is_none()));
+    // The rows of a collect that dials Tor, which the one of the test does not: those of `six`, for the onion relay.
+    let of_onion: Vec<CheckRow> = rows
+        .iter()
+        .map(|r| CheckRow {
+            relay: onion.id.0,
+            host: onion.host,
+            ..r.clone()
+        })
+        .collect();
+    rows.extend(of_onion);
     w.collect.write(rows, T0 + 2 * SLICE_MS).await;
     w.judge(T0 + 30 * MIN).await;
     w.judge(T0 + 35 * MIN).await;
@@ -612,6 +705,7 @@ async fn ipv6_route_lost() {
         ("six", w.health(six).await.1),
         ("both", w.health(both).await.1),
         ("four", w.health(four).await.1),
+        ("onion", w.health(&onion).await.1),
     ]);
     assert_eq!(
         health,
@@ -619,6 +713,7 @@ async fn ipv6_route_lost() {
             ("six", "up".to_owned()),
             ("both", "up".to_owned()),
             ("four", "flaky".to_owned()),
+            ("onion", "flaky".to_owned()),
         ])
     );
     let log = w.log(six).await;

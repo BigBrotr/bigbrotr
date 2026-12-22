@@ -11,4 +11,6 @@ mod cycle;
 #[allow(dead_code, reason = "the tests of `net` use the rest of it")]
 #[path = "../../../net/tests/common/log.rs"]
 mod log;
+#[path = "../common/wait.rs"]
+mod wait;
 mod world;

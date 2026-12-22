@@ -1,32 +1,28 @@
 //! The canary and the mass-failure guard (docs/spec/census.md#canary): a round counts only when the network of this
 //! host worked at its end and most of the relays that were `up` did not fail in it together.
 //!
-//! - `pick` chooses the pool of 9 relays each day, and `Pool` gives them in turn, 3 a probe; a short pool gives fewer
-//!   (`first`), so that the hour of a relay has room for every probe.
+//! - `pick` chooses the pool of 9 relays each day, and `Pool` gives them in turn, 3 a probe (`first`).
 //! - `Canary::probe` runs the `open` and the `read` of the checks on them, on addresses that a new resolver gives, and
 //!   says which address families work (`Probe`).
 //! - `guard` reads how the relays that were `up` did in the round.
 //! - `unknown` and `without` are the verdict on the rows: a round that does not count keeps no failure of a relay, and
 //!   a lost family no failure over it.
 //!
-//! A probe dials inside the budget of the relay and of its host and obeys its pause (`allowed`), and it never waits for
-//! the next hour (`this_hour`): the loop of rounds would wait with it. It leaves out a relay at its ceiling. A relay that
-//! the user blocked is never dialled. The connections of one probe go to different hosts, but for the second one that
-//! settles a family, which comes after the first has ended. The log lines hold counts, never a relay URL.
+//! A probe dials in the turn of the host (`Net::turn`), inside the budget of the relay and of its host, and obeys its
+//! pause (`allowed`). It never waits for the next hour, as the loop of rounds would wait with it: a relay that has no
+//! connection left in the hour is not asked. A relay that the user blocked is never dialled. A probe holds one
+//! connection to a host at a time, so with a validation pass beside it the census holds at most 2 (`draw`). The log
+//! lines hold counts, never a relay URL.
 
 use std::collections::{HashMap, HashSet};
-use std::future::{Future, poll_fn};
 use std::io;
 use std::net::IpAddr;
-use std::pin::pin;
-use std::task::Poll;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, RelayState};
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::{Dns, OPEN_TIMEOUT, Resolve, Tcp as Dialed};
 use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::{CanaryCount, CensusRelay};
@@ -37,7 +33,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, OPEN_READ_MS, full, system_time};
+use crate::checks::{Checks, Net, OPEN_READ_MS, Turn, full, system_time};
 use crate::monitor::{self, Check, Open, Read, Subject};
 use crate::validate::{self, Budget};
 
@@ -45,12 +41,10 @@ use crate::validate::{self, Budget};
 pub const POOL: usize = 9;
 /// The relays of one probe (start value).
 pub const PROBE: usize = 3;
-/// The probes of an hour: one at each end of a round.
-const PROBES: usize = 12;
-/// The connections of an hour that the probes of a pool take from each of its relays while all answer, of the 12 of a
-/// relay (`addr::CONNECTIONS_PER_RELAY`; start value): the rest is for collect and for the probes in which a relay
-/// does not answer.
-const SHARE: usize = 8;
+/// The probes in which each relay of a pool has one turn: 4 an hour for a relay (start value).
+const TURN: usize = 3;
+/// The smallest pool that has room to ask a relay twice in each probe, once per family: 24 connections an hour.
+const TWICE: usize = 3;
 /// The time whose answered checks choose the pool, and the time of rounds that must exist before they do (start value).
 pub const WINDOW_MS: i64 = 7 * DAY_MS;
 /// The fewest relays that were `up` and had a round for the guard to speak (start value): in a round of a few relays,
@@ -115,7 +109,11 @@ pub fn pick(relays: &[CensusRelay], counts: &[CanaryCount], seeds: &[RelayUrl]) 
     best.iter()
         .map(|(_, _, r)| &r.url)
         // A `dormant` relay gets one check a day, and no probe.
-        .chain(seeds.iter().filter(|s| !dormant.contains(s)))
+        .chain(
+            seeds
+                .iter()
+                .filter(|s| s.network() == Network::Clearnet && !dormant.contains(s)),
+        )
         .filter(|url| hosts.insert(url.host()))
         .take(POOL)
         .cloned()
@@ -142,18 +140,20 @@ impl Pool {
         self.urls.is_empty()
     }
 
-    /// The relay whose turn it is; the turn goes to the next one. `None` for an empty pool.
-    pub fn turn(&mut self) -> Option<RelayUrl> {
-        let url = self.urls.get(self.next % self.urls.len().max(1))?.clone();
-        self.next = (self.next + 1) % self.urls.len();
-        Some(url)
+    /// Every relay of the pool once, from the one whose turn it is on; the turn goes `asks` relays on.
+    pub fn turn(&mut self, asks: usize) -> Vec<RelayUrl> {
+        let mut urls = self.urls.clone();
+        urls.rotate_left(self.next);
+        self.next = (self.next + asks) % self.urls.len().max(1);
+        urls
     }
 }
 
-/// The relays that a probe asks first in a pool of `pool` relays: `PROBE`, and fewer in a short pool, so that its probes
-/// take `SHARE` connections an hour from each relay. A pool of one gives its relay to each probe.
+/// The relays that a probe asks first in a pool of `pool` relays: a third of them, at most `PROBE`. So each relay of a
+/// pool of 3 or more gets at most 4 probes an hour while all answer, and the rest of its hour is for collect and for
+/// the probes in which another relay does not answer.
 pub fn first(pool: usize) -> usize {
-    (pool * SHARE / PROBES).clamp(1, PROBE)
+    (pool / TURN).clamp(1, PROBE)
 }
 
 /// How the relays that were `up` before a round did in it: those that had a round, and those whose last round failed.
@@ -169,7 +169,7 @@ pub fn guard(round: Tally) -> bool {
     round.up >= GUARD_MIN && round.failed * 2 > round.up
 }
 
-/// The relays that a probe asked, in all or over one family, and those that answered: the best of `PROBE`.
+/// The relays that a probe asked, in all or over one family, and those that answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Asked {
     asked: usize,
@@ -187,15 +187,13 @@ impl Asked {
         self.asked - self.answered > 1
     }
 
-    /// A relay answered, which needs a network that works, and no two did not: 2 of 3, and 1 of 2 or of 1 when the probe
-    /// could ask no other.
+    /// A relay answered, which needs a network that works, and no two did not: 2 of 3 in a full pool.
     fn passed(self) -> bool {
         self.answered > 0 && !self.failed()
     }
 
-    /// One relay did not answer, and the answer of another decides.
-    fn open(self) -> bool {
-        self.asked - self.answered == 1 && self.asked < PROBE
+    fn settled(self) -> bool {
+        self.passed() || self.failed()
     }
 }
 
@@ -334,119 +332,102 @@ impl<R: Resolve + Sync> Canary<R> {
         }
     }
 
-    /// The probe at the end of a round, from the time of `clock` on: the next relays of the pool that the budget and the
-    /// registry let it dial (`allowed`), one per host. It asks `first` of them together, then one more while one did not
-    /// answer (`Asked::open`). A dial that connects over IPv6 says nothing of IPv4, so the last of those asked together is
-    /// asked over IPv4 alone when it and another one have an IPv6 address. Then a family that is not settled is asked of
-    /// a relay that answered over the other one. The connections are checks of the relays of the registry, with their
-    /// counts (`Checks::ended`) and their rows. `Err` when the registry, the budget or the counts of the pool cannot be
-    /// read.
+    /// The probe at the end of a round, from the time of `clock` on. It asks the next `first` relays of the pool
+    /// together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing of
+    /// IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
+    /// alone, and once a relay did not answer over it also the next relays of the pool. A relay with no connection left
+    /// in the hour, or that must not be dialled (`allowed`), is not asked, and the next one is. The connections are
+    /// checks of the relays of the registry, with their counts (`Checks::ended`) and their rows. `Err` when the
+    /// registry, the budget or the counts of the pool cannot be read.
     pub async fn probe(
         &mut self,
         checks: &Checks<'_, R>,
         store: &Store,
         clock: &dyn chain::Clock,
     ) -> Result<Probe, Error> {
-        let mut at_ms = clock.now_ms();
-        // Two connections to one relay never share their time: it is the key of their rows.
-        let later = |at_ms: i64| clock.now_ms().max(at_ms + 1);
         let registry = store.census_relays().await.map_err(Error::Store)?.relays;
         let relay = |url: &RelayUrl| registry.iter().find(|r| r.url == *url);
-        self.choose(store, &registry, at_ms).await?;
+        self.choose(store, &registry, clock.now_ms()).await?;
         let resolver = (self.fresh)()
             .inspect_err(
                 |e| tracing::warn!(error = %e, "the resolver of the canary does not start"),
             )
             .ok();
-        let first = first(self.pool.len());
+        let resolver = resolver.as_ref();
+        let pool = self.pool.len();
+        let first = first(pool);
+        let mut waiting = self.pool.turn(first);
         let mut probe = Probe::default();
         let mut answers: Vec<Answer> = Vec::new();
-        let mut left = self.pool.len();
         loop {
             let want = first
                 .saturating_sub(probe.relays.asked)
-                .max(usize::from(probe.relays.open()));
-            let mut batch: Vec<Target> = Vec::new();
-            while batch.len() < want && left > 0 {
-                left -= 1;
-                let Some(url) = self.pool.turn() else { break };
-                let asked = answers.iter().map(|a| &a.of).chain(&batch);
-                if asked.into_iter().any(|t| t.url.host() == url.host()) {
-                    continue;
-                }
-                batch.extend(allowed(checks.net(), &url, relay(&url), at_ms).await?);
+                .max(usize::from(!probe.relays.settled()));
+            let mut batch: Vec<RelayUrl> = Vec::new();
+            while batch.len() < want
+                && let Some(url) = draw(&mut waiting, &answers, &batch)
+            {
+                batch.push(url);
             }
             if batch.is_empty() {
                 break;
             }
-            let found = join_all(batch.iter().map(|t| find(resolver.as_ref(), &t.url))).await;
-            let last = batch.len() - 1;
-            let v4_alone = found[..last].iter().any(|f| f.has(Family::V6))
-                && found[last].has(Family::V4)
-                && found[last].has(Family::V6);
-            let asks = batch.into_iter().zip(found).enumerate().map(|(i, (t, f))| {
-                let over = (v4_alone && i == last).then_some(Family::V4);
-                ask(checks, t, f, over, at_ms)
+            let asks = batch.iter().map(|url| async {
+                let found = find(resolver, url).await;
+                ask(checks, (url, relay(url)), found, None, (clock, 0)).await
             });
-            for a in join_all(asks).await.into_iter().flatten() {
-                if !a.half() {
+            for a in join_all(asks).await {
+                if let Some(a) = a? {
                     probe.relays.add(a.answered());
+                    a.count(&mut probe);
+                    answers.push(a);
                 }
-                a.count(&mut probe);
-                answers.push(a);
             }
-            at_ms = later(at_ms);
         }
-        if probe.passed() {
+        if probe.relays.passed() {
             for family in [Family::V4, Family::V6] {
-                for i in 0..answers.len() {
+                let mut next = 0;
+                loop {
                     let so_far = *probe.family(family);
-                    // A pool of one or two relays has no connection for a family that no dial tried.
-                    if !so_far.open() && (so_far.asked > 0 || first == 1) {
+                    if so_far.settled() || (so_far.asked == 0 && pool < TWICE) {
                         break;
                     }
-                    let a = &answers[i];
-                    if !a.answered() || !a.untried(family) {
-                        continue;
+                    while answers
+                        .get(next)
+                        .is_some_and(|a| !a.answered() || !a.untried(family))
+                    {
+                        next += 1;
                     }
-                    let (url, ips) = (a.of.url.clone(), a.found.ips.clone());
-                    let Some(target) = allowed(checks.net(), &url, relay(&url), at_ms).await?
-                    else {
-                        continue;
+                    let (url, found, from_ms) = if let Some(a) = answers.get(next) {
+                        next += 1;
+                        let ips = a.found.ips.clone();
+                        // Its rows have a time of their own: the time is in their key.
+                        (a.url.clone(), Found { dns: None, ips }, a.at_ms + 1)
+                    } else if so_far.asked > 0
+                        && let Some(url) = draw(&mut waiting, &answers, &[])
+                    {
+                        let found = find(resolver, &url).await;
+                        if !found.has(family) {
+                            continue;
+                        }
+                        (url, found, 0)
+                    } else {
+                        break;
                     };
-                    let found = Found { dns: None, ips };
-                    if let Some(a) = ask(checks, target, found, Some(family), at_ms).await {
+                    let of = (&url, relay(&url));
+                    if let Some(a) = ask(checks, of, found, Some(family), (clock, from_ms)).await? {
                         a.count(&mut probe);
                         answers.push(a);
                     }
-                    at_ms = later(at_ms);
                 }
             }
         }
         let (passed, lost) = (probe.passed(), probe.lost());
-        for a in &answers {
-            let Some((relay, host)) = a.of.relay else {
-                continue;
-            };
-            let s = Subject {
-                relay,
-                host,
-                at_ms: a.at_ms,
-            };
-            let mut rows = [
-                Check::Open(a.open.clone()).row(s),
-                Check::Read(a.read.clone()).row(s),
-            ];
-            for row in &mut rows {
-                if !passed || a.half() {
-                    unknown(row);
-                }
-                if let Some(lost) = lost {
-                    without(lost, row);
-                }
-            }
-            probe.rows.extend(rows);
-        }
+        probe.rows = answers
+            .iter()
+            .filter_map(|a| a.rows(passed, lost))
+            .flatten()
+            .collect();
         Ok(probe)
     }
 
@@ -490,24 +471,39 @@ impl<R: Resolve + Sync> Canary<R> {
     }
 }
 
-/// A relay that a probe can dial.
-struct Target {
-    url: RelayUrl,
-    /// Its id and its host in the registry; `None` when the registry does not have it.
-    relay: Option<(RelayId, u32)>,
-    /// Its row in the shared budget before the dial.
+/// The next relay of `waiting` that joins `batch`, the relays that a probe asks together: the first one on another host
+/// than those of `answers` and of `batch`, as two relays of one host stop together. With none left, the first one, but
+/// alone: a probe holds one connection to a host at a time.
+fn draw(waiting: &mut Vec<RelayUrl>, answers: &[Answer], batch: &[RelayUrl]) -> Option<RelayUrl> {
+    let asked = |url: &RelayUrl| {
+        let mut asked = answers.iter().map(|a| &a.url).chain(batch);
+        asked.any(|a| a.host() == url.host())
+    };
+    let next = match waiting.iter().position(|url| !asked(url)) {
+        None if batch.is_empty() && !waiting.is_empty() => 0,
+        next => next?,
+    };
+    Some(waiting.remove(next))
+}
+
+/// The dial that a probe can make to a relay: counted in the budget at `at_ms`, in the turn of its host.
+struct Allowed {
+    turn: Turn,
+    at_ms: i64,
+    /// The row of the relay in the shared budget before the dial.
     status: Option<Box<RelayStatus>>,
 }
 
-/// `url`, the relay `relay` of the registry or none, when a probe can dial it at `at_ms`, with the connection counted.
-/// `None` when it is blocked or an alias, or when its hourly ceiling, or the ceiling or the pause of its host, holds the
-/// dial (`validate::budget`).
+/// The dial to `url`, the relay `relay` of the registry or none, once the turn of its host has come, at the time of
+/// `clock` but not before `from_ms`. `None`, with no connection counted: it is blocked or an alias, or its hourly
+/// ceiling, or the ceiling or the pause of its host, holds the dial (`validate::budget`).
 async fn allowed<R>(
     net: &Net<R>,
-    url: &RelayUrl,
-    relay: Option<&CensusRelay>,
-    at_ms: i64,
-) -> Result<Option<Target>, Error> {
+    (url, relay): (&RelayUrl, Option<&CensusRelay>),
+    (clock, from_ms): (&dyn chain::Clock, i64),
+) -> Result<Option<Allowed>, Error> {
+    let turn = net.turn(url).await;
+    let at_ms = clock.now_ms().max(from_ms);
     let lookup = net.coordination.relay(url).await.map_err(Error::Store)?;
     let status = match (relay, lookup) {
         // The registry of the census holds the `active` and the `dormant` relays.
@@ -515,14 +511,15 @@ async fn allowed<R>(
         (_, RelayLookup::Row(s)) => Some(s),
         _ => None,
     };
+    // `budget` counts the dial, and does not know the ceiling of the relay.
     if full(status.as_deref(), at_ms)
         || validate::budget(net, url, system_time(at_ms)).await != Budget::Dial
     {
         return Ok(None);
     }
-    Ok(Some(Target {
-        url: url.clone(),
-        relay: relay.map(|r| (r.id, r.host)),
+    Ok(Some(Allowed {
+        turn,
+        at_ms,
         status,
     }))
 }
@@ -562,7 +559,9 @@ async fn find<R: Resolve>(resolver: Option<&R>, url: &RelayUrl) -> Found {
 
 /// The answer of one relay of a probe.
 struct Answer {
-    of: Target,
+    url: RelayUrl,
+    /// Its id and its host in the registry; `None` when the registry does not have it.
+    relay: Option<(RelayId, u32)>,
     found: Found,
     /// The one family that it was asked over; `None`: over each address that it has.
     over: Option<Family>,
@@ -588,7 +587,33 @@ impl Answer {
     /// Whether no connection was made over the one family that it was asked over, while it has the other one too: that
     /// is no failure of the relay (docs/spec/census.md#health-evidence, "Both address families").
     fn half(&self) -> bool {
-        self.over.is_some() && self.open.peer.is_none()
+        self.over
+            .is_some_and(|family| self.found.has(other(family)))
+            && self.open.peer.is_none()
+    }
+
+    /// Its `open` and `read` rows with the verdict of its probe: whether it `passed`, and the family that it `lost`.
+    /// `None` when the registry does not have the relay.
+    fn rows(&self, passed: bool, lost: Option<Family>) -> Option<[CheckRow; 2]> {
+        let (relay, host) = self.relay?;
+        let s = Subject {
+            relay,
+            host,
+            at_ms: self.at_ms,
+        };
+        let mut rows = [
+            Check::Open(self.open.clone()).row(s),
+            Check::Read(self.read.clone()).row(s),
+        ];
+        for row in &mut rows {
+            if !passed || self.half() {
+                unknown(row);
+            }
+            if let Some(lost) = lost {
+                without(lost, row);
+            }
+        }
+        Some(rows)
     }
 
     /// Counts the DNS answer and the families of the answer into `probe`. A family with no route on this host was not
@@ -616,16 +641,33 @@ impl Answer {
     }
 }
 
-/// The `open` and the `read` of the checks on `of` at `at_ms`, on the addresses of `found`; with `over`, on those of
-/// that family alone, when it has the other one too. `None`: no connection, as the dial would wait for the next hour.
+fn other(family: Family) -> Family {
+    match family {
+        Family::V4 => Family::V6,
+        Family::V6 => Family::V4,
+    }
+}
+
+/// The `open` and the `read` of the checks on `of`, a URL and its relay in the registry, on the addresses of `found`;
+/// with `over`, on those of that family alone. `None`: not asked, with no connection, as `allowed` does not let it, or
+/// as its dial would wait for the next hour (`Turn::open`). `when`: as in `allowed`.
 async fn ask<R: Resolve + Sync>(
     checks: &Checks<'_, R>,
-    of: Target,
+    of: (&RelayUrl, Option<&CensusRelay>),
     found: Found,
     over: Option<Family>,
-    at_ms: i64,
-) -> Option<Answer> {
+    when: (&dyn chain::Clock, i64),
+) -> Result<Option<Answer>, Error> {
     let net = checks.net();
+    let (url, relay) = of;
+    let Some(Allowed {
+        turn,
+        at_ms,
+        status,
+    }) = allowed(net, of, when).await?
+    else {
+        return Ok(None);
+    };
     let given = Given(match (over, &found.dns) {
         (None, Some(dns)) => dns.clone(),
         _ => Ok(found
@@ -635,52 +677,44 @@ async fn ask<R: Resolve + Sync>(
             .copied()
             .collect()),
     });
-    let status = of.status.as_deref();
+    let status = status.as_deref();
     let collect = status.is_some_and(|s| s.tick.socket == Socket::Connected);
-    let sockets = u16::try_from(net.table.host_sockets(&of.url))
+    let sockets = u16::try_from(net.table.host_sockets(url))
         .unwrap_or(u16::MAX)
         .saturating_add(u16::from(collect));
-    let dial = Box::pin(net.open_read_on(&given, &of.url, sockets));
-    let (mut open, read, requested) = this_hour(&net.table, &of.url, dial).await?;
-    match over {
-        Some(Family::V4) => open.families.v6 = Some(Dialed::NotTried),
-        Some(Family::V6) => open.families.v4 = Some(Dialed::NotTried),
-        None => {}
+    let dial = Box::pin(net.open_read_on(turn, &given, url, sockets));
+    let Some((mut open, read, requested)) = dial.await else {
+        return Ok(None);
+    };
+    if let Some(left_out) = over.map(other).filter(|family| found.has(*family)) {
+        *match left_out {
+            Family::V4 => &mut open.families.v4,
+            Family::V6 => &mut open.families.v6,
+        } = Some(Dialed::NotTried);
     }
-    if let Some((relay, host)) = of.relay {
+    let relay = relay.map(|r| (r.id, r.host));
+    if let Some((relay, host)) = relay {
         let s = Subject { relay, host, at_ms };
-        let result = (&open, read.as_ref(), requested);
-        checks.ended(s, &of.url, status, result).await;
+        checks
+            .ended(s, url, status, (&open, read.as_ref(), requested))
+            .await;
     } else if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
         // No row counts a relay that the registry does not have; its host is paused for both roles as any other.
         let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
-        net.table.refused(&of.url, refusal, own, spread);
-        validate::write_pause(net, &of.url, system_time(at_ms)).await;
+        net.table.refused(url, refusal, own, spread);
+        validate::write_pause(net, url, system_time(at_ms)).await;
     } else if read.as_ref().is_some_and(Read::answered) {
-        net.table.on_success(&of.url);
+        net.table.on_success(url);
     }
-    Some(Answer {
-        of,
+    Ok(Some(Answer {
+        url: url.clone(),
+        relay,
         found,
         over,
         at_ms,
         open,
         read,
-    })
-}
-
-/// Runs `dial`, a dial to `url`, but ends it when it comes to wait for the next hour (`Table::holding`): the table of the
-/// process has no new connection left for the URL or its host, which the budget rows do not always say, as none counts a
-/// host with no relay. `None`: it ended so, with no connection.
-async fn this_hour<T>(table: &Table, url: &RelayUrl, dial: impl Future<Output = T>) -> Option<T> {
-    let mut dial = pin!(dial);
-    // The table marks the wait in the poll in which the dial comes to it.
-    poll_fn(|cx| match dial.as_mut().poll(cx) {
-        Poll::Ready(done) => Poll::Ready(Some(done)),
-        Poll::Pending if table.holding(url) => Poll::Ready(None),
-        Poll::Pending => Poll::Pending,
-    })
-    .await
+    }))
 }
 
 #[cfg(test)]
@@ -736,8 +770,8 @@ mod tests {
     // Property: the pool is the `active` clearnet relays by their answered checks, one per host. The answers count up to
     // 336, the checks of a week at one in 30 min: a pool relay with 700 answers and 300 failures comes after a relay
     // that answered all its 336 checks. `CLOSED auth-required:` is an answer; `rate-limited:` is none. A relay with no
-    // answer, a `dormant` one and one on an overlay network are not in it. The seed lines fill a short pool, but for the
-    // hosts that it has and the `dormant` relays. Source of truth: docs/spec/census.md#canary ("Canary relays"),
+    // answer, a `dormant` one and one on an overlay network are not in it. The clearnet seed lines fill a short pool, but for
+    // the hosts that it has and the `dormant` relays. Source of truth: docs/spec/census.md#canary ("Canary relays"),
     // #cadence (30 min); the cases written here.
     #[test]
     fn picks() {
@@ -770,6 +804,7 @@ mod tests {
             "wss://a.example",
             "wss://asleep.example",
             "wss://limits.example",
+            "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion",
             "wss://s1.example",
             "wss://s1.example/more",
             "wss://s2.example",
@@ -800,17 +835,19 @@ mod tests {
         assert_eq!(pick(&[], &[], &[]), []);
     }
 
-    // Property: the relays of a pool take turns, so 3 a probe go through 9 in 3 probes and start again; an empty pool
-    // has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in turn").
+    // Property: the relays of a pool take turns, so 3 a probe go through 9 in 3 probes and start again, and each probe
+    // has the others after its own; an empty pool has no turn. Source of truth: docs/spec/census.md#canary ("3 of them in
+    // turn").
     #[test]
     fn turns() {
         let urls: Vec<RelayUrl> = (0..9)
             .map(|i| canonical(&format!("wss://r{i}.example")).unwrap())
             .collect();
         let mut pool = Pool::new(urls.clone());
-        let twice: Vec<RelayUrl> = (0..18).map(|_| pool.turn().unwrap()).collect();
-        assert_eq!(twice, [urls.clone(), urls].concat());
-        assert_eq!(Pool::default().turn(), None);
+        for from in [0, 3, 6, 0] {
+            assert_eq!(pool.turn(3), [&urls[from..], &urls[..from]].concat());
+        }
+        assert_eq!(Pool::default().turn(1), []);
     }
 
     // Property: the guard fires above half of the relays that were `up` and had a round, never at half, and never for
@@ -838,11 +875,8 @@ mod tests {
             _ => None,
         };
         Answer {
-            of: Target {
-                url: canonical("wss://a.example").unwrap(),
-                relay: None,
-                status: None,
-            },
+            url: canonical("wss://a.example").unwrap(),
+            relay: None,
             found: Found {
                 dns: Some(Ok(Vec::new())),
                 ips: Vec::new(),
@@ -873,28 +907,29 @@ mod tests {
         p
     }
 
-    // Property: in a pool that has relays enough, a probe asks 3 of them; the probes of a shorter one, 12 an hour, take at
-    // most 8 connections an hour from each of its relays, and at least one of them each time. Source of truth:
-    // docs/spec/census.md#canary ("Canary probe"), the counts worked out here; one relay gives each probe its answer.
+    // Property: a probe asks 3 relays of a full pool and a third of a shorter one, so that the 12 probes of an hour give
+    // each relay at most 4 turns; a pool of 1 or 2 gives one relay a probe. Source of truth: docs/spec/census.md#canary
+    // ("Canary relays", "Canary probe"), the counts worked out here.
     #[test]
     fn short_pools() {
         for (pool, asks) in [
             (0, 1),
             (1, 1),
             (2, 1),
-            (3, 2),
-            (4, 2),
-            (5, 3),
+            (3, 1),
+            (5, 1),
+            (6, 2),
+            (8, 2),
             (9, 3),
             (18, 3),
         ] {
             assert_eq!(first(pool), asks, "{pool}");
-            assert!(pool < 2 || 12 * asks <= 8 * pool, "{pool}");
+            assert!(pool < 3 || 12 * asks <= 4 * pool, "{pool}");
         }
     }
 
-    // Property: a probe passes when 2 of its 3 relays answer, and not at 1 of 3; when it could ask only 2 or 1, one
-    // answer passes, and none does not. One relay that did not answer leaves it open while a third can be asked.
+    // Property: a probe passes when 2 of its 3 relays answer, and not at 1 of 3; a shorter one passes with the first
+    // answer and fails with the second relay that does not answer, and one relay that did not answer settles nothing.
     // `families` has each family that passed by the same rule. A family is lost when the other one passed and 2 relays
     // failed over it: one relay with a broken address record loses no family, nor does a host with no route for it
     // (`monitor`), and with no answer at all none is lost, the probe failed. DNS that gives no answer for any name fails
@@ -910,19 +945,19 @@ mod tests {
             let p = probe(&cases.map(|(v4, v6)| answer(v4, v6)));
             (p.passed(), p.families(), p.lost())
         };
-        for (asked, answered, passed, open) in [
+        for (asked, answered, passed, settled) in [
             (0, 0, false, false),
-            (1, 0, false, true),
-            (1, 1, true, false),
-            (2, 0, false, false),
+            (1, 0, false, false),
+            (1, 1, true, true),
+            (2, 0, false, true),
             (2, 1, true, true),
-            (2, 2, true, false),
-            (3, 1, false, false),
-            (3, 2, true, false),
-            (3, 3, true, false),
+            (2, 2, true, true),
+            (3, 1, false, true),
+            (3, 2, true, true),
+            (3, 3, true, true),
         ] {
             let a = Asked { asked, answered };
-            assert_eq!((a.passed(), a.open()), (passed, open), "{a:?}");
+            assert_eq!((a.passed(), a.settled()), (passed, settled), "{a:?}");
         }
         let (v4, v6) = (Some(Families::V4), Some(Families::V6));
         let four = (ok, None);
