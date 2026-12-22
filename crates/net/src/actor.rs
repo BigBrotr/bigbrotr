@@ -257,9 +257,9 @@ pub enum Report {
         ms: Option<i64>,
         answer: FirstAnswer,
     },
-    /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. The
-    /// live part reports a bucket at its end, the history part at its next message or at the end of its work item;
-    /// each part also at the end of its socket or of the actor. Two reports of one relay and bucket add up.
+    /// With `Shared::evidence`: what one socket part of the actor (live, or history) received in one bucket. Each
+    /// part reports a bucket at its end on the clock of the table, whatever it waits for; the live part also at the end
+    /// of its socket, the history part at the end of a work item. Two reports of one relay and bucket add up.
     Delivered(Delivered),
     SessionOpen(SessionOpen),
     SessionEnd(SessionEnd),
@@ -391,6 +391,40 @@ impl Deliveries {
     /// Unix milliseconds of the end of the bucket that holds counts.
     fn ends_ms(&self) -> Option<i64> {
         self.0.map(|d| d.bucket_ms + BUCKET_MS)
+    }
+}
+
+/// Reports each bucket of `counts` to `sink` at its end on `clock`, beside a part of the actor that counts there and
+/// waits elsewhere (`History::run`). It takes the counts only with a place on the channel in hand, so each count goes
+/// out once, and none is lost when this future drops at a wait. It ends when collect stops.
+async fn report_ends(counts: &watch::Sender<Deliveries>, clock: &dyn Clock, sink: &Sink) {
+    let mut bucket = counts.subscribe();
+    loop {
+        let counted = bucket.wait_for(|d| d.ends_ms().is_some()).await;
+        let Some(ends_ms) = counted.ok().and_then(|d| d.ends_ms()) else {
+            return;
+        };
+        let left = u64::try_from(ends_ms.saturating_sub(clock.unix_ms())).unwrap_or(0);
+        if left > 0 {
+            tokio::select! {
+                () = clock.sleep(Duration::from_millis(left)) => {}
+                // The counts of another bucket.
+                _ = bucket.changed() => {}
+            }
+            continue;
+        }
+        let Ok(place) = sink.reserve().await else {
+            return;
+        };
+        let now_ms = clock.unix_ms();
+        let mut done = None;
+        counts.send_if_modified(|d| {
+            done = d.ended(now_ms);
+            false
+        });
+        if let Some(done) = done {
+            place.send(Report::Delivered(done));
+        }
     }
 }
 

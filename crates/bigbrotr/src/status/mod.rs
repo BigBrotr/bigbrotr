@@ -531,19 +531,9 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     };
     let result = match &args.relay {
         Some(StatusCmd::Relay { url }) => {
-            let canonical = match bigbrotr_core::url::canonical(url) {
-                Ok(u) => u,
-                Err(e) => {
-                    return Failure::new(
-                        Class::Usage,
-                        "invalid-url",
-                        "the relay URL breaks the URL rules".into(),
-                        400,
-                        e.to_string(),
-                        vec!["bigbrotr status relay wss://relay.example.org".into()],
-                    )
-                    .print(out);
-                }
+            let url = match crate::cli::relay_url(url) {
+                Ok(url) => url,
+                Err(failure) => return failure.print(out),
             };
             // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
             let derived = match crate::derived(
@@ -559,7 +549,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
                 Err(code) => return code,
             };
             runtime
-                .block_on(relay(&pg, &canonical, derived.collect.cold_per_relay))
+                .block_on(relay(&pg, &url, derived.collect.cold_per_relay))
                 .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
         }
         None => {

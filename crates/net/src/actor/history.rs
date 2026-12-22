@@ -29,8 +29,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, request,
-    stop_signal, write,
+    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
+    request, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::{self, Nip42};
@@ -99,8 +99,8 @@ pub(super) struct History<R> {
     /// The history permit of the local set of the running NIP-77 session, with the answers of its samples until its
     /// spot checks take them (`sync`).
     local: Option<Permit>,
-    /// What the history socket received in the bucket that runs (`Report::Delivered`).
-    delivered: Deliveries,
+    /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
+    delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
     nip42: Nip42,
 }
@@ -205,13 +205,28 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: None,
-            delivered: Deliveries::default(),
+            delivered: Arc::default(),
             nip42: Nip42::default(),
         }
     }
 
+    /// The work until its end, and beside it the report of each bucket at its end: a walk can wait past it for
+    /// credit, a request slot, a permit or a frame.
+    pub(super) async fn run(self) {
+        let delivered = Arc::clone(&self.delivered);
+        let (clock, sink) = (Arc::clone(&self.ctx.shared.clock), self.ctx.sink.clone());
+        let work = self.work();
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            () = &mut work => {}
+            // Collect stops: the work sees it and ends.
+            () = report_ends(&delivered, &*clock, &sink) => work.await,
+        }
+    }
+
     /// Takes the work in turn until `stop`, the end of the `Handle`, or the end of collect.
-    pub(super) async fn run(mut self) {
+    async fn work(mut self) {
         loop {
             let open = self.socket.is_some();
             let work = tokio::select! {
@@ -242,7 +257,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The bucket in progress to collect (`Report::Delivered`).
     async fn deliveries_done(&mut self) {
-        if let Some(done) = self.delivered.0.take() {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            done = d.0.take();
+            false
+        });
+        if let Some(done) = done {
             self.ctx.report(Report::Delivered(done)).await;
         }
     }
@@ -259,7 +279,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Some(Some(event)) => event,
             Some(None) => return,
         };
-        if let Some(done) = self.delivered.add(self.ctx.relay, at, event) {
+        let mut done = None;
+        self.delivered.send_if_modified(|d| {
+            let before = d.ends_ms();
+            done = d.add(self.ctx.relay, at, event);
+            // Another bucket: `report_ends` waits for its end.
+            d.ends_ms() != before
+        });
+        if let Some(done) = done {
             let before = self.ctx.shared.clock.now();
             self.ctx.report(Report::Delivered(done)).await;
             *deadline += self.ctx.shared.clock.now().saturating_sub(before);

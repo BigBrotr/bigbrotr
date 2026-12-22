@@ -662,7 +662,7 @@ mod tests {
         ))
         .unwrap();
         let path = |case: &str| {
-            std::env::temp_dir().join(format!("bigbrotr-1785-{}-{case}.toml", std::process::id()))
+            std::env::temp_dir().join(format!("bigbrotr-check-{}-{case}.toml", std::process::id()))
         };
         let write = |case: &str, value: &str| {
             let text = example.replacen(
