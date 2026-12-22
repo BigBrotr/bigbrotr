@@ -3,5 +3,6 @@
 
 pub mod day;
 mod level_raise;
+pub mod monthly;
 pub mod run;
 pub mod sql;

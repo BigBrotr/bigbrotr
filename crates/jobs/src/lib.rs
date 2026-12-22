@@ -13,7 +13,7 @@ pub enum JobsCmd {
 
 #[derive(Debug)]
 pub enum Error {
-    /// The rows that a job sends inline are no JSON.
+    /// The rows that a job sends inline, or the position that it keeps, are not the JSON that it writes.
     Json(serde_json::Error),
     /// The table lost its `derived` row while its step ran.
     NoCheckpoint {
@@ -22,6 +22,10 @@ pub enum Error {
     /// A checkpoint before the first insert day that the record can hold, or after the last one.
     NoInsertDay {
         day: i32,
+    },
+    /// The number is no partition value of `created_at` (docs/spec/data.md#conventions, `mon`).
+    NoMonth {
+        month: u32,
     },
     /// `crates/jobs/sql/` has no file of this name: a bug of the caller.
     NoSql {
@@ -37,9 +41,10 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Json(e) => write!(f, "write the rows of a job as JSON: {e}"),
+            Error::Json(e) => write!(f, "read or write the JSON of a job: {e}"),
             Error::NoCheckpoint { table } => write!(f, "{table} has no derived row"),
             Error::NoInsertDay { day } => write!(f, "{day} is no insert day"),
+            Error::NoMonth { month } => write!(f, "{month} is no month of created_at"),
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
@@ -54,6 +59,7 @@ impl std::error::Error for Error {
             Error::Json(e) => Some(e),
             Error::NoCheckpoint { .. }
             | Error::NoInsertDay { .. }
+            | Error::NoMonth { .. }
             | Error::NoSql { .. }
             | Error::LostLock { .. } => None,
         }

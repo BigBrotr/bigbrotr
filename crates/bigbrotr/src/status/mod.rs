@@ -79,7 +79,7 @@ pub(crate) struct View {
     /// The part of collect as read; `None` when the row has none.
     pub(crate) collect: Option<Collect>,
     pub(crate) governor: GovernorRow,
-    /// The newest epoch of collect.
+    /// The newest epoch of collect: its number is the millisecond of its seal (docs/spec/flow.md#epoch-number).
     pub(crate) epoch: Option<i64>,
     pub(crate) marked_days: u64,
     pub(crate) limits: Limits,

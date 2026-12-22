@@ -697,9 +697,7 @@ mod chain {
             tokio::task::yield_now().await;
         }
         clock.release();
-        acks.wait_for(|a| a.is_some_and(|a: Ack| a.epoch == 1))
-            .await
-            .unwrap();
+        let first = acks.wait_for(Option::is_some).await.unwrap().unwrap();
         // The chain takes the watermark while 1,000,000 keys wait; the deadline only ends a test that hangs.
         tx.send(Item::Watermark(W_MS)).await.unwrap();
         let taken = async {
@@ -714,7 +712,8 @@ mod chain {
         chain.await.unwrap().unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
         let last = acks.borrow().unwrap();
-        assert_eq!((last.epoch, last.w_ms), (2, W_MS));
+        assert!(last.epoch > first.epoch, "{first:?}, then {last:?}");
+        assert_eq!(last.w_ms, W_MS);
     }
 
     // Property: what collect reads on `Writer::wanted_keys` at each acknowledgement of a running chain is the number of
@@ -772,7 +771,7 @@ mod chain {
             (&[], 0, 0),
             (&[], 0, 0),
         ];
-        let (mut sent, mut dropped) = (0, 0);
+        let (mut sent, mut dropped, mut last) = (0, 0, 0);
         for (n, (wanted, drops, waiting)) in (1_u64..).zip(epochs) {
             if !wanted.is_empty() {
                 tx.send(Item::Cursor(CursorMove {
@@ -787,9 +786,12 @@ mod chain {
                 }
             }
             clock.release();
-            acks.wait_for(|a| a.is_some_and(|a: Ack| a.epoch == n))
+            last = acks
+                .wait_for(|a| a.is_some_and(|a: Ack| a.epoch > last))
                 .await
-                .unwrap();
+                .unwrap()
+                .unwrap()
+                .epoch;
             sent += wanted.len();
             dropped += drops;
             let left = wanted_ids(&db, a).await.len();
@@ -1363,11 +1365,11 @@ mod chain {
         });
         let mut taken = Vec::new();
         for _ in 0..50 {
-            let want = run.last + 1;
+            let due = run.deadline().await;
+            let want = run.number(due);
             assert_eq!(*running.borrow(), None, "idle before epoch {want}");
             assert_eq!(batch_rows(&db, want).await, 0);
             hold_batch(&db).await;
-            let due = run.deadline().await;
             run.clock.set(due);
             let value =
                 *tokio::time::timeout(Duration::from_secs(600), running.wait_for(Option::is_some))
@@ -1387,7 +1389,7 @@ mod chain {
         }
         // The clean stop commits one more epoch, sealed at the clock of the last one.
         taken.push(time_of(run.clock.now()));
-        let last = run.last + 1;
+        let last = run.number(run.clock.now());
         run.stop().await;
         assert_eq!(batch_rows(&db, last).await, 1);
         let want: Vec<_> = taken.into_iter().flat_map(|t| [Some(t), None]).collect();
@@ -1420,20 +1422,131 @@ mod chain {
         assert!(cancelled);
         // The writer opens a new connection after a failed transaction: a second backend waits.
         batch_waiter(&db, Some(first)).await;
-        assert_eq!(batch_rows(&db, run.last + 1).await, 0);
+        let want = run.number(due);
+        assert_eq!(batch_rows(&db, want).await, 0);
         assert_eq!(*running.borrow(), Some(time_of(due)), "sent again");
         let late = running.clone();
         assert_eq!(*late.borrow(), Some(time_of(due)), "made during the hold");
 
         drop((running, late));
         db.postgres().batch_execute("COMMIT").await.unwrap();
-        let want = run.last + 1;
         ack_of(&mut run, want).await;
         // The clock is past the next deadline, so the next epoch goes at once.
-        ack_of(&mut run, want + 1).await;
+        let next = run.number(due + 10_000);
+        ack_of(&mut run, next).await;
         assert_eq!(batch_rows(&db, want).await, 1);
-        assert_eq!(batch_rows(&db, want + 1).await, 1);
+        assert_eq!(batch_rows(&db, next).await, 1);
         run.stop().await;
+    }
+
+    /// The rows of `open_epoch`, by number.
+    async fn open_rows(db: &TempDb) -> Vec<(u64, String)> {
+        db.postgres()
+            .query("SELECT epoch, writer FROM open_epoch ORDER BY epoch", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (u64::try_from(r.get::<_, i64>(0)).unwrap(), r.get(1)))
+            .collect()
+    }
+
+    // Property: an epoch of collect holds its number in `open_epoch` from its take to its acknowledgement: after it,
+    // `batch` has the number and `open_epoch` no row of collect, for an epoch with a body and for one with no row. A
+    // transaction that PostgreSQL cancels leaves the row, and the epoch sent again has the same number, its seal time. A
+    // clean stop leaves no row. A number that a killed writer left is released by the start of the next one, after it
+    // completed the journal row of that epoch. The row of an import stays through all of it. Restricted: with no right to
+    // write `open_epoch`, nothing of the epoch is sent. Source of truth: the clock of the test, and `open_epoch`,
+    // `batch`, `epoch_journal` and `events` by SQL.
+    #[tokio::test]
+    async fn ack_frees_the_number() {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = synthetic(3);
+        let import = (5, "import:9".to_owned());
+        let import_only = [import.clone()];
+        db.postgres()
+            .execute("INSERT INTO open_epoch VALUES (5, 'import:9')", &[])
+            .await
+            .unwrap();
+        let collect = |epoch: u64| (epoch, "collect".to_owned());
+        let mut run = Run::start_hot(&db, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+        for e in [None, Some(&events[0])] {
+            if let Some(e) = e {
+                run.send(Item::Copy(copy(e, relay, RECV0), Seen::New, permit()))
+                    .await;
+            }
+            let ack = run.epoch().await;
+            assert_eq!(batch_rows(&db, ack.epoch).await, 1);
+            assert_eq!(open_rows(&db).await, import_only);
+        }
+
+        // The transaction fails: the row stays, and the retry has the number.
+        hold_batch(&db).await;
+        let due = run.deadline().await;
+        let number = u64::try_from(due).unwrap();
+        run.clock.set(due);
+        let first = batch_waiter(&db, None).await;
+        assert_eq!(open_rows(&db).await, [import.clone(), collect(number)]);
+        run.clock.set(due + 500);
+        db.postgres()
+            .execute("SELECT pg_cancel_backend($1)", &[&first])
+            .await
+            .unwrap();
+        batch_waiter(&db, Some(first)).await;
+        assert_eq!(open_rows(&db).await, [import.clone(), collect(number)]);
+        assert_eq!(batch_rows(&db, number).await, 0);
+        db.postgres().batch_execute("COMMIT").await.unwrap();
+        ack_of(&mut run, number).await;
+        assert_eq!(open_rows(&db).await, import_only);
+
+        // No right on `open_epoch`: no number, and nothing of the epoch is sent.
+        db.refuse_insert_postgres("open_epoch").await;
+        run.send(Item::Copy(
+            copy(&events[1], relay, RECV0),
+            Seen::New,
+            permit(),
+        ))
+        .await;
+        let takes = || run.gauge("bb_store_chain_seconds_count{step=\"open_epoch\"}");
+        let before = takes();
+        let due = {
+            run.settle().await;
+            run.deadline.borrow().unwrap()
+        };
+        run.clock.set(due);
+        while takes() < before + 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(open_rows(&db).await, import_only);
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+        db.allow_insert_postgres("open_epoch").await;
+        ack_of(&mut run, u64::try_from(due).unwrap()).await;
+        run.stop().await;
+        assert_eq!(open_rows(&db).await, import_only, "a clean stop");
+
+        // The kill: the number of the cut epoch stays open until the next start.
+        let mut run = Run::start_hot(&db, CLOCK0 + 60_000, COLD_QUOTA_MAX, Hot::Every).await;
+        db.revoke_insert("sightings").await;
+        run.send(Item::Copy(
+            copy(&events[2], relay, RECV0),
+            Seen::New,
+            permit(),
+        ))
+        .await;
+        let cut = run.deadline().await;
+        run.clock.set(cut);
+        while ch_count(&db, "SELECT count() FROM events").await < 3 {
+            tokio::task::yield_now().await;
+        }
+        run.crash().await;
+        let cut = u64::try_from(cut).unwrap();
+        assert_eq!(open_rows(&db).await, [import.clone(), collect(cut)]);
+        db.grant_insert("sightings").await;
+        let done = db.writer().await.complete_journal().await.unwrap();
+        assert_eq!(done.iter().map(|d| d.epoch).collect::<Vec<_>>(), [cut]);
+        assert_eq!(open_rows(&db).await, [import]);
+        assert_eq!(batch_rows(&db, cut).await, 0);
     }
 
     /// The permit of a copy of `e` from `pool`, of its received size (docs/spec/flow.md#permits, item 1), and the
@@ -1526,7 +1639,7 @@ mod chain {
             .get(0);
         assert!(cancelled);
         batch_waiter(&db, Some(first_try)).await;
-        let want = run.last + 1;
+        let want = run.number(due);
         assert_eq!(batch_rows(&db, want).await, 0);
         assert_eq!(in_use(), a + b);
         db.postgres().batch_execute("COMMIT").await.unwrap();
@@ -1889,7 +2002,7 @@ mod chain {
         batch_waiter(&db, None).await;
         assert!(published_is_sql(&db, &run.cold, &r).await.is_empty());
         db.postgres().batch_execute("COMMIT").await.unwrap();
-        let want = run.last + 1;
+        let want = run.number(due);
         ack_of(&mut run, want).await;
         assert_eq!(
             published_is_sql(&db, &run.cold, &r).await,
@@ -2040,7 +2153,8 @@ mod chain {
                 .unwrap_or_else(|_| {
                     panic!("{n}: epoch of {partitions} partitions not acknowledged in {ACK_MAX:?}: code 252?")
                 });
-            assert_eq!((ack.epoch, ack.w_ms), (1, w1), "{n}");
+            assert_eq!(ack.w_ms, w1, "{n}");
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1, "{n}");
             assert_eq!(
                 pg_count(
                     &db,
@@ -2100,7 +2214,8 @@ mod chain {
             let ack = tokio::time::timeout(ACK_MAX, run.epoch())
                 .await
                 .unwrap_or_else(|_| panic!("{n}: next epoch not acknowledged in {ACK_MAX:?}"));
-            assert_eq!((ack.epoch, ack.w_ms), (2, w1 + 2), "{n}");
+            assert_eq!(ack.w_ms, w1 + 2, "{n}");
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2, "{n}");
             assert_eq!(
                 ch_count(
                     &db,
@@ -2162,8 +2277,8 @@ mod chain {
             .await
             .unwrap();
 
-        // The restart, a day later: a new writer numbers its first epoch after the last `batch` and `epoch_journal`
-        // row (the cut epoch 1 left its journal row), and no W covers the rows, so the relay serves each again.
+        // The restart, a day later: the cut epoch 1 left its journal row, and no W covers the rows, so the relay serves
+        // each again.
         let ack = db
             .writer()
             .await
@@ -2322,7 +2437,7 @@ mod chain {
                 batch_waiter(&db, None).await;
                 assert_eq!(in_use(), kept_bytes(&kept, 0));
                 db.postgres().batch_execute("COMMIT").await.unwrap();
-                let want = run.last + 1;
+                let want = run.number(due);
                 ack_of(&mut run, want).await;
             } else {
                 run.epoch().await;

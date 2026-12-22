@@ -13,7 +13,7 @@ use super::stages::{
 use super::{RelayDoc, Variant, View};
 use crate::cli::Style;
 use crate::render::form::{
-    DASH, bytes, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
+    DASH, bytes, clock, count as n, float, labelled, or_dash, percent as pct, ratio, second, whole,
 };
 use crate::render::inert;
 
@@ -276,7 +276,7 @@ fn stages(view: &View, style: &Style) -> String {
             "chain",
             &view
                 .epoch
-                .map_or_else(|| "no epoch".to_owned(), |e| format!("epoch {e}")),
+                .map_or_else(|| "no epoch".to_owned(), |e| format!("epoch {}Z", clock(e))),
             dash,
             &or_dash(chain_s, |c| format!("{c:.2} s")),
             &format!(

@@ -2,12 +2,11 @@
 
 use askama::Template;
 
-use super::super::fmt::{self, To};
+use super::super::fmt::{self, DAY_MS, To};
 use super::super::html::Html;
 use super::draw::{Anchor, Drawing, Mark, Pc, Px, Text, width};
 
 const HOUR_MS: i64 = 3_600_000;
-const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// The periods of a chart, one per value.
 #[derive(Clone, Debug)]
@@ -46,11 +45,7 @@ impl Axis {
         match self {
             Axis::Time { from_ms, step_ms } => {
                 let ms = from_ms.saturating_add(step_ms.saturating_mul(step));
-                format!(
-                    "{} {}",
-                    fmt::day(ms.div_euclid(DAY_MS)),
-                    fmt::clock(ms, To::Minute)
-                )
+                fmt::moment(ms, To::Minute)
             }
             Axis::Days { first } => fmt::day(first.saturating_add(step)),
             Axis::Months { year, month } => {
