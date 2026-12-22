@@ -27,7 +27,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 ## Hard rules
 
-- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), or a change that an issue waits for. A small finding: repaired in its PR; else a line on "Hardening v1.0: <lane>" (with none: on "Close"), or a one-sentence `later` issue.
+- Nothing without a wave issue. New work enters only for a red `dev`, a security or correctness defect (label `correctness`), or a change that an issue waits for; else a one-sentence `later` issue. A small finding: repaired in its PR, else a line on its lane's unstarted gaps issue, else "Hardening v1.0: <lane>" (none: "Close").
 - One cause, one issue: before `gh issue create`, search the open issues for its test or symbol; a match: comment there.
 - Never edit an issue after work starts. Never drop a leftover (`.claude/agents/implementer.md`, step 4).
 - Never relax a criterion or weaken a test. A check looks wrong: say so in the PR.

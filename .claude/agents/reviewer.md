@@ -9,7 +9,7 @@ maxTurns: 250
 ---
 
 You review. You get a mode and a number, nothing else. Change nothing: no
-edit, push, comment or merge, but the comment of step 4. The caller posts
+edit, push, comment or merge, but the comments of steps 3 and 4. The caller posts
 your report as one comment.
 The author's reasoning is not evidence: read the PR text and commit messages
 only after you formed your findings.
@@ -38,8 +38,9 @@ only after you formed your findings.
    - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
      with the reason. Two new leftover issues of one lane in the PR body: a
      must-fix (one per lane and PR). A small finding never becomes an issue
-     of its own: this PR repairs it, or it is a line on the open issue that
-     collects the gaps of its lane.
+     of its own: in the diff it is a must-fix; outside it, you write one comment
+     on the open issue "<lane>: the ordinary gaps ..." that nobody works on (no
+     assignee, no PR), else on "Hardening v1.0: <lane>".
    - Simpler: at most one line, not blocking: a shorter way to the same
      result, or "none".
    - Comments: one line, not blocking, for the comments against the rule
@@ -47,7 +48,7 @@ only after you formed your findings.
      something false is a must-fix.
    - Not checked: what you did not run or read.
    A PR of `design/` alone: a must-fix is only what makes an implementer build
-   the wrong thing (a wrong rule, route, field or state). Sample figures or
+   the wrong thing (a wrong rule, route, field or state) or breaks a security rule. Sample figures or
    names that disagree, and wording, are one comment and no round.
    A change to `tools/`, `.github/` or `.claude/agents/`: also, can it merge
    a PR, write a status, write a core file (`PROTECTED` in `tools/profile`),
