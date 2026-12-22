@@ -108,7 +108,7 @@ def deletions_block(operator=False):
               "return it when they were asked after the request, the relays that still served it, and the relays where "
               "nothing is known. A relay may never have received the request.")
         + W.table(COLS, request_rows(REQUESTS[:SHOWN], operator=operator), size="mid")
-        + W.fold(f"The {n(earlier)} earlier requests",
+        + W.fold(f"<span>The {n(earlier)} earlier requests</span>",
                  W.table(COLS, request_rows(REQUESTS[SHOWN:], SHOWN, operator), size="mid"))
         + W.cap(f"Counted: all {n(len(REQUESTS))} deletion requests of this key; the read takes at most the latest "
                 f"{n(20)}. {n(len(DAYS_90))} of them are of the last {d(90)} days and name {n(ASKED)} events"

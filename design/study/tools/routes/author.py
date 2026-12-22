@@ -180,8 +180,8 @@ def line_declared():
 
 
 def line_no_list():
-    return (f'<p class="first">No relay list of this key is stored here</p>'
-            f"<p>The outbox check needs one: it reads the kind {d(10002)} of the author.</p>")
+    return ('<p class="first">No relay list of this key is stored here. '
+            '<span class="aside-w">The outbox check needs one.</span></p>')
 
 
 def line_seen(declared=True):
@@ -239,9 +239,9 @@ def declared_block():
 
 def no_list_block(json=JSON, pubkey=S.PUBKEY):
     return W.block("declared", "Declared relays",
-                   W.say(nothing("No relay list of this key is stored here") + ". The outbox check needs one: it compares "
-                         f"the events of the author with the relays of their kind {d(10002)}. A list that no collected "
-                         "relay served is not known here."),
+                   W.say(nothing("No relay list stored") + f": the outbox check compares the events of the author with the "
+                         f"relays of their kind {d(10002)}, and no version of it was seen here. A list that no collected "
+                         "relay served is not known to this installation."),
                    aside="outbox check",
                    source=W.src(["bb.current_relay_list"], json=json,
                                 sql=f"SELECT url, marker\nFROM bb.current_relay_list\nWHERE pubkey = '{pubkey}';"))
@@ -250,11 +250,12 @@ def no_list_block(json=JSON, pubkey=S.PUBKEY):
 def found_block(declared=True, span=7):
     rows = []
     for url, ev, decl, first in FOUND_ON:
-        word = ("yes" if decl else "no") if declared else "no list"
-        rows.append([W.relay(url), a(f"/events?authors={S.NPUB}&relay={url}", n(ev)), f'<span class="words">{word}</span>',
-                     W.day(first)])
+        rows.append([W.relay(url), a(f"/events?authors={S.NPUB}&relay={url}", n(ev)),
+                     f'<span class="words">{"yes" if decl else "no"}</span>', W.day(first)])
     cols = [C("Relay", "key"), C("Events", "num", r=True, k="events"), C("Declared", "val", k="declared"),
             C("First insert day", "val", k="first insert day")]
+    if not declared:                    # no relay list is stored: the column would hold one value on every row
+        rows, cols = [r[:2] + r[3:] for r in rows], cols[:2] + cols[3:]
     more = ""
     if declared:
         found = "".join(
@@ -324,8 +325,7 @@ KEPT_WORDS = {"full": "kept", "lean": "kept without content; counts are exact",
 
 
 def kept_cell(kind, level):
-    words = "kept without the ciphertext; counts are exact" if kind in S.ENCRYPTED_KINDS and level == "lean" else KEPT_WORDS[level]
-    return words
+    return "kept without the ciphertext" if kind in S.ENCRYPTED_KINDS and level == "lean" else KEPT_WORDS[level]
 
 
 def kinds_rows(kinds, withheld, npub, operator):
@@ -517,9 +517,9 @@ NOT_HERE = "An event that none of the relays this installation collects from ser
 def not_found_page():
     npub = npub1(E.hid("missing-author"))
     body_ = (W.title("Author", full(npub), json=f"/v1/authors/{npub}")
-             + "\n" + break_ways(W.notice("note", nothing("No author with this key in the record"),
-                               "No event of this key was seen by this installation, and the index is complete.",
-                               NOT_HERE, ways=[f"bigbrotr author {npub}", "bigbrotr relay list"]), npub)
+             # an anonymous reader followed a link: the next steps are the box and the list of relays, not commands
+             + "\n" + W.notice("note", nothing("No author with this key in the record"),
+                               "No event of this key was seen by this installation, and the index is complete.", NOT_HERE)
              + "\n" + W.ubox(npub)
              + "\n" + W.cap(f"HTTP {d(404)} <code>not-found</code>{SEP}{a('/relays', 'The relays it collects from')}"))
     return W.Page("author-not-found.html", f"/authors/{npub}", "Author not found", body_, json=f"/v1/authors/{npub}",
