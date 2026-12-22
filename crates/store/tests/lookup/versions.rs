@@ -8,13 +8,15 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, LookupError, Word};
 
-use super::fixture::{self, DAY, Ev, HOUR, Rec, S0, Sg, Ss, hex_of, n64};
+use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
 use super::{C0, id, key, r_tag};
 
 const AT: i64 = S0 + 5 * DAY;
 
 async fn event(store: &Store, input: &Input) -> Result<EventDoc, LookupError> {
-    lookup::event(store, input, Some(AT)).await.map(|f| f.doc)
+    lookup::event(store, input, Some(AT), NOW_MS)
+        .await
+        .map(|f| f.doc)
 }
 
 fn address(kind: u16, author: &str, d: &str) -> Input {
@@ -269,7 +271,7 @@ async fn long_relay_urls() {
             unknown: 0,
         })
     );
-    let page = lookup::sightings(&store, &id(&e.id), Some(AT), Word::Seen, 200, None)
+    let page = lookup::sightings(&store, &id(&e.id), Some(AT), NOW_MS, Word::Seen, 200, None)
         .await
         .unwrap();
     let mut got: Vec<(String, u64)> = page
