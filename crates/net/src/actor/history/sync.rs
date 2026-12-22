@@ -536,8 +536,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     have,
                     remote_ids,
                 } => {
-                    // A complete NIP-77 round: the next refusal of the host starts a new run
-                    // (docs/spec/collect.md#backoff).
+                    // A complete NIP-77 round is a successful request (docs/spec/collect.md#backoff).
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     self.neg_close(socket, &sub).await;
                     return Reconciled::Done {

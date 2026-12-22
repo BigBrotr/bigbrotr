@@ -4,10 +4,11 @@
 //! send that a relay does not take within 10 s ends the socket the same way, on the history socket too; one that does
 //! not fit the 1 MiB send
 //! buffer ends it at once, and a relay that pings and reads nothing gets no more pongs than the kernel and that buffer
-//! hold.
+//! hold. A relay that answers `limit:0` from its store sends that page once.
 //! Source of truth: the replay server's counts of pings, upgrades and requests, with the time of each; for an order
 //! of messages that the replay server cannot send, the frames of a relay scripted in the test, in the NIP-01 form
-//! written here by hand; for the bytes on the way, the queues of both sockets in `/proc/net/tcp`.
+//! written here by hand, or the wire at a tap in front of the replay server; for the bytes on the way, the queues of
+//! both sockets in `/proc/net/tcp`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -17,8 +18,9 @@ mod live {
     use std::net::SocketAddr;
     use std::time::Duration;
 
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::session::Status;
@@ -34,6 +36,7 @@ mod live {
     use crate::common::actor::{
         BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, turn, unix_s,
     };
+    use crate::common::tap::{Play, Tap, Up};
 
     /// The payload of each ping of a relay that fills the socket buffers: 125 bytes, the most a control frame holds
     /// (RFC 6455, 5.5).
@@ -230,7 +233,7 @@ mod live {
     /// `REQ` and its recovery ask both (docs/spec/collect.md#live, "The filter"), and the live row notes both kept. But
     /// relays do not store ephemeral events, so the history coverage of kind 24133 stays unknown
     /// (docs/spec/collect.md#levels): the rows of the early events and of the recovery note kind 1 only. Hostile: the
-    /// relay ignores `limit:0` with an event of kind 24133, and serves one to the recovery too. Each is a `req` copy
+    /// relay answers `limit:0` with an event of kind 24133, and serves one to the recovery too. Each is a `req` copy
     /// of its session, a sighting, and no note changes. Race: the actor stops while the recovery waits for its
     /// `EOSE`. The recovery ends `interrupted` with the filter of its open row. Source of truth: the policy resolved
     /// here by hand, and the frames that the scripted relay reads.
@@ -252,7 +255,7 @@ mod live {
             r#"["REQ","live",{"kinds":[1,24133],"limit":0}]"#
         );
 
-        // Events before `EOSE`: the relay ignored `limit:0`. The clock is held until the live session starts, so the
+        // Events before `EOSE`. The clock is held until the live session starts, so the
         // event is read before the 30 s of the first-event rule.
         let early = ephemeral(fixtures::SYNTHETIC_BASE);
         write(&mut relay, &event_msg("live", &early)).await;
@@ -267,12 +270,6 @@ mod live {
         assert_eq!(
             (copy.event().id, copy.method(), copy.session()),
             (early.id, Method::Req, open.session)
-        );
-        write(&mut relay, r#"["EOSE","live"]"#).await;
-        let replaced = read(&mut relay).await;
-        assert!(
-            replaced.starts_with(r#"["REQ","live",{"kinds":[1,24133],"since":"#),
-            "{replaced}"
         );
         write(&mut relay, r#"["EOSE","live"]"#).await;
         let Report::SessionEnd(end) = run.held().await else {
@@ -534,6 +531,257 @@ mod live {
         assert_eq!(second_end.ended_ms, second.started_ms);
     }
 
+    /// The live `REQ` to a relay that is not known to ignore `limit:0`.
+    const PLAIN: &str = r#"["REQ","live",{"limit":0}]"#;
+
+    /// The reports of `run` up to `until`, on the paused clock: a full channel would hold the actor.
+    async fn drain(run: &mut Run, until: Instant) -> Vec<Report> {
+        let mut got = Vec::new();
+        while let Ok(r) = tokio::time::timeout_at(until, run.reports.recv()).await {
+            got.push(r.expect("the actor ended"));
+        }
+        got
+    }
+
+    /// Where the relay of `limit_zero_ignored_once` puts its `CLOSED rate-limited:`.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Refuses {
+        /// In place of the `EOSE` of each answer.
+        NoEose,
+        /// Right after the `EOSE` of each answer.
+        AfterEose,
+        /// In answer to each `REQ` that asks from now.
+        FromNow,
+    }
+
+    /// A relay that reads `limit:0` as its page of 500, the newest of its 600 events, and refuses the live
+    /// subscription with `CLOSED rate-limited:`, in each order of frames of `Refuses`. The page comes once in 10
+    /// minutes, across the pauses and a lost connection: the first live `REQ` has `limit:0` alone, each later one
+    /// `since` = its own time beside it. When the relay refuses no more, the live session starts, gets a new event,
+    /// and its renewal after 24 h asks from the time of that `REQ`. Source of truth: the frames at the tap, with the
+    /// time of each live `REQ`.
+    #[tokio::test(start_paused = true)]
+    async fn limit_zero_ignored_once() {
+        for order in [Refuses::NoEose, Refuses::AfterEose, Refuses::FromNow] {
+            limit_zero_ignored(order).await;
+        }
+    }
+
+    async fn limit_zero_ignored(order: Refuses) {
+        const SLOW: &str = "rate-limited: slow down";
+        let secs = Duration::from_secs;
+        let store = fixtures::synthetic_at(600, unix_s(BASE_MS) - 1_800);
+        let net = Arc::new(replay(config(store, 1, Vec::new())).await);
+        let asked: Arc<Mutex<Vec<(Instant, String)>>> = Arc::default();
+        let refuses = Arc::new(AtomicBool::new(true));
+        let closed = format!(r#"["CLOSED","live","{SLOW}"]"#);
+        let play = Play {
+            up: Box::new({
+                let (asked, refuses, closed) = (asked.clone(), refuses.clone(), closed.clone());
+                move |text| {
+                    if text.starts_with(r#"["REQ","live"#) {
+                        let at = Instant::now();
+                        asked.lock().unwrap().push((at, text.to_owned()));
+                        let refused = order == Refuses::FromNow && text != PLAIN;
+                        if refused && refuses.load(Ordering::SeqCst) {
+                            return Up::Answer(closed.clone());
+                        }
+                    }
+                    Up::Pass(text.replace(r#""limit":0"#, r#""limit":500"#))
+                }
+            }),
+            down: Box::new({
+                let (refuses, net) = (refuses.clone(), net.clone());
+                move |text| {
+                    if text == r#"["EOSE","live"]"# && refuses.load(Ordering::SeqCst) {
+                        match order {
+                            Refuses::NoEose => return Some(closed.clone()),
+                            Refuses::AfterEose => net.closed(0, SLOW),
+                            Refuses::FromNow => {}
+                        }
+                    }
+                    Some(text.to_owned())
+                }
+            }),
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let start = Instant::now();
+        let mut run = spawn_at(Some(tap.addr), None);
+        let mut got = drain(&mut run, start + secs(300)).await;
+        tap.reset.notify_waiters();
+        got.extend(drain(&mut run, start + secs(600)).await);
+
+        let served = || {
+            tap.log()
+                .iter()
+                .filter(|f| !f.out && f.head() == ("EVENT", "live"))
+                .count()
+        };
+        assert_eq!(served(), 500, "{order:?}");
+        let copies: Vec<_> = got
+            .iter()
+            .filter_map(|r| match r {
+                Report::Copy { copy, .. } => Some((copy.event().id, copy.method())),
+                _ => None,
+            })
+            .collect();
+        assert!(copies.iter().all(|(_, method)| *method == Method::Req));
+        let ids: HashSet<_> = copies.iter().map(|(id, _)| *id).collect();
+        assert_eq!((copies.len(), ids.len()), (500, 500), "{order:?}");
+        // A live `REQ` that asks from now went out on each of the two connections; when the relay refuses only those,
+        // the first one keeps its subscription.
+        for conn in usize::from(order == Refuses::FromNow)..2 {
+            let from_now = tap
+                .log()
+                .iter()
+                .any(|f| f.conn == conn && f.out && f.head() == ("REQ", "live") && f.text != PLAIN);
+            assert!(from_now, "{order:?}, connection {conn}");
+        }
+
+        refuses.store(false, Ordering::SeqCst);
+        let live = loop {
+            match run.next().await {
+                Report::SessionOpen(o) if o.filter.contains("start") => break o,
+                _ => {}
+            }
+        };
+        let since = unix_s(
+            run.clock
+                .unix_ms_at(asked.lock().unwrap().last().unwrap().0),
+        );
+        assert_eq!(
+            live.filter,
+            format!(r#"{{"since":{since},"limit":0,"start":"since"}}"#)
+        );
+        let key = &fixtures::keys()[0];
+        let new = fixtures::signed(key, since, Kind(1), Vec::new(), "new".to_owned());
+        net.publish(0, new.clone());
+        loop {
+            match run.next().await {
+                // The recovery of a session that the relay refused can bring the event too.
+                Report::Copy { copy, .. } if copy.method() == Method::Live => {
+                    assert_eq!((copy.event().id, copy.session()), (new.id, live.session));
+                }
+                Report::SessionEnd(e) if e.session == live.session => {
+                    assert_eq!((e.status, e.found), (Status::Ok, 1), "the renewal");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        while run.open().await.method != Method::Live {}
+        assert_eq!(served(), 501, "the page and the new event");
+
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked[0].1, PLAIN);
+        assert!(asked.len() > 3, "{asked:?}");
+        for (n, (at, text)) in asked.iter().enumerate().skip(1) {
+            let since = unix_s(run.clock.unix_ms_at(*at));
+            let sub = if n + 1 == asked.len() {
+                "live-1"
+            } else {
+                "live"
+            };
+            let want = format!(r#"["REQ","{sub}",{{"since":{since},"limit":0}}]"#);
+            assert_eq!(*text, want, "{order:?}");
+        }
+    }
+
+    /// How the next connection of a scripted relay is asked: its first live `REQ` gets `events` and no `EOSE`, and the
+    /// socket is lost. Whether the new `REQ` asks from now; else it is `limit:0` alone.
+    async fn asks_from_now(events: &[bigbrotr_core::Event]) -> bool {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        for e in events {
+            write(&mut relay, &event_msg("live", e)).await;
+            assert_eq!(held_copy(&mut run, e).await, Method::Req);
+        }
+        drop(relay);
+        let req = read(&mut accept(&listener).await).await;
+        let now = unix_s(run.clock.unix_ms_at(Instant::now()));
+        let from_now = req == format!(r#"["REQ","live",{{"since":{now},"limit":0}}]"#);
+        assert!(from_now || req == PLAIN, "{req}");
+        from_now
+    }
+
+    /// The method of the copy of `e`, the next one of `run`, with the clock held.
+    async fn held_copy(run: &mut Run, e: &bigbrotr_core::Event) -> Method {
+        loop {
+            if let Report::Copy { copy, .. } = run.held().await {
+                assert_eq!(copy.event().id, e.id);
+                return copy.method();
+            }
+        }
+    }
+
+    /// A page of the store shows by 200 events more than 120 s old, with no `EOSE` too; 199 of them, with 300 new ones
+    /// beside them, are what a relay that keeps to `limit:0` can pass on live (docs/spec/collect.md#live). Source of
+    /// truth: the frames that a scripted relay reads on its next connection.
+    #[tokio::test(start_paused = true)]
+    async fn stored_page_needs_200_old_events() {
+        let now = unix_s(BASE_MS);
+        let old = fixtures::synthetic_at(200, now - 1_800);
+        let new = fixtures::synthetic_at(300, now);
+        assert!(!asks_from_now(&[&new, &old[..199]].concat()).await);
+        assert!(asks_from_now(&old).await);
+    }
+
+    /// A relay that keeps to `limit:0`, never sends `EOSE` and passes on live events, old ones too: 199 before the 30 s
+    /// of the answer and 200 from there on, which are copies of the live session. It gets `limit:0` alone on its next
+    /// connection, so an event of an hour ago that someone publishes there still comes, as a `live` copy. Source of
+    /// truth: the frames that a scripted relay reads, and the reports.
+    #[tokio::test(start_paused = true)]
+    async fn relay_with_no_eose_keeps_its_late_events() {
+        let old = fixtures::synthetic_at(400, unix_s(BASE_MS) - 1_800);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        for (n, e) in old[..399].iter().enumerate() {
+            if n == 199 {
+                tokio::time::advance(Duration::from_secs(30)).await;
+            }
+            write(&mut relay, &event_msg("live", e)).await;
+            let want = if n < 199 { Method::Req } else { Method::Live };
+            assert_eq!(held_copy(&mut run, e).await, want, "event {n}");
+        }
+        drop(relay);
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        write(&mut relay, &event_msg("live", &old[399])).await;
+        assert_eq!(held_copy(&mut run, &old[399]).await, Method::Live);
+    }
+
+    /// Each live `REQ` of one socket has its own 30 s and its own count of old events. A relay sends 199 of them and
+    /// refuses the subscription with `rate-limited:`; the `REQ` goes out again on the same socket after the pause of
+    /// 60 s or more, and gets 199 others 10 s later. All are `req` copies, and the two answers do not add up to a page
+    /// of the store: the next connection gets `limit:0` alone. Source of truth: the frames that a scripted relay reads,
+    /// and the reports.
+    #[tokio::test(start_paused = true)]
+    async fn second_req_of_one_socket() {
+        let old = fixtures::synthetic_at(398, unix_s(BASE_MS) - 3_600);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        for e in &old[..199] {
+            write(&mut relay, &event_msg("live", e)).await;
+            assert_eq!(held_copy(&mut run, e).await, Method::Req);
+        }
+        write(&mut relay, r#"["CLOSED","live","rate-limited: slow"]"#).await;
+        assert_eq!(read(&mut relay).await, PLAIN);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for e in &old[199..] {
+            write(&mut relay, &event_msg("live", e)).await;
+            assert_eq!(held_copy(&mut run, e).await, Method::Req);
+        }
+        drop(relay);
+        assert_eq!(read(&mut accept(&listener).await).await, PLAIN);
+    }
+
     /// A scripted relay that reads only the upgrade: its receive buffer is at the kernel minimum, so the actor's
     /// send buffer holds the rest of what the actor writes.
     async fn deaf_relay(
@@ -762,12 +1010,10 @@ mod live {
         dropped(&listener, relay).await;
     }
 
-    /// The requests that an `EOSE` makes: the `CLOSE` of the recovery, and the live `REQ` that replaces one whose
-    /// `limit:0` the relay ignored. Each that the relay does not take within the send limit ends the socket at that
-    /// limit; none waits for the next ping time.
+    /// The message that an `EOSE` makes, the `CLOSE` of the recovery: when the relay does not take it within the send
+    /// limit, the socket ends at that limit and does not wait for the next ping time.
     #[tokio::test(start_paused = true)]
     async fn request_after_eose_to_relay_that_stops_reading() {
-        // The `CLOSE` of the recovery.
         let (listener, mut run, mut relay) = deaf_relay(Some(BASE_MS - 3_600_000)).await;
         let gap = run.open().await;
         assert_eq!(gap.method, Method::Req);
@@ -786,28 +1032,6 @@ mod live {
             (live.session, Status::Interrupted)
         );
         assert!(live_end.ended_ms <= run.clock.unix_ms_at(asked));
-        dropped(&listener, relay).await;
-
-        // The live `REQ` from now, after events before `EOSE`.
-        let (listener, mut run, mut relay) = deaf_relay(None).await;
-        let event = fixtures::synthetic(1).remove(0);
-        let frame = format!(
-            r#"["EVENT","live",{}]"#,
-            String::from_utf8(event.to_json()).unwrap()
-        );
-        write(&mut relay, &frame).await;
-        let early = run.open().await;
-        assert_eq!(early.method, Method::Req);
-        assert!(matches!(run.next().await, Report::Copy { .. }));
-        fill_kernel(&mut relay).await;
-        write(&mut relay, r#"["EOSE","live"]"#).await;
-        let asked = Instant::now();
-        let early_end = run.end().await;
-        assert_eq!(Instant::now() - asked, SEND_WAIT);
-        assert_eq!(
-            (early_end.session, early_end.status),
-            (early.session, Status::Interrupted)
-        );
         dropped(&listener, relay).await;
     }
 

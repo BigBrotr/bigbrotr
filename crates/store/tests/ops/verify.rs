@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::Error;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::backup::Report;
@@ -18,6 +19,7 @@ use bigbrotr_store::ops::backup::verify::{
     self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
 };
 use bigbrotr_store::ops::{Hooks, OpsReport};
+use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
@@ -48,10 +50,20 @@ fn v() -> Verify {
     }
 }
 
-async fn done(db: &TempDb, target: &Target, id: Option<&str>, scope: Scope) -> VerifyDoc {
-    match with_go_ahead(db, verify::run(db.store(), target, id, scope, &v()))
-        .await
-        .unwrap()
+async fn done(
+    db: &TempDb,
+    collect: &CollectLock,
+    target: &Target,
+    id: Option<&str>,
+    scope: Scope,
+) -> VerifyDoc {
+    match with_go_ahead(
+        db,
+        collect,
+        verify::run(db.store(), target, id, scope, &v()),
+    )
+    .await
+    .unwrap()
     {
         Ended::Done(doc) => doc,
         Ended::Waits { wait, .. } => panic!("{wait}"),
@@ -121,11 +133,12 @@ fn written_by(m: &Manifest, id: &str) -> BTreeSet<(String, String)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_order() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    let all = done(&db, &target, None, Scope::All).await;
+    let all = done(&db, &collect, &target, None, Scope::All).await;
     let m1 = manifest(&target, &first.id).await;
     assert!(all.ok, "{all:?}");
     assert_eq!(all.partitions.len(), m1.tables.len());
@@ -170,7 +183,7 @@ async fn verify_order() {
     };
     let mut proven = Vec::new();
     for _ in 0..3 {
-        let doc = done(&db, &target, None, Scope::Next).await;
+        let doc = done(&db, &collect, &target, None, Scope::Next).await;
         assert_eq!(doc.backup, second.id);
         assert_eq!(doc.partitions.len(), 1, "{doc:?}");
         let p = &doc.partitions[0];
@@ -198,6 +211,7 @@ async fn verify_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_restores_one_partition_at_a_time() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let first = run(db.store(), &target, plan(start())).await.unwrap();
@@ -225,6 +239,7 @@ async fn verify_restores_one_partition_at_a_time() {
     };
     let ended = with_go_ahead(
         &db,
+        &collect,
         verify::run_with(
             db.store(),
             &target,
@@ -275,6 +290,7 @@ async fn verify_restores_one_partition_at_a_time() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_cleans_first() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
@@ -282,6 +298,7 @@ async fn verify_cleans_first() {
     let v = v();
     let killed = with_go_ahead(
         &db,
+        &collect,
         verify::run_with(
             db.store(),
             &target,
@@ -306,7 +323,7 @@ async fn verify_cleans_first() {
         )
         .await
         .unwrap();
-    let doc = done(&db, &target, None, Scope::Next).await;
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
     assert!(doc.ok && doc.partitions.len() == 1, "{doc:?}");
     assert_eq!(scratch_tables(&db).await, 0);
     assert!(!scratch_schema(&db).await);
@@ -346,6 +363,7 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_marks_chain_bad() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let t0 = start();
@@ -360,7 +378,7 @@ async fn verify_marks_chain_bad() {
     .await;
     let before = files(&target).await.len();
 
-    let doc = done(&db, &target, Some(&first.id), Scope::All).await;
+    let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
     let p = of(&doc, "events", "202412");
     assert!(!p.ok && p.restored == Some(bad.rows), "{p:?}");
     assert!(
@@ -390,7 +408,7 @@ async fn verify_marks_chain_bad() {
     let new = entry(&manifest(&target, &second.id).await, "events", "202412").clone();
     assert!(new.chain.is_empty() && new.piece != bad.piece, "{new:?}");
     assert!(!proof(&db, "events", "202412").await.unwrap().2);
-    let doc = done(&db, &target, None, Scope::Next).await;
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
     let p = &doc.partitions[0];
     assert_eq!(
         (p.table.as_str(), p.partition.as_str(), p.piece.as_str()),
@@ -408,6 +426,7 @@ async fn verify_marks_chain_bad() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_fails_on_each_damage() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let t0 = start();
@@ -453,7 +472,7 @@ async fn verify_fails_on_each_damage() {
             Some(f) => damage(&target, &path, f).await,
             None => target.delete(&path).await.unwrap(),
         }
-        let doc = done(&db, &target, Some(&second.id), Scope::All).await;
+        let doc = done(&db, &collect, &target, Some(&second.id), Scope::All).await;
         assert!(!doc.ok, "{path}");
         if table == "pg:relay" {
             // `relay` fails its BLAKE3 and loads nothing; `cursor`, whose foreign key names `relay`, fails with it,
@@ -487,7 +506,7 @@ async fn verify_fails_on_each_damage() {
             assert!(doc.postgres.iter().all(|p| p.ok), "{doc:?}");
         }
         target.put(&path, original).await.unwrap();
-        let again = done(&db, &target, Some(&second.id), Scope::All).await;
+        let again = done(&db, &collect, &target, Some(&second.id), Scope::All).await;
         assert!(again.ok, "{path}: {again:?}");
     }
     assert_eq!(scratch_tables(&db).await, 0);
@@ -502,6 +521,7 @@ async fn verify_fails_on_each_damage() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_waits_for_room() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
@@ -527,6 +547,7 @@ async fn verify_waits_for_room() {
     };
     let ended = with_go_ahead(
         &db,
+        &collect,
         verify::run(db.store(), &target, None, Scope::Next, &huge),
     )
     .await
@@ -560,6 +581,7 @@ async fn verify_waits_for_room() {
     };
     let over = with_go_ahead(
         &db,
+        &collect,
         verify::run(
             db.store(),
             &target,
@@ -580,15 +602,19 @@ async fn verify_waits_for_room() {
         ),
         "{over:?}"
     );
-    let under = done_with(&db, &target, &at(free - needs - 1_000_000_000)).await;
+    let under = done_with(&db, &collect, &target, &at(free - needs - 1_000_000_000)).await;
     assert!(under.ok && under.partitions.len() == 1, "{under:?}");
     clean(&target).await;
 }
 
-async fn done_with(db: &TempDb, target: &Target, v: &Verify) -> VerifyDoc {
-    match with_go_ahead(db, verify::run(db.store(), target, None, Scope::Next, v))
-        .await
-        .unwrap()
+async fn done_with(db: &TempDb, collect: &CollectLock, target: &Target, v: &Verify) -> VerifyDoc {
+    match with_go_ahead(
+        db,
+        collect,
+        verify::run(db.store(), target, None, Scope::Next, v),
+    )
+    .await
+    .unwrap()
     {
         Ended::Done(doc) => doc,
         Ended::Waits { wait, .. } => panic!("{wait}"),
@@ -601,6 +627,7 @@ async fn done_with(db: &TempDb, target: &Target, v: &Verify) -> VerifyDoc {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn backup_waits_while_verify_runs() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let t0 = start();
@@ -610,6 +637,7 @@ async fn backup_waits_while_verify_runs() {
     let v = v();
     let step = with_go_ahead(
         &db,
+        &collect,
         verify::run_with(
             db.store(),
             &target,
@@ -654,13 +682,18 @@ async fn backup_waits_while_verify_runs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_user_cannot_verify() {
     let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     run(db.store(), &target, plan(start())).await.unwrap();
     let collect = db.store_as("collect").await;
-    let e = with_go_ahead(&db, verify::run(&collect, &target, None, Scope::Next, &v()))
-        .await
-        .unwrap_err();
+    let e = with_go_ahead(
+        &db,
+        &lock,
+        verify::run(&collect, &target, None, Scope::Next, &v()),
+    )
+    .await
+    .unwrap_err();
     assert!(
         e.to_string().contains("ACCESS_DENIED") || e.to_string().contains("Not enough privileges"),
         "{e}"
@@ -679,6 +712,7 @@ async fn role_user_cannot_verify() {
 async fn doctor_reports_the_cycle() {
     use bigbrotr_store::ops::doctor::{Args, DoctorDoc, Severity, run_with};
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let t0 = start();
@@ -743,7 +777,7 @@ async fn doctor_reports_the_cycle() {
         b[at] ^= 0xFF;
     })
     .await;
-    let all = done(&db, &target, None, Scope::All).await;
+    let all = done(&db, &collect, &target, None, Scope::All).await;
     assert!(!all.ok);
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
     let b = doc.backup.clone().unwrap();
@@ -786,11 +820,51 @@ async fn doctor_reports_the_cycle() {
     clean(&target).await;
 }
 
+// Property: an id or a tag that names no backup is not found: exit 4, an error that names it and the command that lists
+// the backups, with no proof row and no scratch schema; a tag of two backups names the newer one, as in `restore`.
+// Source of truth: docs/spec/cli.md#exit-codes (4: not found), the ids of the two backups made here, and
+// `backup_proof`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verify_names_its_backup() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    seed(&db).await;
+    let mut ids = Vec::new();
+    for at in [start(), start() + 60] {
+        let tagged = bigbrotr_store::ops::backup::Run {
+            tag: Some("pre-0.3.0".to_owned()),
+            ..plan(at)
+        };
+        ids.push(run(db.store(), &target, tagged).await.unwrap().id);
+    }
+    for id in ["2020-01-01T0000Z", "pre-0.2.0"] {
+        let e = verify::run(db.store(), &target, Some(id), Scope::Next, &v())
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 4, "{e}");
+        let Error::BackupNotFound { detail, fix } = &e else {
+            panic!("{e}")
+        };
+        assert!(
+            detail.starts_with(&format!("no complete backup {id} at s3://")),
+            "{detail}"
+        );
+        assert_eq!(fix, "bigbrotr backup list names the complete backups");
+    }
+    assert_eq!(proofs(&db).await, 0);
+    assert!(!scratch_schema(&db).await);
+
+    let collect = db.store().collect_lock().await.unwrap();
+    let doc = done(&db, &collect, &target, Some("pre-0.3.0"), Scope::Next).await;
+    assert_eq!(doc.backup, ids[1], "the newer of {ids:?}");
+    clean(&target).await;
+}
+
 /// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 const SCHEMA_LOCK: i64 = 0x6262_7363_6865_6d61;
 
 // Property (must-fix 1 of the review of PR #2054 at a3b18946): the fence of the live `batch`
-// (migrations/postgres/0011_batch_fence.sql) does not act on the copy of `batch` that the PostgreSQL proof of
+// (migrations/postgres/0001_record.sql) does not act on the copy of `batch` that the PostgreSQL proof of
 // `backup verify` loads into its scratch schema, which the same migrations make. So a good backup passes `pg:batch`
 // while another session holds the schema lock in exclusive mode, as a `migrate` that applies. The copy never asks for
 // that lock in any mode: beside the hold a try would be refused and a wait would hang; so a verify never holds a
@@ -800,6 +874,7 @@ const SCHEMA_LOCK: i64 = 0x6262_7363_6865_6d61;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_beside_an_exclusive_schema_hold() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
     let batch: i64 = db
@@ -820,7 +895,7 @@ async fn verify_beside_an_exclusive_schema_hold() {
         .unwrap()
         .get(0);
     assert!(held);
-    let doc = done(&db, &target, Some(&backup.id), Scope::Next).await;
+    let doc = done(&db, &collect, &target, Some(&backup.id), Scope::Next).await;
     let copy = doc.postgres.iter().find(|p| p.table == "batch").unwrap();
     assert!(copy.ok && doc.ok, "{doc:?}");
     assert_eq!(copy.rows, u64::try_from(batch).unwrap());

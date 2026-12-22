@@ -1,13 +1,5 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
-/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"). A
-/// macro, so that `concat!` builds constants from it.
-macro_rules! site {
-    () => {
-        "https://bigbrotr.com"
-    };
-}
-
 mod alerts;
 mod census;
 mod cli;
@@ -103,7 +95,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
             out,
         ),
-        // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
@@ -135,7 +126,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Maintain { cmd: None } => maintain::role(global, out),
         Command::Maintain {
             cmd: Some(MaintainCmd::Rebuild { table, .. }),
-        } => maintain::rebuild(&table, out),
+        } => maintain::rebuild(&table, global, out),
     }
 }
 
@@ -218,9 +209,9 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
 }
 
 /// `[resources] disk_free_min` of the file of `-c` for the store commands whose `Facts` carry it (`doctor`, `backup run`,
-/// `backup verify`; docs/spec/deploy.md#backup): the value that collect's governor runs with, read by the same check. A
-/// file that does not pass the check gives none: `backup verify` then refuses, `doctor` shows no guards. `seeds` is
-/// `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build may ship none.
+/// `backup verify`; docs/spec/deploy.md#backup). Without a checked file `backup verify` refuses and `doctor` shows no
+/// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
+/// may ship none.
 fn with_disk_free_min(
     mut cmd: StoreCmd,
     global: &Global,
@@ -234,16 +225,25 @@ fn with_disk_free_min(
     else {
         return cmd;
     };
-    let checked = config::check(&global.config, date::Date::today(), seeds());
-    facts.config = checked
+    facts.config = file_of_store(global, seeds());
+    cmd
+}
+
+/// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
+/// check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+fn file_of_store(
+    global: &Global,
+    seeds: Option<Result<config::seeds::Seeds, String>>,
+) -> Option<bigbrotr_store::ops::Checked> {
+    let checked = config::check(&global.config, date::Date::today(), seeds);
+    checked
         .valid
         .or(checked.unbuilt)
         .map(|(c, _)| bigbrotr_store::ops::Checked {
             path: global.config.clone(),
             disk_free_min: c.disk_free_min.of_store(),
             clickhouse_share: config::Split::of(c.memory).clickhouse,
-        });
-    cmd
+        })
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
@@ -506,6 +506,9 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             fix.as_str(),
         ),
+        Error::BackupNotFound { fix, .. } => {
+            ("not-found", "no such backup".into(), 404, fix.as_str())
+        }
         Error::PruneRefused { fix, .. } => {
             ("prune-refused", "prune refused".into(), 400, fix.as_str())
         }
@@ -520,6 +523,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the disk has no room for this prune".into(),
             507,
             fix.as_str(),
+        ),
+        Error::CollectNotStopped { .. } => (
+            "collect-not-stopped",
+            "collect did not stop for the prune".into(),
+            503,
+            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
         ),
         Error::SchemaHeld { .. } => (
             "schema-locked",
@@ -662,7 +671,7 @@ mod tests {
         ))
         .unwrap();
         let path = |case: &str| {
-            std::env::temp_dir().join(format!("bigbrotr-1785-{}-{case}.toml", std::process::id()))
+            std::env::temp_dir().join(format!("bigbrotr-check-{}-{case}.toml", std::process::id()))
         };
         let write = |case: &str, value: &str| {
             let text = example.replacen(

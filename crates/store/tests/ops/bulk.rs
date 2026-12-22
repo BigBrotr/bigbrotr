@@ -1,8 +1,8 @@
 //! The bulk statements of the operations and their cancel (`ops::bulk`, docs/spec/deploy.md#upgrade, step 2): each
 //! `BACKUP` and `RESTORE` of a backup, each step of a verify, the inserts of a rebuild and of the repair of a marked
-//! day, and the reads of a scrub carry a bulk id of their record database, and `bulk::cancel` cancels the bulk
-//! statements of its user and database, then returns when none runs. A throttled maintain is a user of the test whose
-//! `BACKUP` and `RESTORE` read slowly (`Slow`). The truths: `system.processes`, `system.query_log` and
+//! day, the reads of a scrub and of the check of a day carry a bulk id of their record database, and `bulk::cancel`
+//! cancels the bulk statements of its user and database, then returns when none runs. A throttled maintain is a user of
+//! the test whose `BACKUP` and `RESTORE` read slowly (`Slow`). The truths: `system.processes`, `system.query_log` and
 //! `system.backups` read as the admin user of the tests, the job and proof rows, and the target's own listing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,11 +13,13 @@ use bigbrotr_store::Store;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
+use bigbrotr_store::ops::doctor::check_day;
 use bigbrotr_store::ops::{bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
+use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::with_go_ahead;
 use super::record;
@@ -368,6 +370,7 @@ async fn cancelled_piece_read_starts_no_base() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_verify_step_proves_nothing() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     insert(&db, DEC, 2_000, 0).await;
     run(db.store(), &target, plan(start())).await.unwrap();
@@ -377,6 +380,7 @@ async fn cancelled_verify_step_proves_nothing() {
     let work = Box::pin(verify::run(&store, &target, None, Scope::Next, &step));
     let (ended, found, left) = Box::pin(with_go_ahead(
         &db,
+        &collect,
         cancel_during(&db, &store, "verify", work),
     ))
     .await;
@@ -392,6 +396,7 @@ async fn cancelled_verify_step_proves_nothing() {
     assert_eq!(proofs, 0);
     let again = with_go_ahead(
         &db,
+        &collect,
         verify::run(db.store(), &target, None, Scope::Next, &v()),
     )
     .await
@@ -418,28 +423,34 @@ fn kind_of(query: &str) -> Option<&'static str> {
         })
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
+    } else if query.starts_with("SELECT bitShiftRight(reinterpretAsUInt64(id)")
+        || query.starts_with("SELECT count() FROM (SELECT")
+    {
+        Some("check")
     } else {
         None
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day and a scrub sample
-// carries a bulk id `bulk:<database>:<kind>.<16 hex digits>` of the record database, so `bulk::cancel` finds it; no
-// such statement runs without one. Source of truth: `system.query_log` as the admin user, each statement of the test
-// database and its scratch databases, sorted by its text into the kinds of the commands that send it.
+// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day, a scrub sample and
+// the check of a day (the count of the rows of its parts included) carries a bulk id `bulk:<database>:<kind>.<16 hex
+// digits>` of the record database, so `bulk::cancel` finds it; no such statement runs without one. Source of truth:
+// `system.query_log` as the admin user, each statement of the test database and its scratch databases, sorted by its
+// text into the kinds of the commands that send it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_bulk_statement_has_an_id() {
     let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     record(&db, &synthetic(20)).await;
     run(db.store(), &target, plan(start())).await.unwrap();
-    with_go_ahead(&db, async {
+    with_go_ahead(&db, &collect, async {
         verify::run(db.store(), &target, None, Scope::All, &v())
             .await
             .unwrap()
             .into_doc()
             .unwrap();
-        rebuild::run(db.store(), Locator::Tags, &mut |_| {})
+        rebuild::run(db.store(), Locator::Tags, ROOM, &mut |_| {})
             .await
             .unwrap();
     })
@@ -458,6 +469,11 @@ async fn every_bulk_statement_has_an_id() {
         .await
         .unwrap();
     assert_eq!(doc.checked, 5);
+    let checks = check_day(db.store(), ins, SystemTime::now(), 2_000_000_000)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(checks.map(|c| c.value), [0, 0]);
     clean(&target).await;
 
     let logged: Vec<(String, String)> = db
@@ -485,7 +501,9 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["backup", "rebuild", "repair", "restore", "scrub", "verify"]
+        [
+            "backup", "check", "rebuild", "repair", "restore", "scrub", "verify"
+        ]
     );
 }
 

@@ -11,8 +11,13 @@ maxTurns: 300
 You run one pass. You get the target, an issue number (the "Close" issue)
 and the first word of your comment (`CI:`, `Sweep <target>:` or `Soak:`).
 Output: one comment that you post (`gh issue comment <N> --body-file`), and
-at most one PR, one mechanism, with `Refs #<issue>`. Never a new
+at most one PR with `Refs #<issue>`. Never a new
 issue but in soak: the rest are boxes in the comment.
+
+The open boxes come first (`simplify`, `tests`): nobody else does them. Take
+from the last comments with your word each open box that the bounds below allow,
+up to 16, all in the one PR; tick each in its comment when it is done, and
+strike one that is no longer true. Look for new findings after that.
 
 Build phase (`phase` of `tools/project.json` is `build`): `soak`, `ci` and
 the sweeps `simplify` (the target `code`) and `tests` run. Two findings are
@@ -36,7 +41,7 @@ the `Review:` comments on the PRs merged since the last pass:
 A list of 500 is cut with no message: read on with
 `merged:<its date>..<the oldest mergedAt of the list>` until a list is shorter.
 Then a table in the comment, one row per module: lines, "can it be
-smaller?", lines saved. One PR for the best row. In this order: code with no
+smaller?", lines saved. Then the best rows that fit the PR. In this order: code with no
 caller, unused items, flags, dependencies (planned code that an open issue
 or a train row names waits for its caller: a box "wire <item>"); a trail of
 an earlier state (an alias, an old format reader, a flag for an old
@@ -53,7 +58,9 @@ defect); many examples of one rule (one table or property); a test over its
 time budget (smaller input, or the nightly run); a
 sleep or wall-clock assertion. A deletion needs proof in the PR: the test
 that still fails for the same defect, shown by one seeded bug or mutant.
-Also the crates over the test-line ratio of `docs/spec/code.md#code-size`.
+Also the crates over the test-line ratio of `docs/spec/code.md#code-size`, and
+the slowest tests: the comment gives the test lines and the test seconds of a
+full gate before and after the PR.
 
 **ci**: `tools/signs <date of the last pass>` (copy it; a number over its
 threshold is a finding); the "gate:" and "flaky" lines of `.git/loop.log`;
@@ -81,10 +88,8 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-Run `tools/gate fast` and every test of each crate you changed
-(`cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
-then `cargo test --locked --doc -p <crate>` when it has a library; never a
-plain `cargo test -p`).
-Push once.
+Run `tools/gate fast` and the tests of what you changed (a whole crate only
+by `cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
+never a plain `cargo test -p`). Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.

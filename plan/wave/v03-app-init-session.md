@@ -2,7 +2,7 @@ Title: init prints the sessions of cli.md in 80 columns, a next block that works
 Type: Feature
 Milestone: v0.3
 Lane: app
-Depends on: #615
+Depends on: #615, #564
 
 **Goal.** What a person reads and pastes during `bigbrotr init` is the text of `docs/spec/cli.md#init`, and each command of it works in the install folder.
 

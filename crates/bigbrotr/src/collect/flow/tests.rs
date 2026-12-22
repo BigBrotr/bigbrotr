@@ -18,11 +18,12 @@ use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
 use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::disk;
 use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{
@@ -689,10 +690,13 @@ struct Role {
     actors: Actors,
     board: Board,
     tap: mpsc::Sender<Report>,
+    /// The report channel of the stage behind the tap: while a test holds a place on it the stage does not tick
+    /// (`admit::stage`). Weak, so the channel closes at the stop.
+    stage_in: mpsc::WeakSender<Report>,
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<(Rows, Result<Schema, &'static str>)>,
+    flow: tokio::task::JoinHandle<(Rows, Result<Schema, std::borrow::Cow<'static, str>>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
     /// The chain in flight, as the writer publishes it to the governor.
@@ -706,6 +710,8 @@ struct Role {
     tally: Tally,
     /// The store metrics of the flow, as the role serves them.
     store_metrics: StoreMetrics,
+    /// The gauges that the tick sets, as the role serves them.
+    gauges: BigbrotrMetrics,
     /// The governor's `neg`, as the flow gives it to the history runner.
     neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
@@ -812,6 +818,7 @@ impl Role {
             stopping_rx,
         ));
         let actors: Actors = Arc::default();
+        let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let schema = SchemaLock::shared(db.store(), super::ROLE)
@@ -830,6 +837,7 @@ impl Role {
         .await;
         let (neg_tx, neg) = watch::channel(governor::State::START.neg);
         let store_metrics = StoreMetrics::default();
+        let gauges = BigbrotrMetrics::default();
         let flow = super::super::governed_flow(
             limits,
             Arc::clone(&actors),
@@ -842,6 +850,7 @@ impl Role {
                 pool: pool.clone(),
                 net: net.clone(),
                 map: Arc::clone(&map),
+                gauges: gauges.clone(),
             },
         );
         let (times, times_rx) = mpsc::channel(1);
@@ -860,6 +869,7 @@ impl Role {
             actors,
             board,
             tap,
+            stage_in,
             saw,
             times,
             ticked,
@@ -871,6 +881,7 @@ impl Role {
             map,
             tally,
             store_metrics,
+            gauges,
             neg,
             stopping,
             forward,
@@ -1112,13 +1123,16 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
 // after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
-// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. Source of
-// truth: docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
-// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines);
-// the guard of a free space below `disk_free_min` = 1 EiB by hand. Hostile: PostgreSQL ends the connections of the
-// governor; restricted: the user `collect`.
+// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. The
+// connection of the schema lock ends with the others and no new one is taken, so the flow asks the role to end, with
+// the error of the take as its cause (#2164: the problem `schema-lost` named none). Source of truth:
+// docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
+// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines),
+// docs/spec/deploy.md#upgrade (a hold that cannot be taken again ends the role); the guard of a free space below
+// `disk_free_min` = 1 EiB by hand; the text of PostgreSQL for a database that takes no connection. Hostile: PostgreSQL
+// ends the connections of the governor; restricted: the user `collect`.
 #[tokio::test]
-async fn governor_closes_live_and_survives_a_postgres_restart() {
+async fn governor_row_after_a_postgres_restart() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(3),
@@ -1172,6 +1186,14 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
         .unwrap();
     role.tick(at(10)).await;
     assert_eq!(*role.neg.borrow(), governor::Neg::Hold, "no read of wanted");
+    match (&mut role.asked).await.unwrap() {
+        Asked::Lost(why) => assert!(
+            why.starts_with("the schema lock cannot be taken again: ")
+                && why.contains("is not currently accepting connections"),
+            "{why}"
+        ),
+        asked => panic!("{asked:?}"),
+    }
     role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
@@ -1219,7 +1241,7 @@ async fn announced(clock: &Manual) {
 
 /// The sessions of the roles that hold an advisory lock in shared mode in this database, by pid with their application
 /// name: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
-/// for its `batch` row (0011_batch_fence.sql), on the writer's connection, which has no name: it is no hold of a role.
+/// for its `batch` row (trigger batch_fence), on the writer's connection, which has no name: it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
     db.postgres()
         .query(
@@ -1426,7 +1448,7 @@ async fn due(clock: &Manual) -> i64 {
 // exclusive mode at once, as a `migrate` that applies, so no hold comes within `RETAKE` (restricted): the role asks to
 // end with no tick sent, and no `batch` row of collect is written after the exclusive hold is taken, although the
 // chain sealed an epoch after it and sends it: the epoch transaction is refused while the hold lasts
-// (0011_batch_fence.sql), and the epoch stays in flight until the role ends the chain. Race: the connection ends during
+// (trigger batch_fence), and the epoch stays in flight until the role ends the chain. Race: the connection ends during
 // a governor tick, five times: each end is taken again once, on a new connection, with no ask. Sources of truth:
 // pg_locks and pg_stat_activity; the `batch` rows by SQL on the session that holds the lock; the ticks of the test and
 // its chain clock, which seals the epoch after the hold; the key of the schema lock as #624 names it.
@@ -1486,7 +1508,7 @@ async fn lost_schema_lock_seen_at_once() {
         asked,
         Asked::Lost(
             "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
-             PostgreSQL does not answer"
+             PostgreSQL does not answer".into()
         )
     );
     assert_eq!(
@@ -1547,12 +1569,14 @@ async fn lost_schema_lock_taken_again() {
         .await
         .unwrap();
     let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
-    assert_eq!(
-        asked.expect("no ask in time"),
-        Ok(Asked::Lost(
-            "the schema changed, or cannot be read, while the lock was lost"
-        ))
-    );
+    match asked.expect("no ask in time") {
+        Ok(Asked::Lost(why)) => assert!(
+            why.starts_with("the schema changed, or cannot be read, while the lock was lost: ")
+                && why.contains(&format!("{later:04}")),
+            "{why}"
+        ),
+        asked => panic!("{asked:?}"),
+    }
     reached("the new hold went", || async {
         shared_holders(&db).await.is_empty()
     })
@@ -1569,7 +1593,7 @@ async fn lost_schema_lock_taken_again() {
         asked.expect("no ask in time"),
         Ok(Asked::Lost(
             "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
-             PostgreSQL does not answer"
+             PostgreSQL does not answer".into()
         ))
     );
     db.postgres()
@@ -1749,10 +1773,9 @@ async fn status_rows_tick() {
         role.live(*relay, Status::Open).await;
     }
     let first = relays[0].0;
-    for e in synthetic_at(5, wall_s()) {
-        net.publish(0, e);
-    }
-    reached("the live events reach the actor", || async {
+    // One event here and at each step below: once the actor read it, no later one changes the snapshot.
+    net.publish(0, synthetic_at(1, wall_s()).remove(0));
+    reached("the live event reaches the actor", || async {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
@@ -1777,22 +1800,25 @@ async fn status_rows_tick() {
     .await;
     role.board.wanted(first, 7);
 
-    // A tick between two equal snapshots wrote exactly them.
+    // Two ticks between two equal snapshots: the first wrote exactly them, the second had nothing to write. The live
+    // rate of an actor changes with no event, at the end of its span of 10 s, so the pair is tried again until no
+    // change falls into it.
     let mut s = wall_s();
-    let (at, quiet, cold) = loop {
+    let (at, quiet, cold, rows) = loop {
         let before = (role.snapshots(), role.cold.borrow().clone());
-        s += 10;
-        let at = UNIX_EPOCH + Duration::from_secs(s);
+        let at = UNIX_EPOCH + Duration::from_secs(s + 10);
+        s += 20;
         role.tick(at).await;
+        let rows = status_rows(&db).await;
+        role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
         if (role.snapshots(), role.cold.borrow().clone()) == before {
-            break (at, before.0, before.1);
+            break (at, before.0, before.1, rows);
         }
         assert!(
-            s < wall_s() + 100,
-            "the snapshots never stayed equal over a tick"
+            s < wall_s() + 200,
+            "the snapshots never stayed equal over two ticks"
         );
     };
-    let rows = status_rows(&db).await;
     // A row whose values did not change at the last tick keeps the time of the tick that wrote them.
     let mut written = BTreeMap::new();
     for (relay, snapshot) in &quiet {
@@ -1822,10 +1848,9 @@ async fn status_rows_tick() {
     }
 
     // A quiet tick writes no row.
-    role.tick(UNIX_EPOCH + Duration::from_secs(s + 10)).await;
-    assert_eq!(role.snapshots(), quiet, "the relays did not stay quiet");
+    let rows = status_rows(&db).await;
     for (relay, _) in &relays {
-        assert_eq!(row_of(&status_rows(&db).await, *relay).at, written[relay]);
+        assert_eq!(row_of(&rows, *relay).at, written[relay]);
     }
 
     // The runner writes a probe under the lock of the rows; the next tick keeps it.
@@ -1840,15 +1865,13 @@ async fn status_rows_tick() {
         let _rows = role.board.write().await;
         db.store().write_probe(first, at, &probe).await.unwrap();
     }
-    for e in synthetic_at(2, wall_s() + 1) {
-        net.publish(0, e);
-    }
     let seen = role.status(first).live_event_at_ms;
+    net.publish(0, synthetic_at(1, wall_s() + 1).remove(0));
     reached("a new live event", || async {
         role.status(first).live_event_at_ms != seen
     })
     .await;
-    let later = UNIX_EPOCH + Duration::from_secs(s + 20);
+    let later = UNIX_EPOCH + Duration::from_secs(s + 10);
     role.tick(later).await;
     let row = row_of(&status_rows(&db).await, first);
     assert_eq!(row.at, later);
@@ -1867,15 +1890,13 @@ async fn status_rows_tick() {
         )
         .await
         .unwrap();
-    for e in synthetic_at(2, wall_s() + 2) {
-        net.publish(0, e);
-    }
     let seen = role.status(first).live_event_at_ms;
+    net.publish(0, synthetic_at(1, wall_s() + 2).remove(0));
     reached("a new live event", || async {
         role.status(first).live_event_at_ms != seen
     })
     .await;
-    let back = UNIX_EPOCH + Duration::from_secs(s + 30);
+    let back = UNIX_EPOCH + Duration::from_secs(s + 20);
     role.tick(back).await;
     let governor = rows::governor::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(governor.at, back, "the governor row did not come back");
@@ -2332,6 +2353,77 @@ async fn host_pause_shared() {
         Some(at_ms(paused.until_ms)),
         "the pause is not in the row at the first tick after PostgreSQL came back"
     );
+    role.stop().await;
+}
+
+// Property: the live pool counts the row of each new body of a live relay until the epoch of the row is acknowledged:
+// while the epoch waits, more than the contents and at most the received frames; after the acknowledgement, nothing. A
+// stage that gives a permit back, or shrinks it, before it sends the copy to the chain leaves the pool under the
+// contents (#2164). Source of truth: docs/spec/flow.md#permits (items 1 and 2: the received size when the frame is
+// read, then the whole row of a new body until its epoch is confirmed); the events that this test publishes and the
+// `REQ` of the relay's log, which gives the subscription id of the frames. The chain clock is a `Manual`: no epoch ends
+// before the test moves it.
+#[tokio::test]
+async fn live_permits_wait_for_their_epoch() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let clock = Manual::new(now_ms());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: None,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+
+    let now_s = wall_s();
+    let events: Vec<_> = (0..8).map(|k| sized_at(2_000, now_s - k)).collect();
+    for e in &events {
+        net.publish(0, e.clone());
+    }
+    while role.tally.copies() < 8 {
+        tokio::time::sleep(POLL).await;
+    }
+    let reqs = net.counters(0).reqs;
+    let live = reqs
+        .iter()
+        .find(|r| r.filters.iter().all(|f| f.limit == Some(0)))
+        .unwrap();
+    let head = format!(r#"["EVENT","{}",]"#, live.sub).len();
+    let sum = |bytes: &dyn Fn(&bigbrotr_core::Event) -> usize| -> u64 {
+        u64::try_from(events.iter().map(bytes).sum::<usize>()).unwrap()
+    };
+    let contents = sum(&|e| e.content.len());
+    let frames = sum(&|e| head + e.to_json().len());
+    let waiting = role.pool.in_use(PoolKind::Live);
+    assert!(role.acks.borrow().is_none(), "an epoch ended");
+    assert!(
+        contents < waiting && waiting <= frames,
+        "{waiting} B, of contents of {contents} B in frames of {frames} B"
+    );
+
+    // Every epoch is due at once from here on: a copy that the chain took after a seal goes out with the next one. The
+    // chain gives the permits of an epoch back just before it tells its acknowledgement.
+    while role.pool.in_use(PoolKind::Live) > 0 || role.acks.borrow().is_none() {
+        let due = *clock.deadline().borrow();
+        clock.set(due.map_or(clock.now(), |due| due.max(clock.now())));
+        tokio::time::sleep(POLL).await;
+    }
     role.stop().await;
 }
 

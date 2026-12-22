@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify;
 use futures_util::StreamExt;
 use tokio::time::Instant;
@@ -48,8 +48,8 @@ pub enum Validation {
 }
 
 /// Why an attempt failed: a reason of the closed list of docs/spec/census.md#check-result, with the status of an
-/// HTTP answer other than `101`. `not-applicable` (an overlay URL, not dialled before v0.5) and `monitor` (no route
-/// on this host) are not relay evidence: the caller does not count them as a failed attempt.
+/// HTTP answer other than `101`. `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no
+/// route on this host, no proxy) are not relay evidence: the caller does not count them as a failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: CheckReason,
@@ -78,14 +78,14 @@ impl Failure {
 /// of `READ_TIMEOUT`, so that a forged event after a valid one is seen. A refusal pauses the host in `table`
 /// (`Table::refused`) as one of collect would; a pass ends the run of refusals of the host. The `REQ` goes out with
 /// a request slot of the host ceiling, taken after the open; the dial waits for its room before the open
-/// (`Table::request_room`). An overlay URL is refused before any dial.
+/// (`Table::request_room`). A URL of a network that the guard does not dial is refused before any dial.
 pub async fn attempt(
     url: &RelayUrl,
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
 ) -> Validation {
-    if url.network() != Network::Clearnet {
+    if !guard.dials(url.network()) {
         return Failure::of(CheckReason::NotApplicable);
     }
     // A pause that runs is read before the lookup; one that begins while the dial waits for room ends the dial.
