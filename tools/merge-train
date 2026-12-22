@@ -920,9 +920,11 @@ def build(repo, cars, drop, base, far=False):
         def rounds(cars, why):  # the failure path of a hosted train: rounds of runs at the same time (step 3)
             whole, names = tuple(range(len(cars))), lambda s: " ".join(cars[i]["name"] for i in s)
             known = {whole: (False, why)}
-            # dev alone answers for the jobs that a train has: for release-build only when this train is red by it
-            needs = TRAIN_JOBS + ("release-build",) * ("release-build" in re.search(r"failed jobs: (.*)|$", why).group(0))
+            # dev alone answers for the jobs that a train has: for release-build only when a train of the round is red by it
+            by_image = lambda text: "release-build" in re.search(r"failed jobs: (.*)|$", text).group(0)
+            needs = TRAIN_JOBS + ("release-build",) * by_image(why)
             def ask(sets, what, early=False):  # gate, at the same time, the trains that are not known yet; one that does not apply is not gated
+                nonlocal needs
                 new = []
                 for s in dict.fromkeys(sets):
                     if s not in known and len(lay([cars[i] for i in s], quiet=True)) == len(s):
@@ -933,6 +935,11 @@ def build(repo, cars, drop, base, far=False):
                 # dev alone: the push run of that commit of dev says it, when there is one; no run then
                 res = gates(repo, [(c, what(s) if s else "dev alone", bool(s), None if s else push_run(c), None if s else needs) for s, c in new], enough if early else None)
                 known.update((s, r[:2]) for (s, _), r in zip(new, res) if r[0] is not None)  # no verdict proves nothing
+                # A run stops at its first red job, so only a later one may name release-build: dev alone is asked again, for it too.
+                if "release-build" not in needs and any(by_image(text) for ok, text in known.values() if not ok):
+                    needs += ("release-build",)
+                    known.pop((), None)
+                    ask([()], what)
             train = whole
             while True:
                 m = min(len(train), RUNS)
@@ -1944,6 +1951,20 @@ def self_test():
             LIMIT = 1800
             assert code == 0 and not re.search("merged|dropped", text) and " (dev alone again), run" in text, text
             assert re.search(r"gate: red in \d+s \(dev alone, its push run\), run 900\n" if over else "dev alone: the push run 900 did not end in -1 s; a run of its own\n", text), text
+        print("--- dev has a broken image; a train of a PR with a red test and a sound one: only the run of the sound PR names release-build; no PR is dropped")
+        branches(("im3", "BAD"), ("im4", "im4.txt"))
+        pushed_dev("failure", failed=("release-build",))
+        to_come("", "", "image", "image")  # the train and the train without im4: red by the test; without im3; dev alone again
+        code, text, made = far("im3", "im4")
+        assert code == 0 and not re.search("merged|dropped", text) and " (dev alone again), run" in text and runs(made) == 4, text
+        assert re.findall(r"gate: (\w+) in \d+s \(dev alone, its push run\), run 900\n", text) == ["green", "red"], "asked again, for release-build too\n%s" % text
+        print("--- dev is green, its release-build too; a train of one PR is red by release-build: that PR is dropped")
+        branches(("im5", "im5.txt"))
+        pushed_dev("success")
+        to_come("image")
+        code, text, made = far("im5")
+        assert code == 0 and "dropped im5: gate red in the train" in text and "merged" not in text and runs(made) == 1, text
+        assert re.search(r"gate: green in \d+s \(dev alone, its push run\), run 900\n", text), text
         to_come("")
         branches(("v9", "v9.txt"), ("v10", "BAD"))
         pushed_dev("success", status="in_progress")
