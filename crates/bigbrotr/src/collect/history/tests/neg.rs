@@ -923,9 +923,9 @@ async fn need_ids_sighted_or_counted() {
 }
 
 // neg::session_end_reads_own_rows. Property: the end of a NEG session reads the `wanted` rows of its own ids only, so a
-// relay with 1,000,000 rows costs it 10 rows (issue #1781: collect read every row of the relay at each end, and the
+// relay with 100,000 rows costs it 10 rows (issue #1781: collect read every row of the relay at each end, and the
 // kernel killed it at its memory limit). R holds 10 events of 2023-11, which its NEG session announces; with the end of
-// the session held by the tap, the test writes 999,990 rows of made-up ids of R by SQL: 1,000,000 rows. Not before the
+// the session held by the tap, the test writes 99,990 rows of made-up ids of R by SQL: 100,000 rows. Not before the
 // session runs: the sweep fetches the rows of a relay with no running NEG session, and its failed fetches delete such
 // rows (docs/spec/collect.md#sweep). The read of rows that the runner makes at an end then returns those 10 rows,
 // with 0 attempts, and no other; after the release each of the 10 is fetched once, and none of the 10 rows stays. The
@@ -956,7 +956,7 @@ async fn session_end_reads_own_rows() {
         tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 10
     })
     .await;
-    let others = 999_990_i64;
+    let others = 99_990_i64;
     db.postgres()
         .execute(
             "INSERT INTO wanted (id, relay, at) \
@@ -965,9 +965,9 @@ async fn session_end_reads_own_rows() {
         )
         .await
         .unwrap();
-    assert_eq!(wanted_rows(&db, r).await, 1_000_000);
+    assert_eq!(wanted_rows(&db, r).await, 100_000);
     let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
-    // The read of the end, as the runner makes it: a read of every row of R would give 1,000,000.
+    // The read of the end, as the runner makes it: a read of every row of R would give 100,000.
     let read = session_rows(db.store(), r, &ids).await.unwrap();
     assert_eq!(
         read,
@@ -975,7 +975,7 @@ async fn session_end_reads_own_rows() {
     );
     assert_eq!(
         wanted_rows(&db, r).await,
-        1_000_000,
+        100_000,
         "no row of R goes while its session runs"
     );
 
@@ -1522,7 +1522,7 @@ async fn dropped_wanted_keys_leave() {
 // leaves. A NIP-77 replay relay C announces 2,000 made-up ids that it never serves, so its NEG session sends fetch
 // reports that bring no body, and no `wanted` key waits in the writer for them: on such a report the sweep could read.
 // The tap holds the reports of C from its need list on, and the test releases them when a pass is at its first step:
-// C's fetch runs while that pass has 4 more steps of 2 s. The plan moves 300 s a step, so the rest is 2 steps.
+// C's fetch runs while that pass has 4 more steps of 1 s. The plan moves 300 s a step, so the rest is 2 steps.
 // Hostile: C announces what it never serves; rows that no pass can ask, in every page. Race: the fetch reports of C's
 // session during a pass. Restricted: a paused host is asked nothing. Oracles: the `sweep page` events of the
 // runner, each with the plan step then; the fetch ends that the tap passed; `wanted` read with SQL of this test;
@@ -1553,7 +1553,7 @@ async fn sweep_reads_at_steps() {
     let wiring = Wiring {
         paused: vec![url],
         step_s: STEP,
-        every: Duration::from_secs(2),
+        every: Duration::from_secs(1),
         hold_from: vec![(c, Trigger::Need)],
         ..Wiring::default()
     };

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ListDoc",
-  "description": "`bigbrotr.backup.list/1`: a page of the list form (docs/spec/cli.md#json-contract).",
+  "description": "`bigbrotr.backups/1`: a page of the list form (docs/spec/cli.md#json-contract).",
   "type": "object",
   "properties": {
     "format": {
@@ -90,7 +90,7 @@
     "ListFormat": {
       "type": "string",
       "enum": [
-        "bigbrotr.backup.list/1"
+        "bigbrotr.backups/1"
       ]
     }
   }

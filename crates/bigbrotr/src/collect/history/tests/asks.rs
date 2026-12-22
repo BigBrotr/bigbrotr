@@ -51,6 +51,17 @@ async fn with_status(db: &TempDb, relay: RelayId, status: &str) -> usize {
         .count()
 }
 
+/// Four steps of the plan in the time of one of `Wiring::default`: a wait counted in steps is four times shorter, and
+/// the plan's clock keeps its speed. So what comes on that clock (the next probe of a relay after 7 days, the end of
+/// the month) stays as far from a test that waits on the engines. Each step reads them, so shorter ones save no more.
+fn short_steps() -> Wiring {
+    Wiring {
+        step_s: STEP_S / 4,
+        every: Duration::from_millis(50),
+        ..Wiring::default()
+    }
+}
+
 /// Waits until the role has run `n` more steps of the plan.
 pub(super) async fn steps_on(role: &mut Role, n: u64) {
     let (steps, to) = (Arc::clone(&role.steps), role.steps() + n);
@@ -92,7 +103,7 @@ async fn refused_window_asked_once() {
     let relay = relays[0].0;
     write_class(&db, relay, Class::Paged).await;
 
-    let mut role = Role::start(&db, &relays, 0).await;
+    let mut role = Role::start_with(&db, &relays, 0, short_steps()).await;
     role.until("the CLOSED of the window below 2023-11-01", || async {
         with_status(&db, relay, "refused_auth").await == 1
     })
@@ -106,7 +117,7 @@ async fn refused_window_asked_once() {
     );
     role.stop().await;
 
-    let mut role = Role::start(&db, &relays, 0).await;
+    let mut role = Role::start_with(&db, &relays, 0, short_steps()).await;
     steps_on(&mut role, 20).await;
     assert_eq!(
         asked_below(&net, 0, NOV_1),
@@ -484,7 +495,7 @@ async fn restart(db: &TempDb, relays: &[(RelayId, RelayUrl)], first_step: u64) -
     let wiring = Wiring {
         plan_net: true,
         first_step,
-        ..Wiring::default()
+        ..short_steps()
     };
     let mut role = Role::start_with(db, relays, START_S - 3_600, wiring).await;
     role.until("a closed history row of each relay", || async {
@@ -627,7 +638,7 @@ async fn recovery_window_after_restart() {
 // scheduler::recovery_window_keeps_cursor. Property: a session on a recovery window moves no history cursor. Two
 // paged replay relays, each with two live gaps one simulated day apart. Relay 0: its `cursor.pos` after its first
 // history session is unchanged by each session on a recovery window. Relay 1, restricted: it answers each `REQ` with
-// an `until` below the plan's 20th step by `CLOSED restricted:` (`Hostile::RefuseOld`), so its first history session
+// an `until` in the first 20 `STEP_S` of the plan by `CLOSED restricted:` (`Hostile::RefuseOld`), so its first session
 // is refused: its `pos` is NULL after that session, after an `ok` session on a recovery window, and after a restart
 // of the role and a move of `probed_at` that asks the refused window again. Both: no `REQ` with an `until` asks a
 // second above the top of the relay's first history session and outside the asked windows of its recoveries.
@@ -662,11 +673,9 @@ async fn recovery_window_keeps_cursor() {
         // Round 0 starts its gap past the refused span of relay 1, so its window lies above it. Round 1 starts a day
         // later, when a daily walk would be due. The clock skips there: each step reads the engines, and a day of steps
         // takes minutes on a busy host.
-        role.skip(if round == 0 {
-            20_u64.saturating_sub(role.steps())
-        } else {
-            86_400 / STEP_S + 1
-        });
+        let now = role.plan_s(role.steps());
+        let to = if round == 0 { before } else { now + 86_400 };
+        role.skip(to.saturating_sub(now) / role.step_s + 1);
         steps_on(&mut role, 3).await;
         for (i, (relay, _)) in relays.iter().enumerate() {
             live_gap(&mut role, &db, &net, (i, *relay), |end| {

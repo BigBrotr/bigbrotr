@@ -1,10 +1,11 @@
 //! The history runner of collect (docs/spec/collect.md#scheduler, #sessions, #nip77, #relays, #class, #backoff): one
 //! task that runs the pure functions of `scheduler` on what the store and the actors say, and applies their result.
 //!
-//! Every `READ_EVERY` (`Setup::every`) it reads the registry, the probe fields and the coverage, stops the actor of each relay that
-//! is no longer `active` (`registry::stops`), starts one for each listed relay that is `active` again, probes each
-//! relay with no class, and runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one
-//! scan, which gives the local set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
+//! Every `READ_EVERY` (`Setup::every`), and at once when history may start more than before (`flow::Steer::credit`), it
+//! reads the registry, the probe fields and the coverage, stops the actor of each relay that is no longer `active`
+//! (`registry::stops`), starts one for each listed relay that is `active` again, probes each relay with no class, and
+//! runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one scan, which gives the local
+//! set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
 //!
 //! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
 //! left"); an id that history brings into it later is not in that count, and closes no window. The plan knows no density
@@ -208,7 +209,8 @@ pub(super) struct Parts {
     pub(super) hot: watch::Sender<Hot>,
     /// The tally of the stage summary.
     pub(super) tally: stages::Tally,
-    /// The governor's `neg` (docs/spec/flow.md#neg): at `hold` the plan starts no NIP-77 session.
+    /// The governor's `neg` (docs/spec/flow.md#neg): at `hold` the plan starts no NIP-77 session. A change of it, or of
+    /// the credit, that lets history start more wakes the runner (docs/spec/flow.md#history-start).
     pub(super) neg: watch::Receiver<Neg>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`): while one waits, the sweep reads no page.
     pub(super) keys: watch::Receiver<WantedKeys>,
@@ -411,10 +413,14 @@ impl Runner {
         checking.spawn(checker.run(checks));
         let mut tick = tokio::time::interval(self.setup.every);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // With `since = "none"` a credit lets history start nothing.
+        let history = self.setup.since.is_some();
         loop {
             tokio::select! {
                 _ = &mut stop => break,
-                _ = tick.tick() => self.step().await,
+                // No step once the stop came: a step can load a window for minutes.
+                _ = tick.tick(), if stop.is_empty() => self.step().await,
+                Ok(()) = self.parts.neg.changed(), if history && stop.is_empty() => self.step().await,
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
                 Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
@@ -444,6 +450,8 @@ impl Runner {
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.
     async fn step(&mut self) {
+        // Before the step reads the credit and `neg`: one that comes later gives the next step.
+        self.parts.neg.mark_unchanged();
         let now = (self.setup.clock)();
         self.now = now;
         let at = now_ms();

@@ -6,8 +6,8 @@ pub(crate) mod stages;
 mod text;
 
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Governor as GovernorDoc, Lag, Memory, MemoryUse, RoleState,
-    Roles, SchemaVersions, StatusDoc, StatusFormat, Verdict, VerdictState,
+    CollectRelays, CollectStatus, Governor as GovernorDoc, Lag, Memory, MemoryUse, ProblemType,
+    RoleState, Roles, SchemaVersions, Sought, StatusDoc, StatusFormat, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
@@ -563,7 +563,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         Ok(code) => code,
         Err(Failed::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
         Err(Failed::Unread(Unread::NoRow)) => Failure::unavailable(
-            "no-status",
+            ProblemType::NoStatus,
             "collect has written no status row yet".into(),
             "the governor row appears at the first governor tick of collect, 10 s after its start"
                 .into(),
@@ -582,6 +582,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         .print(out),
         Err(Failed::NoRelay(url)) => crate::ended(
             Err(Failure::not_found(
+                Sought::Relay,
                 "no relay has this URL".into(),
                 format!(
                     "{}: no relay of the registry has this URL",
@@ -592,7 +593,7 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
             out,
         ),
         Err(Failed::NoRelayRow(url)) => Failure::unavailable(
-            "no-status",
+            ProblemType::NoStatus,
             "collect has not written the status row of this relay yet".into(),
             format!(
                 "{}: the relay is in the registry, and collect has written no row for it yet",
@@ -609,9 +610,8 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
 fn status_row(part: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,
-        "status-row",
+        ProblemType::StatusRow,
         format!("the part of {part} in the governor row cannot be read"),
-        500,
         detail,
         vec!["docker compose logs collect --tail 50".into()],
     )

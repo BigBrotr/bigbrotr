@@ -1,5 +1,7 @@
 {
   "format": "bigbrotr.stats.delay/1",
+  "meaning": "Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation.",
+  "params": {},
   "items": [
     {
       "month": "2026-11",
@@ -26,10 +28,15 @@
       "events": 1904332
     }
   ],
+  "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -39,8 +46,7 @@
     "schema": 8,
     "software": "0.5.0"
   },
-  "cite": "bigbrotr 0.5.0 · delay 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": "eyJrIjpb…",
-  "plan": "stats.delay",
-  "as_of_ms": 1796812937104
+  "plan": "stats.delay"
 }

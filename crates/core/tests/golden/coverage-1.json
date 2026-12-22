@@ -9,7 +9,7 @@
       "refused": 40,
       "paused": 12,
       "not_asked": 44,
-      "weighted_ratio": 0.91,
+      "weighted_share": 0.91,
       "low_coverage": false,
       "events": 58200000
     }

@@ -31,7 +31,7 @@
       "$ref": "#/$defs/NotifyFormat"
     },
     "instance": {
-      "description": "`BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host name of the container.",
+      "description": "`[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host\nname of the container.",
       "type": "string"
     },
     "says": {

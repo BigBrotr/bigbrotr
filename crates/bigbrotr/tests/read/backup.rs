@@ -45,7 +45,7 @@ async fn backup(target: &Target, id: &str) {
     let manifest = json!({
         "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
         "bytes_written": 612_004_118, "schema": {"clickhouse": 1, "postgres": 1},
-        "epoch": {"last_acked": 1, "ins": 1}, "tables": [], "postgres": [], "config": []
+        "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
     });
     let bytes = serde_json::to_vec(&manifest).unwrap();
     let path = format!("backups/{id}/BACKUP.json");
@@ -91,7 +91,7 @@ async fn list_all_pages() {
 
     let shown = pages::printed(&["backup", "list", "--all", "-q"], &env);
     assert_eq!(shown.lines().collect::<Vec<_>>(), ids);
-    let walk = pages::pages(&["backup", "list"], &env, "bigbrotr.backup.list/1");
+    let walk = pages::pages(&["backup", "list"], &env, "bigbrotr.backups/1");
     assert_eq!(pages::sizes(&walk), [100, 20]);
     let listed: Vec<Value> = pages::items(&walk)
         .iter()
@@ -99,7 +99,7 @@ async fn list_all_pages() {
         .collect();
     assert_eq!(listed, ids);
     let sixty = ["backup", "list", "--limit", "60"];
-    let halves = pages::pages(&sixty, &env, "bigbrotr.backup.list/1");
+    let halves = pages::pages(&sixty, &env, "bigbrotr.backups/1");
     assert_eq!(pages::sizes(&halves), [60, 60]);
     assert_eq!(pages::items(&halves), pages::by_hand(&sixty, &env));
     let rows = pages::printed(&["backup", "list", "--all"], &env);
