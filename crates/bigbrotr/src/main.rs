@@ -262,7 +262,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         let report = cmd.run(&store).await.map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS).await?;
+            set_users(&store, &Facts::default().secrets, &USERS, None).await?;
         }
         Ok(report)
     });
