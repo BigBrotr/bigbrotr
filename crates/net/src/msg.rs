@@ -274,8 +274,8 @@ pub enum ClientMsg {
         sub: String,
         filter: crate::walk::Filter,
     },
-    /// A `REQ` by ids: the body fetch (docs/spec/collect.md#nip77) and the spot check
-    /// (docs/spec/collect.md#spot-checks).
+    /// A `REQ` by ids, with `limit` their number (docs/spec/collect.md#class, "Limits from measurement"): the body
+    /// fetch (docs/spec/collect.md#nip77) and the spot check (docs/spec/collect.md#spot-checks).
     ReqIds {
         sub: String,
         ids: Vec<EventId>,
@@ -330,11 +330,15 @@ impl ClientMsg {
                 format!(r#"["REQ","{sub}",{f}]"#)
             }
             ClientMsg::ReqIds { sub, ids } => {
+                let limit = ids.len();
                 let ids: Vec<String> = ids
                     .iter()
                     .map(|id| format!(r#""{}""#, hex::encode(id.0)))
                     .collect();
-                format!(r#"["REQ","{sub}",{{"ids":[{}]}}]"#, ids.join(","))
+                format!(
+                    r#"["REQ","{sub}",{{"ids":[{}],"limit":{limit}}}]"#,
+                    ids.join(",")
+                )
             }
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
             ClientMsg::Count { sub, filter } => {

@@ -27,6 +27,9 @@ content from strangers; build.py counts these marks and prints the number.
                the lens form of its class
     contrast   every text is 4.5:1 or more on its real ground and every sign 3:1 or more, in both schemes
     print      on paper with no grounds, and with forced colours, every sign can be seen
+    policy     every product page, served over HTTP with the Content-Security-Policy header of the product
+               (security.md#output), loads with no violation of the policy, its fonts load, and every mark of
+               its charts has a width above zero: a page holds no style attribute and no script in its text
 
 Run alone, from design/: uv run --with playwright --with fonttools --with brotli --with pillow study/tools/render.py [study/data.html ...]
 All pages take about 5 s.
@@ -36,6 +39,7 @@ import io
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 STUDY = Path(__file__).resolve().parents[1]
@@ -302,6 +306,93 @@ def cmaps():
     return sets
 
 
+# The header that `serve` sends with every HTML page (docs/spec/security.md#output, with font-src and connect-src).
+POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+          "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+# Every violation of the policy that the page reports, kept for the check. Playwright adds this script from outside
+# the page, so the policy does not block it.
+WATCH = ("window.__policy = []; document.addEventListener('securitypolicyviolation', e => "
+         "window.__policy.push(e.violatedDirective + ' blocks ' + (e.blockedURI || 'text in the page') + "
+         "(e.sourceFile ? '' : ' (' + (e.sample || 'no sample') + ')')));")
+UNDER_POLICY = r"""
+() => {
+  const faces = [...document.fonts];
+  const marks = [...document.querySelectorAll('svg.ch rect, svg.ch line, svg.ch circle, svg.ch path')].filter(m =>
+    !m.closest('defs') && !m.matches('.plate, .rowband, .rowbar, .lfocus') && getComputedStyle(m).visibility !== 'hidden'
+    && m.closest('svg.ch').getBoundingClientRect().width > 0);      // the form that the box does not show has no box
+  const flat = marks.filter(m => { const r = m.getBoundingClientRect();
+    if (m.tagName === 'line') return r.width === 0 && r.height === 0;
+    return r.width === 0 && !['0', '0%'].includes(m.getAttribute('width') || ''); });
+  return {violations: window.__policy || [], loaded: faces.filter(f => f.status === 'loaded').length,
+          failed: faces.filter(f => f.status === 'error').map(f => f.family + ' ' + f.weight),
+          marks: marks.length, flat: flat.slice(0, 4).map(m => m.outerHTML.slice(0, 90)), flatCount: flat.length,
+          styles: document.querySelectorAll('[style]').length};
+}
+"""
+
+
+def serve_with_policy():
+    """Serve design/ on a free local port; a product page gets the header of the product. Returns (server, origin)."""
+    import functools
+    import http.server
+    import threading
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def end_headers(self):
+            if "/study/product/" in self.path and self.path.split("?")[0].endswith(".html"):
+                self.send_header("Content-Security-Policy", POLICY)
+            super().end_headers()
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(STUDY.parent)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+async def policy_page(browser, origin, path):
+    """One product page under the policy: no violation, the fonts load, every chart mark has a width. A load that the
+    network of the host broke (measured on the development host: net::ERR_NETWORK_CHANGED when an interface of the
+    machine changes during the request) is tried again, three times in all; the policy is judged on a whole load."""
+    rel = os.path.relpath(path, STUDY.parent)
+    for last in (False, False, True):
+        ctx = await browser.new_context(viewport={"width": 1024, "height": 900}, device_scale_factor=1, reduced_motion="reduce")
+        try:
+            await ctx.add_init_script(HOLD + WATCH)
+            page = await ctx.new_page()
+            try:
+                answer = await page.goto(f"{origin}/{rel}")
+            except Exception as e:
+                if "net::ERR_" in str(e) and not last:
+                    continue
+                raise
+            if (answer.headers.get("content-security-policy") or "") != POLICY:
+                return [f"{rel}: the page was served without the policy header: the check did not run"]
+            await page.evaluate("document.fonts.ready")
+            # The faces that a page uses start to load at its first layout: on a loaded host they are not there yet when
+            # fonts.ready answers. Asked from here, not with wait_for_function: its second poll is an eval in the page,
+            # which the policy blocks and WATCH then reports as a violation of the page.
+            end = time.monotonic() + 8
+            r = await page.evaluate(UNDER_POLICY)
+            while r["loaded"] < 2 and not r["failed"] and time.monotonic() < end:
+                await asyncio.sleep(0.1)
+                r = await page.evaluate(UNDER_POLICY)
+        finally:
+            await ctx.close()
+        if not (r["failed"] and not r["violations"]) or last:      # a font that failed with no violation: the network
+            break
+    fails = []
+    if r["violations"]:
+        fails.append(f"{rel}: under the content security policy ({len(r['violations'])}): " + "; ".join(sorted(set(r["violations"]))[:4]))
+    if r["styles"]:
+        fails.append(f"{rel}: {r['styles']} elements hold a style attribute: the policy (style-src 'self') drops each one")
+    if r["failed"] or r["loaded"] < 2:
+        fails.append(f"{rel}: under the content security policy the fonts do not load: {r['loaded']} loaded, failed {r['failed'][:4]}")
+    if r["flatCount"]:
+        fails.append(f"{rel}: under the content security policy {r['flatCount']} of {r['marks']} chart marks have no width: " + "; ".join(r["flat"]))
+    return fails
+
+
 # The checks judge a page as it loads. A page script that changes the page later must not change it under the checks:
 # status.js replaces <main> 10 s after the load. Firefox (the engine of the bounded full gate) lets a file: page fetch
 # its own address, Chromium does not; so on a loaded host, where one page takes more than 10 s, Firefox replaced the
@@ -464,12 +555,27 @@ async def run(names=None, jobs=4):
                 except Exception as e:      # the page and its real error, never "no browser"
                     return [f"{os.path.relpath(path, STUDY.parent)}: {first_line(e)}"]
         results = await asyncio.gather(*(one(path) for path in todo))
+        product = [path for path in todo if path.parent.name == "product"]
+        if product:                     # the product pages again, over HTTP, with the header of the product
+            server, origin = serve_with_policy()
+
+            async def under(path):
+                async with gate:
+                    try:
+                        return await policy_page(browser, origin, path)
+                    except Exception as e:
+                        return [f"{os.path.relpath(path, STUDY.parent)}: under the content security policy: {first_line(e)}"]
+            try:
+                results += await asyncio.gather(*(under(path) for path in product))
+            finally:
+                server.shutdown()
         version = browser.version
         await browser.close()
     finally:
         await p.stop()
     fails = [f for r in results for f in r]
-    return fails, f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, {engine} {version}"
+    return fails, (f"rendered checks: {len(todo)} pages, {len(WIDTHS)} widths, 2 schemes, {len(product)} product pages under the "
+                   f"content security policy, {engine} {version}")
 
 
 def main(argv):

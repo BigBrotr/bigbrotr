@@ -1,5 +1,5 @@
 %% machine
-$ u="http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"
+$ u="http://127.0.0.1:7070/v1/events/$id/relays?limit=3"
 $ q='.items[].relay, .next'
 $ curl -s "$u" | jq -c "$q"
 "wss://relay.damus.io"

@@ -983,7 +983,9 @@ async fn restart_asks_gap_from_w() {
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
         assert_eq!(
             filter,
-            &format!(r#"{{"since":{since},"until":{until},"skipped":[[20000,29999]]}}"#)
+            &format!(
+                r#"{{"since":{since},"until":{until},"limit":500,"skipped":[[20000,29999]]}}"#
+            )
         );
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());
         let row = rows.iter().find(|g| g.relay == *id).unwrap();
@@ -1369,11 +1371,12 @@ async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
 // `interrupted` with `t_from` = `t_to` = `until` + 1; its filter has `since` = W − 120 s, W read by SQL before the
 // restart, and `until` = the second of its `started`; no `req` session is `ok`, no history cursor moves and no `pinned`
 // is set; the live `pos` of each relay whose recovery got its `EOSE` is NULL, and of relay 3, whose recoveries got
-// none, stays W, the start of its gap (from v0.2, #1309); after a clean stop every invariant of doctor/1 is 0. The relays hold 600 events of the gap, more than the page of strfry (500), and 50
-// events after it, and answer: relay 0 the 600 and `EOSE`; relay 1 also the 50 after `until` (`IgnoreUntil`), which
-// admission drops as `out_of_filter`; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before the events of the
-// window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then relay 3 drops its
-// socket: its next recovery asks from the same start, and the clean stop ends it.
+// none, stays W, the start of its gap (from v0.2, #1309); after a clean stop every invariant of doctor/1 is 0. The
+// relays hold 600 events of the gap, more than the `limit` of the recovery (500), and 50 events after it, and answer
+// newest first: relay 0 with 500 of the 600 and `EOSE`; relay 1 with the 50 after `until` (`IgnoreUntil`), which
+// admission drops as `out_of_filter`, and 450 of the 600; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before
+// the events of the window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then
+// relay 3 drops its socket: its next recovery asks from the same start, and the clean stop ends it.
 // Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "The session of a recovery"), #sessions
 // (`interrupted`: a live recovery, also at its `EOSE`), #start-stop-crash (step 6), #role (one instance); W from the
 // `batch` rows by the SQL of this file; the events published to the replay relays and their `REQ` log.
@@ -1467,14 +1470,14 @@ async fn gap_session_claims_no_window() {
         );
         let of_relay: Vec<&GapRow> = rows.iter().filter(|g| g.relay == *id).collect();
         assert_eq!(of_relay.len(), reqs.len(), "relay {r}: {of_relay:?}");
-        // The answer counts: relay 0 more events than a strfry page; relay 1 the same, and the 50 after `until` dropped.
+        // The answer counts: relay 0 the page of 500; relay 1 the same page, 50 of it after `until` and dropped.
         let counts: Vec<(u64, u32)> = of_relay
             .iter()
             .map(|g| (g.found, g.out_of_filter))
             .collect();
         match r {
-            0 => assert_eq!(counts, [(600, 0)]),
-            1 => assert_eq!(counts, [(600, 50)]),
+            0 => assert_eq!(counts, [(500, 0)]),
+            1 => assert_eq!(counts, [(450, 50)]),
             2 => assert_eq!(counts, [(0, 0)]),
             _ => assert!(counts.len() >= 2, "{counts:?}"),
         }

@@ -1,11 +1,17 @@
-"""Event page (`/events/{id}`): one event, whether it is where its author writes, which relays had it, when each
-one first had it, with which proof, and whether a relay stopped serving it (web.md#event).
+"""Event page (`/events/{id}`): one event, whether it is where its author says they write, which relays had it, when
+each one first had it, with which proof, and whether a relay did not return it when asked again (web.md#event).
 
-Files: event.html (a token holder, store full), event-absent.html and event-unknown.html (the two lists behind
-the presence counts), event-address.html (an naddr: the current version), event-replaced.html (an older
-version opened by its id), event-lean.html (kind stored lean), event-unrecorded.html (provenance off for the
-insert period), event-deleted-public.html (an anonymous visitor in public mode, a deleted event),
-event-index-incomplete.html (503 index-incomplete), event-not-found.html (404 not-found).
+The page answers first, in three lines: the author's write relays, the presence on the collected relays with its
+meter of four parts, and the first live sighting with what cites the event. Then the content, the stored fields,
+the provenance and the signed event.
+
+Files: event.html (an anonymous reader in public mode), event-absent.html and event-unknown.html (the two lists
+behind the presence counts), event-address.html (a coordinate, naddr1 or kind:pubkey:d: the current version),
+event-replaced.html (an older version opened by its id), event-lean.html (a kind stored lean),
+event-unrecorded.html (provenance off for the insert period), event-deletion-requested.html (an anonymous reader: an
+event that a deletion request marks, as it is stored, with its mark), event-encrypted.html (an anonymous reader: an
+encrypted and restricted kind), event-index-incomplete.html (503 index-incomplete), event-not-found.html (404
+not-found), event-imported.html (imported data only).
 """
 import pathlib
 import hashlib
@@ -40,7 +46,7 @@ def t(s):
 # ---------------------------------------------------------------- the sightings of the example event
 # (host, method, first seen, session). Ordered as the API orders them: first seen, then relay URL.
 LIVE = [("relay.damus.io", "2026-11-28 14:03:11.412", 81204331),
-        ("relay.snort.social", "2026-11-28 14:03:11.902", 81204352),   # stopped serving it: absent now
+        ("relay.snort.social", "2026-11-28 14:03:11.902", 81204352),   # not returned to a later audit: absent now
         ("nos.lol", "2026-11-28 14:03:12.030", 81204388),
         ("relay.primal.net", "2026-11-28 14:03:12.322", 81204402),
         ("nostr.wine", "2026-11-28 14:03:13.705", 81204519),
@@ -66,16 +72,17 @@ REQ = [("relay.nostr.bg", "2026-11-28 17:05:02.118", 81266012),        # first_s
        ("relay.current.fyi", "2026-11-30 14:52:36.744", 81333501)]
 NEG = [("nostr.oxtr.dev", "2026-11-30 18:01:44.530", 81402118),
        ("offchain.pub", "2026-12-01 03:27:10.115", 81410622)]
-STOPPED = "relay.snort.social"
+STOPPED = "relay.snort.social"                 # the one relay of presence.gone: it served the event, then an audit did not get it
 GONE_AT = "2026-12-02 15:10:00.000"
 GONE_SESSION = 81630044
+GONE = P["gone"]                            # presence.gone of the event document
 assert len(LIVE) - 1 + len(REQ) == P["served"] and len(NEG) == P["announced"]
 assert len(LIVE) + len(REQ) + len(NEG) == 27          # sightings.rows of the event document
 
 
 def session(sid):
-    """A session id in the form of web.md#event: #81,204,331."""
-    return d("#" + W.fmt.count(sid))
+    """A session is its number as stored: 81204331 (web.md#words: "session 81388120")."""
+    return d(str(sid))
 
 
 def url_of(host):
@@ -83,8 +90,9 @@ def url_of(host):
 
 
 def rows_of_sightings():
-    """The 26 served and announced relays by first seen. The relay that stopped serving it is absent now: it is in the
-    block "Stopped serving it", with its first sighting, the gone row and the cause (web.md#event)."""
+    """The 26 served and announced relays by first seen. The relay that did not return the event to a later audit is
+    absent now: it is in the block "Not returned when asked again", with its first sighting, the time of the audit, the
+    stored change and the removal cause (web.md#event)."""
     rows = [(h, "served", "live", t(f), s) for h, f, s in LIVE if h != STOPPED]
     rows += [(h, "served", "req", t(f), s) for h, f, s in REQ]
     rows += [(h, "announced", "neg", t(f), s) for h, f, s in NEG]
@@ -118,14 +126,15 @@ TIMELINE = {
     "caption": f"Only the {len(LIVE)} live sightings: their time is the arrival at this host. The {len(REQ)} req and "
                f"{len(NEG)} neg sightings are in the table below as “found by history” and “listed by "
                f"NIP-77”: their time says when BigBrotr asked, not when a client sent the event. `{STOPPED}` served it "
-               "live, then stopped: it is under “Stopped serving it”, not in the table.",
+               "live and did not return it to a later audit: it is under “Not returned when asked again”, not in the "
+               "table.",
 }
 CHARTS = {
     "event-timeline": {"form": "arrival", "src": ["bb.sightings_of(id)"], "api": "event-timeline", "asof": S.AS_OF,
                        "data": TIMELINE},
 }
 API = {
-    "event-timeline": (f"/v1/events/{S.EID}/sightings",
+    "event-timeline": (f"/v1/events/{S.EID}/relays",
                        f"SELECT relay_url, first_seen, delay_ms\nFROM bb.sightings_of(id = '{S.EID}')\n"
                        "WHERE method = 'live'\nORDER BY first_seen;"),
 }
@@ -162,6 +171,11 @@ def bech32(hrp, data):
 
 def note1(eid):
     return bech32("note", bytes.fromhex(eid))
+
+
+def nevent1(eid):
+    """NIP-19 TLV: 0 the id. No relay hint: a hint is never used, and none is printed (web.md#pages)."""
+    return bech32("nevent", bytes([0, 32]) + bytes.fromhex(eid))
 
 
 def npub1(pubkey):
@@ -206,12 +220,19 @@ def avatar(pubkey, size=24):
 
 
 def author_line(name=S.NAME, npub=S.NPUB, nip05=S.NIP05, pubkey=S.PUBKEY):
+    """The author of an event: the generated avatar, the name, the npub, the NIP-05 name as written. The name and the
+    NIP-05 name are content of a stranger: no language is claimed for them."""
     npub_s = f"{npub[:17]}…{npub[-7:]}"
-    parts = [f'<b class="d">{W.esc(name)}</b>' if name else '<span class="muted">no profile stored</span>',
+    parts = [f'<b class="d" lang="">{W.esc(name)}</b>' if name else '<span class="muted">no profile stored</span>',
              f'<a href="{W.href("/authors/" + npub)}"><span class="d" title="{npub}">{npub_s}</span></a>']
     if nip05:
-        parts.append(f'<span class="d">{W.esc(nip05)}</span> <span class="muted">(NIP-05 not checked)</span>')
+        parts.append(f'<span class="d" lang="">{W.esc(nip05)}</span> <span class="muted">(as written, not checked)</span>')
     return f'<p class="author-line">{avatar(pubkey)}<span>{SEP.join(parts)}</span></p>'
+
+
+def gone_of(p):
+    """presence.gone of a presence summary: the relays that served the event and did not return it to a later audit."""
+    return p.get("gone", 0)
 
 
 def presence_line(p, at_words, path=EV_PATH):
@@ -219,8 +240,9 @@ def presence_line(p, at_words, path=EV_PATH):
     with 0 relays is not printed; the parts add up to the denominator."""
     r = p["unknown_by_reason"]
     words = [W.lens("presence", "served", "served by", True) + "&nbsp;" + n(p["served"]),
-             W.lens("presence", "announced", "announced by", True) + "&nbsp;" + n(p["announced"]),
-             a(path + "?presence=absent", W.lens("presence", "absent", "absent at the last check on", True) + "&nbsp;" + n(p["absent"]))]
+             W.lens("presence", "announced", "announced by", True) + "&nbsp;" + n(p["announced"])]
+    absent = W.lens("presence", "absent", "absent at the last check on", True) + "&nbsp;" + n(p["absent"])
+    words.append(a(path + "?presence=absent", absent) if p["absent"] else absent)
     # web.md#event: "not asked 230 · unknown: refused 14 · cannot be proved 8": "unknown:" once, before the first reason
     if r["not_asked"]:
         words.append(a(path + "?presence=unknown", W.lens("presence", "unknown", "not asked", True) + "&nbsp;" + n(r["not_asked"])))
@@ -233,6 +255,27 @@ def presence_line(p, at_words, path=EV_PATH):
             first = False
     # each part (lens, words, count) is one piece: a line breaks only between parts
     return (f"Of {n(p['relays'])} collected relays, at {at_words}: " + SEP.join(f'<span class="nowrap">{w}</span>' for w in words) + ".")
+
+
+RESTRICTED_LINE = "Relays serve this kind only to the keys it names, so its absence cannot be shown."
+
+
+def presence_part(p, path=EV_PATH, restricted=False):
+    """The second line of the answer: the presence in words, then its meter of four parts (served, announced, absent,
+    unknown), so that the share that is unknown is seen at once. While relays wait in the history queue one line
+    says how many. A restricted kind says why its absence is never claimed."""
+    out = f"<p>{presence_line(p, AT_WORDS, path)}</p>" + W.presence_meter(p["served"], p["announced"], p["absent"], p["unknown"])
+    asked = p["unknown_by_reason"]["not_asked"]
+    if asked:
+        out += W.cap(f"{n(asked)} relays not asked yet; the history pass asks them.")
+    if restricted:
+        out += W.cap(RESTRICTED_LINE)
+    return out
+
+
+def kind_link(kind, name):
+    """A kind is a link wherever a page names it: "kind 1 (text note)" opens its kind page (web.md#pages)."""
+    return a(f"/kinds/{kind}", f"kind {d(kind)}") + f" ({name})"
 
 
 def title_of(kind_words, eid, json_path, note=None, level="full", checks=True, extra=None):
@@ -248,9 +291,10 @@ def title_of(kind_words, eid, json_path, note=None, level="full", checks=True, e
     return W.title("Event", W.ident(eid), json=json_path, sub=sub)
 
 
-def facts_block(rows, eid, span=5, level_words="every field is stored"):
+def facts_block(rows, eid, span=5):
     src = W.src(["bb.event_by_id(id)"], json=f"/v1/events/{eid}",
-                sql=f"SELECT id, pubkey, kind, created_at, level, ins, deleted, expired, vanished\n"
+                sql=f"SELECT id, pubkey, kind, created_at, level, insert_day,\n"
+                    f"       deletion_requested, vanish_requested, expired, replaced\n"
                     f"FROM bb.event_by_id(id = '{eid}');")
     return W.block("facts", "Event", W.facts(rows), aside="as stored", source=src, span=span)
 
@@ -262,7 +306,7 @@ def tags_table(tags):
         vals = "".join(f"<span>{W.ident(v) if len(v) == 64 and all(c in '0123456789abcdef' for c in v) else (W.esc(v) if v else '\"\"<span class=\"unit\">&nbsp;empty</span>')}</span>"
                        for v in tg[1:])
         rows.append(f'<tr><td class="idx">{i}</td><td>{W.esc(tg[0])}</td><td class="wrap vals">{vals}</td></tr>')
-    return ('<table class="tbl dense tags"><thead><tr><th class="idx">#</th><th class="tn">Name</th><th>Values</th></tr>'
+    return ('<table class="tbl dense tags" lang=""><thead><tr><th class="idx">#</th><th class="tn">Name</th><th>Values</th></tr>'
             f'</thead><tbody>{"".join(rows)}</tbody></table>')
 
 
@@ -277,6 +321,12 @@ def content_html(text):
     return " ".join(out)
 
 
+def stranger(html, fonts=True):
+    """Content of a stranger: mono, escaped, with its line breaks. It may be in any language, so the page claims none
+    for it (lang=""); a script that the two faces do not hold falls to a font of the reader's system."""
+    return f'<div class="content" lang=""{" data-check-skip=\"fonts\"" if fonts else ""}>{html}</div>'
+
+
 def event_json(ev):
     """The event as JSON text, two spaces of indent; a tag stays on one line, as Nostr tools print it."""
     body = json.dumps(ev, indent=2, ensure_ascii=False)
@@ -287,7 +337,7 @@ def signed_block(ev, words, not_kept=None):
     """The event exactly as stored, as escaped JSON text. One click selects it whole: the copy needs no script."""
     body = event_json(ev)
     nk = f'<p class="say">Not kept: {not_kept}</p>' if not_kept else ""
-    return W.block("signed", "Signed event", nk + f'<pre class="code signed" data-check-skip="fonts">{W.esc(body)}</pre>'
+    return W.block("signed", "Signed event", nk + f'<pre class="code signed" lang="" data-check-skip="fonts">{W.esc(body)}</pre>'
                    + W.cap("Copy: one click selects the whole event."),
                    aside=words, source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{ev['id']}",
                                              sql=f"SELECT id, pubkey, created_at, kind, tags, content, sig\n"
@@ -299,44 +349,100 @@ CONTENT = ("Ran the relay overlap numbers again on last month. Most notes are on
            "largest relays hold about half of them.\n\nMethod and SQL: https://example.org/notes/relay-overlap-2026-11")
 EVENT = {"id": S.EID, "pubkey": S.PUBKEY, "created_at": S.CREATED_AT, "kind": 1,
          "tags": [["t", "nostr"], ["t", "relays"]], "content": CONTENT, "sig": S.SIG}
+# the author's kind 10002 version that held at the event's created_at: its id, and each relay it lists for writes
+LIST_ID = hashlib.sha256(b"relay list of 2026-10-01").hexdigest()
 WRITE = [("wss://relay.damus.io", "served", f"first seen {W.at('2026-11-28 14:03:11.412Z')}, <code>live</code>"),
          ("wss://nos.lol", "served", f"first seen {W.at('2026-11-28 14:03:12.030Z')}, <code>live</code>"),
          ("wss://relay.primal.net", "served", f"first seen {W.at('2026-11-28 14:03:12.322Z')}, <code>live</code>"),
          ("wss://nostr.example.org", "absent", f"absent as of {W.at('2026-12-01 06:14Z')}: <code>req</code> session "
-          f"{d('#81,377,950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
+          f"{d('81377950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
 AT_WORDS = stamp(S.AS_OF, ms=False)
+AT_PARAM = f"{S.AS_OF:%Y-%m-%dT%H:%M:%SZ}"           # the instant of the page, as the parameter `at` takes it
+
+
+def at_line(eid):
+    """The footer line with the URL of the page at this instant: presence is "at the instant at" (web.md#pages)."""
+    url = f"/events/{eid}?at={AT_PARAM}"
+    return f'this page at this instant: <a href="{W.esc(url)}"><code>{W.wbr(url)}</code></a>'
+
+
+def age_words(created, now=S.AS_OF):
+    """The age of an instant against the data time, never against the reader's clock: "11 d before the data time"."""
+    sec = (now - created).total_seconds()
+    if sec >= 2 * 86400:
+        return f"{q(round(sec / 86400), 'd')} before the data time"
+    if sec >= 2 * 3600:
+        return f"{q(round(sec / 3600), 'h')} before the data time"
+    return f"{q(max(1, round(sec / 60)), 'min')} before the data time"
 
 
 def answer(lines, source):
     return '<section class="answer" aria-label="The answer in short">' + "".join(lines) + source + "</section>"
 
 
+def answer_src(eid, json_path=None):
+    return W.src(["bb.presence_of(id, at)", "bb.write_relay_span"], json=json_path or f"/v1/events/{eid}",
+                 sql=f"SELECT presence, reason, count() AS relays\nFROM bb.presence_of(id = '{eid}', at = now())\n"
+                     "GROUP BY presence, reason;")
+
+
+def write_line(served, declared, list_day, tail=""):
+    return (f'<p class="first">On {n(served)} of the author’s {n(declared)} write relays '
+            f'<span class="aside-w">(their kind {d(10002)} of {W.day(list_day)}, the list of that time stored here)</span>'
+            f"{tail}</p>")
+
+
+def gone_words(gone, cause="no cause in the record"):
+    """"1 relay did not return it when asked again (no cause in the record)": presence.gone, with its causes from
+    presence.gone_by_cause. Only `unexplained` has no cause in the record. A counted zero is 0."""
+    words = f"{n(gone)}&nbsp;{'relay' if gone == 1 else 'relays'}"
+    return ((a("#gone", words) if gone else words) + " did not return it when asked again"
+            + (f" ({cause})" if gone and cause else ""))
+
+
+def refs_words(eid, refs):
+    """The counts of the events that cite this one: a count above 0 is a link to its rows, a 0 is not."""
+    c, r, rp, z = refs
+    def ln(kinds, v, words):
+        return a(f"/events?kinds={kinds}&%23e={eid}", words) if v else words
+    return (f"cited by {ln('1', c, n(c) + ('&nbsp;note' if c == 1 else '&nbsp;notes'))}{SEP}reactions {ln('7', r, n(r))}"
+            f"{SEP}reposts {ln('6,16', rp, n(rp))}{SEP}zaps {ln('9735', z, n(z))}")
+
+
+def third_line(eid, delay, gone, refs, cause="no cause in the record", asked=None):
+    """The third line of the answer: each number from one field. asked: words in place of the gone count, for a kind
+    that no audit asks again."""
+    first = q("< 2", "s") if delay is None else delay
+    return (f"<p>{first} first live sighting after <code>created_at</code>{SEP}{asked or gone_words(gone, cause)}{SEP}"
+            + refs_words(eid, refs) + "</p>")
+
+
 def event_answer():
-    first = (f'<p class="first">On {n(3)} of the author’s {n(4)} write relays '
-             f'<span class="aside-w">(their kind {d(10002)} of {W.day("2026-10-01")}, the list of that time stored here)</span>'
-             f'{SEP}{W.lens("presence", "absent", "absent", True)} as of {W.day("2026-12-01")} on {n(1)}: '
-             f'{W.relay("wss://nostr.example.org")}</p>')
-    pres = f"<p>{presence_line(P, AT_WORDS)}</p>"
-    third = (f"<p>{q('< 2', 's')} first live sighting after <code>created_at</code>{SEP}"
-             f"{n(P['stopped'])} relay stopped serving it (no cause in the record){SEP}"
-             f"cited by {a('/events?kinds=1&%23e=' + S.EID, n(14) + '&nbsp;notes')}{SEP}"
-             f"reactions {a('/events?kinds=7&%23e=' + S.EID, n(31))}{SEP}reposts {a('/events?kinds=6,16&%23e=' + S.EID, n(3))}"
-             f"{SEP}zaps {a('/events?kinds=9735&%23e=' + S.EID, n(2))}</p>")
-    src = W.src(["bb.presence_of(id, at)", "bb.write_relay_span"], json=EV_JSON,
-                sql=f"SELECT presence, reason, count() AS relays\nFROM bb.presence_of(id = '{S.EID}', at = now())\n"
-                    "GROUP BY presence, reason;")
-    return answer([first, pres, third], src)
+    first = write_line(3, 4, "2026-10-01", f'{SEP}{W.lens("presence", "absent", "absent", True)} as of '
+                                           f'{W.day("2026-12-01")} on {n(1)}: {W.relay("wss://nostr.example.org")}')
+    return answer([first, presence_part(P), third_line(S.EID, None, GONE, (14, 31, 3, 2))], answer_src(S.EID, EV_JSON))
 
 
-def event_facts(eid=S.EID, kind="1 <span class=\"unit\">text note</span>", created=S.CREATED_AT, level="full",
-                level_words="every field is stored", marks_words="not deleted · not expired · not vanished · current version",
-                ins="2026-11-28", provenance="all", note=S.NOTE):
+LEVEL_WORDS = {"full": "every field is kept", "lean": "kept without content",
+               "meta": "kept without content, tags and signature"}
+
+
+def event_facts(eid=S.EID, kind=1, created=S.CREATED_AT, level="full", level_words=None, marks_words="none",
+                ins="2026-11-28", provenance="all", note=S.NOTE, age=True, npub=S.NPUB):
+    """The stored fields of an event. The id stands in three forms that a client takes: hex, note1 and nevent1 (with no
+    relay hint). The age of the event against the data time stands once, beside its created_at."""
     cdt = datetime.fromtimestamp(created, UTC)
     note = note or note1(eid)
-    rows = [("id", W.ident(eid)), ("bech32", f'<span class="d">{W.fmt.ident(note, 32)}</span>'),
-            ("author", f'<a href="{W.href(AUTHOR)}"><span class="d">{W.fmt.ident(S.NPUB, 32)}</span></a>'),
-            ("kind", d(kind)), ("<code>created_at</code>", stamp(cdt, ms=False), f"{d(created)} in the event"),
-            ("level", d(level), level_words),
+    nev = nevent1(eid)
+    in_event = f"{d(created)} in the event" + (f"{SEP}{age_words(cdt)}" if age else "")
+    rows = [("id", W.ident(eid)), ("note", f'<span class="d">{W.fmt.ident(note, 32)}</span>'),
+            # 68 characters: two lines of 34, so no line holds four characters alone
+            ("nevent", '<span class="d id64 lines">' + "<wbr>".join(f"<span>{nev[i:i + 34]}</span>" for i in range(0, len(nev), 34))
+             + "</span>", "no relay hint"),
+            ("author", f'<a href="{W.href("/authors/" + npub)}"><span class="d">{W.fmt.ident(npub, 32)}</span></a>'),
+            ("kind", a(f"/kinds/{kind}", d(kind)) + f' <span class="unit">{S.KIND_NAME[kind]}</span>'),
+            ("<code>created_at</code>", stamp(cdt, ms=False), in_event),
+            ("level", d(level), level_words or LEVEL_WORDS[level]),
             ("id check", W.lens("check_status", "ok", "recomputed, matches", True) if level == "full"
              else W.lens("check_status", "ok", "verified at admission", True),
              None if level == "full" else "on the full event; the stored row no longer gives the id"),
@@ -347,7 +453,7 @@ def event_facts(eid=S.EID, kind="1 <span class=\"unit\">text note</span>", creat
 
 
 def content_block(text, meta, span=7, aside=None, eid=None):
-    body = author_line() + f'<div class="content" data-check-skip="fonts">{content_html(text)}</div>' + meta
+    body = author_line() + stranger(content_html(text)) + meta
     return W.block("content", "Content", body, aside=aside or f"plain text{SEP}links not followed", span=span,
                    source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{eid}" if eid else EV_JSON,
                                 sql=f"SELECT content, tags FROM bb.event_by_id(id = '{eid or S.EID}');"))
@@ -357,8 +463,8 @@ def _nw(s):
     return f'<span class="nowrap">{s}</span>'      # a word and its time stay on one line; the list breaks after a comma
 
 
-LATER = {"nostr.wine": f"{_nw(d('gone') + ' ' + W.at('2026-12-03 09:00Z'))}, {_nw(d('back') + ' ' + W.at('2026-12-04 11:20Z'))}",
-         STOPPED: f"{_nw(d('gone') + ' ' + W.at('2026-12-02 15:10Z'))}, <code>unexplained</code>"}
+# the later transitions of a relay that is in the table: the stored values of transitions[].change, as stored
+LATER = {"nostr.wine": f"{_nw(d('gone') + ' ' + W.at('2026-12-03 09:00Z'))}, {_nw(d('back') + ' ' + W.at('2026-12-04 11:20Z'))}"}
 
 
 def sightings_table(rows, later=LATER, created=CREATED):
@@ -374,10 +480,54 @@ def sightings_table(rows, later=LATER, created=CREATED):
     return W.table(cols, out, size="wide")
 
 
-def holding_now(served, announced):
-    """The heading of the sightings: the relays that hold the event now. A relay that stopped serving it is in its own
-    block; with it, the count is the "seen holding at any time" of the replication statistic."""
-    return f"Holding it now: {n(served + announced)} relays{SEP}served {n(served)}{SEP}announced {n(announced)}"
+def seen_on(served, announced):
+    """"Seen on" is only a heading; it always splits into served and announced (web.md#event). A relay that did not
+    return the event to a later audit is in its own block."""
+    return f"Seen on {n(served + announced)} relays: served {n(served)}{SEP}announced {n(announced)}"
+
+
+SIGHTING_INTRO = ("A sighting is a fact that never changes. Absence is claimed only where a closed session covered the "
+                  "time of the event and did not find it, or an audit asked again and did not get it.")
+
+
+def more_lists(path, p):
+    """The two links behind the counts: the absent relays with their proofs, the unknown relays with their reasons."""
+    out = ""
+    if p["absent"]:
+        out += (f'<p class="more">{a(path + "?presence=absent", f"Absent at the last check: {n(p["absent"])} relays")}'
+                f"{SEP}list them with their proofs</p>")
+    if p["unknown"]:
+        out += (f'<p class="more">{a(path + "?presence=unknown", f"Unknown: {n(p["unknown"])} relays")}'
+                f"{SEP}list them with the reason</p>")
+    return out
+
+
+def sightings_src(eid):
+    return W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"/v1/events/{eid}/relays",
+                 sql=f"SELECT relay_url, method, access, import_id, first_seen, delay_ms\n"
+                     f"FROM bb.sightings_of(id = '{eid}')\nORDER BY first_seen, relay_url;")
+
+
+def gone_block(eid, created_at, rows, count, span=7, pager=""):
+    """"Not returned when asked again": a relay that served the event, and an audit that asked it again over the time
+    of the event and did not get it. rows: (host, first seen, method, audit time, session, change, cause html). The
+    heading says what was observed: whether the relay serves the event to another reader is not known."""
+    cols = [C("Relay", "key"), C("Served first", "time", k="served first"), C("Not returned", "time", k="not returned"),
+            C("Audit session", "num", k="audit session"), C("Change", "val", k="change"), C("Cause", "words", k="cause")]
+    body = [[W.relay(url_of(h)), stamp(t(first)), W.at(at_[:16] + "Z"), session(sess), d(change), cause]
+            for h, first, method, at_, sess, change, cause in rows]
+    return W.block(
+        "gone", f"Not returned when asked again: {n(count)} {'relay' if count == 1 else 'relays'}",
+        W.table(cols, body, size="wide") + pager
+        + W.say("An audit asked again over the time of the event, and the event was not in the answer. The relay counts "
+                "as <code>absent</code> from that moment. Whether it serves the event to another reader is not known, and a "
+                "<code>back</code> row can follow."),
+        aside="an audit after a sighting", span=span, h=3,
+        source=W.src(["bb.transition", "bb.presence_of(id, at)"], json=f"/v1/events/{eid}/relays?presence=absent",
+                     sql=f"SELECT relay_url, change, at, session\nFROM bb.transition\nWHERE created_at = {created_at} AND id = '{eid}'\nORDER BY at;"))
+
+
+NO_CAUSE = "<code>unexplained</code>: no cause in the record"
 
 
 def provenance_group():
@@ -385,82 +535,63 @@ def provenance_group():
     timeline = W.block("timeline", "Provenance timeline", W.chart("event-timeline"),
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
     seen = W.block(
-        "seen", holding_now(P['served'], P['announced']),
-        sightings_table(rows)
-        + f'<p class="more">{a(EV_PATH + "?presence=absent", f"Absent at the last check: {n(P["absent"])} relays")}'
-          f"{SEP}list them with their proofs</p>"
-        + f'<p class="more">{a(EV_PATH + "?presence=unknown", f"Unknown: {n(P["unknown"])} relays")}'
-          f"{SEP}list them with the reason</p>",
-        aside=f"first seen per relay and method{SEP}ordered by first seen", h=3,
-        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings",
-                     sql=f"SELECT relay_url, method, access, src, first_seen, delay_ms\n"
-                         f"FROM bb.sightings_of(id = '{S.EID}')\nORDER BY first_seen, relay_url;"))
-    stopped = W.block(
-        "stopped", f"Stopped serving it: {n(P['stopped'])} relay",
-        W.table([C("Relay", "key"), C("Presence", "state", r=True), C("Served first", "time", k="served first"),
-                 C("Gone", "time"), C("Cause", "words")],
-                [[W.relay(url_of(STOPPED)), W.lens("presence", "absent"),
-                  stamp(t(LIVE[1][1])) + f" {d('live')}",
-                  stamp(t(GONE_AT), ms=False) + f" <span class=\"words\">session</span> {session(GONE_SESSION)}",
-                  "<code>unexplained</code>: no cause in the record"]], size="wide")
-        + W.say("An audit asked again for the time of the event and the relay did not send it. It counts as "
-                "<code>absent</code> from that moment, and as one of the relays that stopped serving it."),
-        aside="a gone transition after a sighting", span=7, h=3,
-        source=W.src(["bb.transition", "bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings?presence=absent",
-                     sql=f"SELECT relay_url, state, at, session\nFROM bb.transition\nWHERE created_at = {S.CREATED_AT} AND id = '{S.EID}'\nORDER BY at;"))
+        "seen", seen_on(P['served'], P['announced']),
+        sightings_table(rows) + more_lists(EV_PATH, P),
+        aside=f"first seen per relay and method{SEP}ordered by first seen", h=3, source=sightings_src(S.EID))
+    gone = gone_block(S.EID, S.CREATED_AT, [(STOPPED, LIVE[1][1], "live", GONE_AT, GONE_SESSION, "gone", NO_CAUSE)], GONE)
     write = W.block(
         "write", "The author’s write relays",
         W.say(f"From their kind {d(10002)} of {stamp(datetime.fromtimestamp(1790812911, UTC), ms=False)}, the version "
               f"that held at <code>created_at</code>, never the current one. Only the versions stored here count.")
         + W.table([C("Relay", "key"), C("Presence", "state", r=True), C("Proof", "words")],
                   [[W.relay(u), W.lens("presence", p_), w] for u, p_, w in WRITE], size="mid"),
-        aside=f"list {d('5c1e…a0b2')}", span=5, h=3,
+        aside=f"list {a('/events/' + LIST_ID, short_id(LIST_ID))}", span=5, h=3,
         source=W.src(["bb.write_relay_span", "bb.presence_of(id, at)"], json=EV_JSON,
                      sql=f"SELECT url, t_from, t_to\nFROM bb.write_relay_span\nWHERE pubkey = '{S.PUBKEY}'\n"
                          f"  AND t_from <= {S.CREATED_AT} AND {S.CREATED_AT} < t_to;"))
-    return W.group("provenance", "Which relays had it",
-                   "A sighting is a fact that never changes. Absence is claimed only where a closed session covered the "
-                   "time of the event and did not find it, or an audit found it gone.",
-                   timeline, seen, stopped, write)
+    return W.group("provenance", "Which relays had it", SIGHTING_INTRO, timeline, seen, gone, write)
 
 
 def event_page():
     meta = (f'<p class="content-meta"><code>created_at</code> {d(S.CREATED_AT)}{SEP}{stamp(CREATED, ms=False)}'
             f"{SEP}{q(len(CONTENT.encode()), 'B')}{SEP}tags: <code>t</code> ×{d(2)}</p>" + tags_table(EVENT["tags"]))
-    body = (title_of(f"kind {d(1)} (text note)", S.EID, EV_JSON, note=S.NOTE)
+    body = (title_of(kind_link(1, "text note"), S.EID, EV_JSON, note=S.NOTE)
             + "\n" + event_answer()
             + "\n" + W.grid(content_block(CONTENT, meta), facts_block(event_facts(), S.EID))
             + "\n" + provenance_group()
             + "\n" + W.grid(signed_block(EVENT, "exactly as stored")))
     return W.Page("event.html", EV_PATH, f"Event {SHORT}", body, place="Events", json=EV_JSON,
-                  cli=f"bigbrotr event {S.NOTE}", state="a token holder, store full, provenance all")
+                  cli=f"bigbrotr event {S.NOTE}", operator=False, public=True, footer_lines=[at_line(S.EID)],
+                  share_title=f"Event {SHORT} · kind 1",
+                  description=seen_description(P),
+                  state="an anonymous reader, public mode: a note, store full, provenance all")
 
 
 # ---------------------------------------------------------------- the two lists behind the counts
 ABSENT = [
-    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('#81,512,330')} <code>req</code> anon, window "
+    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('81512330')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 12:00Z')} to {W.at('2026-11-28 18:00Z')}, ended <code>ok</code>", None),
-    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('#81,601,877')} <code>neg</code> anon, window "
+    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('81601877')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('#81,388,120')} <code>neg</code> anon, window "
+    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('81388120')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('#81,377,950')} <code>req</code> anon, window "
+    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('81377950')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 14:00Z')} to {W.at('2026-11-28 15:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('#81,700,412')} <code>req</code> anon, window "
+    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('81700412')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-30 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('#81,744,019')} <code>neg</code> anon, window "
+    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('81744019')} <code>neg</code> anon, window "
      f"{W.at('2026-11-27 00:00Z')} to {W.at('2026-12-01 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('#81,640,201')} <code>req</code> anon, window "
+    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('81640201')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 08:00Z')} to {W.at('2026-11-28 20:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('#81,802,566')} <code>req</code> anon, window "
+    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('81802566')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('#81,630,044')}; served it "
-     f"before: <code>live</code>, first seen {W.at('2026-11-28 14:03:11.902Z')}", "<code>unexplained</code>: no cause in the record"),
-    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('#81,690,048')} <code>neg</code> anon, window "
+    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('81630044')}; served it "
+     f"before: <code>live</code>, first seen {W.at('2026-11-28 14:03:11.902Z')}", NO_CAUSE),
+    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('81690048')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
 ]
 NOT_ASKED = f"No closed history session covers {d('2026-11-28 14:03:11Z')}&nbsp;yet"
-REASON_WORD = {"not_asked": "not asked", "refused": "unknown: refused", "not_provable": "unknown: cannot be proved"}   # web.md:442
+REASON_WORD = {"not_asked": "not asked", "refused": "unknown: refused", "not_provable": "unknown: cannot be proved"}   # web.md#event
 UNKNOWN = [
     ("wss://nostr.bongbong.com", "not_asked", NOT_ASKED),
     ("wss://nostr.cercatrova.me", "refused", "The sessions over that time ended <code>refused_auth</code>"),
@@ -478,15 +609,18 @@ UNKNOWN = [
 
 
 def list_page(file, which):
+    """A sub-view of the event: the absent relays with their proofs, or the unknown relays with their reasons. The
+    breadcrumb says where it is: "Event 9d2d…f06b › absent relays"."""
     count = P[which]
-    back = (f'<p class="back">Event {a(EV_PATH, d(SHORT))}{SEP}kind {d(1)} (text note) by '
-            f'<span class="d">{W.esc(S.NAME)}</span></p>')
+    path = f"{EV_PATH}?presence={which}"
+    back = W.crumb([(f"Event {d(SHORT)}", EV_PATH), (f"{which} relays", path)])
     r = P["unknown_by_reason"]
     if which == "absent":
         head = f"Absent at the last check on {n(count)} relays"
         lede = (f"Of {n(P['relays'])} collected relays, at {AT_WORDS}. Each relay has its proof and its own date: a closed "
                 f"history session that covered {stamp(CREATED, ms=False)} and ended without the event, or a "
-                f"<code>gone</code> transition after the relay served it. {n(P['stopped'])} of them stopped serving it.")
+                f"<code>gone</code> transition after the relay served it. {n(GONE)} of them served it and did not return it "
+                "when asked again.")
         tbl = W.table([C("Relay", "key"), C("Absent as of", "time", k="absent as of", cls="br"), C("Proof", "words"), C("Removal cause", "words", k="cause")],
                       [[W.relay(u), W.at(asof_), proof, cause or '<span class="na">–</span>'] for u, asof_, proof, cause in ABSENT], size="wide")
         src_sql = (f"SELECT relay_url, absent_as_of, proof\nFROM bb.presence_of(id = '{S.EID}', at = now())\n"
@@ -503,25 +637,31 @@ def list_page(file, which):
     # the cursor holds the key of the last row shown (api.md#pagination): the next page starts after it
     last = (ABSENT if which == "absent" else UNKNOWN)[-1][0]
     key = W.cursor([last], f"id={S.EID}&presence={which}")
-    nxt = f"{EV_PATH}?presence={which}&cursor={key}"
+    nxt = f"{path}&cursor={key}"
+    sizes = [(50, path, False), (100, f"{path}&limit=100", False), (500, f"{path}&limit=500", False)]
     lensed = W.lens("presence", which, head, True)    # the head carries the lens of the presence it lists
     blk = W.block("list", lensed, W.lede(lede) + tbl
-                  + W.pager(f"relays {d(1)} to {d(10)} of {n(count)}{SEP}ordered by relay address", nxt),
-                  source=W.src(["bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings?presence={which}", sql=src_sql))
-    body = back + W.title("Event", W.ident(S.EID), json=f"{EV_JSON}/sightings?presence={which}") + "\n" + blk
+                  + W.pager(f"relays {d(1)} to {d(10)} of {n(count)}{SEP}ordered by relay URL", nxt, sizes=sizes),
+                  source=W.src(["bb.presence_of(id, at)"], json=f"{EV_JSON}/relays?presence={which}", sql=src_sql))
+    body = back + W.title("Event", W.ident(S.EID), json=f"{EV_JSON}/relays?presence={which}",
+                          sub=[kind_link(1, "text note"), f'by <span class="d" lang="">{W.esc(S.NAME)}</span>']) + "\n" + blk
     plain = f"{'Absent at the last check on' if which == 'absent' else 'Unknown on'} {count:,} relays"
-    return W.Page(file, f"{EV_PATH}?presence={which}", f"{plain} · Event {SHORT}", body, place="Events",
-                  json=f"{EV_JSON}/sightings?presence={which}",
-                  cli=f"bigbrotr event {S.NOTE} --absence" if which == "absent" else None,
+    words = "each with its proof" if which == "absent" else "each with its reason"
+    return W.Page(file, path, f"{plain} · Event {SHORT}", body, place="Events",
+                  json=f"{EV_JSON}/relays?presence={which}", operator=False, public=True,
+                  share_title=f"Event {SHORT} · {which} relays",
+                  description=f"{plain} of {P['relays']:,}, {words}. As of {S.AS_OF:%Y-%m-%d}.",
+                  cli=f"bigbrotr event {S.NOTE} --absence" if which == "absent" else f"bigbrotr event {S.NOTE} --presence unknown",
                   state=f"the {which} relays of the example event, with their {'proofs' if which == 'absent' else 'reasons'}")
 
 
-# ---------------------------------------------------------------- an address: the current version, and an older one
+# ---------------------------------------------------------------- a coordinate: the current version, and an older one
 ADDR_ID = "c7e14b0a5d93f2e861b4a07c3d9e52f18a6b0c4d7e29f3a15b8c6d0e4f7a9b21"
 OLD_ID = "5a0e9c3b7d14f2a68e1b5c07d9f3a2e4b6c8d0f1a3e5c7b9d2f4a6c8e0b1d3f5"
 D_TAG = "relay-overlap-2026-11"
 NADDR = naddr1(30023, S.PUBKEY, D_TAG)
 COORD = f"30023:{S.PUBKEY}:{D_TAG}"
+COORD_SHORT = f'{d("30023:74b5…9742:")}<wbr>{d(D_TAG)}'       # the coordinate in a sentence: the key cut, the d tag whole
 # the article, whole (its signed event carries all of it); the Content block shows its first 4 KB (web.md#event)
 ARTICLE = (pathlib.Path(__file__).with_name("article-30023.txt")).read_text().rstrip("\n")
 ARTICLE_CUT = ARTICLE.encode()[:4096].decode(errors="ignore").rsplit(" ", 1)[0]
@@ -530,9 +670,9 @@ ARTICLE_CUT = ARTICLE.encode()[:4096].decode(errors="ignore").rsplit(" ", 1)[0]
 CURRENT_RULE = ("The current version: the highest <code>created_at</code> among the versions stored here; at equal "
                 "<code>created_at</code>, the lowest id. A version whose <code>created_at</code> is more than one day after "
                 "its arrival (its first sighting) does not compete, so a date in the future never wins.")
-ADDR_P = {"relays": 1482, "served": 19, "announced": 0, "absent": 311, "stopped": 0, "unknown": 1152,
+ADDR_P = {"relays": 1482, "served": 19, "announced": 0, "absent": 311, "gone": 0, "unknown": 1152,
           "unknown_by_reason": {"not_asked": 1130, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0}}
-OLD_P = {"relays": 1482, "served": 16, "announced": 1, "absent": 340, "stopped": 0, "unknown": 1125,
+OLD_P = {"relays": 1482, "served": 16, "announced": 1, "absent": 340, "gone": 0, "unknown": 1125,
          "unknown_by_reason": {"not_asked": 1103, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0}}
 # (host, method, first seen) of the two versions: a few rows of each, the rest behind the pager of the sightings
 ADDR_SEEN = [("relay.damus.io", "live", "2026-12-01 11:11:00.390", 81520112), ("nos.lol", "live", "2026-12-01 11:11:01.002", 81520140),
@@ -543,80 +683,81 @@ OLD_SEEN = [("relay.damus.io", "live", "2026-11-24 14:20:00.611", 81060012), ("n
             ("offchain.pub", "neg", "2026-11-25 03:15:09.420", 81110117)]
 
 
-def timeline_data(created, seen, caption):
-    live = [(h, "served", "live", round((t(f) - created).total_seconds(), 3), None) for h, m, f, s in seen if m == "live"]
+def timeline_data(created, seen, caption, gone=()):
+    """The live sightings of an event on its timeline. gone: the hosts that did not return it to a later audit; they
+    are absent now, and the strip draws them with the ring."""
+    live = [(h, "absent" if h in gone else "served", "live", round((t(f) - created).total_seconds(), 3), None)
+            for h, m, f, s in seen if m == "live"]
     return {"presence": True, "origin": "created", "created_at": created, "first_seen": t(seen[0][2]), "rows": live,
             "caption": caption}
 
 
+LEAN_ID = "c49f2e07b81d4a63f5e09c2b7d18a4e6f30b9c5d2e7a14f8b6c03d9e5a2f40d5"
+DEL_ID = "e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3"
+KIND5 = "7a3e2b9d4c1f08e6a5b3d7c9e1f04a2b6d8c0e3f5a7b9d1c4e6f8a0b2d5c9017"
+ENC_ID = hashlib.sha256(b"an encrypted direct message").hexdigest()
+LEAN_CREATED = datetime.fromtimestamp(1795874650, UTC)       # 2026-11-28 14:04:10
+DEL_CREATED = datetime.fromtimestamp(1795701600, UTC)        # 2026-11-26 14:00:00
+ENC_CREATED = datetime(2026, 12, 3, 8, 15, 22, tzinfo=UTC)
 LEAN_SEEN = [("relay.damus.io", "live", "2026-11-28 14:04:10.522", 81204331), ("nos.lol", "live", "2026-11-28 14:04:11.108", 81204388),
              ("relay.primal.net", "live", "2026-11-28 14:04:11.730", 81204402), ("nostr.wine", "live", "2026-11-28 14:04:13.901", 81204519),
              ("offchain.pub", "neg", "2026-11-29 03:12:40.115", 81288102)]
-DEL_SEEN = [("relay.damus.io", "live", "2026-11-26 14:00:00.704", 81130227), ("relay.primal.net", "live", "2026-11-26 14:00:01.322", 81130251),
-            ("nos.lol", "live", "2026-11-26 14:00:01.870", 81130266), ("nostr.mom", "req", "2026-11-26 19:40:02.510", 81151033)]
+# The event that a deletion request marks. Before the request 24 relays had served it. Asked again after the request:
+# 19 did not return it (gone, cause deleted), 3 returned it (still served), 2 were not asked since (unknown what they do
+# now; their sighting stands, so they count as served).
+DEL_SEEN = [("relay.damus.io", "live", "2026-11-26 14:00:00.704", 81130227), ("nostr.wine", "live", "2026-11-26 14:00:02.940", 81130301),
+            ("relay.nostr.band", "live", "2026-11-26 14:00:05.118", 81130344), ("eden.nostr.land", "live", "2026-11-26 14:00:09.330", 81130390),
+            ("relay.nostr.net", "req", "2026-11-26 19:40:02.510", 81151033)]
+DEL_GONE = [("relay.primal.net", "2026-11-26 14:00:01.322", "live", "2026-12-05 02:14:00.000", 81700933),
+            ("nos.lol", "2026-11-26 14:00:01.870", "live", "2026-12-05 03:02:00.000", 81701277),
+            ("relay.snort.social", "2026-11-26 14:00:02.204", "live", "2026-12-05 09:41:00.000", 81704410)]
+DEL_SINCE = (19, 3, 2)                          # since the request: not returned when asked, still served, unknown
+DEL_P = {"relays": 1482, "served": 5, "announced": 0, "absent": 399, "gone": 19, "unknown": 1078,
+         "unknown_by_reason": {"not_asked": 1047, "refused": 21, "not_provable": 10, "restricted_kind": 0, "removed": 0}}
+assert DEL_P["served"] == DEL_SINCE[1] + DEL_SINCE[2] == len(DEL_SEEN) and DEL_P["gone"] == DEL_SINCE[0]
+# An encrypted direct message (kind 4: an encrypted kind and a restricted kind). Two relays served it to a reader that
+# is no party; on every other relay its presence is unknown, and no audit asks for it again.
+ENC_SEEN = [("relay.nostr.band", "live", "2026-12-03 08:15:25.214", 81644120), ("relay.mostr.pub", "req", "2026-12-03 13:02:11.640", 81661904)]
+ENC_P = {"relays": 1482, "served": 2, "announced": 0, "absent": 0, "gone": 0, "unknown": 1480,
+         "unknown_by_reason": {"not_asked": 0, "refused": 0, "not_provable": 0, "restricted_kind": 1480, "removed": 0}}
+for _p in (ADDR_P, OLD_P, DEL_P, ENC_P):
+    assert _p["served"] + _p["announced"] + _p["absent"] + _p["unknown"] == _p["relays"]
+    assert sum(_p["unknown_by_reason"].values()) == _p["unknown"]
 ADDR_CREATED = datetime.fromtimestamp(1796123460, UTC)       # 2026-12-01 11:11:00
 OLD_CREATED = datetime.fromtimestamp(1795530000, UTC)        # 2026-11-24 14:20:00
-for _name, _eid, _created, _seen in (("address-timeline", "c7e14b0a5d93f2e861b4a07c3d9e52f18a6b0c4d7e29f3a15b8c6d0e4f7a9b21", ADDR_CREATED, ADDR_SEEN),
-                                     ("replaced-timeline", "5a0e9c3b7d14f2a68e1b5c07d9f3a2e4b6c8d0f1a3e5c7b9d2f4a6c8e0b1d3f5", OLD_CREATED, OLD_SEEN),
-                                     ("lean-timeline", "c49f2e07b81d4a63f5e09c2b7d18a4e6f30b9c5d2e7a14f8b6c03d9e5a2f40d5", datetime.fromtimestamp(1795874650, UTC), LEAN_SEEN),
-                                     ("deleted-timeline", "e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3", datetime.fromtimestamp(1795701600, UTC), DEL_SEEN)):
+_DEL_LIVE = sorted(DEL_SEEN + [(h, m, f, s) for h, f, m, _, s in DEL_GONE], key=lambda r: r[2])
+for _name, _eid, _created, _seen, _gone in (
+        ("address-timeline", ADDR_ID, ADDR_CREATED, ADDR_SEEN, ()), ("replaced-timeline", OLD_ID, OLD_CREATED, OLD_SEEN, ()),
+        ("lean-timeline", LEAN_ID, LEAN_CREATED, LEAN_SEEN, ()),
+        ("deleted-timeline", DEL_ID, DEL_CREATED, _DEL_LIVE, tuple(r[0] for r in DEL_GONE)),
+        ("encrypted-timeline", ENC_ID, ENC_CREATED, ENC_SEEN, ())):
     CHARTS[_name] = {"form": "arrival", "src": ["bb.sightings_of(id)"], "api": _name, "asof": S.AS_OF,
-                     "data": timeline_data(_created, _seen, "Only the live sightings: their time is the arrival at this host.")}
-    API[_name] = (f"/v1/events/{_eid}/sightings",
+                     "data": timeline_data(_created, _seen, "Only the live sightings: their time is the arrival at this host.", _gone)}
+    API[_name] = (f"/v1/events/{_eid}/relays",
                   f"SELECT relay_url, first_seen, delay_ms\nFROM bb.sightings_of(id = '{_eid}')\nWHERE method = 'live'\nORDER BY first_seen;")
 
 
-def small_provenance(eid, p, seen, chart, created):
+def small_provenance(eid, p, seen, chart, created, gone=""):
     """The provenance blocks of an event that is not the example: the timeline, the first rows of the sightings and
-    the two links to the absent and unknown relays."""
+    the two links to the absent and unknown relays. gone: the block "Not returned when asked again", when
+    presence.gone is above 0."""
     path = f"/events/{eid}"
     # one page size on every page of this kind: the first four sightings, the rest behind the pager
     rows = [(h, "announced" if m == "neg" else "served", m, t(f), s) for h, m, f, s in seen][:4]
     shown = p["served"] + p["announced"]
     timeline = W.block("timeline", "Provenance timeline", W.chart(chart),
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
-    last = rows[-1]                 # the sort key of the last row shown: first seen (ms), then the relay URL
-    cur = W.cursor([int(last[3].timestamp() * 1000), url_of(last[0])], f"id={eid}")
-    nxt = f"/v1/events/{eid}/sightings?cursor={cur}"
+    pager = ""
+    if len(rows) < shown:
+        last = rows[-1]                 # the sort key of the last row shown: first seen (ms), then the relay URL
+        cur = W.cursor([int(last[3].timestamp() * 1000), url_of(last[0])], f"id={eid}")
+        pager = W.pager(f"relays {d(1)} to {d(len(rows))} of {n(shown)}{SEP}ordered by first seen", f"{path}?cursor={cur}",
+                        next_text="More sightings")
     seen_b = W.block(
-        "seen", holding_now(p['served'], p['announced']),
-        sightings_table(rows, later={}, created=created)
-        + W.pager(f"relays {d(1)} to {d(len(rows))} of {n(shown)}{SEP}ordered by first seen", f"{path}?cursor={cur}",
-                  next_text="More sightings")
-        + f'<p class="more">{a(path + "?presence=absent", f"Absent at the last check: {n(p["absent"])} relays")}'
-          f"{SEP}list them with their proofs</p>"
-        + f'<p class="more">{a(path + "?presence=unknown", f"Unknown: {n(p["unknown"])} relays")}'
-          f"{SEP}list them with the reason</p>",
-        aside=f"first seen per relay and method{SEP}ordered by first seen", h=3,
-        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"/v1/events/{eid}/sightings",
-                     sql=f"SELECT relay_url, method, access, src, first_seen, delay_ms\n"
-                         f"FROM bb.sightings_of(id = '{eid}')\nORDER BY first_seen, relay_url;"))
-    return W.group("provenance", "Which relays had it",
-                   "A sighting is a fact that never changes. Absence is claimed only where a closed session covered the "
-                   "time of the event and did not find it, or an audit found it gone.", timeline, seen_b)
-
-
-def write_line(served, declared, list_day, tail=""):
-    return (f'<p class="first">On {n(served)} of the author\u2019s {n(declared)} write relays '
-            f'<span class="aside-w">(their kind {d(10002)} of {W.day(list_day)}, the list of that time stored here)</span>'
-            f"{tail}</p>")
-
-
-def third_line(eid, delay, stopped, refs):
-    c, r, rp, z = refs
-    first = q("< 2", "s") if delay is None else delay
-    stop = "no relay stopped serving it" if not stopped else f"{n(stopped)} relay stopped serving it"
-    return (f"<p>{first} first live sighting after <code>created_at</code>{SEP}{stop}{SEP}"
-            + refs_words(eid, refs) + "</p>")
-
-
-def refs_words(eid, refs):
-    """The counts of the events that cite this one: a count above 0 is a link to the list, a 0 is not."""
-    c, r, rp, z = refs
-    def ln(kinds, v, words):
-        return a(f"/events?kinds={kinds}&%23e={eid}", words) if v else words
-    return (f"cited by {ln('1', c, n(c) + ('&nbsp;note' if c == 1 else '&nbsp;notes'))}{SEP}reactions {ln('7', r, n(r))}"
-            f"{SEP}reposts {ln('6,16', rp, n(rp))}{SEP}zaps {ln('9735', z, n(z))}")
+        "seen", seen_on(p['served'], p['announced']),
+        sightings_table(rows, later={}, created=created) + pager + more_lists(path, p),
+        aside=f"first seen per relay and method{SEP}ordered by first seen", h=3, source=sightings_src(eid))
+    return W.group("provenance", "Which relays had it", SIGHTING_INTRO, *([timeline, seen_b] + ([gone] if gone else [])))
 
 
 DRAFT = ("# Relay overlap, November 2026 (draft)\n\nThis month I counted, for each note of kind 1, how many relays served "
@@ -625,28 +766,24 @@ DRAFT = ("# Relay overlap, November 2026 (draft)\n\nThis month I counted, for ea
 
 
 def article(eid, created, ins, marks_words, p, seen, chart, json_path, top="", tail_write="", refs=(2, 18, 1, 0), after="",
-            text=ARTICLE, size=f"{len(ARTICLE.encode()):,}"):
+            text=ARTICLE, size=f"{len(ARTICLE.encode()):,}", versions="current version of 4"):
     """An addressable event, whole: the answer, the content, the facts, the provenance and the signed event."""
     meta = (f'<p class="content-meta"><code>created_at</code> {d(int(created.timestamp()))}{SEP}'
             f"{stamp(created, ms=False)}{SEP}{q(size, 'B')}" + (f", cut at&nbsp;{q(4, 'KB')}" if text is ARTICLE else "") + f"{SEP}"
             f"tags: <code>d</code>, <code>title</code>, <code>published_at</code>, <code>t</code> ×{d(3)}</p>"
             + (f'<p class="more">{a(f"/events/{eid}?content=all", "Show all")} {q(size, "B")}</p>' if text is ARTICLE else ""))
-    ans = answer([write_line(3, 4, "2026-10-01", tail_write), f"<p>{presence_line(p, AT_WORDS, '/events/' + eid)}</p>",
-                  third_line(eid, None, p["stopped"], refs)],
-                 W.src(["bb.presence_of(id, at)", "bb.write_relay_span"], json=json_path,
-                       sql=f"SELECT presence, reason, count() AS relays\nFROM bb.presence_of(id = '{eid}', at = now())\n"
-                           "GROUP BY presence, reason;"))
-    facts = event_facts(eid=eid, kind="30023 <span class=\"unit\">long-form content</span>", created=int(created.timestamp()),
-                        ins=ins, note=None, marks_words=marks_words)
+    ans = answer([write_line(3, 4, "2026-10-01", tail_write), presence_part(p, "/events/" + eid),
+                  third_line(eid, None, gone_of(p), refs)], answer_src(eid, json_path))
+    facts = event_facts(eid=eid, kind=30023, created=int(created.timestamp()), ins=ins, note=None, marks_words=marks_words)
     # kind:pubkey:d: the key breaks 32/32, its colon ends the line, the d tag starts the next one
     k = S.PUBKEY
-    facts.insert(2, ("address", f'<span class="id64"><span>30023:{k[:32]}</span><span>{k[32:]}:</span></span>'
-                                f'<wbr>{d(D_TAG)}'))
+    facts.insert(3, ("coordinate", f'<span class="id64"><span>30023:{k[:32]}</span><span>{k[32:]}:</span></span>'
+                                   f'<wbr>{d(D_TAG)}', versions))
     # the naddr in lines of 32 characters, as an id: every line breaks at the same place on every page
-    facts.insert(3, ("naddr", '<span class="d id64 lines">' + "<wbr>".join(f"<span>{NADDR[i:i + 32]}</span>" for i in range(0, len(NADDR), 32))
+    facts.insert(4, ("naddr", '<span class="d id64 lines">' + "<wbr>".join(f"<span>{NADDR[i:i + 32]}</span>" for i in range(0, len(NADDR), 32))
                      + "</span>"))
     content = W.block("content", "Content", author_line()
-                      + f'<div class="content" data-check-skip="fonts">{W.esc(ARTICLE_CUT + " …" if text is ARTICLE else text)}</div>' + meta,
+                      + stranger(W.esc(ARTICLE_CUT + " …" if text is ARTICLE else text)) + meta,
                       aside=f"plain text{SEP}links not followed" + (f"{SEP}cut at&nbsp;{q(4, 'KB')}" if text is ARTICLE else ""),
                       span=12 if text is ARTICLE else 7,
                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{eid}",
@@ -655,48 +792,50 @@ def article(eid, created, ins, marks_words, p, seen, chart, json_path, top="", t
           "tags": [["d", D_TAG], ["title", text.split("\n", 1)[0].removeprefix("# ")], ["published_at", str(int(created.timestamp()))],
                    ["t", "nostr"], ["t", "relays"], ["t", "statistics"]],
           "content": text, "sig": sig_of(eid)}
-    signed = W.block("signed", "Signed event",
-                     f'<pre class="code signed" data-check-skip="fonts">{W.esc(event_json(ev))}</pre>'
-                     + W.cap("Copy: one click selects the whole event."),
-                     aside="exactly as stored", source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{eid}",
-                                                               sql=f"SELECT id, pubkey, created_at, kind, tags, content, sig\n"
-                                                                   f"FROM bb.event_by_id(id = '{eid}');"))
-    replaced = "replaced" in marks_words.split(" · ")
-    return (title_of(f"kind {d(30023)} (long-form content)", eid, json_path,
-                     extra=[f"marked {d('replaced')}"] if replaced else None)
+    replaced = marks_words == "replaced"
+    return (title_of(kind_link(30023, "long-form content"), eid, json_path,
+                     extra=["marked replaced"] if replaced else None)
             + top + "\n" + ans + after
             # a long article is taller than the facts: the facts first, then the text over the whole width (its
             # lines keep the measure), so no column stands empty beside it
             + "\n" + (W.grid(facts_block(facts, eid, span=12), content) if text is ARTICLE else W.grid(content, facts_block(facts, eid)))
             + "\n" + small_provenance(eid, p, seen, chart, created)
-            + "\n" + W.grid(signed))
+            + "\n" + W.grid(signed_block(ev, "exactly as stored")))
+
+
+def seen_description(p, seen=None):
+    """The share text of an event page: counts and the day of the data, no content of the event (web.md#share)."""
+    return (f"Served by {p['served']:,} and announced by {p['announced']:,} of {p['relays']:,} collected relays at "
+            f"{S.AS_OF:%Y-%m-%d}.")
 
 
 def address_page():
     versions = a(f"/events?kinds=30023&authors={S.NPUB}&%23d={D_TAG}", f'<span class="nowrap">{n(4)} versions stored</span>')
-    # the address after the answer about presence, as a note: the same form as the replaced version
-    after = "\n" + W.notice("note", "This event is the current version of its address",
-                           f'The address {d("30023:74b5…9742:")}<wbr>{d(D_TAG)} has {versions}. {CURRENT_RULE}')
-    body = article(ADDR_ID, ADDR_CREATED, "2026-12-01", "not deleted · not expired · not vanished · current version",
-                   ADDR_P, ADDR_SEEN, "address-timeline", f"/v1/events/{NADDR}", top=after,
+    # the coordinate after the answer about presence, as a note: the same form as the replaced version
+    after = "\n" + W.notice("note", "This event is the current version of its coordinate",
+                           f'The coordinate {COORD_SHORT} has {versions}. {CURRENT_RULE}')
+    body = article(ADDR_ID, ADDR_CREATED, "2026-12-01", "none", ADDR_P, ADDR_SEEN, "address-timeline", f"/v1/events/{NADDR}", top=after,
                    tail_write=f"{SEP}{W.lens('presence', 'unknown', 'not asked', True)} on {n(1)}: {W.relay('wss://nostr.example.org')}")
     return W.Page("event-address.html", f"/events/{NADDR}", "Event 30023:74b5…9742", body, place="Events",
-                  json=f"/v1/events/{NADDR}", cli=f"bigbrotr event {COORD}",
-                  state="an address (naddr1 or kind:pubkey:d): the current version")
+                  json=f"/v1/events/{NADDR}", cli=f"bigbrotr event {COORD}", operator=False, public=True,
+                  footer_lines=[at_line(ADDR_ID)], share_title=f"Event {short_text(ADDR_ID)} · kind 30023",
+                  description=seen_description(ADDR_P, ADDR_SEEN),
+                  state="a coordinate (naddr1 or kind:pubkey:d): the current version")
 
 
 def replaced_page():
     note = "\n" + W.notice("note", "Replaced by a newer version",
-                           f"The address {d('30023:74b5…9742:')}<wbr>{d(D_TAG)} has a newer version: "
+                           f"The coordinate {COORD_SHORT} has a newer version: "
                            f"{a(f'/events/{NADDR}', short_id(ADDR_ID))} of {W.at('2026-12-01 11:11:00Z')}. This page shows the "
                            "version that was asked for by its id, as it was stored.")
-    body = article(OLD_ID, OLD_CREATED, "2026-11-24", "not deleted · not expired · not vanished · replaced",
-                   OLD_P, OLD_SEEN, "replaced-timeline", f"/v1/events/{OLD_ID}", top=note,
+    body = article(OLD_ID, OLD_CREATED, "2026-11-24", "replaced", OLD_P, OLD_SEEN, "replaced-timeline", f"/v1/events/{OLD_ID}", top=note,
                    tail_write=f"{SEP}{W.lens('presence', 'unknown', 'not asked', True)} on {n(1)}: {W.relay('wss://nostr.example.org')}",
-                   refs=(0, 6, 0, 0), text=DRAFT, size=f"{len(DRAFT.encode()):,}")
+                   refs=(0, 6, 0, 0), text=DRAFT, size=f"{len(DRAFT.encode()):,}", versions="an older version of 4")
     return W.Page("event-replaced.html", f"/events/{OLD_ID}", f"Event {short_text(OLD_ID)}", body, place="Events",
-                  json=f"/v1/events/{OLD_ID}", cli=f"bigbrotr event {OLD_ID}",
-                  state="an older version of an address, opened by its id (marks.replaced)")
+                  json=f"/v1/events/{OLD_ID}", cli=f"bigbrotr event {OLD_ID}", operator=False, public=True,
+                  footer_lines=[at_line(OLD_ID)], share_title=f"Event {short_text(OLD_ID)} · kind 30023",
+                  description=seen_description(OLD_P, OLD_SEEN),
+                  state="an older version of a coordinate, opened by its id (marks.replaced)")
 
 
 def short_id(eid):
@@ -708,13 +847,15 @@ def short_text(eid):
 
 
 # ---------------------------------------------------------------- a kind stored lean
-LEAN_ID = "c49f2e07b81d4a63f5e09c2b7d18a4e6f30b9c5d2e7a14f8b6c03d9e5a2f40d5"
 LEAN_PUB = "e2ccf7cf20403f3f2a4a55b328f0de3be38558a7d5f33632fdaaefc726c1c8eb"
 LEAN_NPUB = npub1(LEAN_PUB)
+NO_LIST = (f'<p class="first">{W.unknown("The author’s relay list of that time is not stored here")} '
+           f'<span class="aside-w">(no kind {d(10002)} of <span class="d" lang="">sato</span> held at <code>created_at</code> among '
+           "the versions stored here)</span></p>")
 
 
 def lean_page():
-    created = 1795874650                   # 2026-11-28 14:04:10
+    created = int(LEAN_CREATED.timestamp())
     ev = {"id": LEAN_ID, "pubkey": LEAN_PUB, "created_at": created, "kind": 7,
           "tags": [["e", S.EID], ["p", S.PUBKEY]], "content": None, "sig": sig_of(LEAN_ID)}
     note = W.notice("note", f"Content not kept for kind {d(7)} (level {d('lean')})",
@@ -722,37 +863,31 @@ def lean_page():
                     f"Kept: <code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, "
                     f"<code>tags</code>, <code>sig</code>; content length {q(2, 'B')}. This event cannot be served back as a "
                     "valid Nostr event.")
-    tags = tags_table(ev["tags"]) + W.say(f"A reaction to event {a(EV_PATH, d(SHORT))}, a note by <span class=\"d\">{W.esc(S.NAME)}</span>.")
+    tags = tags_table(ev["tags"]) + W.say(f"A reaction to event {a(EV_PATH, d(SHORT))}, a note by <span class=\"d\" lang=\"\">{W.esc(S.NAME)}</span>.")
     content = W.block("content", "Content",
                       author_line(name="sato", npub=LEAN_NPUB, nip05=None, pubkey=LEAN_PUB)
                       + W.say(W.unknown("content not kept for kind 7") + ' (<code>"7" = "lean"</code>).')
                       + f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}'
-                        f"{stamp(datetime.fromtimestamp(created, UTC), ms=False)}{SEP}tags: <code>e</code>, <code>p</code></p>"
+                        f"{stamp(LEAN_CREATED, ms=False)}{SEP}tags: <code>e</code>, <code>p</code></p>"
                       + tags,
                       aside=f"level {d('lean')}", span=7,
                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{LEAN_ID}",
                                    sql=f"SELECT level, content, tags FROM bb.event_by_id(id = '{LEAN_ID}');"))
-    facts = event_facts(eid=LEAN_ID, kind="7 <span class=\"unit\">reaction</span>", created=created, level="lean",
-                        level_words="content not kept; tags and signature kept", note=None)
-    facts[2] = ("author", f'<a href="{W.href("/authors/" + LEAN_NPUB)}"><span class="d">{W.fmt.ident(LEAN_NPUB, 32)}</span></a>')
-    lean_p = {"relays": 1482, "served": 9, "announced": 1, "absent": 402, "unknown": 1070,
+    facts = event_facts(eid=LEAN_ID, kind=7, created=created, level="lean", note=None, npub=LEAN_NPUB)
+    lean_p = {"relays": 1482, "served": 9, "announced": 1, "absent": 402, "gone": 0, "unknown": 1070,
               "unknown_by_reason": {"not_asked": 1048, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0}}
-    ans = answer([f'<p class="first">{W.unknown("The author\u2019s relay list of that time is not stored here")} '
-                  f'<span class="aside-w">(no kind {d(10002)} of <span class="d">sato</span> held at <code>created_at</code> among the versions '
-                  "stored here)</span></p>",
-                  f"<p>{presence_line(lean_p, AT_WORDS, f'/events/{LEAN_ID}')}</p>",
-                  third_line(LEAN_ID, None, 0, (0, 0, 0, 0))],
-                 W.src(["bb.presence_of(id, at)", "bb.write_relay_span"], json=f"/v1/events/{LEAN_ID}",
-                       sql=f"SELECT presence, reason, count() AS relays\nFROM bb.presence_of(id = '{LEAN_ID}', at = now())\n"
-                           "GROUP BY presence, reason;"))
-    body = (title_of(f"kind {d(7)} (reaction)", LEAN_ID, f"/v1/events/{LEAN_ID}", level="lean")
+    ans = answer([NO_LIST, presence_part(lean_p, f"/events/{LEAN_ID}"), third_line(LEAN_ID, None, 0, (0, 0, 0, 0))],
+                 answer_src(LEAN_ID))
+    body = (title_of(kind_link(7, "reaction"), LEAN_ID, f"/v1/events/{LEAN_ID}", level="lean")
             + "\n" + note + "\n" + ans
             + "\n" + W.grid(content, facts_block(facts, LEAN_ID))
-            + "\n" + small_provenance(LEAN_ID, lean_p, LEAN_SEEN, "lean-timeline", datetime.fromtimestamp(created, UTC))
+            + "\n" + small_provenance(LEAN_ID, lean_p, LEAN_SEEN, "lean-timeline", LEAN_CREATED)
             + "\n" + W.grid(signed_block(ev, "as stored, not a valid Nostr event", not_kept="<code>content</code> (level "
                                          "<code>lean</code>): the document gives <code>null</code>.")))
     return W.Page("event-lean.html", f"/events/{LEAN_ID}", f"Event {short_text(LEAN_ID)}", body, place="Events",
-                  json=f"/v1/events/{LEAN_ID}", cli=f"bigbrotr event {LEAN_ID}", state="a kind stored lean: content not kept")
+                  json=f"/v1/events/{LEAN_ID}", cli=f"bigbrotr event {LEAN_ID}", operator=False, public=True,
+                  footer_lines=[at_line(LEAN_ID)], share_title=f"Event {short_text(LEAN_ID)} · kind 7",
+                  description=seen_description(lean_p, LEAN_SEEN), state="a kind stored lean: content not kept")
 
 
 # ---------------------------------------------------------------- provenance off for the insert period
@@ -773,11 +908,11 @@ def unrecorded_page():
          "recorded from then on, never for the time before.</p>",
          f"<p>First live sighting: {nr}{SEP}" + refs_words(UNREC_ID, (3, 12, 0, 0)) + "</p>"],
         W.src(["bb.event_by_id(id)"], json=f"/v1/events/{UNREC_ID}",
-              sql=f"SELECT id, ins\nFROM bb.event_by_id(id = '{UNREC_ID}');"))
+              sql=f"SELECT id, insert_day\nFROM bb.event_by_id(id = '{UNREC_ID}');"))
     facts = event_facts(eid=UNREC_ID, created=created, ins="2026-03-14", provenance="off", note=None)
     facts[-1] = ("provenance", d("off"), f"for the insert days {W.day('2026-02-01')} to {W.day('2026-03-31')}")
     meta = f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}{stamp(datetime.fromtimestamp(created, UTC), ms=False)}{SEP}no tags</p>'
-    content = W.block("content", "Content", author_line() + f'<div class="content">{W.esc(text)}</div>' + meta,
+    content = W.block("content", "Content", author_line() + stranger(W.esc(text), fonts=False) + meta,
                       aside=f"plain text{SEP}links not followed", span=7,
                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{UNREC_ID}",
                                    sql=f"SELECT content, tags FROM bb.event_by_id(id = '{UNREC_ID}');"))
@@ -788,51 +923,116 @@ def unrecorded_page():
                    "not keep which relays sent it.</p></div>",
                    aside="provenance periods from <code>/v1/meta</code>", h=3,
                    source=W.src([], json="/v1/meta", words="the provenance periods of <code>/v1/meta</code>", pg=True)))
-    body = (title_of(f"kind {d(1)} (text note)", UNREC_ID, f"/v1/events/{UNREC_ID}")
+    body = (title_of(kind_link(1, "text note"), UNREC_ID, f"/v1/events/{UNREC_ID}")
             + "\n" + ans + "\n" + W.grid(content, facts_block(facts, UNREC_ID)) + "\n" + prov
             + "\n" + W.grid(signed_block(ev, "exactly as stored")))
     return W.Page("event-unrecorded.html", f"/events/{UNREC_ID}", f"Event {short_text(UNREC_ID)}", body, place="Events",
                   json=f"/v1/events/{UNREC_ID}", cli=f"bigbrotr event {UNREC_ID}",
-                  state="provenance off for the insert period of the event")
+                  state="a token holder: provenance off for the insert period of the event")
 
 
-# ---------------------------------------------------------------- deleted, public mode, anonymous
-DEL_ID = "e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3"
-KIND5 = "7a3e2b9d4c1f08e6a5b3d7c9e1f04a2b6d8c0e3f5a7b9d1c4e6f8a0b2d5c9017"
+# ---------------------------------------------------------------- an event that a deletion request marks
+REQUEST_AT = "2026-12-04 10:12Z"            # deletion_request.created_at of the event document, to the minute
+DEL_TEXT = "Testing the outbox numbers on a fresh key. Please ignore, I will delete this."
 
 
-def deleted_public_page():
-    created = 1795701600                   # 2026-11-26 14:00:00
-    mark = W.notice("note", "Deleted by its author",
-                    f"A kind {d(5)} event of the same author, {a('/events/' + KIND5, short_id(KIND5))} of "
-                    f"{W.at('2026-12-04 10:12:40Z')}, targets it with an <code>e</code> tag (NIP-09). In public mode this page "
-                    "shows its metadata and the mark, not its content, tags or signature.")
-    p_ = {"relays": 1482, "served": 11, "announced": 0, "absent": 380, "unknown": 1091,
-          "unknown_by_reason": {"not_asked": 1060, "refused": 21, "not_provable": 10, "restricted_kind": 0, "removed": 0}}
-    ans = answer([write_line(3, 4, "2026-10-01", f"{SEP}{W.lens('presence', 'absent', 'absent', True)} as of "
-                                                 f"{W.day('2026-12-05')} on {n(1)}: {W.relay('wss://nostr.example.org')}"),
-                  f"<p>{presence_line(p_, AT_WORDS, '/events/' + DEL_ID)}</p>",
-                  third_line(DEL_ID, None, 0, (1, 4, 0, 0))],
-                 W.src(["bb.presence_of(id, at)", "bb.write_relay_span"], json=f"/v1/events/{DEL_ID}",
-                       sql=f"SELECT presence, reason, count() AS relays\nFROM bb.presence_of(id = '{DEL_ID}', at = now())\n"
-                           "GROUP BY presence, reason;"))
-    facts = event_facts(eid=DEL_ID, created=created, ins="2026-11-26", note=None,
-                        marks_words="deleted · not expired · not vanished · current version")
-    facts = [r for r in facts if r[0] not in ("signature",)]
-    facts.append(("content, tags, signature", "not shown: deleted by the author", None, True))
-    # the Content block keeps its place, so the page has the layout of every event page
-    withheld = W.block("content", "Content",
-                       W.say("<b>Not shown</b>: deleted by the author. In public mode the content, the tags and the signature of a deleted event are not "
-                             "served; its id, its marks and its sightings stay."), span=7,
-                       source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{DEL_ID}",
-                                    sql=f"SELECT deleted FROM bb.event_by_id(id = '{DEL_ID}');"))
-    body = (title_of(f"kind {d(1)} (text note)", DEL_ID, f"/v1/events/{DEL_ID}", checks=False,
-                     extra=[f"marked {d('deleted')}"])
-            + "\n" + mark + "\n" + ans + "\n" + W.grid(withheld, facts_block(facts, DEL_ID, span=5))
-            + "\n" + small_provenance(DEL_ID, p_, DEL_SEEN, "deleted-timeline", datetime.fromtimestamp(created, UTC)))
-    return W.Page("event-deleted-public.html", f"/events/{DEL_ID}", f"Event {short_text(DEL_ID)}", body, place="Events",
-                  json=f"/v1/events/{DEL_ID}", operator=False, public=True,
-                  state="an anonymous visitor, public mode: a deleted event shows its metadata and the mark")
+def deletion_block(span=12):
+    """The deletion request that marks the event (marks.deletion_requested, deletion_request {id, created_at}): when,
+    by which kind 5 event, and the presence of the page split at the time of the request. The page says "asked to
+    delete", never "deleted": the event is on the page."""
+    gone, kept, unk = DEL_SINCE
+    since = W.inline([f"{a('#gone', 'not returned when asked')} by {n(gone)} relays",
+                      f"{a('#seen', 'still served')} by {n(kept)}", f"unknown {n(unk)}"], "since")
+    # deletion_request {id, created_at} is a field that api.md does not hold yet (web.md#words)
+    return W.provisional("deletion_request") + W.block("deletion", "The author asked to delete this event",
+                   W.say(f"On {W.at(REQUEST_AT)}, with the kind {d(5)} event {a('/events/' + KIND5, short_id(KIND5))}: a "
+                         "deletion request of the same author that names this event (NIP-09). Since then:")
+                   + since
+                   + W.cap(f"The {n(gone + kept + unk)} relays that had served the event before the request. “Unknown”: "
+                           "not asked again since the request. A relay that still serves the event may never have "
+                           "received the request."),
+                   aside="deletion requested", span=span,
+                   source=W.src(["bb.event_by_id(id)", "bb.transition", "bb.presence_of(id, at)"], json=f"/v1/events/{DEL_ID}",
+                                sql=f"SELECT relay_url, change, at, session\nFROM bb.transition\n"
+                                    f"WHERE created_at = {int(DEL_CREATED.timestamp())} AND id = '{DEL_ID}'\n"
+                                    "  AND at >= '2026-12-04 10:12:40'\nORDER BY at;"))
+
+
+def deletion_requested_page():
+    """A marked event, for an anonymous reader: every reader sees it as it is stored, with its content, its tags, its
+    signature and its mark. The block of the request stands under the answer."""
+    created = int(DEL_CREATED.timestamp())
+    absent = [W.relay("wss://nos.lol"), W.relay("wss://relay.primal.net"), W.relay("wss://nostr.example.org")]
+    ans = answer([write_line(1, 4, "2026-10-01", f"{SEP}{W.lens('presence', 'absent', 'absent', True)} as of "
+                                                 f"{W.day('2026-12-05')} on {n(3)}: " + ", ".join(absent)),
+                  presence_part(DEL_P, "/events/" + DEL_ID),
+                  third_line(DEL_ID, None, DEL_P["gone"], (1, 4, 0, 0), cause="removal cause <code>deleted</code>")],
+                 answer_src(DEL_ID))
+    cause = f"<code>deleted</code>: after the request {a('/events/' + KIND5, short_id(KIND5))}"
+    last = DEL_GONE[-1]
+    cur = W.cursor([int(t(last[3]).timestamp() * 1000), url_of(last[0])], f"id={DEL_ID}&presence=absent")
+    gone = gone_block(DEL_ID, int(DEL_CREATED.timestamp()),
+                      [(h, f, m, at_, s, "gone", cause) for h, f, m, at_, s in DEL_GONE], DEL_P["gone"], span=12,
+                      pager=W.pager(f"relays {d(1)} to {d(len(DEL_GONE))} of {n(DEL_P['gone'])}{SEP}ordered by the time of the audit",
+                                    f"/events/{DEL_ID}?presence=absent&cursor={cur}", next_text="More relays"))
+    prov = small_provenance(DEL_ID, DEL_P, DEL_SEEN, "deleted-timeline", DEL_CREATED, gone=gone)
+    ev = {"id": DEL_ID, "pubkey": S.PUBKEY, "created_at": created, "kind": 1, "tags": [["t", "test"]], "content": DEL_TEXT,
+          "sig": sig_of(DEL_ID)}
+    facts = event_facts(eid=DEL_ID, created=created, ins="2026-11-26", note=None, marks_words="deletion requested")
+    meta = (f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}{stamp(DEL_CREATED, ms=False)}'
+            f"{SEP}{q(len(DEL_TEXT.encode()), 'B')}{SEP}tags: <code>t</code></p>" + tags_table(ev["tags"]))
+    body = (title_of(kind_link(1, "text note"), DEL_ID, f"/v1/events/{DEL_ID}", extra=["marked deletion requested"])
+            + "\n" + ans + "\n" + W.grid(deletion_block())
+            + "\n" + W.grid(content_block(DEL_TEXT, meta, eid=DEL_ID), facts_block(facts, DEL_ID))
+            + "\n" + prov + "\n" + W.grid(signed_block(ev, "exactly as stored")))
+    return W.Page("event-deletion-requested.html", f"/events/{DEL_ID}", f"Event {short_text(DEL_ID)}", body, place="Events",
+                  json=f"/v1/events/{DEL_ID}", cli=f"bigbrotr event {DEL_ID}", footer_lines=[at_line(DEL_ID)],
+                  operator=False, public=True, share_title=f"Event {short_text(DEL_ID)} · kind 1",
+                  description=seen_description(DEL_P, DEL_SEEN),
+                  state="an anonymous reader: an event that a deletion request marks, as it is stored, with its mark and what "
+                        "followed the request")
+
+
+# ---------------------------------------------------------------- an encrypted kind
+ENC_TO = hashlib.sha256(b"the receiver of the direct message").hexdigest()
+ENC_BYTES = 412
+
+
+def encrypted_page():
+    """An encrypted kind, for an anonymous reader: every reader sees it as any other kind, at the level it is stored. The
+    ciphertext is not kept at level lean; the id, the time, the tags and the signature are. Kind 4 is also a restricted
+    kind: relays serve it only to the keys it names, so its absence is never claimed."""
+    created = int(ENC_CREATED.timestamp())
+    ev = {"id": ENC_ID, "pubkey": LEAN_PUB, "created_at": created, "kind": 4, "tags": [["p", ENC_TO]], "content": None,
+          "sig": sig_of(ENC_ID)}
+    asked = "not asked again: no audit runs for a restricted kind"
+    delay = delay_words("live", t(ENC_SEEN[0][2]), ENC_CREATED)
+    ans = answer([NO_LIST, presence_part(ENC_P, "/events/" + ENC_ID, restricted=True),
+                  third_line(ENC_ID, delay, 0, (0, 0, 0, 0), asked=asked)], answer_src(ENC_ID))
+    prov = small_provenance(ENC_ID, ENC_P, ENC_SEEN, "encrypted-timeline", ENC_CREATED)
+    content = W.block("content", "Content",
+                      author_line(name="sato", npub=LEAN_NPUB, nip05=None, pubkey=LEAN_PUB)
+                      + W.say(f"<b>Encrypted kind.</b> The ciphertext is not kept (level <code>lean</code>). Kept: "
+                              "<code>id</code>, <code>pubkey</code>, <code>kind</code>, <code>created_at</code>, "
+                              f"<code>tags</code>, <code>sig</code>, content length {q(ENC_BYTES, 'B')}. BigBrotr never "
+                              "decrypts.")
+                      + f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}{stamp(ENC_CREATED, ms=False)}'
+                        f"{SEP}tags: <code>p</code></p>" + tags_table(ev["tags"]),
+                      aside=f"level {d('lean')}", span=7,
+                      source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{ENC_ID}",
+                                   sql=f"SELECT level, content_len, tags FROM bb.event_by_id(id = '{ENC_ID}');"))
+    facts = event_facts(eid=ENC_ID, kind=4, created=created, level="lean", ins="2026-12-03", note=None, npub=LEAN_NPUB)
+    body = (title_of(kind_link(4, "encrypted direct message"), ENC_ID, f"/v1/events/{ENC_ID}", level="lean",
+                     extra=["encrypted kind", "restricted kind"])
+            + "\n" + ans + "\n" + W.grid(content, facts_block(facts, ENC_ID)) + "\n" + prov
+            + "\n" + W.grid(signed_block(ev, "as stored, not a valid Nostr event", not_kept="<code>content</code>, the "
+                                         "ciphertext (level <code>lean</code>): the document gives <code>null</code>.")))
+    return W.Page("event-encrypted.html", f"/events/{ENC_ID}", f"Event {short_text(ENC_ID)}", body, place="Events",
+                  json=f"/v1/events/{ENC_ID}", cli=f"bigbrotr event {ENC_ID}", footer_lines=[at_line(ENC_ID)],
+                  operator=False, public=True, share_title=f"Event {short_text(ENC_ID)} · kind 4",
+                  description=seen_description(ENC_P, ENC_SEEN),
+                  state="an anonymous reader: an event of an encrypted and restricted kind (kind 4), as it is stored: the "
+                        "ciphertext not kept")
 
 
 # ---------------------------------------------------------------- not found yet, and not found
@@ -854,18 +1054,21 @@ def index_incomplete_page():
                   state="503 index-incomplete: the id index of an insert day is being rebuilt")
 
 
+# the last line of a 404 of an event, for a reader who followed a link: a fact that says why the event can be missing
+NOT_HERE = (f"An event that none of {a('/relays', 'the relays this installation collects from')} served is not here.")
+
+
 def not_found_page():
     body = (W.title("Event", W.ident(MISS_ID), json=f"/v1/events/{MISS_ID}")
-            + "\n" + break_ways(W.notice("note", nothing("No event with this id in the record"),
-                              "No event with this id is stored in this installation, and the id index is complete. This does "
-                              "not say that the event does not exist: this installation has only what the relays it "
-                              "collects sent it.",
-                              "Paste another id, or look at the relays that this installation collects.",
-                              ways=[f"bigbrotr event {MISS_ID}", "bigbrotr relay list"]), MISS_ID)
+            # an anonymous reader who followed a link: no command to type; the box under the note takes another id
+            + "\n" + W.notice("note", nothing("No event with this id in the record"),
+                              "No event with this id is stored in this installation, and the id index is complete.",
+                              "Paste another id in the box under this note.", last=NOT_HERE)
             + "\n" + W.ubox(MISS_ID)
             + "\n" + W.cap(f"HTTP {d(404)} <code>not-found</code>{SEP}{a('/relays', 'Relays collected here')}"))
     return W.Page("event-not-found.html", f"/events/{MISS_ID}", "Not found", body, place="Events",
-                  json=f"/v1/events/{MISS_ID}", status=404, state="404 not-found: the index is complete")
+                  json=f"/v1/events/{MISS_ID}", status=404, operator=False, public=True,
+                  state="404 not-found, an anonymous reader who followed a link: the index is complete")
 
 
 # ---------------------------------------------------------------- imported data only
@@ -890,27 +1093,28 @@ def imported_page():
                   f"<p>No live sighting here: a time from another installation is not an arrival here{SEP}"
                   + refs_words(IMP_ID, (2, 5, 0, 0)) + "</p>"],
                  W.src(["bb.sightings_of(id)"], json=f"/v1/events/{IMP_ID}",
-                       sql=f"SELECT relay_url, method, src, first_seen\nFROM bb.sightings_of(id = '{IMP_ID}')\nORDER BY first_seen;"))
+                       sql=f"SELECT relay_url, method, import_id, first_seen\nFROM bb.sightings_of(id = '{IMP_ID}')\nORDER BY first_seen;"))
     facts = event_facts(eid=IMP_ID, created=created, ins="2026-03-14", note=None)
     facts = [r for r in facts if r[0] != "provenance"]
-    facts.append(("source", f"imported from <code>{IMP_SRC}</code> on {W.day('2026-03-14')}", "<code>src</code> 1: never a local sighting", True))
-    # a served answer from an import says "imported" and names the import (data.md)
-    rows = [[W.relay(url_of(h)), W.lens("presence", "served") + f'{SEP}<span class="words">imported</span>', d(m), stamp(t(f)),
-             f"<code>{IMP_SRC}</code>"] for h, m, f in IMP_SEEN]
+    facts.append(("import", f"imported from <code>{IMP_SRC}</code> on {W.day('2026-03-14')}",
+                  f"import {d(1)} (<code>import_id</code>): never a sighting of this installation", True))
+    # a served answer from an import says "imported"; the import is named once, in the head of the block (data.md)
+    rows = [[W.relay(url_of(h)), W.lens("presence", "served") + f'{SEP}<span class="words">imported</span>', d(m), stamp(t(f))]
+            for h, m, f in IMP_SEEN]
     seen = W.block("seen", f"Seen in the import on {n(len(IMP_SEEN))} relays",
-                   W.table([C("Relay", "key"), C("Presence", "state", r=True), C("Method", "val"), C("First seen", "time"),
-                            C("Source", "val", k="src")], rows, size="mid")
+                   W.table([C("Relay", "key"), C("Presence", "state", r=True), C("Method", "val"), C("First seen", "time")],
+                           rows, size="mid")
                    + W.cap("The times are those of the exporting installation, as it recorded them."),
-                   aside=f"from <code>{IMP_SRC}</code>", h=3,
-                   source=W.src(["bb.sightings_of(id)"], json=f"/v1/events/{IMP_ID}/sightings",
-                                sql=f"SELECT relay_url, method, src, first_seen\nFROM bb.sightings_of(id = '{IMP_ID}')\nORDER BY first_seen;"))
+                   aside=f"import {d(1)}, from <code>{IMP_SRC}</code>", h=3,
+                   source=W.src(["bb.sightings_of(id)"], json=f"/v1/events/{IMP_ID}/relays",
+                                sql=f"SELECT relay_url, method, import_id, first_seen\nFROM bb.sightings_of(id = '{IMP_ID}')\nORDER BY first_seen;"))
     text = "Notes from the relay operators call: retention windows differ more than we thought."
     ev = {"id": IMP_ID, "pubkey": S.PUBKEY, "created_at": created, "kind": 1, "tags": [], "content": text,
           "sig": sig_of(IMP_ID)}
     content = content_block(text,
                             f'<p class="content-meta"><code>created_at</code> {d(created)}{SEP}'
                             f"{stamp(datetime.fromtimestamp(created, UTC), ms=False)}{SEP}tags: none</p>", eid=IMP_ID)
-    body = (title_of(f"kind {d(1)} (text note)", IMP_ID, f"/v1/events/{IMP_ID}")
+    body = (title_of(kind_link(1, "text note"), IMP_ID, f"/v1/events/{IMP_ID}")
             + "\n" + note + "\n" + ans
             + "\n" + W.grid(content, facts_block(facts, IMP_ID))
             + "\n" + W.group("provenance", "Which relays had it", "Only what the import says.", seen)
@@ -918,10 +1122,10 @@ def imported_page():
     return W.Page("event-imported.html", f"/events/{IMP_ID}", f"Event {short_text(IMP_ID)}", body, place="Events",
                   json=f"/v1/events/{IMP_ID}", cli=f"bigbrotr event {IMP_ID}",
                   disabled={"Coverage": "not collected: this installation only imports"},
-                  state="imported data only")
+                  state="a token holder: imported data only")
 
 
 def pages():
     return [event_page(), list_page("event-absent.html", "absent"), list_page("event-unknown.html", "unknown"),
-            address_page(), replaced_page(), lean_page(), unrecorded_page(), deleted_public_page(),
-            index_incomplete_page(), not_found_page(), imported_page()]
+            address_page(), replaced_page(), lean_page(), unrecorded_page(), deletion_requested_page(),
+            encrypted_page(), index_incomplete_page(), not_found_page(), imported_page()]

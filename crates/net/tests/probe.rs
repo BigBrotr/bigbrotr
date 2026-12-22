@@ -64,85 +64,81 @@ async fn probe(run: &Run, ids: Vec<EventId>) -> Option<Probe> {
 /// 4,096 and 500,000 B; step 1 sets `auth_required` only. Source of truth: that table, by hand, one row per case.
 #[test]
 fn classify() {
-    let probe = |class, auth_required, page, frame_limit, broad_filters_refused| Probe {
+    let probe = |class, auth_required, frame_limit, broad_filters_refused| Probe {
         class,
         auth_required,
-        page,
+        page: 500,
         frame_limit,
         broad_filters_refused,
     };
     let cases = [
         // Every step passes: nip77 with the measured frame; step 4 was not sent.
         (
-            (Live::Eose, Some(125_184), History::Passed, 500),
-            probe(Class::Nip77, false, 500, 125_184, false),
+            (Live::Eose, Some(125_184), History::Passed),
+            probe(Class::Nip77, false, 125_184, false),
         ),
         // A small frame of an empty set, no frame, a frame above strfry's: held in the bounds.
         (
-            (Live::Eose, Some(100), History::Passed, 500),
-            probe(Class::Nip77, false, 500, 4_096, false),
+            (Live::Eose, Some(100), History::Passed),
+            probe(Class::Nip77, false, 4_096, false),
         ),
         (
-            (Live::Eose, Some(0), History::Empty(Some(false)), 500),
-            probe(Class::Nip77, false, 500, 4_096, false),
+            (Live::Eose, Some(0), History::Empty(Some(false))),
+            probe(Class::Nip77, false, 4_096, false),
         ),
         (
-            (Live::Eose, Some(600_000), History::Passed, 500),
-            probe(Class::Nip77, false, 500, 500_000, false),
+            (Live::Eose, Some(600_000), History::Passed),
+            probe(Class::Nip77, false, 500_000, false),
         ),
-        // Step 2 fails, step 3 passes: paged. The page is the one known so far.
+        // Step 2 fails, step 3 passes: paged.
         (
-            (Live::Eose, None, History::Passed, 300),
-            probe(Class::Paged, false, 300, 4_096, false),
+            (Live::Eose, None, History::Passed),
+            probe(Class::Paged, false, 4_096, false),
         ),
         // Steps 2 and 3 fail: live. A failed step 3 (silence, `CLOSED`, an event above `until`) has no step 4 and
         // no flag; an empty one has none with no id to ask, none with an id not served, the flag with an id served.
         (
-            (Live::Eose, None, History::Failed, 500),
-            probe(Class::Live, false, 500, 4_096, false),
+            (Live::Eose, None, History::Failed),
+            probe(Class::Live, false, 4_096, false),
         ),
         (
-            (Live::Eose, None, History::Empty(None), 500),
-            probe(Class::Live, false, 500, 4_096, false),
+            (Live::Eose, None, History::Empty(None)),
+            probe(Class::Live, false, 4_096, false),
         ),
         (
-            (Live::Eose, None, History::Empty(Some(false)), 500),
-            probe(Class::Live, false, 500, 4_096, false),
+            (Live::Eose, None, History::Empty(Some(false))),
+            probe(Class::Live, false, 4_096, false),
         ),
         (
-            (Live::Eose, None, History::Empty(Some(true)), 500),
-            probe(Class::Live, false, 500, 4_096, true),
+            (Live::Eose, None, History::Empty(Some(true))),
+            probe(Class::Live, false, 4_096, true),
         ),
         // A flagged relay keeps NIP-77 when step 2 passed.
         (
-            (Live::Eose, Some(8_000), History::Empty(Some(true)), 500),
-            probe(Class::Nip77, false, 500, 8_000, true),
+            (Live::Eose, Some(8_000), History::Empty(Some(true))),
+            probe(Class::Nip77, false, 8_000, true),
         ),
         // Step 1 decides no class: a failed step 1 with NIP-77, and AUTH, which sets the flag of access only.
         (
-            (Live::Failed, Some(8_000), History::Failed, 500),
-            probe(Class::Nip77, false, 500, 8_000, false),
+            (Live::Failed, Some(8_000), History::Failed),
+            probe(Class::Nip77, false, 8_000, false),
         ),
         (
-            (Live::AuthRequired, None, History::Empty(Some(false)), 500),
-            probe(Class::Live, true, 500, 4_096, false),
+            (Live::AuthRequired, None, History::Empty(Some(false))),
+            probe(Class::Live, true, 4_096, false),
         ),
         (
-            (Live::AuthRequired, None, History::Passed, 500),
-            probe(Class::Paged, true, 500, 4_096, false),
+            (Live::AuthRequired, None, History::Passed),
+            probe(Class::Paged, true, 4_096, false),
         ),
     ];
-    for ((live, nip77, history, page), want) in cases {
+    for ((live, nip77, history), want) in cases {
         let answers = Answers {
             live,
             nip77,
             history,
         };
-        assert_eq!(
-            bigbrotr_net::probe::classify(&answers, page),
-            want,
-            "{answers:?}"
-        );
+        assert_eq!(bigbrotr_net::probe::classify(&answers), want, "{answers:?}");
     }
 }
 
@@ -500,26 +496,29 @@ async fn walk_to_end(run: &mut Run, session: SessionId) -> bigbrotr_net::actor::
 }
 
 /// A replay relay behind a tap that cuts its pages at 300: the first walk asks 500 and measures the cut; the next
-/// walk asks 300 from its first page; the probe after them names page 300. Source of truth: the `REQ`s on the wire.
+/// walk asks 300 from its first page; the probe after them names page 500, and the walk after it asks 500 again
+/// (docs/spec/collect.md#class). Source of truth: the `REQ`s on the wire.
 #[tokio::test(start_paused = true)]
 async fn page_from_short_page() {
-    let corpus = fixtures::synthetic(2_000);
+    let corpus = fixtures::synthetic(3_000);
     let net = replay(config(corpus, 1, Vec::new())).await;
     let tap = Tap::spawn(net.addr(0), Some(300)).await;
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
 
-    for (n, from) in [(101, SYNTHETIC_BASE), (102, SYNTHETIC_BASE + 1_000)] {
+    for n in 0..3 {
+        if n == 2 {
+            assert_eq!(probe(&run, Vec::new()).await.unwrap().page, PAGE_START);
+        }
+        let from = SYNTHETIC_BASE + 1_000 * n;
         let w = Window {
             t_from: from,
             t_to: from + 1_000,
         };
-        run.actor.history(w, Class::Paged, SessionId(n), None);
-        let end = walk_to_end(&mut run, SessionId(n)).await;
+        run.actor.history(w, Class::Paged, SessionId(101 + n), None);
+        let end = walk_to_end(&mut run, SessionId(101 + n)).await;
         assert_eq!((end.status, end.window), (Status::Ok, w));
     }
-    let got = probe(&run, Vec::new()).await.unwrap();
-    assert_eq!(got.page, 300);
 
     // The first page of each walk asks the top of its window.
     let first_limit = |from: u64| {
@@ -540,6 +539,7 @@ async fn page_from_short_page() {
     };
     assert_eq!(first_limit(SYNTHETIC_BASE), PAGE_START.to_string());
     assert_eq!(first_limit(SYNTHETIC_BASE + 1_000), "300");
+    assert_eq!(first_limit(SYNTHETIC_BASE + 2_000), PAGE_START.to_string());
 }
 
 /// Which probe step a text of the actor is: 1 to 4, or `None` for any other frame (the live `REQ`, a `CLOSE`).
