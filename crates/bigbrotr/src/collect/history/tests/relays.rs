@@ -2,6 +2,8 @@
 //! runner starts every actor from the registry, as with `relays = "discovered"`. The live subscriptions are those that
 //! each replay relay counts; the sessions and the cursors are read with the SQL of this file.
 
+use std::net::SocketAddr;
+
 use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
 use bigbrotr_replay::fixtures;
 
@@ -198,19 +200,26 @@ async fn full_address_waits_for_a_place() {
     role.stop().await;
 }
 
-/// The open connections of the relays of `net`, as the kernel counts them: their ends at the relay.
-fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> usize {
-    let ports: Vec<String> = (0..relays)
-        .map(|i| format!(":{:04X}", net.addr(i).port()))
+/// The open connections of the relays of `net`, as the kernel lists them: their ends at the relay, each with its peer.
+/// The whole address counts: a relay of another test can have the same port on another loopback address.
+fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> Vec<String> {
+    let relays: Vec<String> = (0..relays)
+        .map(|i| match net.addr(i) {
+            SocketAddr::V4(a) => {
+                let ip = u32::from_ne_bytes(a.ip().octets());
+                format!("{ip:08X}:{:04X}", a.port())
+            }
+            SocketAddr::V6(a) => panic!("a relay on {a}"),
+        })
         .collect();
     let tcp = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
     tcp.lines()
-        .filter(|line| {
+        .filter_map(|line| {
             let mut fields = line.split_whitespace().skip(1);
-            let (local, state) = (fields.next().unwrap(), fields.nth(1).unwrap());
-            state == "01" && ports.iter().any(|p| local.ends_with(p.as_str()))
+            let (local, peer, state) = (fields.next()?, fields.next()?, fields.next()?);
+            (state == "01" && relays.iter().any(|r| r == local)).then(|| format!("{local} {peer}"))
         })
-        .count()
+        .collect()
 }
 
 // Property: with a history pool of one socket, one relay at a time has a probe or a history session, every relay gets
@@ -232,9 +241,15 @@ async fn one_history_socket_serves_all() {
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let nov_14 = fixtures::SYNTHETIC_BASE;
-    let most = AtomicUsize::new(0);
+    let most = Mutex::new(Vec::new());
     role.until("2023-11 of every relay", || async {
-        most.fetch_max(open_sockets(&net, 4), Ordering::SeqCst);
+        let open = open_sockets(&net, 4);
+        {
+            let mut most = most.lock().unwrap();
+            if open.len() > most.len() {
+                *most = open;
+            }
+        }
         let windows = written(&db).await;
         relays.iter().all(|(r, _)| {
             windows
@@ -244,7 +259,8 @@ async fn one_history_socket_serves_all() {
     })
     .await;
     role.stop().await;
-    assert_eq!(most.into_inner(), 5, "4 live places and a pool of 1");
+    let most = most.into_inner().unwrap();
+    assert_eq!(most.len(), 5, "4 live places and a pool of 1: {most:?}");
     let rows: Vec<(u32, i64, i64)> = db
         .clickhouse()
         .query(
