@@ -446,6 +446,8 @@ A guard resumes when free space is above it by 1/15 of `disk_free_min` (12 GB wi
 
 `bigbrotr status disk` lists the partitions that can be dropped now, with their sizes, and says which prune forms free space now and which only above the history guard ([cli.md#status](cli.md#status)).
 
+The governor writes the two facts of that screen that no guard needs into the `store` part of its row ([#status](#status)). `clickhouse_bytes` is every part on the disk of the ClickHouse server, of every database: the engine's own logs and the parts that a merge has replaced are in it, so "other files" is the volume less the free space less this number. `months` is the oldest `created_at` months before the current one, at most 3 (start value), each with its partition value and the bytes of its `events` and `sightings` partitions; the value 0 is every `created_at` before 2020, printed `before 2020-01`. `prune --before` names the month after the last of them.
+
 ```
 01:02:10 alert DiskLow firing · history guard in 9 days at 6.1 GB/day · free 355 GB of 1.8 TB
 03:31:40 governor credit 0 (disk free 299 GB < 300 GB, history guard) · history, audit, import stop
@@ -545,6 +547,8 @@ Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no 
 | compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` | gauge | seconds |
 | backup | rows received → in a successful backup | < 24 h | `bb_jobs_lag_seconds{job="backup"}` | gauge | seconds |
 
+What each job of maintain measures: `stats`, the time since the end of the oldest closed insert day that a statistics table has not done (the lowest `done_ins` of `derived`; no series before a statistics table has a row); `compact`, the time since the end of the first daily run that left a partition which the rule of the compaction names ([data.md#compaction](data.md#compaction)), kept in the checkpoint of the job row `compact`; `backup`, the time since the start of the newest complete backup (no series without a backup target).
+
 Metrics per stage:
 
 | Stage | Metric | Type | Unit | Question |
@@ -594,7 +598,7 @@ Metrics per stage:
 
 The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
 
-Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.5 (discovery metrics).
+Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.4 (the lag of each job of maintain), v0.5 (discovery metrics).
 
 <a id="alerts"></a>
 ## Alerts
