@@ -40,6 +40,10 @@ mod net {
     /// The contact of the second `User-Agent` line of the spec.
     const CONTACT: &str = "mailto:ops@example.org";
 
+    /// The start of the line that `user_agent_on_every_request` prints for each request that the relay read:
+    /// `user_agent_names_the_build` reads these lines of another build.
+    const READ: &str = "the relay read: ";
+
     /// A spec line with the version of this build in place of its own: a build that names its commit has `+` and the
     /// first 7 digits of it after the version.
     fn this_build(line: &str) -> String {
@@ -159,7 +163,6 @@ mod net {
             .map(|r| (r, this_build(&lines[0])))
             .chain(with_contact.iter().map(|r| (r, this_build(&lines[1]))))
         {
-            // Read by user_agent_names_the_build.
             eprintln!("{READ}{}", request.header("user-agent").unwrap());
             assert_eq!(
                 request.header("user-agent"),
@@ -178,9 +181,6 @@ mod net {
             );
         }
     }
-
-    /// The start of the line that `user_agent_on_every_request` prints for each request that the relay read.
-    const READ: &str = "the relay read: ";
 
     /// Builds this test target with `BIGBROTR_BUILD_COMMIT` set to `commit` and runs `tests` of it. The build is in
     /// the target folder of this one and takes its dependencies from there. The debug level of `net`, which nothing
@@ -219,7 +219,7 @@ mod net {
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(!out.status.success(), "{bad:?} built: {err}");
             assert!(
-                err.contains("BIGBROTR_BUILD_COMMIT is Ok("),
+                err.contains("set it to the 40 hex digits of the commit"),
                 "{bad:?} failed for another reason: {err}"
             );
         }

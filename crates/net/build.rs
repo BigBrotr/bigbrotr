@@ -4,7 +4,6 @@
 //! file at run time (docs/spec/census.md#pace). A build without the file ships no range; a file that cannot be read
 //! or does not parse fails the build.
 
-use std::env::VarError;
 use std::path::PathBuf;
 
 // The parser of the binary, so the build refuses exactly the files that the binary would refuse.
@@ -23,19 +22,15 @@ const COMMIT: &str = "BIGBROTR_BUILD_COMMIT";
 /// so one commit has one name, and an empty or cut value never gives the version of a release.
 fn version() -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
-    match std::env::var(COMMIT) {
-        Err(VarError::NotPresent) => Ok(version.to_owned()),
-        Ok(commit)
-            if commit.len() == 40
-                && commit
-                    .bytes()
-                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-        {
-            Ok(format!("{version}+{}", &commit[..7]))
-        }
-        other => Err(format!(
-            "{COMMIT} is {other:?}: set it to the 40 hex digits of the commit as git prints them, or unset it for a \
-             release"
+    let Some(commit) = std::env::var_os(COMMIT) else {
+        return Ok(version.to_owned());
+    };
+    let hex = |c: &&str| c.len() == 40 && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    match commit.to_str().filter(hex) {
+        Some(commit) => Ok(format!("{version}+{}", &commit[..7])),
+        None => Err(format!(
+            "{COMMIT} is {commit:?}: set it to the 40 hex digits of the commit as git prints them, or unset it for \
+             a release"
         )),
     }
 }
