@@ -96,23 +96,6 @@ pub struct RelayReachParams {
     pub network: Option<Network>,
 }
 
-impl RelayReachParams {
-    /// The denominator slot of `cite` (docs/spec/api.md#cut): `days 30 · min_checks 5 · network clearnet`.
-    pub fn slot(&self) -> String {
-        let network = match self.network {
-            None => "",
-            Some(Network::Clearnet) => " · network clearnet",
-            Some(Network::Tor) => " · network tor",
-            Some(Network::I2p) => " · network i2p",
-            Some(Network::Loki) => " · network loki",
-        };
-        format!(
-            "days {} · min_checks {}{network}",
-            self.days, self.min_checks
-        )
-    }
-}
-
 /// The reach of one relay in the window. The four counts of seconds are apart: only `reachable_s` and `unreachable_s`
 /// were judged.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -23,7 +23,7 @@ pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
 use crate::cli::{
-    Class, Failure, Global, Out, RelayListArgs, RelayShowArgs, Style, Time, confirmed,
+    Class, Failure, Global, Out, RelayAliasArgs, RelayListArgs, RelayShowArgs, Style, confirmed,
 };
 use crate::config::{self, Relays};
 use crate::render;
@@ -195,6 +195,8 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let limit = args.page.limit.map_or(PAGE, usize::from);
     let cursor = args.page.cursor.as_deref();
+    // No check is older than 1970.
+    let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
     let shown = if args.sessions {
         lookup::sessions(store, url, &SessionFilter::default(), limit, cursor)
             .await
@@ -205,8 +207,8 @@ pub(crate) async fn shown(
                 CheckType::Open => d::CheckType::Open,
                 CheckType::Read => d::CheckType::Read,
             }),
-            since: args.since.map(|t| first_second(t, now_ms)),
-            until: args.until.map(last_second),
+            since: args.since.map(|t| second(t.first_ms(now_ms))),
+            until: args.until.map(|t| second(t.last_ms(now_ms))),
         };
         lookup::checks(store, url, &filter, limit, cursor)
             .await
@@ -228,27 +230,6 @@ pub(crate) fn print_shown(shown: &Shown, out: &Out) -> u8 {
         }
         Shown::Checks(doc) => out.document(doc.as_ref(), |style| render::relay::checks(doc, style)),
     }
-}
-
-/// The first second of a start bound: a day or a month from midnight UTC, a duration back from `now_ms`.
-fn first_second(t: Time, now_ms: i64) -> u64 {
-    let ms = match t {
-        Time::Day(day) | Time::Month(day) => day.days() * 86_400_000,
-        Time::Instant { ms } => ms,
-        Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
-    };
-    u64::try_from(ms.div_euclid(1000)).unwrap_or(0)
-}
-
-/// The last second of an end bound, which `CheckFilter` includes: the end of the day, or of the month.
-fn last_second(t: Time) -> u64 {
-    let end = match t {
-        Time::Day(day) => day.next_day().days() * 86_400,
-        Time::Month(month) => month.next_month().days() * 86_400,
-        Time::Instant { ms } => ms.div_euclid(1000) + 1,
-        Time::Back { .. } => 0,
-    };
-    u64::try_from(end - 1).unwrap_or(0)
 }
 
 /// The failure of a lookup; `url` is the relay that the command named.
@@ -344,6 +325,14 @@ pub(crate) struct UnblockDoc {
 pub(crate) enum UnblockFormat {
     #[serde(rename = "bigbrotr.relay.unblock/1")]
     V1,
+}
+
+/// `relay alias <url> --of <url>|--none`: the user's decision on an address. This build reads its URLs and does not
+/// write the decision yet.
+pub(crate) fn alias(args: &RelayAliasArgs) -> Result<u8, Failure> {
+    crate::cli::relay_url(&args.url)?;
+    args.of.as_deref().map(crate::cli::relay_url).transpose()?;
+    Err(Failure::unbuilt("relay alias"))
 }
 
 /// `relay block <url>`: after the host is typed on a terminal or given by `--confirm`, the relay is `blocked`

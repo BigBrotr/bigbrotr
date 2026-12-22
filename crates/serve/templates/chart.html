@@ -1,0 +1,34 @@
+{%- macro marks(form, side) -%}
+<svg class="ch {{ form.class }} pl-{{ form.left }}{% if form.right > 0.0 %} pr-{{ form.right }}{% endif %}" width="100%" height="{{ form.height }}" role="img" aria-label="{{ what }}" aria-describedby="nums-{{ id }}"><defs><pattern id="pat-{{ id }}{{ side }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>
+{%- for mark in form.marks -%}
+{%- match mark -%}
+{%- when Mark::Horizontal { y, class } -%}
+<line x1="0" x2="100%" y1="{{ y }}" y2="{{ y }}" class="{{ class }}"/>
+{%- when Mark::Vertical { x, y0, y1 } -%}
+<line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}" class="axis"/>
+{%- when Mark::Rect { x, y, height, class, title } -%}
+<rect {% match x %}{% when Across::Share(from, width) %}x="{{ from }}" width="{{ width }}"{% when Across::Around(middle, width) %}x="{{ middle }}" width="{{ width }}" transform="translate(-{{ width.half() }} 0)"{% endmatch %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if *class == "hatchbox" %} fill="url(#pat-{{ id }}{{ side }})"{% endif %}><title>{{ title }}</title></rect>
+{%- when Mark::Dot { x, y, class, title } -%}
+<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><title>{{ title }}</title><circle r="3.5" class="mk"/></svg>
+{%- when Mark::Lines { y, height, paths } -%}
+<svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ draw::FIELD }} {{ draw::FIELD }}" preserveAspectRatio="none" overflow="visible">{% for (class, d) in paths %}<path d="{{ d }}" class="{{ class }}"/>{% endfor %}</svg>
+{%- when Mark::Text(text) -%}
+<text x="{{ text.x }}"{% if text.dx.0 != 0.0 %} dx="{{ text.dx }}"{% endif %} y="{{ text.y }}"{% match text.anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} text-anchor="middle"{% when Anchor::End %} text-anchor="end"{% endmatch %}{% if !text.class.is_empty() %} class="{{ text.class }}"{% endif %}>
+{%- for (class, words) in text.parts -%}
+{%- if class.is_empty() || *class == "tick" -%}{{ words }}{%- else -%}<tspan class="{{ class }}">{{ words }}</tspan>{%- endif -%}
+{%- endfor -%}
+</text>
+{%- endmatch -%}
+{%- endfor -%}
+</svg>
+{%- endmacro -%}
+<figure class="chart">
+{%- if !key.is_empty() -%}
+<p class="chart-key">{% for words in key %}<span class="kp"><svg class="ch ch-key" width="14" height="14" aria-hidden="true"><defs><pattern id="pat-{{ id }}k{{ loop.index }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs><rect x="0" y="0" width="14" height="14" class="hatchbox" fill="url(#pat-{{ id }}k{{ loop.index }})"/></svg>{{ words }}</span>{% endfor %}</p>
+{%- endif -%}
+{%- for form in forms -%}
+<div class="{% if form.narrow %}chart-n{% else %}chart-w{% endif %}"><p class="chart-y">{{ above }}</p>
+{%- if form.narrow -%}{% call marks(form, "n") %}{% endcall %}{%- else -%}{% call marks(form, "w") %}{% endcall %}{%- endif -%}
+<p class="chart-x">{{ below }}</p></div>
+{%- endfor -%}
+{{ numbers }}{{ source }}</figure>

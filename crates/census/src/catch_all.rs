@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_core::refusal::{Closed, SPREAD_PERMILLE};
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::dial::{DialError, Resolve};
 use bigbrotr_store::Store;
@@ -38,7 +39,7 @@ use bigbrotr_store::pg::{EndpointKey, Network, RelayEndpoint, State};
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::checks::{Net, PARALLEL, Turn, system_time, unix_ms};
+use crate::checks::{Net, PARALLEL, Turn, system_time};
 use crate::monitor::{self, Open, Read, ReadEnd};
 use crate::validate::{self, Budget};
 
