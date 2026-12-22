@@ -654,7 +654,8 @@ $ ./bigbrotr status --json
 { "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810112043000,
   "verdict": { "state": "warn", "reason": "BackupLate", "fix": ["bigbrotr backup run"] },
   "setup": [ { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "docker compose up -d"] } ],
+               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+                       "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": 14, "postgres": 9 },
   "roles": {

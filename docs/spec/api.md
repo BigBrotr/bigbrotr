@@ -1302,7 +1302,8 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
   "setup": [ { "id": "backup", "state": "none",
                "fix": ["set BIGBROTR_BACKUP_URL in .env", "bigbrotr config env", "docker compose up -d"] },
              { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "docker compose up -d"] } ],
+               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+                       "docker compose up -d"] } ],
   "config_hash": "3c1f9a02", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": 9, "postgres": 6 },
   "roles": {

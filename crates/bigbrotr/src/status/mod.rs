@@ -309,6 +309,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         }
     });
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
+    // What collect says of maintain is as old as its part: a stale collect says nothing of now.
+    let maintain_down = !stale && collect.as_ref().is_some_and(|c| c.maintain_down.is_some());
     let setup = setup(&rows.roles);
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);
@@ -324,12 +326,19 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         format: StatusFormat::V1,
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         as_of_ms: now_ms,
-        // The alerts come with v0.3 (#637); until then a stale collect is the one reason.
+        // The alerts come with v0.3 (#637); until then a stale collect, and maintain down as collect judges it, are
+        // the reasons.
         verdict: if stale {
             Verdict {
                 state: VerdictState::Fail,
                 reason: Some("RoleDown".to_owned()),
                 fix: vec!["docker compose up -d collect".to_owned()],
+            }
+        } else if maintain_down {
+            Verdict {
+                state: VerdictState::Fail,
+                reason: Some("RoleDown".to_owned()),
+                fix: crate::alerts::role_fix("maintain"),
             }
         } else {
             Verdict {

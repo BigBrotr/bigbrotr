@@ -832,3 +832,31 @@ async fn alert_targets() {
         assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text:?}");
     }
 }
+
+// status::maintain_down_printed. Property: a fresh part of collect that names maintain down gives the verdict line with
+// the fix for maintain, alone with `-q` and as the first line of the default text, and nothing of the stored value,
+// which a foreign writer of the row may have made; an old part says nothing of maintain: the reason is collect's own
+// `RoleDown`; without the value no verdict line opens the default text. Source of truth: docs/spec/flow.md#alerts
+// (collect evaluates `RoleDown` for maintain; its fix) and docs/spec/cli.md#status (the verdict line is the first).
+#[test]
+fn maintain_down_printed() {
+    let quiet = Style {
+        quiet: true,
+        ..PIPE
+    };
+    let line = "verdict\tfail · RoleDown · fix: docker compose ps; docker compose logs maintain\n";
+    let ok = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+    assert!(text::status(&ok, Variant::Lines, &PIPE).starts_with("collect\t"));
+    let mut p = part(NOW - 1_000);
+    p["maintain_down"] = "maintain status row 31 s old\u{1b}[31m wss://hostile.example".into();
+    let view = build(&rows(governor(NOW, Some(p.clone()))), &derived(), NOW).unwrap();
+    assert_eq!(text::status(&view, Variant::Lines, &quiet), line);
+    let lines = text::status(&view, Variant::Lines, &PIPE);
+    assert!(lines.starts_with(line), "{lines}");
+    assert!(
+        !lines.contains("hostile") && !lines.contains('\u{1b}'),
+        "{lines}"
+    );
+    let old = build(&rows(governor(NOW, Some(p))), &derived(), NOW + 30_001).unwrap();
+    assert_eq!(old.doc.verdict.fix, ["docker compose up -d collect"]);
+}

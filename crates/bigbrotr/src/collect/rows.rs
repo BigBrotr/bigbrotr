@@ -38,6 +38,7 @@ use tokio::sync::watch;
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::stages::States;
+use crate::alerts::{Starts, maintain_down};
 use crate::date::unix_ms;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
@@ -260,6 +261,8 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
+    /// `RoleDown` for maintain (`alerts::maintain_down`).
+    pub(super) maintain_down: Option<String>,
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -270,6 +273,8 @@ pub(super) struct Rows {
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
+    /// The starts of maintain that the ticks saw.
+    starts: Starts,
 }
 
 impl Rows {
@@ -290,6 +295,7 @@ impl Rows {
             actors,
             shares,
             cold,
+            starts: Starts::default(),
         };
         match rows.coordination.relay_statuses().await {
             Ok(listed) => rows.take_pauses(&listed, SystemTime::now()),
@@ -319,13 +325,22 @@ impl Rows {
         hosts.into_iter().collect()
     }
 
-    /// The 10 s tick at `at`: what it saw of the running relays.
-    pub(super) async fn tick(&self, at: SystemTime) -> Seen {
+    /// The 10 s tick at `at`: what it saw of the running relays, and `RoleDown` for maintain, so a dead evaluator
+    /// shows in `status` (docs/spec/flow.md#alerts). A read of its row that fails judges nothing.
+    pub(super) async fn tick(&mut self, at: SystemTime) -> Seen {
         let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
-        self.write(at, running).await
+        let mut seen = self.write(at, running).await;
+        seen.maintain_down = match self.coordination.role_statuses().await {
+            Ok(rows) => maintain_down(&rows, &mut self.starts, unix_ms(at)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
+                None
+            }
+        };
+        seen
     }
 
     /// The stop: the last snapshot of each actor of the role, as `Handle::join` gave it.

@@ -12,6 +12,10 @@ pub(crate) struct Collect {
     pub(crate) at_ms: i64,
     /// The start of this collect, Unix ms.
     pub(crate) since_ms: i64,
+    /// The value of `RoleDown` for maintain at this tick, the one rule that collect evaluates
+    /// (docs/spec/flow.md#alerts); absent while maintain is not down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) maintain_down: Option<String>,
     pub(crate) relays: CollectRelays,
     pub(crate) ingest: Ingest,
     pub(crate) lag: Lag,

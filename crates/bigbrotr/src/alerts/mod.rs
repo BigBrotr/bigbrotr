@@ -21,7 +21,7 @@ use crate::render::form::size;
 use crate::status::stages::{CHAIN_HOT, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
-pub(crate) use eval::{Change, Evaluation, Previous, evaluate};
+pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
@@ -363,25 +363,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RoleDown",
         severity: Severity::Critical,
-        condition: |i| {
-            let down: Vec<String> = i
-                .roles
-                .iter()
-                .filter_map(|r| {
-                    if r.restarts > RESTARTS {
-                        Some(format!(
-                            "{} {RESTARTED} {} times in 10 min",
-                            r.role, r.restarts
-                        ))
-                    } else if !r.stopped && r.age_ms > STALE_MS {
-                        Some(format!("{} status row {} s old", r.role, r.age_ms / 1000))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            (!down.is_empty()).then(|| down.join(", "))
-        },
+        condition: |i| roles_down(&i.roles),
         hold_s: 0,
         at_once: None,
         exists: always,
@@ -536,6 +518,50 @@ pub(crate) fn role_rows(rows: &[RoleStatus], now_ms: i64) -> Vec<RoleRow> {
             since_ms: unix_ms(r.since),
             restarts: 0,
         })
+        .collect()
+}
+
+/// The condition of `RoleDown`: the roles that are down or restart again and again.
+fn roles_down(roles: &[RoleRow]) -> Option<String> {
+    let down: Vec<String> = roles
+        .iter()
+        .filter_map(|r| {
+            if r.restarts > RESTARTS {
+                Some(format!(
+                    "{} {RESTARTED} {} times in 10 min",
+                    r.role, r.restarts
+                ))
+            } else if !r.stopped && r.age_ms > STALE_MS {
+                Some(format!("{} status row {} s old", r.role, r.age_ms / 1000))
+            } else {
+                None
+            }
+        })
+        .collect();
+    (!down.is_empty()).then(|| down.join(", "))
+}
+
+/// `RoleDown` for maintain at `now_ms`, the one rule that collect evaluates (docs/spec/flow.md#alerts): its value on
+/// the row of maintain in `rows`; `None` while maintain ticks, stopped cleanly or never ran. `starts` is what the
+/// ticks of collect before saw: maintain cannot count its own.
+pub(crate) fn maintain_down(
+    rows: &[RoleStatus],
+    starts: &mut Starts,
+    now_ms: i64,
+) -> Option<String> {
+    let mut roles = role_rows(rows, now_ms);
+    roles.retain(|r| r.role == role_name(Role::Maintain));
+    starts.count(&mut roles, now_ms);
+    roles_down(&roles)
+}
+
+/// The commands of the fix of `RoleDown` for `role`.
+pub(crate) fn role_fix(role: &str) -> Vec<String> {
+    rule("RoleDown")
+        .map(Rule::commands)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.replace("<role>", role))
         .collect()
 }
 

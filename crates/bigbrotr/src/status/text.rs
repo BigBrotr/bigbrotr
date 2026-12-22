@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{MemoryUse, RoleState};
+use bigbrotr_core::doc::{MemoryUse, RoleState, VerdictState};
 
 use super::stages::{
     CHAIN_CALM, CHAIN_HOT, Collect, DEDUPE_FALLBACK, MERGES_CALM, MERGES_HOT, PARTS_CALM,
@@ -79,7 +79,7 @@ fn mark(style: &Style, past: bool) -> String {
     if past { style.attention() } else { style.ok() }
 }
 
-/// The verdict line, the whole output of `status -q`.
+/// The verdict line, the whole output of `status -q`; the default text begins with it when it is not `ok`.
 fn verdict(view: &View, style: &Style) -> String {
     let v = &view.doc.verdict;
     let mut text = format!("{:?}", v.state).to_lowercase();
@@ -96,7 +96,10 @@ fn verdict(view: &View, style: &Style) -> String {
 
 /// The collect lines of v0.2 and the memory line (docs/spec/cli.md#status).
 fn lines(view: &View, style: &Style) -> String {
-    let mut s = String::new();
+    let mut s = match view.doc.verdict.state {
+        VerdictState::Ok => String::new(),
+        _ => verdict(view, style),
+    };
     let (Some(role), Some(c)) = (&view.doc.roles.collect, &view.collect) else {
         row(
             &mut s,

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{Verdict, VerdictState};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{Inputs, RESTARTS_MS, RULES, Rule, Severity, rule};
+use super::{Inputs, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
 const COUNTED: &str = "InsertRejected";
@@ -20,10 +20,34 @@ pub(crate) struct Previous {
     rules: BTreeMap<&'static str, Held>,
     /// The column `rejected` of the `governor` row at the last reading that had one.
     rejected: Option<u64>,
-    /// Per role: the start of its run at the last reading, and the starts seen in the last 10 min.
-    starts: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+    starts: Starts,
     /// The first evaluation of this process, Unix ms: `starts` holds no start before it.
     first_ms: Option<i64>,
+}
+
+/// Per role: the start of its run at the last reading, and when each start of the last 10 min was seen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Starts(BTreeMap<&'static str, (i64, VecDeque<i64>)>);
+
+impl Starts {
+    /// Takes the starts of `roles` as read at `now_ms`, and gives each its starts of the last 10 min. The first
+    /// reading of a role is no start: nothing tells whether it is one.
+    pub(super) fn count(&mut self, roles: &mut [RoleRow], now_ms: i64) {
+        for r in roles {
+            let (since, seen) = self
+                .0
+                .entry(r.role)
+                .or_insert_with(|| (r.since_ms, VecDeque::new()));
+            if *since != r.since_ms {
+                *since = r.since_ms;
+                seen.push_back(now_ms);
+            }
+            while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
+                seen.pop_front();
+            }
+            r.restarts = seen.len();
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -160,20 +184,7 @@ impl Previous {
             _ => None,
         };
         next.rejected = i.rejected_total.or(self.rejected);
-        for r in &mut counted.roles {
-            let (since, seen) = next
-                .starts
-                .entry(r.role)
-                .or_insert_with(|| (r.since_ms, VecDeque::new()));
-            if *since != r.since_ms {
-                *since = r.since_ms;
-                seen.push_back(now_ms);
-            }
-            while seen.front().is_some_and(|t| now_ms - t > RESTARTS_MS) {
-                seen.pop_front();
-            }
-            r.restarts = seen.len();
-        }
+        next.starts.count(&mut counted.roles, now_ms);
         let first = *next.first_ms.get_or_insert(now_ms);
         counted.restarts_known = now_ms - first > RESTARTS_MS
             || counted
