@@ -945,8 +945,10 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
     let relay = register(&db, &url(0, "/d")).await;
     let candidate = canonical(&url(1, "/c")).unwrap();
     let mut candidates = vec![candidate];
+    let mut listed = vec![canonical(&url(0, "/d")).unwrap()];
     if matches!(host, Host::Step1) {
         register(&db, &url(1, "/e")).await;
+        listed.push(canonical(&url(1, "/e")).unwrap());
         candidates.clear();
     }
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -970,7 +972,8 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         coordination,
         Duration::from_millis(200),
     );
-    let mut checks = Checks::new(&dialer, None);
+    // Only the registered relays: a candidate that passes before the round reads the registry is a relay to check too.
+    let mut checks = Checks::new(&dialer, Some(&listed));
     let tester = Tester::new(&dialer);
     let passes = if matches!(host, Host::RelayFull) {
         1
