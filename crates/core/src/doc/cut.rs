@@ -28,6 +28,8 @@ pub enum Question {
     Events,
     Replication(CountBy),
     ActiveAuthors,
+    /// v0.5.
+    Delay,
     Deletions,
     Overlap,
     /// `stats relay <url>`.
@@ -46,6 +48,7 @@ impl Question {
             Question::Events => "events",
             Question::Replication(_) => "replication",
             Question::ActiveAuthors => "active-authors",
+            Question::Delay => "delay",
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
             Question::Relay => "relay",
@@ -70,6 +73,7 @@ impl Question {
             | Question::NoHolderLeft
             | Question::SelectiveAbsence => false,
             Question::Events
+            | Question::Delay
             | Question::Deletions
             | Question::Relay
             | Question::ArrivalSpread

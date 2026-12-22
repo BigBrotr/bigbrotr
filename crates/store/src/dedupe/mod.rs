@@ -4,8 +4,10 @@
 //!
 //! The steps of one copy, in the admission stage of collect: `admit` takes the fingerprint of `lookup` as its
 //! closure; a `Known` copy goes to `enter`; an `Unsure` one goes to the fallback read, then to `stray` when `events`
-//! holds its key and to `enter` when it does not. A copy of a kind at level `skip` goes to `skip`: no body of it is
-//! stored, so it is never known, but a NIP-77 session does not fetch it again for 48 h (`skipped`).
+//! holds its key and to `enter` when it does not. `enter` takes the hold of the copy: 48 h for `live` and the recovery
+//! `req` (fill rule 1), the open window alone for a history copy (fill rule 2). A copy of a kind at level `skip` goes
+//! to `skip`: no body of it is stored, so it is never known, but a NIP-77 session does not fetch it again for 48 h
+//! (`skipped`).
 
 pub mod fallback;
 mod table;
@@ -26,6 +28,17 @@ pub use window::Window;
 const ARRIVAL_S: u32 = 48 * 3_600;
 /// A stray, an id that the fallback read found in `events`, holds 1 h: the same id is not read again.
 const STRAY_S: u32 = 3_600;
+
+/// What holds the id of a copy that enters the map (docs/spec/collect.md#dedupe-map, fill rules 1 and 2). Either
+/// way the id stays while its epoch is not acknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// 48 h from the receive time of the copy: a copy of `live`, or of the recovery `req` after a reconnection.
+    Arrival,
+    /// Only an open window that covers its `created_at`: a history copy. The map is sized for the live rule; a
+    /// history backfill brings far more ids in 48 h than that size (#2070).
+    Window,
+}
 
 /// The answer of the dedupe map for the id of an admitted copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +83,8 @@ struct Entry {
     created_at: u64,
     sig8: Option<[u8; 8]>,
     /// The Unix second up to which a time rule holds the entry (48 h after arrival or after a skipped copy, the hold of
-    /// the start load, 1 h after a stray was found); 0 when only an open window holds it.
+    /// the start load, 1 h after a stray was found, the next pass of `expire` while its epoch is open); 0 when only an
+    /// open window holds it.
     until_s: u32,
     kind: u16,
     /// Only copies of a kind at `skip` brought the id: no body of it is stored or in an epoch.
@@ -108,12 +122,17 @@ impl Map {
 
     /// A copy that passed the signature check, in `epoch`. A known id gives `Known`, and an id that a window loaded
     /// takes the fingerprint of this copy, whose signature passed the full check. Any other id gives `New` and enters
-    /// with `epoch`; so does a skipped id, whose kind is kept now. Either way the id holds for 48 h from the receive
-    /// time of the copy (fill rule 1). An id that `lookup` called `Unsure` comes here only after the fallback read
-    /// found no body, or as a live copy when the fallback queue is full.
-    pub fn enter(&mut self, a: &Admitted, epoch: u64) -> Seen {
+    /// with `epoch`; so does a skipped id, whose kind is kept now. With `Hold::Arrival` the id holds for 48 h from the
+    /// receive time of the copy (fill rule 1); with `Hold::Window` the copy adds no time: a new id stays while its
+    /// epoch is open and then while an open window covers it, and a known id keeps the hold it had. An id that
+    /// `lookup` called `Unsure` comes here only after the fallback read found no body, or as a live copy when the
+    /// fallback queue is full.
+    pub fn enter(&mut self, a: &Admitted, epoch: u64, hold: Hold) -> Seen {
         let id = a.event().id;
-        let until_s = second(a.recv_ms()).saturating_add(ARRIVAL_S);
+        let until_s = match hold {
+            Hold::Arrival => second(a.recv_ms()).saturating_add(ARRIVAL_S),
+            Hold::Window => 0,
+        };
         if let Some(e) = self.entries.get_mut(&id) {
             e.until_s = e.until_s.max(until_s);
             if !e.skipped {
@@ -272,6 +291,15 @@ impl Map {
         self.windows.get(&w)?.local_set(relay)
     }
 
+    /// The ids that the map holds, of every fill rule: the value of `bb_store_dedupe_entries`.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "only the gauge reads the size, as a count"
+    )]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     /// The id as the cited id of a `neg` sighting, when its body is stored or in an epoch.
     pub fn known_id(&self, id: &EventId) -> Option<KnownId> {
         self.entries
@@ -284,11 +312,19 @@ impl Map {
             })
     }
 
-    /// Removes every id that no fill rule holds at `now_ms`: its time rule ended and no open window covers its
-    /// `created_at`. A window holds only the ids of the record, so a skipped id leaves after its 48 h. One pass over
-    /// the map: run it after a window closes and once a minute.
+    /// Removes every id that no fill rule holds at `now_ms`: its time rule ended, its epoch is acknowledged, and no
+    /// open window covers its `created_at`. A window holds only the ids of the record, so a skipped id leaves after
+    /// its 48 h. One pass over the map: run it after a window closes and once a minute.
     pub fn expire(&mut self, now_ms: i64) {
         let now_s = second(now_ms);
+        // An id of an epoch not acknowledged yet stays to the next pass: its body is not in `events` yet, so a copy
+        // that missed the map would find no row in the fallback read and bring the body again. Only a history copy
+        // can enter with no time rule (`Hold::Window`).
+        for id in self.open.values().flatten() {
+            if let Some(e) = self.entries.get_mut(id) {
+                e.until_s = e.until_s.max(now_s.saturating_add(1));
+            }
+        }
         let ranges: Vec<(u64, u64)> = self.windows.values().map(Window::range).collect();
         self.entries.retain(|e| {
             e.until_s > now_s
