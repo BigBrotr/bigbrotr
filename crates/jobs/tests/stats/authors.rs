@@ -52,7 +52,7 @@ fn three_days() -> Vec<Ev> {
     for day in 0..3_u8 {
         for n in 0..42_u8 {
             let kind = [1, 7, 1059, 0, 5, 30_023][usize::from(n % 6)];
-            let author = hex32((n % 8) * 36, u64::from(n % 8));
+            let author = hex32((n % 8) * 36, u64::from(n % 8) + 1);
             let at = times[usize::from(n % 7)];
             let id = hex32(n, u64::from(day) * 1_000 + 7);
             let ins = D + i32::from(day);

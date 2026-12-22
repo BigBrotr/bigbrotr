@@ -43,7 +43,7 @@ impl Rig {
     /// A migrated pair with the relays 1 (`A`), 2 (`B`), 3 (`ALIAS`, an alias of 1) and 4 (the pseudo relay of an
     /// import), each table done up to the day before `D`, and collect stopped cleanly: every day before now is closed.
     pub(crate) async fn new() -> Rig {
-        let db = TempDb::without_fsync().await;
+        let db = TempDb::new().await;
         let rig = Rig {
             url: db.postgres_url(),
             db,
