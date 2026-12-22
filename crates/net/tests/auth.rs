@@ -23,6 +23,8 @@ mod auth {
     use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, received, signed, synthetic};
     use bigbrotr_replay::{Class as Serves, Config, Hostile};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
 
     use super::common::actor::{
@@ -533,6 +535,117 @@ mod auth {
             is(&run.open().await, Method::Req, Access::Auth);
             say(&mut conn, r#"["EOSE","live"]"#).await;
             is(&run.open().await, Method::Live, Access::Auth);
+        }
+    }
+
+    /// The pause limit ended the live session, and the next one waits for the 60 s restart when the recovery is refused:
+    /// the copies before the `OK` came to everyone and those after it to the key, so they carry two ids, and only the
+    /// second one opens, with `access = auth`.
+    #[tokio::test(start_paused = true)]
+    async fn waiting_live_session_gets_a_new_id_at_the_ok() {
+        let events = synthetic(2);
+        let relay = Raw::bind().await;
+        let mut run = spawn_auth(relay.addr, Some(BASE_MS - 3_600_000), Some(signer()));
+        let mut conn = challenged(&relay, "c-1").await;
+        hear(&mut conn).await;
+        hear(&mut conn).await;
+        let gap = run.open().await;
+        say(&mut conn, r#"["EOSE","live"]"#).await;
+        let live = run.open().await;
+        run.actor.hold_reads(true);
+        ended(&run.end().await, &live, Status::Interrupted);
+        run.actor.hold_reads(false);
+        say(&mut conn, r#"["CLOSED","gap","auth-required: sign in"]"#).await;
+        ended(&run.end().await, &gap, Status::RefusedAuth);
+        let auth = hear(&mut conn).await;
+        say_event(&mut conn, "live", &events[0]).await;
+        say(&mut conn, &ok(&auth, true, "")).await;
+        say_event(&mut conn, "live", &events[1]).await;
+        let mut ids = Vec::new();
+        let opened = loop {
+            match run.next().await {
+                Report::Copy { copy, .. } => ids.push((copy.event().id, copy.session())),
+                Report::SessionOpen(open) if open.method == Method::Live => break open,
+                Report::SessionOpen(open) => is(&open, Method::Req, Access::Auth),
+                Report::SessionEnd(end) => assert_eq!(end.access, Access::Auth),
+                other => panic!("{other:?}"),
+            }
+        };
+        is(&opened, Method::Live, Access::Auth);
+        assert_eq!(ids.len(), 2);
+        assert_eq!((ids[0].0, ids[1].0), (events[0].id, events[1].id));
+        assert_ne!(ids[0].1, opened.session);
+        assert_eq!(ids[1].1, opened.session);
+    }
+
+    /// The authenticated history socket is lost between two pages: the session with `access = auth` ends there and asks
+    /// nothing on a new connection, which would read anonymously. The next window does, from its own top.
+    #[tokio::test(start_paused = true)]
+    async fn lost_authenticated_socket_ends_the_walk() {
+        let sub = |text: &str| text.split('"').nth(3).unwrap().to_owned();
+        let refuse = r#""auth-required: sign in"]"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_history_auth(listener.local_addr().unwrap(), Some(signer()));
+        run.actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let mut ws = accept(&listener).await;
+        ws.send(Message::text(r#"["AUTH","c-1"]"#)).await.unwrap();
+        let req = text(&mut ws).await;
+        let closed = format!(r#"["CLOSED","{}",{refuse}"#, sub(&req));
+        ws.send(Message::text(closed)).await.unwrap();
+        let first = run.open().await;
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let auth = text(&mut ws).await;
+        ws.send(Message::text(ok(&auth, true, ""))).await.unwrap();
+        let req = sub(&text(&mut ws).await);
+        let second = run.open().await;
+        assert_eq!(second.access, Access::Auth);
+        for e in synthetic(3) {
+            let json = String::from_utf8(e.to_json()).unwrap();
+            let event = format!(r#"["EVENT","{req}",{json}]"#);
+            ws.send(Message::text(event)).await.unwrap();
+            copy(&mut run, &e, second.session).await;
+        }
+        let eose = format!(r#"["EOSE","{req}"]"#);
+        ws.send(Message::text(eose)).await.unwrap();
+        // The next page would close the subscription first: the send meets the reset of the connection.
+        ws.get_ref().set_zero_linger().unwrap();
+        drop(ws);
+        let end = loop {
+            match run.next().await {
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                Report::SessionEnd(end) => break end,
+                other => panic!("{other:?}"),
+            }
+        };
+        ended(&end, &second, Status::Interrupted);
+
+        let later = Window {
+            t_from: WINDOW.t_from + 1,
+            ..WINDOW
+        };
+        run.actor.history(later, Class::Paged, SessionId(101), None);
+        let mut ws = accept(&listener).await;
+        let req = text(&mut ws).await;
+        assert!(
+            req.contains(&format!("\"since\":{},", later.t_from)),
+            "{req}"
+        );
+        assert_eq!(run.open().await.access, Access::Anon);
+    }
+
+    async fn accept(listener: &tokio::net::TcpListener) -> WebSocketStream<tokio::net::TcpStream> {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        tokio_tungstenite::accept_async(tcp).await.unwrap()
+    }
+
+    /// The next text frame of the actor on `ws`.
+    async fn text(ws: &mut WebSocketStream<tokio::net::TcpStream>) -> String {
+        loop {
+            if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+                return text.to_string();
+            }
         }
     }
 

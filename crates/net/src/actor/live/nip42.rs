@@ -46,7 +46,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// `OK true` to the `AUTH` of the socket, at `at`: from here on the relay can send what it sends to the key only,
     /// so every session that reads anonymously on the socket ends, and each that opens on it has `access = auth`
     /// (docs/spec/collect.md#auth: copies seen only behind AUTH never mix with anonymous ones). A live session goes on
-    /// at the same instant under the next id, with no gap. The live `REQ` that the relay refused goes out once more
+    /// at the same instant under the next id, with no gap, and one that waits for its start (`Live::next`) takes a new
+    /// id: the copies that came so far carry the old one. The live `REQ` that the relay refused goes out once more
     /// when its slot comes (`asked`), and so does the recovery of the gap that is left, whether it was refused or ran
     /// anonymously. A wish of collect that came meanwhile (`Handle::live`) still holds them. `Some` when a send
     /// fails, which ends the socket.
@@ -60,6 +61,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end(c, live, Status::Ok, at).await;
             let id = self.ctx.shared.ids.next().await;
             self.open_live(c, id, "resume", at).await;
+        }
+        if c.live.next.is_some() {
+            self.stage_next_live(c, at).await;
         }
         if let Some(gap) = c.gap.take() {
             self.end(c, gap, Status::Interrupted, at).await;

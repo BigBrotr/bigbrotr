@@ -280,6 +280,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         if self.nip42.sent() {
             self.close().await;
+            self.nip42 = Nip42::default();
         }
     }
 
@@ -1044,10 +1045,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new take
     /// under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). `Err` as `dial`; `NoPermit` at
-    /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back.
+    /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
+    /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
     async fn open(&mut self, reserve: &mut Option<Permit>) -> Result<Socket, Answer> {
         if let Some(socket) = self.socket.take() {
             return Ok(socket);
+        }
+        if self.nip42.sent() {
+            return Err(Answer::Lost);
         }
         // The permits drop here, their bytes back in the pool for the dial.
         let (held, local) = (
