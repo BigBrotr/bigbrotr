@@ -4,21 +4,20 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod common;
+
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
+use common::{
+    A1, ALL, ANSWER, INS, T0, database, direct, filter, query, rebuild, run, too_broad, with_limit,
+};
 
-/// The insert day of every body: 2026-11-28.
-const INS: i32 = 20_785;
-/// `created_at` of the first body of the fixture.
-const T0: u64 = 1_796_000_000;
-const A1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 /// The author of the 1,000 addresses of `limits_run`.
@@ -30,14 +29,6 @@ const TWIN1: &str = "aaaaaaaaaaaaaaaa0000000000000000000000000000000000000000000
 const TWIN2: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000002";
 /// An id that no body has.
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
-/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may
-/// set for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql), so no limit of the test's own.
-/// The time of a statement on the shared server is no property of an answer: while a disk sync stalls, the whole server
-/// waits, `SELECT 1` too, 20 to 30 s measured, and `Budget::OPERATOR` gives a request 10 s.
-const ANSWER: Budget = Budget {
-    max_time: Duration::from_secs(3_600),
-    ..Budget::OPERATOR
-};
 
 /// The id of body `i`: its first byte out of the order of `i`, so the id order is not the insert order.
 fn id_of(i: usize) -> String {
@@ -155,44 +146,6 @@ fn insert_events(rows: &[Ev]) -> String {
     )
 }
 
-async fn run(db: &TempDb, sql: &str) {
-    db.clickhouse()
-        .query(sql)
-        .execute()
-        .await
-        .unwrap_or_else(|e| panic!("{sql}: {e}"));
-}
-
-/// Builds the rows of `locators` for the insert day as maintain does: a mark, then the rebuild of the marked days.
-async fn rebuild(db: &TempDb, locators: &[Locator]) {
-    for l in locators {
-        marked_day::mark(db.postgres(), *l, INS, SystemTime::now())
-            .await
-            .unwrap();
-    }
-    repair::rebuild_marked(db.store()).await.unwrap();
-}
-
-const ALL: [Locator; 4] = [
-    Locator::IdIndex,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
-];
-
-/// A migrated test database whose relay map loads: the dictionary `canon` logs in as `canon_loader`
-/// (docs/spec/security.md#secrets), made here as the store tests make it, with `SELECT` on the map of this database.
-async fn database() -> TempDb {
-    let db = TempDb::new().await;
-    for sql in [
-        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
-        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
-    ] {
-        run(&db, &sql).await;
-    }
-    db
-}
-
 /// The fixture: the bodies (one of them twice, in two parts, and the lean body raised to full in a later part), the
 /// relays 1 to 4 with 3 an alias of 1 in the relay map, a sighting of each body on relay 4 and on some of 1, 2 and 3,
 /// and every locator.
@@ -255,35 +208,6 @@ async fn fixture() -> TempDb {
     db
 }
 
-/// The core as the reader of the test database, as the CLI opens it.
-async fn query(db: &TempDb) -> Query {
-    let reader = db.reader().await;
-    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    Query::new(
-        db.store_as(&reader).await,
-        db.clickhouse_as(&reader),
-        coordination,
-    )
-    .await
-    .unwrap()
-}
-
-fn filter(json: &str) -> Filter {
-    Filter::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{json}: {e:?}"))
-}
-
-/// The ids of a direct query over `events` with `cond`, in the order of a page.
-async fn direct(db: &TempDb, cond: &str) -> Vec<String> {
-    db.clickhouse()
-        .query(&format!(
-            "SELECT lower(hex(id)) FROM events FINAL WHERE {cond} ORDER BY created_at DESC, id \
-             SETTINGS do_not_merge_across_partitions_select_final = 1"
-        ))
-        .fetch_all()
-        .await
-        .unwrap_or_else(|e| panic!("{cond}: {e}"))
-}
-
 /// Every page of `f` from the first, each next cursor through its text, and the plan of the pages.
 async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
     let mut ids = Vec::new();
@@ -315,11 +239,6 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
     plans.dedup();
     assert_eq!(plans.len(), 1, "{}", f.canonical());
     (ids, plans[0])
-}
-
-/// `json` with `"limit": n` added.
-fn with_limit(json: &str, n: u16) -> String {
-    format!("{}, \"limit\": {n}}}", json.trim_end_matches('}'))
 }
 
 // Property: for one filter per row of docs/spec/api.md#read-paths that this build reads, the pages of the core, walked
@@ -431,6 +350,12 @@ async fn paths_equal_direct() {
             "kind = 1 AND created_at <= 1500000000".to_owned(),
         ),
         (
+            format!(r#"{{"since": {}, "until": {}}}"#, T0 + 3, T0 + 15),
+            Plan::Window,
+            format!("created_at BETWEEN {} AND {}", T0 + 3, T0 + 15),
+        ),
+        ("{}".to_owned(), Plan::Window, "1".to_owned()),
+        (
             r#"{"relay": "wss://r1.example.com"}"#.to_owned(),
             Plan::RelaySightings,
             "id IN (SELECT id FROM sightings WHERE relay IN (1, 3))".to_owned(),
@@ -462,8 +387,9 @@ async fn paths_equal_direct() {
     for (json, plan, cond) in &cases {
         let expected = direct(&db, cond).await;
         assert!(!expected.is_empty(), "{json}: the fixture holds no answer");
-        // pages of 1 on two cases only: each page is a few statements, and the host of the gate is shared
-        let sizes: &[u16] = if *plan == Plan::IdIndex || json == r#"{"kinds": [1, 7]}"# {
+        // pages of 1 on a few cases only: each page is a few statements, and the host of the gate is shared
+        let sizes: &[u16] = if matches!(plan, Plan::IdIndex | Plan::Window)
+            || json == r#"{"kinds": [1, 7]}"# {
             &[1, 5, 500]
         } else {
             &[5, 500]
@@ -624,6 +550,12 @@ async fn pages_and_refusals() {
         .unwrap();
     assert!(none.items.is_empty() && none.next.is_none());
     assert_eq!(none.plan, Plan::ByTime);
+    let none = q
+        .events(&filter(r#"{"since": 5, "until": 9}"#), None, ANSWER)
+        .await
+        .unwrap();
+    assert!(none.items.is_empty() && none.next.is_none());
+    assert_eq!(none.plan, Plan::Window);
 
     let refused = |r: Result<_, ReadError>| match r {
         Err(e) => {
@@ -644,8 +576,6 @@ async fn pages_and_refusals() {
         (404, "/docs/problems#not-found".to_owned())
     );
     for (json, status, kind) in [
-        ("{}", 422, "query-too-broad"),
-        (r#"{"since": 5, "until": 9}"#, 422, "query-too-broad"),
         (r#"{"search": "nostr"}"#, 422, "search-unavailable"),
         (
             r#"{"kinds": [1], "search": "nostr"}"#,
@@ -951,7 +881,8 @@ async fn budget_refuses_before_running() {
         max_rows_to_read: 1_000,
         ..ANSWER
     };
-    let refused = |err: &ReadError, json: &str, plan: &str| {
+    // `at_least`: under it the read would fit
+    let refused = |err: &ReadError, json: &str, plan: &str, at_least: u64| {
         let p = err.problem();
         assert_eq!(
             (p.status, p.kind.as_str()),
@@ -965,7 +896,7 @@ async fn budget_refuses_before_running() {
         );
         let estimate = p.estimate.unwrap();
         assert_eq!(estimate.plan, plan);
-        assert!(estimate.rows >= 5_000, "{json}: {}", estimate.rows);
+        assert!(estimate.rows >= at_least, "{json}: {}", estimate.rows);
         assert!(
             p.fix.iter().any(|f| f == "narrow since/until"),
             "{:?}",
@@ -973,16 +904,27 @@ async fn budget_refuses_before_running() {
         );
         assert_eq!(err.exit_code(), 2);
     };
-    for (json, plan) in [
-        (r#"{"kinds": [1]}"#.to_owned(), "by_time"),
+    // a page is refused at a slice of one second, a granule at least, over the three quarters that slices may take
+    let until = T0 + 4_999;
+    for (json, plan, at_least) in [
         (
-            format!(r#"{{"authors": ["{A1}"], "kinds": [1]}}"#),
-            "events_key",
+            format!(r#"{{"kinds": [1], "until": {until}}}"#),
+            "by_time",
+            751,
         ),
-        (format!(r#"{{"addresses": ["30023:{A2}:a"]}}"#), "address"),
+        (
+            format!(r#"{{"authors": ["{A1}"], "kinds": [1], "until": {until}}}"#),
+            "events_key",
+            751,
+        ),
+        (
+            format!(r#"{{"addresses": ["30023:{A2}:a"]}}"#),
+            "address",
+            5_000,
+        ),
     ] {
         let err = q.events(&filter(&json), None, small).await.unwrap_err();
-        refused(&err, &json, plan);
+        refused(&err, &json, plan, at_least);
         let counted = q.count(&filter(&json), small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
     }
@@ -993,7 +935,30 @@ async fn budget_refuses_before_running() {
         id_of(1)
     );
     let err = q.events(&filter(&json), None, small).await.unwrap_err();
-    refused(&err, &json, "id_index");
+    refused(&err, &json, "id_index", 5_000);
+    // a request with no time left is refused before its first statement: the log below holds none of these
+    let late = Budget {
+        max_time: Duration::ZERO,
+        ..Budget::OPERATOR
+    };
+    for json in [
+        "{}".to_owned(),
+        r#"{"kinds": [1]}"#.to_owned(),
+        format!(r#"{{"authors": ["{A1}"], "kinds": [1]}}"#),
+        format!(r#"{{"ids": ["{}"]}}"#, id_of(1)),
+    ] {
+        let f = filter(&json);
+        for err in [
+            q.events(&f, None, late).await.unwrap_err(),
+            q.count(&f, late).await.unwrap_err(),
+        ] {
+            too_broad(&err);
+            assert!(
+                err.to_string().starts_with("the time of the request ended"),
+                "{err}"
+            );
+        }
+    }
     // the operator budget reads the same filter, and its reads are in the log
     let page = q
         .events(&filter(r#"{"kinds": [1]}"#), None, Budget::OPERATOR)
@@ -1004,49 +969,46 @@ async fn budget_refuses_before_running() {
     let log: Vec<(String, String, u64, String, String)> = db
         .query_log(
             &format!(
-                "SELECT log_comment, toString(query_kind), ProfileEvents['ReadCompressedBytes'], \
+                "SELECT log_comment, toString(query_kind), ProfileEvents['SelectedRows'], \
                  Settings['max_execution_time'], Settings['max_rows_to_read'] FROM system.query_log \
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            15,
+            40,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
-    // each refusal (a page, then a count, of each filter) ran its estimate and nothing else; the page of `ids` with
-    // `addresses` read the `id_index` rows and the body of its id, and ended at the estimate of the versions; then
-    // the page inside the budget: the estimate of the range of `by_time`, its batch, the estimate of the bodies,
-    // their read
-    assert_eq!(
-        comments,
-        [
-            "query by_time estimate",
-            "query by_time estimate",
-            "query events_key estimate",
-            "query events_key estimate",
-            "query address estimate",
-            "query address estimate",
-            "query id_index estimate",
-            "query id_index read",
-            "query id_index estimate",
-            "query id_index read",
-            "query id_index estimate",
-            "query by_time estimate",
-            "query by_time read",
-            "query by_time estimate",
-            "query by_time read",
-        ],
-        "{log:?}"
-    );
-    // `ReadCompressedBytes`: the bytes that a statement read from the column files of a table (an estimate reads
-    // only the primary index, which the engine keeps in memory)
-    for (comment, kind, bytes, ..) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
-        assert_eq!((kind.as_str(), *bytes), ("Explain", 0), "{comment}");
+    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range where
+    // the path reads in key order, then the hour and its 12 halves down to one second; a count and `address`: one. The
+    // page of `ids` with `addresses` read the `id_index` rows and the body of its id, and ended at the estimate of the
+    // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, the estimate of the
+    // bodies, their read
+    let mut expected = vec!["query by_time estimate"; 1 + 13 + 1];
+    expected.extend(["query events_key estimate"; 13 + 1]);
+    expected.extend([
+        "query address estimate",
+        "query address estimate",
+        "query id_index estimate",
+        "query id_index read",
+        "query id_index estimate",
+        "query id_index read",
+        "query id_index estimate",
+        "query by_time estimate",
+        "query by_time read",
+        "query by_time estimate",
+        "query by_time read",
+    ]);
+    assert_eq!(comments, expected, "{log:?}");
+    let page = &log[log.len() - 4..];
+    // `SelectedRows`: the rows that a statement read. An estimate reads the row of its own answer and none of a table
+    // (its bytes are no measure: the planner reads the statistics of the columns for it)
+    for (comment, kind, rows, ..) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
+        assert_eq!(kind, "Explain", "{comment}");
+        assert!(*rows <= 1, "{comment}: {rows}");
     }
-    let read: Vec<u64> = log[12..].iter().map(|r| r.2).collect();
-    assert!(read[0] > 0 && read[2] > 0, "{log:?}");
+    assert!(page[1].2 > 100 && page[3].2 > 100, "{log:?}");
     // the page of the operator: each statement has the time left of its 10 s, each read its row limit
-    for (comment, _, _, seconds, rows) in &log[11..] {
+    for (comment, _, _, seconds, rows) in page {
         let seconds: u64 = seconds.parse().unwrap_or(0);
         assert!((1..=10).contains(&seconds), "{comment}: {seconds} s");
         if comment.ends_with(" read") {
