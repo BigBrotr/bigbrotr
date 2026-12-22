@@ -141,7 +141,9 @@ mod tests {
     #[test]
     fn skipped_as_a_session_notes_it() {
         let every_third = |n: u32| {
-            let rules: Vec<String> = (0..n).map(|k| format!(r#""{}":"full""#, k * 3)).collect();
+            let rules: Vec<String> = (0..n)
+                .map(|k| format!(r#""{}":"full""#, k * 3 + 1))
+                .collect();
             format!(r#"{{{},"default":"skip"}}"#, rules.join(","))
         };
         let gaps = |n: u32| {
@@ -163,7 +165,7 @@ mod tests {
             [[1, 6], [8, 65_534]]
         );
         assert_eq!(of(r#"{"default":"skip"}"#), [[0, 65_535]]);
-        assert_eq!(of(&every_third(64)).len(), 64);
+        assert_eq!(of(&every_third(64)).len(), 65);
         assert_eq!(of(&every_third(65)).len(), 64);
         assert_eq!(of(&every_third(200)).len(), 64);
         assert_eq!(of(&gaps(63)).len(), 64);
