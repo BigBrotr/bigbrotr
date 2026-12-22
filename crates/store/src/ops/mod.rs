@@ -249,7 +249,7 @@ impl OpsReport {
 /// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
 pub struct Hooks<'a, P> {
     /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, prune's wait for the writer
-    /// of collect to stop.
+    /// of collect to stop, compaction's wait for the parts that a rewrite replaced.
     pub bound: Option<Duration>,
     pub halt: Option<Halt<'a, P>>,
 }
@@ -389,6 +389,20 @@ async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
 const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
+
+/// The insert days with provenance `off` for any part of the day, as a subquery of `ins` values: collect writes no
+/// sighting then, so `events_without_sighting` of `doctor` leaves their bodies out and `restore` removes none of them
+/// (docs/spec/data.md#write-chain). Each `config_log` row starts a period that ends at the next row; the last one has no
+/// end and holds every insert day from its start (`ins` is a `UInt16`: day 65,535 at most). A day is `off` when an `off`
+/// period starts before the day ends and ends after the day starts: days `floor(start)` to `ceil(stop) - 1`. Rows of the
+/// same instant are ordered by their provenance as well, so each read gives the same days.
+const OFF_DAYS: &str = "SELECT toUInt16(arrayJoin(range(intDiv(greatest(start, 0), 86400000), \
+       least(intDiv(greatest(stop, 0) + 86399999, 86400000), 65536)))) \
+     FROM (SELECT toUnixTimestamp64Milli(at) AS start, provenance, \
+       leadInFrame(toUnixTimestamp64Milli(at), 1, toInt64(65536) * 86400000) \
+         OVER (ORDER BY at, provenance ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS stop \
+       FROM config_log) \
+     WHERE provenance = 'off'";
 
 /// `12,345,678`: the exact count of a result (docs/spec/cli.md#output).
 fn thousands(n: u64) -> String {
