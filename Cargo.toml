@@ -99,6 +99,11 @@ as_conversions = "deny"     # u64 session ids, u32 relay ids, u64 times: TryFrom
 await_holding_lock = "deny"
 large_futures = "warn"
 
+# Line tables, no other debug data: a panic still names its file and line, nobody runs a debugger here, and a first
+# build writes 7 GB, not 17 (2026-12-22).
+[profile.dev]
+debug = "line-tables-only"
+
 # Tests and debug builds: the dependencies optimized, the workspace crates not; debug assertions and overflow
 # checks stay on. The slowest tests spend their time in dependencies (the negentropy reconciliation, the proptest
 # generators, secp256k1), which run many times slower unoptimized; a dependency build runs once per Cargo.lock.
