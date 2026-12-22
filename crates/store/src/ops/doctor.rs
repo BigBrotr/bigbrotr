@@ -144,9 +144,10 @@ pub struct Invariants {
 pub struct PruneInProgress {
     /// The `prune_log` id.
     pub id: u64,
-    /// The form, `months` at v0.3.
+    /// The form: the `what` of its row, `months` (`--before`), `provenance`, `kind`, `level`, `author` or `id`.
     pub what: String,
-    /// The months of the action, `YYYYMM`; 0 is every `created_at` before 2020.
+    /// The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the
+    /// other forms.
     pub months: Vec<u32>,
     /// The last step finished, 0 to 3.
     pub step: u8,
@@ -482,8 +483,8 @@ impl DoctorDoc {
             backup,
             prune: running.map(|r| PruneInProgress {
                 id: r.id,
-                what: "months".to_owned(),
-                months: r.months,
+                what: r.form.what().to_owned(),
+                months: r.form.months().to_vec(),
                 step: r.step,
             }),
             findings,

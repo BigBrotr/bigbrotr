@@ -21,7 +21,7 @@ Every number marked `(measured)` comes from the whole test corpus (167,425,709 e
 11. **A statistic says what was measured, and its name claims no more** ([README.md#claims](README.md#claims)). Its name survives a reader who knows Nostr: clients send events to relays, relays do not fetch them, a relay may drop what the NIPs let it drop, and one installation is one point of view. A statement that a relay holds, lacks or is late on an event counts only events that the relay was expected to hold: events whose author declares it ([#write-relay-span](#write-relay-span)), inside covered windows, and with removals classed by cause ([#removal-causes](#removal-causes)). Every number has a named denominator, a count of things, shown with it. An author statistic counts authors only ([README.md#vocabulary](README.md#vocabulary)): no kind 1059 event enters it. Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") name no statistic.
 12. **The work follows the change, in bounded slices.** The job of day *d* reads only the events that got a row on day *d*, one slice at a time ([#slices](#slices)); a monthly table is computed one month at a time; a rebuild reads one month at a time, and one table is rebuilt alone. No statement computes over the whole record.
 13. **Rows go in place whole.** A step writes into `<table>_next`, and one statement puts the rows in place ([#in-place](#in-place)): a reader sees the table before or after it, never between.
-14. **The jobs take nothing from the writer or the readers, and freshness is not a goal.** Every job statement has a thread and a memory limit and starts on the governor's go-ahead ([#limits](#limits)). A table can be a day behind, or more while history fills old months; every answer is exact for the `as_of` it names.
+14. **The jobs take nothing from the writer or the readers, and freshness gives way first** ([product.md#principles](product.md#principles), P13). Every job statement has a thread and a memory limit and starts on the governor's go-ahead ([#limits](#limits)). A table can be a day behind, or more while history fills old months; every answer is exact for the `as_of` it names.
 
 Release: v0.4
 
@@ -47,7 +47,7 @@ SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.sightings WHERE
 SELECT intDiv(created_at, 3600) AS h, count() AS n FROM bigbrotr.events    WHERE ins = {d} GROUP BY h ORDER BY h;
 ```
 
-The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b})`, so its key set holds at most K keys. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
+The job packs whole hours into slices, the oldest first, and splits an hour above K by minute, then by second; a second above K is one slice. Each statement of the pass reads one slice `[{a}, {b}]`, so its key set holds at most K keys. Both ends are in the slice: a relay can send `created_at` = 2^64 − 1 ([data.md#conventions](data.md#conventions)), and no `UInt64` end is above it. A key took 150 to 220 B (measured, 4 threads, a month of 29.6 M rows: the pass of 1.32 M keys took 287 MiB in key order and 1.22 GiB with a hash `GROUP BY`). So a history day of 91 M events is 20 to 45 slices, not one set of 13 to 20 GB (estimate).
 
 A day costs what it changed. Live data touches the newest one or two months and a few late rows: the late-row test read one month in 0.67 s (measured). A day with rows spread over every month (a history import, from v0.5 every audit day) reads every granule that holds one of its keys, at most the whole `sightings` table: 3.23 G rows in 20.9 s per test corpus day (measured), about 10.5 to 22 min at 10 G events (estimate, linear). The job cannot skip old months: a late row in any month changes its statistics.
 
@@ -90,7 +90,7 @@ CREATE TABLE bigbrotr.day_new (
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 ```
 
-One slice `[{a}, {b})` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at < {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
+One slice `[{a}, {b}]` of the pass. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins = {d} AND created_at >= {a} AND created_at <= {b})`, and `{new_keys}` the same on the full `events` key with `FROM bigbrotr.events`; a rebuild leaves both out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
 
 ```sql
 INSERT INTO bigbrotr.day_pairs
@@ -104,11 +104,11 @@ FROM (SELECT created_at, id,
              minIf(ins, method IN ('live', 'live_auth') AND src = 0) AS ll,
              has({removed_sg}, mon(created_at)) AS readded
       FROM bigbrotr.sightings
-      WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2}
         AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')   -- pseudo relays
       GROUP BY created_at, id, canon) AS p
 LEFT JOIN (SELECT created_at, id, any(pubkey) AS pubkey FROM bigbrotr.events        -- the authors of the slice
-           WHERE created_at >= {a} AND created_at < {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
+           WHERE created_at >= {a} AND created_at <= {b} {keys} AND ins <= {d2} GROUP BY created_at, id) AS a
        ON a.created_at = p.created_at AND a.id = p.id
 SETTINGS optimize_aggregation_in_order = 1;   -- the pairs stream in the order of the sightings key
 
@@ -121,7 +121,7 @@ SELECT created_at, id, kind, x,
        if(empty(lv), 0, lv[1].4)
 FROM (SELECT created_at, id, any(kind) AS kind, groupArray((mi, fs, fl, relay, ll)) AS ps
       FROM bigbrotr.day_pairs
-      WHERE readded = 0 AND created_at >= {a} AND created_at < {b} GROUP BY created_at, id)
+      WHERE readded = 0 AND created_at >= {a} AND created_at <= {b} GROUP BY created_at, id)
 ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t -> t.1, ps))) AS x;
 
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
@@ -134,11 +134,11 @@ FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len, max(
                 argMax(events.tags, events.level), []) AS tgs,
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
       FROM bigbrotr.events
-      WHERE created_at >= {a} AND created_at < {b} {new_keys} AND ins <= {d2}
+      WHERE created_at >= {a} AND created_at <= {b} {new_keys} AND ins <= {d2}
       GROUP BY kind, pubkey, created_at, id
       HAVING fi BETWEEN {d1} AND {d2}) AS e
 LEFT JOIN (SELECT created_at, id, x, fs FROM bigbrotr.day_events
-           WHERE created_at >= {a} AND created_at < {b}) AS de
+           WHERE created_at >= {a} AND created_at <= {b}) AS de
        ON de.created_at = e.created_at AND de.id = e.id AND de.x = e.fi;
 ```
 
@@ -346,7 +346,7 @@ Three tables need the whole set of relays of each event of a month, so one job b
 - It runs for month M on the first closed day after M ends.
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
-- It reads M in slices of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
+- It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)). Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 invalid-filter` ([api.md#cut](api.md#cut)).
 
@@ -1194,7 +1194,7 @@ SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
 FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
       FROM (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)) AS rs
             FROM bigbrotr.sightings       -- per event, its canonical relays of the stored set, all sources
-            WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
               AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN (SELECT relay FROM top)
             GROUP BY created_at, id))
@@ -1268,7 +1268,7 @@ WITH one AS (
   SELECT created_at, id, any(c) AS relay
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import'))
   GROUP BY created_at, id
   HAVING uniqExact(c) = 1 AND any(kind) NOT IN (4, 78, 1059, 30078)),  -- restricted kinds: served only to a party
@@ -1329,7 +1329,7 @@ FROM (
   SELECT any(s.kind) AS kind, uniqExact(if(g.grp = 0, s.c, g.grp)) AS k   -- outside the stored set: a group of one
   FROM (SELECT created_at, id, kind, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
         FROM bigbrotr.sightings
-        WHERE created_at >= {s_from} AND created_at < {s_to} AND ins <= {d}
+        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) AS s
   LEFT JOIN groups AS g ON g.relay = s.c
   GROUP BY s.created_at, s.id)
@@ -1558,12 +1558,13 @@ CREATE TABLE bigbrotr.no_holder_left (
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
+-- one slice of month M (monthly job)
 INSERT INTO bigbrotr.no_holder_left
 WITH
   holders AS (SELECT created_at, id, any(kind) AS kind,
                      dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS fs
               FROM bigbrotr.sightings
-              WHERE created_at >= {m_start} AND created_at < {m_end}
+              WHERE created_at >= {a} AND created_at <= {b}
                 AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
               GROUP BY created_at, id, r),
   audits AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to, ended
@@ -1888,15 +1889,17 @@ WHERE f.target != toFixedString(unhex(repeat('00', 32)), 32)
 
 **The graph.** One edge per row of that answer, from the follower to the followed key, unweighted; the mass of a node is split evenly over its out-edges. The nodes are the keys of an edge and the seeds, numbered 0 to n − 1 in ascending byte order of the key. A winner at `meta` or an empty winner gives no edge. A node with no out-edge is *dangling*: its mass goes back to the seeds. Mutes and reports are not edges ([#later](#later)). ClickHouse gives the job the edges as pairs of node numbers, sorted by (target, source), so the job holds no keys.
 
-**The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so (`converged = 0`, `passes = 256`) and no `rank` row is written: the newest converged run stays in force on every surface, and with no converged run at all the state is `no converged run`. `status` prints the last run with its number, `passes` and `converged: false` (`roles.maintain.rank` of [api.md#res-status](api.md#res-status)); no alert fires for it, because the next run starts from a newer cut ([api.md#res-rank](api.md#res-rank)). Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
+**The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so (`converged = 0`, `passes = 256`) and no `rank` row is written: the newest converged run stays in force on every surface, and with no converged run at all the state is `no converged run`. `status` prints the last run with its number, `passes` and `converged: false` (`roles.maintain.rank` of [api.md#res-status](api.md#res-status)); no alert fires for it, because the next run starts from a newer cut ([api.md#res-rank](api.md#res-rank)). A pass takes the L1 change times α or less, so the change of pass t is at most 2 × 0.85ᵗ and every graph converges by pass 118: the limit of 256 passes ends a run whose arithmetic is wrong, never one of a hard graph. A run that stops at the change l₁ leaves each score at most α / (1 − α) × l₁ from the exact solution: 5.7 × 10⁻⁸ at 10⁻⁸ (2.7 × 10⁻⁸ the largest on 400 random graphs, measured). So a reference that the scores must equal to 10⁻¹² stops at the same pass. Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
 
-**The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run:
+**The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run, is the first line that holds:
 
 ```
-rank = 0                                          when s ≤ 1/n
+rank = 0                                          when s is not above 1/n: n × s ≤ 1.000000001
 rank = 100                                        when s = s_max
-rank = ⌊100 × ln(n × s) / ln(n × s_max)⌋          otherwise
+rank = min(99, ⌊100 × ln(n × s) / ln(n × s_max)⌋) otherwise
 ```
+
+"Above 1/n" is one comparison of `Float64` values, `n × s > 1.000000001`, for this scale, for `floor` and in the SQL of the job. The margin of 10⁻⁹ is there because a score can be 1/n by the rule and be computed a step above it: every score of a graph with no edge and only seeds, which is the first run of an installation that stored no follow list yet. The rounding of such a score is below 1.3 × 10⁻¹⁰ of 1/n on any graph of fewer than 2³² nodes and 2³² edges (a bound: sums of at most 65,536 terms and 65,536 chunks, carried over the passes). The margin hides no score that a run can tell from 1/n: at n = 6,728,225 it is 1.5 × 10⁻¹⁶, and for every n at most 10⁻⁹, while the stop alone leaves a score up to 5.7 × 10⁻⁸ from the exact solution. A graph with no edge has no such error, and there the seeds are above 1/n by at least one part in n − 1, which is more than the margin up to n = 9 × 10⁸, a graph far past the memory bound of the job. In an estimate by walks a score above 1/n is above it by at least one part in the visits of the answer, about 1.5 × 10⁻⁷. The limit of 99 keeps 100 for the largest score, when the quotient of a score next to it rounds to 1.
 
 0 means "no closer than a key picked at random", 100 the closest key of the run, and each step is the same factor of score. Worked values, run of the test corpus graph with 10 seeds (n = 6,728,225, s_max = 1.902 × 10⁻², ln(n × s_max) = 11.760, measured):
 
@@ -1966,7 +1969,7 @@ After a converged run is written, maintain drops every `rank` partition but the 
 5. 1,000,000 walks. The score of a key is its visits over all visits. The counters are integers and the walks are fixed by their number, so any split of the walks over threads gives the same counts.
 6. The rank of an answer uses the scale above with n of the run and s_max of the answer.
 
-The document says "estimate by 1,000,000 walks". Error against the exact computation from one source on the test corpus graph (Python implementation of this rule, measured): overlap of the top 100 98%, of the top 1,000 98.8%, of the top 10,000 96.3%; median relative error of the score 0.5% for scores of 10⁻³ or more, 1.7% from 10⁻⁴, 5.4% from 10⁻⁵, 15.7% from 10⁻⁶; the scaled rank of the exact top 1,000 differs by at most 1; the walks split in 7 parts give equal counts. Time 0.39 s (numpy, measured); counters 27 MB per request (estimate). At most 2 requests run at once per instance (start value); a third gets `429 rate-limited` with `Retry-After`.
+The document says "estimate by 1,000,000 walks". Error against the exact computation from one source on the test corpus graph (Python implementation of this rule, measured): overlap of the top 100 98%, of the top 1,000 98.8%, of the top 10,000 96.3%; median relative error of the score 0.5% for scores of 10⁻³ or more, 1.7% from 10⁻⁴, 5.4% from 10⁻⁵, 15.7% from 10⁻⁶; the scaled rank of the exact top 1,000 differs by at most 1; the walks split in 7 parts give equal counts. Time 0.39 s (numpy, measured); 0.33 s with 4 threads in `core::rank` on a random graph of that size (measured); counters 54 MB per request, 8 B per node for any number of threads (estimate). At most 2 requests run at once per instance (start value); a third gets `429 rate-limited` with `Retry-After`.
 
 <a id="rank-seeds"></a>**The test keys.** The 10 seeds and the source of the numbers above are the fixture `tests/acceptance/data/rank-seeds.tsv`: arbitrary test keys, not a recommendation of whom to trust. The study chose them on the test corpus graph (the newest kind 3 list of each author, 6,728,225 nodes, 50,676,898 edges, measured): 10 keys drawn at random from the 1,000 keys with the most followers (numpy `default_rng(7)`), the first drawn being the source. Running the study script again gave the same 10 keys and every number of this section again (measured). One difference from this rule: the study gave step 3 a 64-bit stand-in of the source key, not its 32 bytes, so a run of the rule draws other walks than the study. The pass values of [../EXIT.md#v0.10](../EXIT.md#v0.10) rows 3 and 4 are bounds (at least 97% overlap, a scaled rank within 2), not equal counts, so they hold for the walks of the rule as well.
 

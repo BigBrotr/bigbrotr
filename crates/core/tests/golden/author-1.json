@@ -84,17 +84,58 @@
   ],
   "months": [
     {
-      "month": "2026-10",
-      "events": 58
-    },
-    {
       "month": "2026-11",
       "events": 61
+    },
+    {
+      "month": "2026-12",
+      "events": 14
     }
   ],
-  "rank": null,
-  "counts": null,
-  "follows_change": null,
+  "rank": {
+    "rank": 25,
+    "score": 3.1e-6,
+    "position": 20518,
+    "run": {
+      "run": 412,
+      "as_of": "2026-12-09",
+      "seeds": [
+        "npub1qtvl2em0llpnnllffhat8zltugwwz97x79gfmxfz4qk52n6zpk3qq87dze",
+        "npub1xapjgsushef5wwn78vac6pxuaqlke9g5hqdfjlanky3uquh0nauqx0cnde",
+        "npub105j88a8ty4fx97tl30zukscejagr7tkn6zcn8vd4u3fzn73mqrlsyc7m0f",
+        "npub1nxy56ame2gfnfj6fjylzxwq7r94phvgwt037mmvwr60qsqlaseksswlnxl",
+        "npub14f26g7dddy6dpltc70da3pg4e5w2p4apzzqjuugnsr2ema6e3y6s2xv7lu",
+        "npub1cmmswlckn82se7f2jeftl6ll4szlc6zzh8hrjyyfm9vm3t2afr7svqlr6f",
+        "npub16a7m863zhkzpd5ezzkz08rlr900eateap5dwamynssysdv6hhhqsctuk9g",
+        "npub1m4ym5v0vuse8k6mx7pf2flw0ryaz779cafc2dh5a9lulrdw0yacsf8sglv",
+        "npub1mhcr4j594hsrnen594d7700n2t03n8gdx83zhxzculk6sh9nhwlq7uc226",
+        "npub1ml8k4eq3rsdm98vvm9kls7f6ahknfau8vj6s38dr9c8nahm6nchsz2nu2l"
+      ],
+      "seeds_hash": "be68fc87747462f452c6b8c0d94caf27a6e33a82d066567260b570d929b7fa61",
+      "nodes": 6728225,
+      "listed": 6420574,
+      "dangling": 527115,
+      "edges": 50676898,
+      "passes": 80,
+      "converged": true
+    }
+  },
+  "counts": {
+    "as_of": "2026-12-09",
+    "followers": 1873,
+    "muted_by": 12,
+    "reports_recd": 3,
+    "reports_sent": 0,
+    "posts": 1102,
+    "replies": 101,
+    "reactions_recd": 4210,
+    "first_created_at": 1672531201
+  },
+  "follows_change": {
+    "since": "2026-11-09",
+    "gained": 41,
+    "lost": 9
+  },
   "missing": {},
   "as_of_ms": 1796812937104
 }
