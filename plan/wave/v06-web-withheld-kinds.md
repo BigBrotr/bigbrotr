@@ -9,7 +9,7 @@ Depends on: #812, #815, #791
 
 **Context.** The decision: `DECISIONS.md`, "In `public` mode an anonymous reader …". `docs/spec/web.md#withheld`: the withheld kinds (14, `anonymous.withheld_kinds` of `/v1/meta`); where a list is held back the page says "listed for the operator only" (the `missing` word `token_required`); the event list draws no row of a withheld kind, keeps the rows of the other kinds, and gives a count of such a kind only when the filter has no `ids`, `authors`, `coordinates` or tag; the author page names each withheld kind with the words, with no count and no link, and its totals and months leave these kinds out and say so; a deletion target of a withheld kind is not named or linked; one such event opened by its id shows the marked form.
 
-**Open before claim.** `docs/spec/api.md#access` has no row of this rule, and no issue builds it in the query core: the API plan adds both. The planner then adds the issue to `Depends on` and removes the label.
+**Open before claim.** `docs/spec/api.md#access` has no row of this rule, and no issue builds it in the query core: the API plan (#2291, #2292) adds both. The planner then adds the issue to `Depends on` and removes the label.
 
 **Design.** The pages print what the documents give: the rule is enforced in the query core, and a page turns the `missing` word of the answer into the words of the specification. No page filters rows by itself. Out of scope: the rule in the core and on the relay interface.
 
