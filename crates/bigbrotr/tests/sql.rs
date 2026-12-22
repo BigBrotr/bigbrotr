@@ -119,11 +119,11 @@ async fn dry_run_document() {
 }
 
 // Property: a statement that the engine does not estimate exits 1 with `sql-failed`: a syntax error at its place in the
-// statement and with no query of `sql` in the text, two statements, an empty one, a write, a statement that is no query,
-// a table that `reader` may not read, a limit that it may not raise, a read over a limit that the statement sets. A
-// `FORMAT` clause exits 2 with `sql-refused`. `--dry-run` with `--out`, or with no statement, exits 2 and writes no
-// file. Nothing of it changes the record. Source of truth: docs/spec/cli.md#sql and #exit-codes, the error names of
-// ClickHouse, and the grants and the profile of docs/spec/api.md#sql-limits.
+// statement and with no query of `sql` in the text, two statements, an empty one, a write, a statement that is no
+// query, a table that `reader` may not read, a limit that it may not raise, a read over a limit that the statement
+// sets. A `FORMAT` clause exits 2 with `sql-refused`. `--dry-run` with `--out`, or with no statement, exits 2 and
+// writes no file. Nothing of it changes the record. Source of truth: docs/spec/cli.md#sql and #exit-codes, the error
+// names of ClickHouse, and the grants and the profile of docs/spec/api.md#sql-limits.
 #[tokio::test]
 async fn dry_run_refusals() {
     let w = World::new().await;

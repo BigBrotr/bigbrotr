@@ -34,7 +34,8 @@ impl Query {
             .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
     }
 
-    /// The page of the relays of `filter` after the cursor `after`, a `next` of this list (docs/spec/api.md#res-relays).
+    /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
+    /// (docs/spec/api.md#res-relays).
     pub async fn relays(
         &self,
         filter: &RelayFilter,

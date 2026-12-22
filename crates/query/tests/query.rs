@@ -446,7 +446,8 @@ async fn statements(db: &TempDb, reader: &str, n: usize) -> Vec<(String, String,
         &format!(
             "SELECT query, if(mapContains(Settings, 'max_rows_to_read'), Settings['max_rows_to_read'], ''), \
              Settings['max_execution_time'] FROM system.query_log WHERE current_database = ? \
-             AND user = '{reader}' AND type IN ('QueryStart', 'ExceptionBeforeStart') ORDER BY query_start_time_microseconds"
+             AND user = '{reader}' AND type IN ('QueryStart', 'ExceptionBeforeStart') \
+             ORDER BY query_start_time_microseconds"
         ),
         n,
     )

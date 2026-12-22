@@ -354,10 +354,10 @@ mod tests {
         assert_eq!(written(&out, &PIPE), "x.parquet\t10000\t1234567\n");
     }
 
-    // Property: the estimate on a terminal is the line of the connection, a row per table with the numbers to the right,
-    // the sums, the rows of the subqueries, the three limits by the names of their settings, and the line that names
-    // what to add; a statement that reads no stored row has no table, no line of subqueries and no last line; `-q` keeps
-    // the tables and the last line; a pipe gets bare numbers and no header. Source of truth: the example of
+    // Property: the estimate on a terminal is the line of the connection, a row per table with the numbers to the
+    // right, the sums, the rows of the subqueries, the three limits by the names of their settings, and the line that
+    // names what to add; a statement that reads no stored row has no table, no line of subqueries and no last line;
+    // `-q` keeps the tables and the last line; a pipe gets bare numbers and no header. Source of truth: the example of
     // docs/spec/cli.md#sql, and the profile of docs/spec/api.md#sql-limits (600 s, 4 GB, 1 GB).
     #[test]
     fn estimate_of_a_statement() {

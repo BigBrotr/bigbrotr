@@ -93,7 +93,7 @@ async fn scanned(db: &TempDb, n: u64) {
     for insert in [
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
          SELECT number % 5, unhex(repeat(hex(toUInt8(number % 7)), 32)), 1798761600 + number * 200, \
-                SHA256(toString(number)), unhex(repeat('ab', 64)), [], 'a secret text', 13, 'full', 20819 FROM numbers(?)",
+                SHA256(toString(number)), unhex(repeat('ab', 64)), [], '', 13, 'full', 20819 FROM numbers(?)",
         "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
          SELECT 1798761600 + number * 200, SHA256(toString(number)), 1, 'live', 0, number % 5, \
                 fromUnixTimestamp64Milli(toInt64(1798761600000 + number * 200000)), 20819 FROM numbers(?)",
@@ -467,12 +467,13 @@ fn schema_holds_the_read_keys() {
 }
 
 // Property: the `--json` documents of a 3-row statement, of a statement with no row, of `--out x.parquet` and of
-// `--dry-run` each have only keys of the `properties` of the committed schema and every key of its `required`, `format` first and
-// then `ok`, and the objects under them the keys of their own schemas; together they use every property. Hostile: a
-// planted key, a missing `next`, an `out` without `bytes`, a table of an `estimate` without `marks` and `ok` before
-// `format` are each found, so the check is not empty. Restricted: the statements run as `reader`. Source of truth: crates/store/schemas/sql-1.json
-// (committed) and docs/spec/cli.md#json-contract ("format" first and then "ok"); the documents of `--out` and of
-// `--dry-run` are the ones that the CLI prints, `SqlDoc::written` and `SqlDoc::estimated`.
+// `--dry-run` each have only keys of the `properties` of the committed schema and every key of its `required`, `format`
+// first and then `ok`, and the objects under them the keys of their own schemas; together they use every property.
+// Hostile: a planted key, a missing `next`, an `out` without `bytes`, a table of an `estimate` without `marks` and `ok`
+// before `format` are each found, so the check is not empty. Restricted: the statements run as `reader`. Source of
+// truth: crates/store/schemas/sql-1.json (committed) and docs/spec/cli.md#json-contract ("format" first and then "ok");
+// the documents of `--out` and of `--dry-run` are the ones that the CLI prints, `SqlDoc::written` and
+// `SqlDoc::estimated`.
 #[tokio::test]
 async fn document_keys_are_the_schema() {
     let db = TempDb::new().await;

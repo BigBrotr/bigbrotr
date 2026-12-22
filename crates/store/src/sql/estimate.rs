@@ -1,6 +1,6 @@
 //! `sql --dry-run` (docs/spec/api.md#sql-limits, "The cost before the run"): what a statement would read, from
-//! `EXPLAIN` of ClickHouse as `reader`. The statement is never run. The engine evaluates its subqueries to plan it, under
-//! the rights and the limits of `reader`.
+//! `EXPLAIN` of ClickHouse as `reader`. The statement is never run. The engine evaluates its subqueries to plan it,
+//! under the rights and the limits of `reader`.
 
 use std::borrow::Cow;
 
@@ -142,8 +142,8 @@ async fn limits(reader: &clickhouse::Client) -> Result<Limits, Error> {
 
 /// A read of one of `tables` in `plan`, the answer of `EXPLAIN json = 1, indexes = 1`, which no index narrows by a
 /// column of `SKIPPING`. A whole read has its indexes there, with the condition `true`; a read of nothing (a subquery
-/// that found no key) has none. The plan quotes the bytes of the literals raw, so it is not always UTF-8. A plan nested deeper
-/// than `serde_json` reads (some 60 steps) gives `false`.
+/// that found no key) has none. The plan quotes the bytes of the literals raw, so it is not always UTF-8. A plan nested
+/// deeper than `serde_json` reads (some 60 steps) gives `false`.
 fn is_scan(plan: &[u8], tables: &[String]) -> bool {
     fn list(value: &Value) -> &[Value] {
         value.as_array().map_or(&[], Vec::as_slice)

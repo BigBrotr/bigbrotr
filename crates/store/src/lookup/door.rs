@@ -75,8 +75,8 @@ impl<'s> Door<'s> {
         }
     }
 
-    /// The ClickHouse client of the store for the next statement, which it sends with the limits: the rows, and the time
-    /// that is left.
+    /// The ClickHouse client of the store for the next statement, which it sends with the limits: the rows, and the
+    /// time that is left.
     pub(super) fn clickhouse(&self) -> clickhouse::Client {
         let client = self.store.clickhouse().clone();
         let Some((rows, ends)) = self.limits else {
