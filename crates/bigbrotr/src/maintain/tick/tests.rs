@@ -327,6 +327,10 @@ async fn backup_rules_read_the_jobs() {
     let late = NOW + 26 * HOUR + 1;
     run(&mut m, late).await;
     assert_eq!(firing(&db).await, ["BackupLate"]);
+    assert_eq!(
+        stored_row(&db, "BackupLate").await.value.as_deref(),
+        Some("no backup since the target was set 26 h ago")
+    );
 
     let done = async |ended: i64| {
         pg.execute(

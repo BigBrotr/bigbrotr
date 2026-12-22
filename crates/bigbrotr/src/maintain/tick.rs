@@ -223,6 +223,7 @@ impl Maintain<'_> {
                 .done_at
                 .or(facts.target_at)
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
+            none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
         }))
     }

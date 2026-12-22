@@ -251,15 +251,19 @@ fn time_left_disk_low() {
             "{days} days"
         );
     }
-    let unknown = Inputs {
-        disk_free: Some(free),
-        growth_per_day: None,
-        ..base.clone()
-    };
-    assert_eq!(
-        firing(&evaluate(&unknown, &Previous::default(), NOW).next),
-        Vec::<&str>::new()
-    );
+    // Not known, and known with nothing added in 7 days: no days left to give.
+    for growth_per_day in [None, Some(0)] {
+        let i = Inputs {
+            disk_free: Some(free),
+            growth_per_day,
+            ..base.clone()
+        };
+        assert_eq!(
+            firing(&evaluate(&i, &Previous::default(), NOW).next),
+            Vec::<&str>::new(),
+            "{growth_per_day:?}"
+        );
+    }
 
     let low = Inputs {
         disk_free: Some(alert - 1),
@@ -582,6 +586,17 @@ fn restore_takes_only_rules() {
                 .or_else(|| (on == "InsertRejected").then(|| "v".to_owned()))
         );
         assert_eq!(r.reading, Some(7), "{reading:?} on {on}");
+        // An old `governor` row gives no reading: the row keeps the last one, for the start after this tick.
+        let stale = Inputs {
+            rejected_total: None,
+            ..i.clone()
+        };
+        let e = evaluate(&stale, &with(reading, on), NOW);
+        assert_eq!(
+            row(&e.next, "InsertRejected").reading,
+            reading.filter(|n| *n >= 0 && on == "InsertRejected"),
+            "{reading:?} on {on}"
+        );
     }
 }
 
@@ -610,5 +625,69 @@ fn a_reading_that_fails_ends_no_alert() {
     assert_eq!(
         row(&ended.next, "RecordPartBroken").resolved_at,
         Some(at(NOW + 30_000))
+    );
+}
+
+// alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the
+// restarts of a role goes on while this maintain has not seen the last 10 min of a role that started in them, with its
+// `since`, its value and no change, so no `resolved` post goes out on a count that nobody made; it ends when no role
+// started in the last 10 min, or after 10 min of this maintain, also while a role is younger than that by one start.
+// The start of maintain itself does not keep it. One that a stale row fired ends at the first tick with a fresh row, so
+// a role that its operator repaired is not down for 10 min more; and a role stale now fires in any case. Source of
+// truth: docs/spec/flow.md#alerts (`RoleDown`, the alert state).
+#[test]
+fn a_restart_of_maintain_ends_no_restarts_alert() {
+    let restarts = "census restarted 4 times in 10 min";
+    let left = |value: &str| {
+        Previous::restore(vec![Alert {
+            value: Some(value.to_owned()),
+            ..stored("RoleDown", Some(NOW - MIN), None, None)
+        }])
+    };
+    let run = |prev: &Previous, now: i64, age: i64, since: i64| {
+        let own = RoleStatus {
+            role: Role::Maintain,
+            ..census(now, now, false)
+        };
+        let i = Inputs {
+            roles: role_rows(&[census(now - age, since, false), own], now),
+            ..calm()
+        };
+        evaluate(&i, prev, now)
+    };
+
+    let mut e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
+    for k in 1..=48 {
+        assert_eq!((firing(&e.next), e.changes.len()), (vec!["RoleDown"], 0));
+        let kept = row(&e.next, "RoleDown");
+        assert_eq!(kept.since, Some(at(NOW - MIN)));
+        assert_eq!(kept.value.as_deref(), Some(restarts));
+        e = run(&e.next, NOW + k * 10_000, 0, NOW - 2 * MIN);
+    }
+    assert_eq!(
+        firing(&e.next),
+        ["RoleDown"],
+        "the run is 10 min old, not more"
+    );
+    e = run(&e.next, NOW + 490_000, 0, NOW - 2 * MIN);
+    assert_eq!(
+        row(&e.next, "RoleDown").resolved_at,
+        Some(at(NOW + 490_000))
+    );
+
+    // One more start at +9 min: after 10 min this maintain has seen every start that counts, one.
+    let e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
+    let e = run(&e.next, NOW + 9 * MIN, 0, NOW + 9 * MIN);
+    let e = run(&e.next, NOW + 10 * MIN, 0, NOW + 9 * MIN);
+    assert_eq!(firing(&e.next), ["RoleDown"]);
+    let e = run(&e.next, NOW + 10 * MIN + 1, 0, NOW + 9 * MIN);
+    assert_eq!(firing(&e.next), Vec::<&str>::new());
+
+    let e = run(&left("census status row 900 s old"), NOW, 0, NOW - MIN);
+    assert_eq!(firing(&e.next), Vec::<&str>::new());
+    let e = run(&left(restarts), NOW, 31_000, NOW - 2 * MIN);
+    assert_eq!(
+        row(&e.next, "RoleDown").value.as_deref(),
+        Some("census status row 31 s old")
     );
 }

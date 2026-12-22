@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
+use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 
@@ -37,6 +38,8 @@ const DAY_MS: i64 = 86_400_000;
 /// `RoleDown`: more starts of one role than this in `RESTARTS_MS` (start values).
 const RESTARTS: usize = 3;
 const RESTARTS_MS: i64 = 600_000;
+/// The word of a `RoleDown` value that restarts fired: the stored row of an earlier maintain tells its cause by it.
+const RESTARTED: &str = "restarted";
 /// `BackupLate`: the last good backup is older than this (start value).
 const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
@@ -76,8 +79,9 @@ pub(crate) struct Rule {
     pub(crate) at_once: Option<fn(&Inputs) -> Option<String>>,
     /// Whether the rule exists on this installation: a backup rule only with a backup target.
     pub(crate) exists: fn(&Inputs) -> bool,
-    /// Whether this tick took the reading that only this rule needs; without it the rule keeps its state.
-    pub(crate) read: fn(&Inputs) -> bool,
+    /// Whether this tick took the reading that can end the rule while it fires with this row; without it the rule goes
+    /// on: a value not read ends no alert.
+    pub(crate) read: fn(&Inputs, &Alert) -> bool,
     pub(crate) says: &'static str,
     pub(crate) fix: &'static str,
 }
@@ -123,6 +127,8 @@ pub(crate) struct Backup {
     /// The age of the last good backup, ms: the `ended` of the newest `done` job row `backup`, else the `started` of
     /// the `queued` one; `None` while maintain cannot read the rows.
     pub(crate) age_ms: Option<i64>,
+    /// No backup is done yet: `age_ms` counts from the first sight of the target.
+    pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
 }
@@ -164,6 +170,9 @@ pub(crate) struct Inputs {
     pub(crate) refused_hosts: (u32, u32),
     /// Each role with a status row: collect from the part of the `governor` row, the others from `role_status`.
     pub(crate) roles: Vec<RoleRow>,
+    /// Whether the evaluation saw every start of the last 10 min (`Previous::count`): the starts are in memory only.
+    /// `true` from `inputs`.
+    pub(crate) restarts_known: bool,
     /// P and L of the `governor` row; `None` when its tick could not read the engine.
     pub(crate) parts: Option<f64>,
     pub(crate) chain: Option<f64>,
@@ -196,6 +205,11 @@ fn always(_: &Inputs) -> bool {
     true
 }
 
+/// The status rows hold every reading of the rule, and a tick that cannot read them evaluates no rule.
+fn in_rows(_: &Inputs, _: &Alert) -> bool {
+    true
+}
+
 fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
@@ -212,7 +226,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 5 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the chain or the engine cannot keep up, or the epoch has grown",
         fix: "`bigbrotr status --stages` names the slow stage; with parts high, `bigbrotr status --why credit`",
     },
@@ -223,7 +237,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 30 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the engine has been saturated for half an hour: parts, merges or disk",
         fix: "`bigbrotr status --why credit`",
     },
@@ -237,7 +251,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the engine refused an insert: its last defence fired",
         fix: "`bigbrotr status --why disk`; free space with `bigbrotr prune --before` or more disk",
     },
@@ -251,7 +265,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the dedupe map leaks: memory or a bug",
         fix: "`bigbrotr status --stages` (dedupe line); report it with the output of `bigbrotr doctor`",
     },
@@ -275,7 +289,7 @@ pub(crate) const RULES: &[Rule] = &[
             })
         }),
         exists: always,
-        read: always,
+        read: in_rows,
         says: "history stops at the history guard, then live at the collection guard",
         fix: "`bigbrotr status --why disk`",
     },
@@ -289,7 +303,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "first-seen times can no longer be compared across relays",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
@@ -305,7 +319,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
         fix: "`bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so",
@@ -322,7 +336,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "relays rate-limit or block this installation; coverage falls where they do",
         fix: "`bigbrotr relay list --socket refused`; the operators page says what relays see",
     },
@@ -330,13 +344,18 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         condition: |i| {
-            let age = i.backup.as_ref()?.age_ms.filter(|a| *a > BACKUP_LATE_MS)?;
-            Some(format!("last backup {} h ago", age / 3_600_000))
+            let b = i.backup.as_ref()?;
+            let hours = b.age_ms.filter(|a| *a > BACKUP_LATE_MS)? / 3_600_000;
+            Some(if b.none_done {
+                format!("no backup since the target was set {hours} h ago")
+            } else {
+                format!("last backup {hours} h ago")
+            })
         },
         hold_s: 0,
         at_once: None,
         exists: with_target,
-        read: always,
+        read: in_rows,
         says: "the backup schedule fails",
         fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
     },
@@ -351,7 +370,7 @@ pub(crate) const RULES: &[Rule] = &[
                 .filter_map(|r| {
                     if r.restarts > RESTARTS {
                         Some(format!(
-                            "{} restarted {} times in 10 min",
+                            "{} {RESTARTED} {} times in 10 min",
                             r.role, r.restarts
                         ))
                     } else if !r.stopped && r.age_ms > STALE_MS {
@@ -366,7 +385,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: always,
+        read: |i, w| i.restarts_known || !w.value.as_deref().is_some_and(|v| v.contains(RESTARTED)),
         says: "the role is down or restarts again and again",
         fix: "`docker compose ps`; `docker compose logs <role>`",
     },
@@ -384,7 +403,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 5 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the relay does not answer NIP-01 on a fresh connection",
         fix: "`bigbrotr relay show <url>` gives the reason",
     },
@@ -398,7 +417,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: with_target,
-        read: always,
+        read: in_rows,
         says: "a backup is damaged at the target; the record itself is not touched",
         fix: "the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for \
               it: `bigbrotr backup run` does it now; `bigbrotr backup verify <id> --all` checks the other pieces; delete \
@@ -414,7 +433,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: |i| i.record_parts_broken.is_some(),
+        read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
         fix: "delete nothing; `bigbrotr doctor --json` into an issue; if the rows matter, restore into a new data folder \
               ([deploy.md#restore](deploy.md#restore))",
@@ -429,7 +448,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        read: |i| i.scrub_failed.is_some(),
+        read: |i, _| i.scrub_failed.is_some(),
         says: "record rows are damaged: the disk, memory or a bug",
         fix: "delete nothing; `bigbrotr scrub` over every row, then open an issue with its `--json` output",
     },
@@ -445,7 +464,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
         fix: "`bigbrotr status --stages` (chain line); check the disk and the load of PostgreSQL",
@@ -460,7 +479,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "merges fall behind the inserts: the parts of one partition pile up",
         fix: "`bigbrotr status --stages` (engine line); `bigbrotr status --why credit`",
     },
@@ -474,7 +493,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 10 * 60,
         at_once: None,
         exists: always,
-        read: always,
+        read: in_rows,
         says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
         fix: "`bigbrotr status --stages` (chain line); with parts high, `bigbrotr status --why credit`",
     },
@@ -617,6 +636,7 @@ pub(crate) fn inputs(
             .max_by(|a, b| a.1.total_cmp(&b.1)),
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
+        restarts_known: true,
         parts: g.parts.filter(|_| fresh),
         chain: g.chain.filter(|_| fresh),
         commit_limit_ms: g.commit_limit_ms.filter(|_| fresh),

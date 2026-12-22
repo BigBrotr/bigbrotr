@@ -22,6 +22,8 @@ pub(crate) struct Previous {
     rejected: Option<u64>,
     /// Per role: the start of its run at the last reading, and the starts seen in the last 10 min.
     starts: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+    /// The first evaluation of this process, Unix ms: `starts` holds no start before it.
+    first_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -147,7 +149,8 @@ impl Previous {
 
     /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
     /// last reading (a value below it is a server restart: the new value), and the starts of each role in the last 10
-    /// min.
+    /// min. The count misses no start once this process has read the roles for 10 min, or when no run is younger than
+    /// that; the run of maintain is not looked at, because it is as young as `first_ms`.
     fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
         let mut next = self.clone();
         let mut counted = i.clone();
@@ -171,6 +174,12 @@ impl Previous {
             }
             r.restarts = seen.len();
         }
+        let first = *next.first_ms.get_or_insert(now_ms);
+        counted.restarts_known = now_ms - first > RESTARTS_MS
+            || counted
+                .roles
+                .iter()
+                .all(|r| r.role == "maintain" || now_ms - r.since_ms > RESTARTS_MS);
         (counted, next)
     }
 }
@@ -191,7 +200,7 @@ fn severity(r: &Rule) -> alert_state::Severity {
 /// for the hold time of the rule, a clause `at_once` at once; a firing rule ends at the first tick its condition does
 /// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
 /// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. A rule
-/// whose own reading failed at this tick keeps its state: a value not read ends no alert. The verdict: `fail` when a
+/// fires on while the reading that can end it is missing. The verdict: `fail` when a
 /// `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning fires, else `ok`; its
 /// reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
 pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
@@ -200,10 +209,6 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     let mut changes = Vec::new();
     for r in RULES {
         let held = next.rules.remove(r.name).unwrap_or_default();
-        if held.row.is_some() && !(r.read)(&i) {
-            next.rules.insert(r.name, held);
-            continue;
-        }
         let exists = (r.exists)(&i);
         let holds = if exists { (r.condition)(&i) } else { None };
         let onset = holds.as_ref().map(|_| held.onset.unwrap_or(now_ms));
@@ -240,7 +245,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 });
                 Some(row)
             }
-            (None, Some(w)) if firing => {
+            (None, Some(w)) if firing && (r.read)(&i, &w) => {
                 let row = Alert {
                     state: State::Resolved,
                     resolved_at: Some(at(now_ms)),
