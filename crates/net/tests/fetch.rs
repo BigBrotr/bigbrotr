@@ -1,12 +1,12 @@
-//! Property: a body fetch (`Handle::fetch`) ends with one `Report::Fetched` that names each asked id that did not
-//! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
-//! went out, the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause
-//! stopped the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows
-//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). An `EOSE` answer that
-//! gives some of the ids of its request and not all can be a cut of the relay: the ids left are asked again, alone,
-//! until an answer gives none of them (docs/spec/collect.md#class, "Limits from measurement"). The report counts each
-//! copy that the fetch did not keep, by reason, and says whether the 1% rule ended it
-//! (docs/spec/collect.md#verification). After `stop` there is no `Fetched`.
+//! Property: a body fetch (`Handle::fetch`) ends with one `Report::Fetched` that names each asked id that did not come:
+//! in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never went out,
+//! the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause stopped
+//! the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows and the
+//! body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). An `EOSE` answer that gives
+//! some of the ids of its request and not all can be a cut of the relay: the ids left are asked again, alone, until an
+//! answer gives none of them (docs/spec/collect.md#class, "Limits from measurement"). The report counts each copy that
+//! the fetch did not keep, but the first copy of a bad body in each repeat (docs/spec/collect.md#verification, "The 1%
+//! rule"), by reason, and says whether that rule ended it. After `stop` there is no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
 //! events it holds; for an answer that the replay server does not give (an `EOSE` before the bodies, a copy of an id
 //! not asked, a bad signature, a `CLOSED` with `auth-required:`), the tap in front of it, whose frames are written

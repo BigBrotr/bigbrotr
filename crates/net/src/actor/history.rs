@@ -573,8 +573,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// request that does not go out or is refused ends the fetch: the requests after it are unsent too. So does the
     /// credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed no attempt,
     /// so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77). So does the
-    /// 1% rule, over all the copies of the fetch (docs/spec/collect.md#verification): the report says `violation`.
-    /// `stop` ends it with no report.
+    /// 1% rule, over the copies of the fetch that it counts (docs/spec/collect.md#verification, "The 1% rule"): the
+    /// report says `violation`. `stop` ends it with no report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self

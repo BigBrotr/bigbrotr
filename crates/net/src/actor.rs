@@ -208,11 +208,12 @@ pub enum Report {
     /// (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut. `refused`: a refusal or a
     /// host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed nothing
     /// (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an answered id
-    /// is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
-    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
-    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
-    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
-    /// requests after it `unsent`. No `Fetched` after `stop`.
+    /// is in none. `rejected`: the copies of the fetch that it did not keep, but the first copy of a bad body in each
+    /// repeat (docs/spec/collect.md#verification, "The 1% rule"), by reason, with the keys of `SessionEnd::rejected`
+    /// (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this is the one report of
+    /// these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: that rule ended the fetch;
+    /// the ids of that request that did not come are `missed`, those of the requests after it `unsent`. No `Fetched`
+    /// after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
