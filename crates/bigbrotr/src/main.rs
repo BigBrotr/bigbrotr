@@ -103,7 +103,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
             out,
         ),
-        // collect counts into the handles with #1286 (lane collect).
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),

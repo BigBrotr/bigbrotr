@@ -192,8 +192,116 @@ async fn relay_counts_from_rows() {
         (36, 1, 1)
     );
     assert_eq!(c.stages.sockets.live, c.relays.live);
+    // The gauge of the tick: the one relay beyond the live sockets of the shared address.
+    assert_eq!(role.gauges.relays_without_live.get(), 1);
     role.stop().await;
     drop(silent);
+}
+
+/// The receive time of the copy of `e` from `relay`, Unix ms, once its sighting is in the record.
+async fn received_by_sql(db: &TempDb, relay: RelayId, e: &bigbrotr_core::Event) -> i64 {
+    let of = |what: &str| {
+        db.clickhouse()
+            .query(&format!(
+                "SELECT {what} FROM sightings WHERE relay = ? AND id = unhex(?)"
+            ))
+            .bind(relay.0)
+            .bind(hex::encode(e.id.0))
+    };
+    reached("the sighting in the record", || async {
+        of("count()").fetch_one::<u64>().await.unwrap() > 0
+    })
+    .await;
+    of("toUnixTimestamp64Milli(min(first_seen))")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Ticks every 10 s after `at` until the gauge of the live lag is 0; the time of the last tick.
+async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
+    let first = tokio::time::Instant::now();
+    loop {
+        at += Duration::from_secs(10);
+        role.tick(at).await;
+        if role.gauges.live_lag_seconds.get() == 0.0 {
+            return at;
+        }
+        assert!(first.elapsed() < DEADLINE, "the lag stays");
+        role.acks.changed().await.unwrap();
+    }
+}
+
+// stages::live_lag_is_the_oldest_wait (#2158). Property: at each tick the gauge of the live lag is the age of the oldest
+// live copy that no acknowledged epoch covers: 0 before the first tick and with no copy, the time since the receipt
+// while the epoch of a copy is held and while the stage holds one for its fallback read, then 0 again. The tick is
+// 100 s after the copy: the p95 of the summary, of the copies acknowledged in the last minute, is 0 there. The gauge of
+// the dedupe map is the ratio of the summary: 1 while no copy needed a read, 0 once the only copy of a known id did.
+// Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: received to epoch confirmed, the oldest
+// item, 0 when none waits); docs/spec/cli.md#status ("copies resolved in RAM"); the receive time by SQL
+// (`sightings.first_seen`), the time of each tick by hand. Restricted: PostgreSQL refuses the `batch` row of the epoch,
+// then ClickHouse refuses the read of `events` to the user `collect`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_lag_is_the_oldest_wait() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 2).await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    for (relay, url) in &relays {
+        role.spawn(*relay, url);
+        role.live(*relay, Status::Open).await;
+    }
+    let gauges = role.gauges.clone();
+    assert_eq!(gauges.live_lag_seconds.get(), 0.0, "no tick yet");
+    let mut at = SystemTime::now();
+    role.tick(at).await;
+    assert_eq!(gauges.live_lag_seconds.get(), 0.0, "no copy yet");
+    let e = synthetic_at(1, wall_s()).remove(0);
+    let tally = role.tally.clone();
+    let select = |verb: &str, to: &str| {
+        let sql = format!("{verb} SELECT ON {}.events {to} collect", db.name());
+        db.clickhouse().query(&sql).execute()
+    };
+
+    for (i, (relay, _)) in relays.iter().enumerate() {
+        if i == 0 {
+            db.refuse_insert_postgres("batch").await;
+        } else {
+            // The map of a new start with none of the ids: the second copy of the stored body needs a read.
+            *admit::write_map(&role.map) = bigbrotr_store::dedupe::Map::new();
+            select("REVOKE", "FROM").await.unwrap();
+        }
+        net.publish(i, e.clone());
+        reached("the copy waits", || async {
+            tally.live_lag_s(now_ms() + 1_000) > 0.0
+        })
+        .await;
+        at = at.max(SystemTime::now()) + Duration::from_secs(100);
+        role.tick(at).await;
+        let held = gauges.live_lag_seconds.get();
+        assert_eq!(gauges.dedupe_hit_ratio.get(), 1.0);
+        assert_eq!(part(&db).await.lag.live_p95_s, 0.0);
+        if i == 0 {
+            db.allow_insert_postgres("batch").await;
+        } else {
+            select("GRANT", "TO").await.unwrap();
+        }
+        let received = received_by_sql(&db, *relay, &e).await;
+        let waited = u64::try_from(unix_ms(at) - received).unwrap();
+        assert_eq!(held, crate::render::form::float(waited) / 1000.0);
+        at = lag_gone(&mut role, at).await;
+    }
+    assert_eq!(gauges.dedupe_hit_ratio.get(), 0.0);
+    role.stop().await;
 }
 
 // stages::in_the_row. Property: the tick puts the summary of collect into the `governor` row: `stages.collect` by SQL
