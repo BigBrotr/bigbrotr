@@ -45,6 +45,7 @@ pub struct Done {
 /// A step that failed. The next run tries it again, but for a `sum` table in state `failed`, which is rebuilt.
 #[derive(Debug)]
 pub struct Failure {
+    /// The table of the step, or `day_pass` for the day pass.
     pub table: &'static str,
     pub day: Day,
     pub error: Error,
@@ -79,8 +80,9 @@ async fn last_closed(
 
 /// Brings each statistics table to the last closed insert day at `now`, with slices of at most `k` rows. `None`:
 /// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
-/// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with
-/// every ended step kept.
+/// tables that do not wait for it go on, and so is a pass with an event that no statement can hold: a count without
+/// that event would be wrong, so the tables that read the pass stay at the day before. An error of the job itself, as
+/// any other failed pass, is the error of the call, with every ended step kept.
 pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>, Error> {
     let session = Session::open(job).await?;
     if !session.try_lock(LOCK).await? {
@@ -113,8 +115,20 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
         };
         if tables.needs_pass(day) {
             let start = Instant::now();
-            pass(job, session, (ins, ins), k).await?;
-            done.pass = Some(start.elapsed());
+            match pass(job, session, (ins, ins), k).await {
+                Ok(()) => done.pass = Some(start.elapsed()),
+                Err(error @ Error::TooLarge { .. }) => {
+                    for step in STEPS.iter().filter(|step| step.reads_pass()) {
+                        tables.leave_out(step.table);
+                    }
+                    report.failed.push(Failure {
+                        table: LOCK,
+                        day,
+                        error,
+                    });
+                }
+                Err(error) => return Err(error),
+            }
         }
         for step in STEPS {
             if !tables.is_due(step, day) {
@@ -128,7 +142,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, ins, holds).await {
+            match step::run(job, session, step, ins, holds, k).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);

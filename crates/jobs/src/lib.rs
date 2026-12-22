@@ -36,6 +36,13 @@ pub enum Error {
         name: String,
     },
     Store(bigbrotr_store::Error),
+    /// One event or one relay, named in `what`, needs more memory than a statement of the jobs may take, so no cut of
+    /// its slice helps: more memory for ClickHouse does, or nothing.
+    TooLarge {
+        fill: &'static str,
+        what: String,
+        source: bigbrotr_store::Error,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -48,6 +55,10 @@ impl std::fmt::Display for Error {
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
+            Error::TooLarge { fill, what, source } => write!(
+                f,
+                "{what} alone needs more memory in {fill} than a statement of the jobs may take: {source}"
+            ),
         }
     }
 }
@@ -55,7 +66,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Store(e) => Some(e),
+            Error::Store(e) | Error::TooLarge { source: e, .. } => Some(e),
             Error::Json(e) => Some(e),
             Error::NoCheckpoint { .. }
             | Error::NoInsertDay { .. }

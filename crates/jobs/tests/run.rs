@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_jobs::stats::run::{self, Counts, Job, Session, Slice, place};
+use bigbrotr_jobs::stats::run::{self, Counts, Job, Rows, Session, Slice, place};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live};
 use bigbrotr_store::pg::rows::governor as row;
@@ -327,7 +327,7 @@ fn at(t: u64, n: usize) -> Vec<u64> {
 #[test]
 fn slices_pack_hours() {
     const H: u64 = 3600;
-    let slice = |a, b| Slice { a, b };
+    let slice = Slice::new;
     let cases: [Case; 7] = [
         ("no row", vec![], vec![]),
         (
@@ -435,8 +435,11 @@ async fn counts_split_wide_hours() {
         exec(&db, &sql).await;
     }
     let job = job(&db);
-    let both = ["sightings", "events"];
-    let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
+    let both = Rows::Record {
+        tables: &["sightings", "events"],
+        days: (20_001, 20_001),
+    };
+    let counts = run::count(job, both, 0..=u64::MAX, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     let last_hour = u64::MAX - u64::MAX % 3600;
     assert_eq!(counts.hours, BTreeMap::from([(HOUR, 33), (last_hour, 1)]));
@@ -466,7 +469,11 @@ async fn counts_split_wide_hours() {
     assert_eq!(inside.iter().sum::<u64>(), 34, "{inside:?}");
 
     // One table, several insert days, one range: what a rebuild of a table that reads `events` alone counts.
-    let counts = run::count(job, &["events"], (0, 20_002), HOUR..=HOUR + 3599, 10);
+    let bodies = Rows::Record {
+        tables: &["events"],
+        days: (0, 20_002),
+    };
+    let counts = run::count(job, bodies, HOUR..=HOUR + 3599, 10);
     let counts = with_go_ahead(&pg, counts).await.unwrap();
     assert_eq!(counts.hours, BTreeMap::from([(HOUR, 8)]));
     assert_eq!((counts.minutes.len(), counts.seconds.len()), (0, 0));

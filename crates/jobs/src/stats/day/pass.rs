@@ -1,7 +1,8 @@
 //! The day pass (docs/spec/statistics.md#day-job): the three working tables that every step of a day reads.
 
 use crate::Error;
-use crate::stats::run::{self, Job, Session, Slice, count, place, removed, slices};
+use crate::stats::run::place::{self, Target};
+use crate::stats::run::{Job, Rows, Session, Sliced, count, removed, sliced, slices};
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
@@ -24,19 +25,26 @@ pub async fn pass(
     };
     let ev = months(&["months", "keep"]).await?;
     let sg = months(&["months", "keep", "provenance"]).await?;
-    let counts = count(job, &["sightings", "events"], (d1, d2), 0..=u64::MAX, k).await?;
-    for Slice { a, b } in slices(&counts, k) {
-        let params = [
-            ("a", a.into()),
-            ("b", b.into()),
-            ("d1", d1.into()),
-            ("d2", d2.into()),
-            ("every", false.into()),
-            ("removed_ev", ev.clone().into()),
-            ("removed_sg", sg.clone().into()),
-        ];
+    let params = [
+        ("d1", d1.into()),
+        ("d2", d2.into()),
+        ("every", false.into()),
+        ("removed_ev", ev.into()),
+        ("removed_sg", sg.into()),
+    ];
+    let rows = Rows::Record {
+        tables: &["sightings", "events"],
+        days: (d1, d2),
+    };
+    for slice in slices(&count(job, rows, 0..=u64::MAX, k).await?, k) {
         for table in TABLES {
-            run::statement(job, session, sql::load(table)?, &params, table).await?;
+            let fill = Sliced {
+                target: Target::Working(table),
+                sql: sql::load(table)?,
+                params: &params,
+                rows,
+            };
+            sliced(job, session, fill, slice).await?;
         }
     }
     Ok(())

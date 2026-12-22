@@ -1,12 +1,14 @@
 //! The one runner of the job statements (docs/spec/statistics.md#limits, #slices, #in-place). The bulk door sets the
 //! limits of a statement, so nothing here and no SQL file names one.
 //!
-//! A step of a table: `place::next` makes `<table>_next`, one `statement` after the other, one per slice, fills it (its
-//! SQL file names `<table>_next`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller
-//! holds the job lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
+//! A step of a table: `place::next` makes `<table>_next`, then `statement` fills it (its SQL file names
+//! `<table>_next`), or `sliced` for each slice of a fill that one statement could not hold (its SQL file names
+//! `<table>_slice`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller holds the job
+//! lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
 
 pub mod place;
 mod session;
+mod sliced;
 mod slices;
 
 use std::time::Duration;
@@ -23,7 +25,8 @@ use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::pg_failed;
-pub use slices::{Counts, Slice, count, slices};
+pub use sliced::{Sliced, sliced};
+pub use slices::{Counts, Rows, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
 const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
@@ -60,7 +63,11 @@ pub async fn statement(
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
-    let query = open(job.store, sql, params, kind)?;
+    send(job, session, open(job.store, sql, params, kind)?, kind).await
+}
+
+/// Sends `query`, a block that fills a table (`statement`).
+async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
     may_start(job).await;
     session.prove().await?;
     query.execute().await.map_err(failed(kind))

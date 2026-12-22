@@ -24,7 +24,7 @@ use tokio_postgres::{Client, NoTls};
 use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 /// Every table at `day` with the state `ok`.
-fn all_at(day: i32) -> Vec<(String, i32, String)> {
+pub(crate) fn all_at(day: i32) -> Vec<(String, i32, String)> {
     TABLES
         .iter()
         .map(|t| ((*t).to_owned(), day, "ok".to_owned()))
@@ -32,7 +32,7 @@ fn all_at(day: i32) -> Vec<(String, i32, String)> {
 }
 
 /// `all_at(day)`, but for the tables of `other`.
-fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
+pub(crate) fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
     let mut rows = all_at(day);
     for (table, done, state) in other {
         let row = rows.iter_mut().find(|r| r.0 == *table).unwrap();
@@ -42,7 +42,7 @@ fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> 
 }
 
 /// The tables that failed in `report`, with the day.
-fn failed(report: &Report) -> Vec<(&'static str, i32)> {
+pub(crate) fn failed(report: &Report) -> Vec<(&'static str, i32)> {
     report.failed.iter().map(|f| (f.table, f.day)).collect()
 }
 
@@ -107,7 +107,7 @@ async fn sent(rig: &Rig, n: usize) -> Vec<String> {
     rows.into_iter().map(|r| r.0).collect()
 }
 
-async fn session(rig: &Rig) -> Client {
+pub(crate) async fn session(rig: &Rig) -> Client {
     let (pg, connection) = tokio_postgres::connect(&rig.db.postgres_url(), NoTls)
         .await
         .unwrap();
@@ -255,7 +255,7 @@ async fn days_oldest_first() {
 }
 
 /// What the pass wrote: every row of the three working tables.
-async fn working(rig: &Rig) -> [Vec<String>; 3] {
+pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 3] {
     let rows = async |table: &str| {
         let columns = "* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey)";
         rig.read(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))

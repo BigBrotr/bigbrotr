@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::stats::config;
-use crate::stats::run::{self, Job, Params, Session, place};
+use crate::stats::run::place::{self, Next, Target};
+use crate::stats::run::{self, Job, Params, Rows, Session, Sliced, count, sliced, slices};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
@@ -35,7 +36,8 @@ enum Fill {
     RelayList,
     /// `write_relay_span`: every kind 10002 version of those authors, in the same chunks, through the URL rules.
     WriteRelays,
-    /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
+    /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one,
+    /// in slices of the relays: sessions are never pruned, so those of all relays outgrow one statement.
     Sessions(&'static str),
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
@@ -163,15 +165,16 @@ pub(super) const STEPS: &[Step] = &[
 
 /// Runs `step` for the insert day `day` and writes its checkpoint with `done`, the last insert day that the table then
 /// holds. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
-/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once). `k`: the rows of a slice.
 pub(super) async fn run(
     job: Job<'_>,
     session: &Session,
     step: &Step,
     day: u16,
     done: i32,
+    k: u64,
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, day, done).await else {
+    let Err(error) = in_place(job, session, step, day, done, k).await else {
         return Ok(());
     };
     if step.place != Place::Once {
@@ -190,11 +193,12 @@ async fn in_place(
     step: &Step,
     day: u16,
     done: i32,
+    k: u64,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
     // A whole table reads its rows up to `done`, as far as the tables of `after` go.
     let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
-    fill(job, session, step.fill, (day, last)).await?;
+    fill(job, session, step.fill, (day, last), &next, k).await?;
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
         Place::Attach => {
@@ -225,6 +229,8 @@ async fn fill(
     session: &Session,
     fill: Fill,
     (d1, d2): (u16, u16),
+    next: &Next,
+    k: u64,
 ) -> Result<(), Error> {
     let days = [("d1", d1.into()), ("d2", d2.into())];
     match fill {
@@ -245,8 +251,16 @@ async fn fill(
         Fill::Sessions(file) => {
             let asked = config::at(job, d2).await?;
             let since = asked.map_or(u64::MAX, |asked| asked.since);
-            let params = [&days[..], &[("since", since.into())]].concat();
-            send(job, session, file, &params).await
+            let fill = Sliced {
+                target: Target::Next(next),
+                sql: sql::load(file)?,
+                params: &[&days[..], &[("since", since.into())]].concat(),
+                rows: Rows::Sessions { last: d2 },
+            };
+            for slice in slices(&count(job, fill.rows, 0..=u64::MAX, k).await?, k) {
+                sliced(job, session, fill, slice).await?;
+            }
+            Ok(())
         }
         Fill::RelayList => relay_list(job, session).await,
         Fill::WriteRelays => write_relays(job, session, d2).await,
