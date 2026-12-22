@@ -4,14 +4,16 @@ link with the cursor, and the count with its basis (web.md#events, api.md#res-ev
 A column that would hold one value on every row is not drawn: Author with one author in the filter, Kind with one
 kind. The folded filter line prints `since` and `until` as dates. A marked event stays in the list with its mark
 beside its level; an anonymous reader sees it without content. A filter that selects a withheld kind, from an
-anonymous reader, draws no row of that kind and says "listed for the operator only" with the count.
+anonymous reader, draws no row of that kind and says "listed for the operator only"; the count stands only for all
+collected relays together and a day or a month that has ended.
 
 Files: events.html (an anonymous reader: an author's notes and articles, newest first), events-arrival.html (by
 arrival, the last page: "check for new events"), events-too-broad.html (422 query-too-broad: the fields to add, as
 links), events-skip-kind.html (a kind that this installation does not collect), events-cursor-mismatch.html (400),
-events-withheld.html (an anonymous reader, a withheld kind over a month that has ended: the words and the count),
-events-withheld-author.html (the same kind with an author in the filter: the words, no count),
-events-withheld-mixed.html (a withheld kind and another kind in one filter).
+events-withheld.html (an anonymous reader, a withheld kind over a month that has ended, over all relays: the words and
+the count), events-withheld-author.html (the same kind with an author in the filter: the words, no count),
+events-withheld-mixed.html (a withheld kind and another kind in a filter that names a relay: the rows of the other
+kind, the words, no count).
 """
 import hashlib
 from datetime import datetime, timezone
@@ -301,7 +303,8 @@ def cursor_mismatch_page():
                     sr="Error", last="Nothing was read.")
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=["the fields of a NIP-01 filter", "the URL is the filter"])
             + "\n" + filter_form({"authors": S.NPUB, "kinds": "1", "since": "1793491200", "limit": "10"})
-            + "\n" + note + "\n" + W.cap(f"HTTP {d(400)} <code>cursor-filter-mismatch</code>"))
+            + "\n" + note + "\n" + W.cap(f"HTTP {d(400)} <code>cursor-filter-mismatch</code>{SEP}"
+                                          + a(f"/events?authors={S.NPUB}&kinds=1&since=1793491200&limit=10", "the first page of this filter")))
     return W.Page("events-cursor-mismatch.html", f"/events?{qs}", "Events: cursor of another filter", body, place="Events",
                   json=f"/v1/events?{qs}", status=400,
                   cli=f"bigbrotr query '{{\"authors\":[\"{S.PUBKEY}\"],\"kinds\":[1],\"since\":1793491200}}' --limit 10 --cursor {CURSOR}",
@@ -309,11 +312,13 @@ def cursor_mismatch_page():
 
 
 # ---------------------------------------------------------------- a withheld kind, an anonymous reader in public mode
-# A count of a withheld kind is public only per kind, per relay or per day, and only for a UTC day or month that has
-# ended. A filter that names an id, an author, a coordinate or a tag gets the words and no count (web.md#withheld).
+# An anonymous reader sees a count of a withheld kind only over all collected relays together, for a UTC day or month
+# that has ended. Never per relay, never per author, id, coordinate or tag, never for the running period. A filter
+# that names one of them gets the words and no count (web.md#withheld). A token holder sees the detail.
 WITHHELD_MONTH = 402_118          # events of kind 4 seen in the last complete month: the number of the kind page
-WITHHELD_DAY = 13_410             # events of kind 4 seen on the last complete day
 SUB = ["order: newest first", "the fields of a NIP-01 filter", "the URL is the filter"]
+# the field and the missing word of the rule are not in api.md yet (web.md#words): the mark of a provisional part
+WITHHELD_MARK = W.provisional("anonymous.withheld_kinds", "missing token_required")
 
 
 def withheld_line(kind, count_words=None):
@@ -324,29 +329,41 @@ def withheld_line(kind, count_words=None):
                  + (f"{SEP}{count_words}" if count_words else ""))
 
 
-def withheld_note(kinds, count=True):
+WITHHELD_WHY = {
+    None: "This filter names no relay, author, id, coordinate or tag, and its period has ended, so the count is given.",
+    "author": "This filter names an author, so no count is given: a count per author would say who wrote to whom and when, "
+              "one request at a time.",
+    "relay": "This filter names a relay, so no count is given: the count of a withheld kind is given only over all "
+             "collected relays together.",
+}
+
+
+def withheld_words(kinds, names=None):
+    """Why a withheld kind has no rows, and why this filter gets a count or none: two paragraphs. names: what the
+    filter names that holds the count back (an author, a relay), or None."""
     listed = ", ".join(str(k) for k in kinds)
-    why = ("This filter names no id, author, coordinate or tag, and its period has ended, so the count is given." if count else
-           "This filter names an author, so no count is given: a count per author would say who wrote to whom and when, one "
-           "request at a time.")
-    return W.say(f"The encrypted and the restricted kinds are withheld, {n(len(S.WITHHELD_KINDS))} kinds "
-                 "(<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>). An anonymous reader gets their counts per "
-                 "kind, per relay and per day, for a day or a month that has ended; no page lists such events, and none "
-                 f"shows them per author. {why}") + W.say(
-                 f"The document says so: <code>missing</code> names the part <code>token_required</code>; here the kinds "
-                 f"held back are <code>[{listed}]</code>. A token holder sees all: {a('/login', 'operator login')}.")
+    return [f"The encrypted and the restricted kinds are withheld, {n(len(S.WITHHELD_KINDS))} kinds "
+            "(<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>). An anonymous reader gets their count over "
+            "all collected relays together, for a day or a month that has ended; never per relay, and never per author, "
+            f"id, coordinate or tag. No page lists such events. {WITHHELD_WHY[names]}",
+            f"The document says so: <code>missing</code> names the part <code>token_required</code>; here the kinds "
+            f"held back are <code>[{listed}]</code>. A token holder sees all: {a('/login', 'operator login')}."]
+
+
+def withheld_note(kinds, names=None):
+    return "".join(W.say(x) for x in withheld_words(kinds, names))
 
 
 def withheld_page():
     """`kinds=4` over a month that has ended, from an anonymous reader: the words and the count of the month, no row,
     and never an empty list."""
     qs = f"kinds=4&since={S.MONTH}-01&until={S.MONTH}-30"
-    blk = W.block("list", "Events",
+    blk = WITHHELD_MARK + W.block("list", "Events",
                   withheld_line(4, f'<span title="basis: the statistics table, stats.events">{n(WITHHELD_MONTH)} events seen in '
                                    f"{d(S.MONTH)}</span>{SEP}"
                                    f'<a href="/v1/count?{qs}"><span class="nowrap">count as JSON</span></a>')
                   + withheld_note([4])
-                  + W.say(f"How much of kind {d(4)} there is, per month and per relay: {a('/kinds/4', 'the page of the kind')}."),
+                  + W.say(f"How much of kind {d(4)} there is, month by month: {a('/kinds/4', 'the page of the kind')}."),
                   source=W.src([], json=f"/v1/events?{qs}", words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True))
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=SUB)
             + "\n" + filter_form({"kinds": "4", "since": f"{S.MONTH}-01", "until": f"{S.MONTH}-30"}) + "\n" + blk)
@@ -359,8 +376,8 @@ def withheld_page():
 def withheld_author_page():
     """`authors=<npub>&kinds=4` from an anonymous reader: the same words, with no count and no row."""
     qs = f"authors={S.NPUB}&kinds=4"
-    blk = W.block("list", "Events",
-                  withheld_line(4) + withheld_note([4], count=False),
+    blk = WITHHELD_MARK + W.block("list", "Events",
+                  withheld_line(4) + withheld_note([4], "author"),
                   source=W.src([], json=f"/v1/events?{qs}", words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True))
     body = (W.title("Events", None, json=f"/v1/events?{qs}", sub=SUB)
             + "\n" + filter_form({"authors": S.NPUB, "kinds": "4"}) + "\n" + blk)
@@ -370,8 +387,9 @@ def withheld_author_page():
                   state="an anonymous reader, public mode: a withheld kind with an author in the filter: the words, no count, no row")
 
 
-MIXED_QS = f"kinds=1,4&since={S.DAY}&until={S.DAY}&limit=10"
-MIXED_NOTES = 518_220             # events of kind 1 seen on the last complete day
+BAND = "wss://relay.nostr.band"
+MIXED_QS = f"kinds=1,4&relay={quote(BAND, safe='')}&since={S.DAY}&until={S.DAY}&limit=10"
+MIXED_NOTES = 38_412              # events of kind 1 seen on the relay, created on the last complete day
 MIXED = [
     (hid("m1"), 1796771510, 1, "The census round of this morning took 11 minutes. That is new.", "full"),
     (hid("m2"), 1796770903, 1, "gm from the night shift", "full"),
@@ -384,31 +402,33 @@ assert all(datetime.fromtimestamp(r[1], UTC).strftime("%Y-%m-%d") == S.DAY for r
 
 
 def withheld_mixed_page():
-    """`kinds=1,4` over a day that has ended, from an anonymous reader: the rows of kind 1 stay; kind 4 is one line,
-    with its count of the day (the filter names no id, author, coordinate or tag)."""
+    """`kinds=1,4` on one relay, from an anonymous reader: the rows of kind 1 stay; kind 4 is one line with the words
+    and no count, because the filter names a relay."""
     rows = [[when(ts), kind_cell(k), author_cell(npub1(hid("author " + eid)), None), content_cell(text, lv), d(lv), short_link(eid)]
             for eid, ts, k, text, lv in MIXED]
     tbl = W.table([C("<code>created_at</code>", "time", k="created_at"), C("Kind", "val", r=True), C("Author", "val"),
                    C("Content", "words", br=True, k=""), C("Level", "val"), C("Id", "val")], rows, size="wide")
     cur = W.cursor([MIXED[-1][1], MIXED[-1][0]], MIXED_HASH)
-    sql = (f"SELECT id, created_at, kind, level, content\nFROM bb.event\nWHERE kind = 1 AND created_at >= 1796688000 AND created_at < 1796774400\n"
-           "ORDER BY created_at DESC, id ASC\nLIMIT 10;")
-    blk = W.block("list", "Events",
-                  count_line(MIXED_NOTES, "the statistics table, stats.events", count_qs=f"kinds=1&since={S.DAY}&until={S.DAY}",
+    sql = (f"SELECT id, created_at, kind\nFROM bb.sighting\nWHERE relay_url = '{BAND}' AND kind = 1\n"
+           "  AND created_at >= 1796688000 AND created_at < 1796774400\nORDER BY created_at DESC, id ASC\nLIMIT 10;")
+    blk = WITHHELD_MARK + W.block("list", "Events",
+                  count_line(MIXED_NOTES, "distinct ids, sightings key",
+                             count_qs=f"kinds=1&relay={quote(BAND, safe='')}&since={S.DAY}&until={S.DAY}",
                              words=f"events of kind {d(1)} match")
-                  + withheld_line(4, f"{n(WITHHELD_DAY)} events seen on {W.day(S.DAY)}")
+                  + withheld_line(4)
                   + tbl
                   + W.pager(f"events {d(1)} to {d(len(MIXED))} of {n(MIXED_NOTES)}", f"/events?{MIXED_QS}&cursor={cur}", sizes=sizes(MIXED_QS))
-                  + withheld_note([4]),
+                  # the rows are the page: why kind 4 has none, and no count, is one click away
+                  + W.how(withheld_words([4], "relay"), title=f"Why no event of kind {d(4)} is listed"),
                   aside=f"newest first{SEP}{d('created_at')} DESC, id ASC",
-                  source=W.src(["bb.event"], json=f"/v1/events?{MIXED_QS}", sql=sql))
+                  source=W.src(["bb.sighting"], json=f"/v1/events?{MIXED_QS}", sql=sql))
     body = (W.title("Events", None, json=f"/v1/events?{MIXED_QS}", sub=SUB)
-            + "\n" + filter_form({"kinds": "1, 4", "since": S.DAY, "until": S.DAY, "limit": "10"}) + "\n" + blk)
+            + "\n" + filter_form({"kinds": "1, 4", "relay": BAND, "since": S.DAY, "until": S.DAY, "limit": "10"}) + "\n" + blk)
     return W.Page("events-withheld-mixed.html", f"/events?{MIXED_QS}", "Events", body, place="Events",
                   json=f"/v1/events?{MIXED_QS}", operator=False, public=True,
-                  description=f"{MIXED_NOTES:,} events of kind 1 seen on {S.DAY}; kind 4 is {S.WITHHELD_WORDS}.",
-                  state="an anonymous reader, public mode: a withheld kind and another kind in one filter, over a day that has ended: "
-                        "the rows of kind 1 and the line with its count")
+                  description=f"{MIXED_NOTES:,} events of kind 1 seen on relay.nostr.band, created on {S.DAY}; kind 4 is {S.WITHHELD_WORDS}.",
+                  state="an anonymous reader, public mode: a withheld kind and another kind in one filter that names a relay: "
+                        "the rows of kind 1, and the line of kind 4 with no count")
 
 
 def pages():

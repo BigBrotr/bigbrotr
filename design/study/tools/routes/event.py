@@ -652,7 +652,7 @@ def list_page(file, which):
                   json=f"{EV_JSON}/relays?presence={which}", operator=False, public=True,
                   share_title=f"Event {SHORT} · {which} relays",
                   description=f"{plain} of {P['relays']:,}, {words}. As of {S.AS_OF:%Y-%m-%d}.",
-                  cli=f"bigbrotr event {S.NOTE} --absence" if which == "absent" else None,
+                  cli=f"bigbrotr event {S.NOTE} --absence" if which == "absent" else f"bigbrotr event {S.NOTE} --presence unknown",
                   state=f"the {which} relays of the example event, with their {'proofs' if which == 'absent' else 'reasons'}")
 
 
@@ -944,7 +944,8 @@ def deletion_block(span=12):
     gone, kept, unk = DEL_SINCE
     since = W.inline([f"{a('#gone', 'not returned when asked')} by {n(gone)} relays",
                       f"{a('#seen', 'still served')} by {n(kept)}", f"unknown {n(unk)}"], "since")
-    return W.block("deletion", "The author asked to delete this event",
+    # deletion_request {id, created_at} is a field that api.md does not hold yet (web.md#words)
+    return W.provisional("deletion_request") + W.block("deletion", "The author asked to delete this event",
                    W.say(f"On {W.at(REQUEST_AT)}, with the kind {d(5)} event {a('/events/' + KIND5, short_id(KIND5))}: a "
                          "deletion request of the same author that names this event (NIP-09). Since then:")
                    + since
@@ -1066,30 +1067,40 @@ def encrypted_page():
 
 def withheld_page():
     """An anonymous reader in public mode opens an event of a withheld kind by its id: the marked form. Its metadata
-    and the words "listed for the operator only", without content, tags and signature (web.md#withheld)."""
+    and the words "listed for the operator only", without content, tags and signature (web.md#withheld). Which relays
+    had it is detail per relay of a withheld kind: a token holder sees it, an anonymous reader does not."""
     created = int(ENC_CREATED.timestamp())
-    ans, prov = encrypted_parts()
     note = W.notice("note", f"Kind {d(4)} is a withheld kind: {S.WITHHELD_WORDS}",
                     f"The encrypted and the restricted kinds are withheld, {n(len(S.WITHHELD_KINDS))} kinds "
                     "(<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>). In public mode this page shows the "
-                    "metadata of such an event, not its content, tags or signature, and no page lists such events. A token "
-                    f"holder sees all: {a('/login', 'operator login')}.")
+                    "metadata of such an event: not its content, tags or signature, and not the relays that had it. No "
+                    f"page lists such events. A token holder sees all: {a('/login', 'operator login')}.")
     facts = event_facts(eid=ENC_ID, kind=4, created=created, level="lean", ins="2026-12-03", note=None, npub=LEAN_NPUB)
-    facts = [r for r in facts if r[0] not in ("signature",)]
+    facts = [r for r in facts if r[0] not in ("signature", "provenance")]
     facts.append(("content, tags, signature", f"not shown: {S.WITHHELD_WORDS}", None, True))
+    facts.append(("which relays had it", f"not shown: {S.WITHHELD_WORDS}", None, True))
     withheld = W.block("content", "Content",
                        W.say(f"<b>Not shown</b>: {S.WITHHELD_WORDS}. In public mode the content, the tags and the signature "
-                             "of an event of a withheld kind are not served; its id, its kind, its time and its sightings "
-                             "stay."), span=7,
+                             "of an event of a withheld kind are not served; its id, its kind and its time stay."), span=7,
                        source=W.src(["bb.event_by_id(id)"], json=f"/v1/events/{ENC_ID}",
                                     sql=f"SELECT kind, level FROM bb.event_by_id(id = '{ENC_ID}');"))
+    prov = W.group("provenance", "Which relays had it", "",
+                   W.block("held", "Sightings", W.say(f"<b>Not shown</b>: {S.WITHHELD_WORDS}. The sightings of an event of a "
+                                                      "withheld kind are detail per relay. An anonymous reader gets the count "
+                                                      "of such a kind over all collected relays together, for a day or a month "
+                                                      f"that has ended: {a('/kinds/4', 'the page of the kind')}."),
+                           h=3, source=W.src([], json=f"/v1/events/{ENC_ID}/relays",
+                                             words="<code>anonymous.withheld_kinds</code> of <code>/v1/meta</code>", pg=True)))
     body = (title_of(kind_link(4, "encrypted direct message"), ENC_ID, f"/v1/events/{ENC_ID}", level="lean", checks=False,
                      extra=[S.WITHHELD_WORDS])
-            + "\n" + note + "\n" + ans + "\n" + W.grid(withheld, facts_block(facts, ENC_ID, span=5)) + "\n" + prov)
+            + "\n" + W.provisional("anonymous.withheld_kinds", "missing token_required")
+            + note + "\n" + W.grid(withheld, facts_block(facts, ENC_ID, span=5)) + "\n" + prov)
     return W.Page("event-withheld.html", f"/events/{ENC_ID}", f"Event {short_text(ENC_ID)}", body, place="Events",
-                  json=f"/v1/events/{ENC_ID}", operator=False, public=True, footer_lines=[at_line(ENC_ID)],
-                  share_title=f"Event {short_text(ENC_ID)} · kind 4", description=seen_description(ENC_P, ENC_SEEN),
-                  state="an anonymous reader, public mode: an event of a withheld kind, listed for the operator only")
+                  json=f"/v1/events/{ENC_ID}", operator=False, public=True,
+                  share_title=f"Event {short_text(ENC_ID)} · kind 4",
+                  description=f"An event of kind 4, a withheld kind: {S.WITHHELD_WORDS}.",
+                  state="an anonymous reader, public mode: an event of a withheld kind opened by its id: its metadata, "
+                        "listed for the operator only")
 
 
 # ---------------------------------------------------------------- not found yet, and not found
@@ -1117,10 +1128,10 @@ NOT_HERE = (f"An event that none of {a('/relays', 'the relays this installation 
 
 def not_found_page():
     body = (W.title("Event", W.ident(MISS_ID), json=f"/v1/events/{MISS_ID}")
-            + "\n" + break_ways(W.notice("note", nothing("No event with this id in the record"),
+            # an anonymous reader who followed a link: no command to type; the box under the note takes another id
+            + "\n" + W.notice("note", nothing("No event with this id in the record"),
                               "No event with this id is stored in this installation, and the id index is complete.",
-                              "Paste another id, or look at the relays that this installation collects from.",
-                              ways=[f"bigbrotr event {MISS_ID}", "bigbrotr relay list"], last=NOT_HERE), MISS_ID)
+                              "Paste another id in the box under this note.", last=NOT_HERE)
             + "\n" + W.ubox(MISS_ID)
             + "\n" + W.cap(f"HTTP {d(404)} <code>not-found</code>{SEP}{a('/relays', 'Relays collected here')}"))
     return W.Page("event-not-found.html", f"/events/{MISS_ID}", "Not found", body, place="Events",
