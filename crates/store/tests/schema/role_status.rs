@@ -353,12 +353,13 @@ async fn list_reads_the_snapshot_of_status() {
 }
 
 /// Whether a backend of this database waits on a lock that the backend `pid` holds: `pg_blocking_pids`, read from the
-/// lock manager at the time of the query, so each call is a new reading.
+/// lock manager at the time of the query, so each call is a new reading. Only of a backend that waits on a lock: each
+/// call of `pg_blocking_pids` takes the lock manager in exclusive mode, and the loop of the test calls it at once again.
 async fn waits_on(watch: &Client, pid: i32) -> bool {
     watch
         .query_one(
-            "SELECT count(*) > 0 FROM pg_stat_activity \
-             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+            "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
+               AND CASE WHEN wait_event_type = 'Lock' THEN $1 = ANY(pg_blocking_pids(pid)) ELSE false END",
             &[&pid],
         )
         .await

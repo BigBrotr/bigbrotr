@@ -30,19 +30,6 @@ pub struct Machine {
     pub cores: u64,
 }
 
-impl Machine {
-    /// `clickhouse_share` at the cores that this process may use (`available_parallelism` reads the CPU set and the
-    /// cgroup quota); 1 when they cannot be read.
-    pub fn here(clickhouse_share: u64) -> Machine {
-        let cores = std::thread::available_parallelism()
-            .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX));
-        Machine {
-            clickhouse_share,
-            cores,
-        }
-    }
-}
-
 /// The values that the user step writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReaderLimits {
@@ -74,7 +61,7 @@ impl ReaderLimits {
     /// The profile `bb_reader` with these values: the settings of the statement of `0006_reader.sql` that sets it
     /// whole, in its order, and `max_memory_usage_for_user`. A file never adds settings to a profile that another
     /// statement sets whole (docs/spec/code.md#isolation), so this statement is that file's with the values of this
-    /// machine; the test `profile_is_the_file_with_the_derived_values` holds the two together.
+    /// machine; the test `statements_are_the_file_with_the_derived_values` holds the two together.
     fn profile(&self) -> String {
         format!(
             "ALTER SETTINGS PROFILE bb_reader SETTINGS readonly = 2, max_execution_time = 600 MIN 1 MAX 3600, \
@@ -85,53 +72,26 @@ impl ReaderLimits {
         )
     }
 
-    /// The statement `create` of the workload `reads` with this CPU share; with `CREATE`, the text that the engine
-    /// keeps in `system.workloads`.
-    fn workload(&self, create: &str) -> String {
+    /// The statement of `0006_reader.sql` that makes the workload `reads`, with this CPU share, and one that replaces
+    /// the workload.
+    fn workload(&self) -> String {
         format!(
-            "{create} WORKLOAD reads IN `all` SETTINGS priority = 1, max_concurrent_threads = {}",
+            "CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {}",
             self.threads
         )
     }
 }
 
-/// Writes `limits` into the profile `bb_reader` and the workload `reads` where the engine holds other values. The
-/// workload is replaced, not dropped: a query that runs in `reads_operator` meanwhile ends as it would (measured on
-/// 26.8.59).
+/// Writes `limits` into the profile `bb_reader` and the workload `reads`, at each start: the user step has just set
+/// the profile of the file again, and the file makes the workload only when it is missing, so each holds the values of
+/// another machine or of the file. The workload is replaced, not dropped: a query that runs in `reads_operator`
+/// meanwhile ends as it would (measured on 26.8.59).
 pub(super) async fn set(ch: &clickhouse::Client, limits: &ReaderLimits) -> Result<(), Error> {
-    let at = "write the reader limits";
-    let held: Vec<(String, String)> = ch
-        .query(
-            "SELECT assumeNotNull(setting_name), assumeNotNull(value) FROM system.settings_profile_elements \
-             WHERE profile_name = 'bb_reader' AND writability = 'CONST' AND setting_name IN \
-               ('max_memory_usage', 'max_memory_usage_for_user', 'max_concurrent_queries_for_user') \
-             ORDER BY setting_name",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error(at))?;
-    let want = [
-        ("max_concurrent_queries_for_user", limits.queries),
-        ("max_memory_usage", limits.query_bytes),
-        ("max_memory_usage_for_user", limits.user_bytes),
-    ]
-    .map(|(name, value)| (name.to_owned(), value.to_string()));
-    if held != want {
-        ch.query(&limits.profile())
+    for statement in [limits.profile(), limits.workload()] {
+        ch.query(&statement)
             .execute()
             .await
-            .map_err(ch_error(at))?;
-    }
-    let workload: Option<String> = ch
-        .query("SELECT create_query FROM system.workloads WHERE name = 'reads'")
-        .fetch_optional()
-        .await
-        .map_err(ch_error(at))?;
-    if workload != Some(limits.workload("CREATE")) {
-        ch.query(&limits.workload("CREATE OR REPLACE"))
-            .execute()
-            .await
-            .map_err(ch_error(at))?;
+            .map_err(ch_error("write the reader limits"))?;
     }
     Ok(())
 }
@@ -207,20 +167,20 @@ mod tests {
         }
     }
 
-    // Property: the profile that `migrate` writes at each run is the statement of 0006_reader.sql that sets
+    // Property: the profile that the user step writes at each start is the statement of 0006_reader.sql that sets
     // `bb_reader` whole, with the derived values in place of its memory and concurrency and the memory of all queries
-    // after the memory of one, so a run sets no setting of the file to another value and drops none. Source of truth:
-    // the text of the file.
+    // after the memory of one, so a start sets no setting of the file to another value and drops none; the workload
+    // is the statement of the file that makes `reads`, with the CPU share in place of its parameter, as a replace.
+    // Source of truth: the text of the file.
     #[test]
-    fn profile_is_the_file_with_the_derived_values() {
+    fn statements_are_the_file_with_the_derived_values() {
         let file = crate::migrations::CLICKHOUSE
             .iter()
             .find(|m| m.name == "reader")
             .unwrap();
-        let statement = crate::migrations::statements(file.sql)
-            .into_iter()
-            .find(|s| s.contains("ALTER SETTINGS PROFILE bb_reader SETTINGS"))
-            .unwrap();
+        let statements = crate::migrations::statements(file.sql);
+        let find = |head: &str| *statements.iter().find(|s| s.contains(head)).unwrap();
+        let statement = find("ALTER SETTINGS PROFILE bb_reader SETTINGS");
         let words = |s: &str| -> Vec<String> {
             s.lines()
                 .map(|l| l.split_once("--").map_or(l, |(code, _)| code))
@@ -238,5 +198,15 @@ mod tests {
             .join(" ")
             .replace(" max_memory_usage_for_user = 8000000000 CONST,", "");
         assert_eq!(written, file);
+        assert_eq!(
+            words(&start.workload()).join(" "),
+            words(find("CREATE WORKLOAD IF NOT EXISTS reads IN"))
+                .join(" ")
+                .replace(
+                    "CREATE WORKLOAD IF NOT EXISTS",
+                    "CREATE OR REPLACE WORKLOAD"
+                )
+                .replace("{reads_threads:UInt64}", "1")
+        );
     }
 }
