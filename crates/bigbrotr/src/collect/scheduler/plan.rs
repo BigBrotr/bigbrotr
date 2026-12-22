@@ -389,8 +389,8 @@ pub(crate) fn fit_around(
 /// The least memory left in which a range is cut, of `share` bytes for the open windows, when the last cut was at `cut`.
 /// Each cut takes about half of what is left, and each cut window is one more session for every relay: with no floor a
 /// relay ahead of the others gets windows down to one second. With 1/16 about five windows share the memory; a larger
-/// part makes the relays wait for the slowest window (docs/spec/collect.md#dedupe-map, "The least size of a cut"). No
-/// relay waits for the floor longer than `CUT_WAIT_S` after a cut, whatever the open windows free.
+/// part makes the relays wait for the slowest window (docs/spec/collect.md#dedupe-map, "The least size of a cut").
+/// Whatever the open windows free, a range is cut `CUT_WAIT_S` after the last one, so no relay waits for ever.
 pub(crate) fn floor(share: u64, cut: u64, clock: u64) -> u64 {
     if cut.saturating_add(CUT_WAIT_S) <= clock {
         0
