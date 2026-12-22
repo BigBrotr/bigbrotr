@@ -686,7 +686,7 @@ struct Role {
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<(Rows, Result<Schema, &'static str>)>,
+    flow: tokio::task::JoinHandle<(Rows, Result<Schema, std::borrow::Cow<'static, str>>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
     /// The chain in flight, as the writer publishes it to the governor.
@@ -1102,13 +1102,16 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
 // after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
-// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. Source of
-// truth: docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
-// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines);
-// the guard of a free space below `disk_free_min` = 1 EiB by hand. Hostile: PostgreSQL ends the connections of the
-// governor; restricted: the user `collect`.
+// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. The
+// connection of the schema lock ends with the others and no new one is taken, so the flow asks the role to end, with
+// the error of the take as its cause (#2164: the problem `schema-lost` named none). Source of truth:
+// docs/spec/flow.md#governor (the collection guard closes every live subscription; the row every tick),
+// docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick that cannot read the engines),
+// docs/spec/deploy.md#upgrade (a hold that cannot be taken again ends the role); the guard of a free space below
+// `disk_free_min` = 1 EiB by hand; the text of PostgreSQL for a database that takes no connection. Hostile: PostgreSQL
+// ends the connections of the governor; restricted: the user `collect`.
 #[tokio::test]
-async fn governor_closes_live_and_survives_a_postgres_restart() {
+async fn governor_row_after_a_postgres_restart() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic(3),
@@ -1162,6 +1165,14 @@ async fn governor_closes_live_and_survives_a_postgres_restart() {
         .unwrap();
     role.tick(at(10)).await;
     assert_eq!(*role.neg.borrow(), governor::Neg::Hold, "no read of wanted");
+    match (&mut role.asked).await.unwrap() {
+        Asked::Lost(why) => assert!(
+            why.starts_with("the schema lock cannot be taken again: ")
+                && why.contains("is not currently accepting connections"),
+            "{why}"
+        ),
+        asked => panic!("{asked:?}"),
+    }
     role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
@@ -1476,7 +1487,7 @@ async fn lost_schema_lock_seen_at_once() {
         asked,
         Asked::Lost(
             "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
-             PostgreSQL does not answer"
+             PostgreSQL does not answer".into()
         )
     );
     assert_eq!(
@@ -1540,7 +1551,7 @@ async fn lost_schema_lock_taken_again() {
     assert_eq!(
         asked.expect("no ask in time"),
         Ok(Asked::Lost(
-            "the schema changed, or cannot be read, while the lock was lost"
+            "the schema changed, or cannot be read, while the lock was lost".into()
         ))
     );
     reached("the new hold went", || async {
@@ -1559,7 +1570,7 @@ async fn lost_schema_lock_taken_again() {
         asked.expect("no ask in time"),
         Ok(Asked::Lost(
             "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
-             PostgreSQL does not answer"
+             PostgreSQL does not answer".into()
         ))
     );
     db.postgres()

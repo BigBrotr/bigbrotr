@@ -13,6 +13,7 @@
 //! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
 //! governor row that carries it: the summary counts the socket states that those rows hold.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
@@ -394,8 +395,9 @@ pub(super) enum Asked {
     /// collect lock with it (docs/spec/collect.md#start-stop-crash, "An upgrade"; #prune-pause, step 2).
     Pause(Pause),
     /// The hold was lost with its connection and cannot be proven again: the role ends at once with no clean stop
-    /// (exit 1), whose last epoch would be written with no hold. The text says why.
-    Lost(&'static str),
+    /// (exit 1), whose last epoch would be written with no hold. The text says why, with the error of the store when
+    /// one ended the take.
+    Lost(Cow<'static, str>),
 }
 
 /// Why the role pauses.
@@ -414,7 +416,7 @@ pub(super) struct Schema {
     lock: SchemaLock,
     ask: Option<oneshot::Sender<Asked>>,
     /// Why the hold cannot be proven again. It is final: the role ends, so no later read takes the lock again.
-    lost: Option<&'static str>,
+    lost: Option<Cow<'static, str>>,
 }
 
 impl Schema {
@@ -477,10 +479,10 @@ impl Schema {
     /// Settles only when the hold is lost and cannot be proven again: each end of the connection takes the lock again
     /// (`held`). The clean stop and the pause wait on it until their last epoch is acknowledged, so a hold that ends
     /// while they close the sessions and write that epoch ends the role with no clean stop (#1898).
-    pub(super) async fn kept(&mut self, store: &Store) -> &'static str {
+    pub(super) async fn kept(&mut self, store: &Store) -> Cow<'static, str> {
         loop {
-            if let Some(why) = self.lost {
-                return why;
+            if let Some(why) = &self.lost {
+                return why.clone();
             }
             self.lock.lost().await;
             if let Err(why) = self.held(store).await {
@@ -492,9 +494,9 @@ impl Schema {
     /// Proves the hold with one read of the announcement on the connection of the lock. A read that fails may have
     /// lost the lock with its connection: the lock is taken again on a new one (`retake`). `Ok`: the hold, and whether
     /// a migration is announced; `Err`: why the hold cannot be proven, the same at every later call.
-    async fn held(&mut self, store: &Store) -> Result<bool, &'static str> {
-        if let Some(why) = self.lost {
-            return Err(why);
+    async fn held(&mut self, store: &Store) -> Result<bool, Cow<'static, str>> {
+        if let Some(why) = &self.lost {
+            return Err(why.clone());
         }
         let e = match self.lock.announced().await {
             Ok(announced) => return Ok(announced.is_some()),
@@ -502,9 +504,9 @@ impl Schema {
         };
         tracing::warn!(error = %e, "the schema lock is not read; it is taken again on a new connection");
         let held = self.retake(store).await;
-        if let Err(why) = held {
-            tracing::error!(why, "collect ends with no clean stop");
-            self.lost = Some(why);
+        if let Err(why) = &held {
+            tracing::error!(why = %why, "collect ends with no clean stop");
+            self.lost = Some(why.clone());
         }
         held
     }
@@ -512,27 +514,33 @@ impl Schema {
     /// The lock taken again within `RETAKE` on a new connection that keeps it also through an announcement
     /// (`SchemaLock::read`), so a pause asked now has its hold. Under it the ledgers must be those of the start: a
     /// `migrate` that applied while no hold was there leaves a schema that this binary may not know. `Ok`: the hold,
-    /// and whether a migration is announced; `Err`: why the hold cannot be proven.
-    async fn retake(&mut self, store: &Store) -> Result<bool, &'static str> {
+    /// and whether a migration is announced; `Err`: why the hold cannot be proven, with the error of a take or a read
+    /// that failed (a refused login, too many connections).
+    async fn retake(&mut self, store: &Store) -> Result<bool, Cow<'static, str>> {
         let lock = match tokio::time::timeout(RETAKE, SchemaLock::read(store, ROLE)).await {
             Ok(Ok(lock)) => lock,
-            Ok(Err(_)) => return Err("the schema lock cannot be taken again"),
+            Ok(Err(e)) => return Err(format!("the schema lock cannot be taken again: {e}").into()),
             Err(_) => {
                 return Err(
                     "no hold within 2 s: another session holds the schema lock in exclusive mode (a migrate applies), or \
-                     PostgreSQL does not answer",
+                     PostgreSQL does not answer"
+                        .into(),
                 );
             }
         };
         match migrations::migrate(store, Mode::Check).await {
             Ok(pending) if pending.is_empty() => {}
             // The new lock goes with its connection when `lock` drops.
-            _ => return Err("the schema changed, or cannot be read, while the lock was lost"),
+            _ => {
+                return Err(
+                    "the schema changed, or cannot be read, while the lock was lost".into(),
+                );
+            }
         }
         self.lock = lock;
         match self.lock.announced().await {
             Ok(announced) => Ok(announced.is_some()),
-            Err(_) => Err("the schema lock is lost again"),
+            Err(e) => Err(format!("the schema lock is lost again: {e}").into()),
         }
     }
 }
@@ -550,7 +558,7 @@ impl Flow {
         mut self,
         store: Store,
         mut clock: impl Clock,
-    ) -> (Rows, Result<Schema, &'static str>) {
+    ) -> (Rows, Result<Schema, Cow<'static, str>>) {
         let mut cold_open = true;
         let mut acks_open = true;
         let mut refused_open = true;

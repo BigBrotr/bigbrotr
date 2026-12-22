@@ -24,6 +24,7 @@ mod scheduler;
 mod spot;
 mod stages;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -111,7 +112,7 @@ enum Ended {
     Engine(String),
     /// The schema lock was lost with its connection and its hold cannot be proven again (`flow::Asked::Lost`): collect
     /// ends with no clean stop (docs/spec/collect.md#start-stop-crash, "An upgrade").
-    SchemaLost(&'static str),
+    SchemaLost(Cow<'static, str>),
 }
 
 impl From<Error> for Ended {
@@ -591,7 +592,7 @@ async fn stop_end(
 
 /// The end with no clean stop after a schema lock that cannot be proven again, as beside another holder of the collect
 /// lock: no last epoch. The chain goes first, with the writer; the rest ends with the process.
-async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: &'static str) -> Ended {
+async fn schema_lost(chain: JoinHandle<Result<(), Error>>, why: Cow<'static, str>) -> Ended {
     chain.abort();
     let _ = chain.await;
     Ended::SchemaLost(why)
