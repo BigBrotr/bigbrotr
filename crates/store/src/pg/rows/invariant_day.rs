@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::text_enum;
+use super::{get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -45,4 +45,48 @@ pub async fn put(c: &impl GenericClient, check: &Check) -> Result<(), Error> {
     .await
     .map_err(pg_error("put an invariant check"))?;
     Ok(())
+}
+
+/// The newest insert day up to `to` with every check; `None` with none.
+pub async fn last_whole(c: &impl GenericClient, to: i32) -> Result<Option<i32>, Error> {
+    let at = "read the last checked insert day";
+    let row = c
+        .query_one(
+            "SELECT max(ins) FROM \
+               (SELECT ins FROM invariant_day WHERE ins <= $1 GROUP BY ins HAVING count(*) = 2) AS whole",
+            &[&to],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
+/// The rows of one check over its days.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sum {
+    pub name: Invariant,
+    pub value: i64,
+    /// The days whose value is above 0, in order.
+    pub days: Vec<i32>,
+}
+
+/// The sum of each check over the days up to `to`; a check with no row is not in the answer.
+pub async fn sums(c: &impl GenericClient, to: i32) -> Result<Vec<Sum>, Error> {
+    let at = "read the stored invariant checks";
+    c.query(
+        "SELECT name, sum(value)::bigint, coalesce(array_agg(ins ORDER BY ins) FILTER (WHERE value > 0), '{}') \
+         FROM invariant_day WHERE ins <= $1 GROUP BY name",
+        &[&to],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Sum {
+            name: get(r, 0, at)?,
+            value: get(r, 1, at)?,
+            days: get(r, 2, at)?,
+        })
+    })
+    .collect()
 }

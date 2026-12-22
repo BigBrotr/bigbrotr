@@ -148,7 +148,7 @@ def tabs(current, base=BASE):
 
 def share_title(url, tab=None):
     """The title of a relay page (web.md#share): the host first, then "relay", the tab, the name of the installation."""
-    return SEP.join([url.partition("://")[2], "relay"] + ([tab] if tab else []) + [S.IDENTITY_NAME])
+    return " · ".join([url.partition("://")[2], "relay"] + ([tab] if tab else []) + [S.IDENTITY_NAME])
 
 
 def header(url, facts, json, words=None, answer=None, notes=""):
@@ -379,23 +379,23 @@ def soh_block(span=None):
                    span=span,
                    source=W.src(["bb.seen_on_no_other", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.damus.io?since={S.MONTH}&until={S.MONTH}",
                                 sql="SELECT declared, events\nFROM bb.seen_on_no_other\n"
-                                    "WHERE relay_url = 'wss://relay.damus.io' AND month = 202611;"))
+                                    "WHERE relay_url = 'wss://relay.damus.io' AND month = '2026-11-01';"))
 
 
-REMOVALS = [  # month: retention, superseded, deleted, expired, not classifiable, unexplained, back, audited
-    ("2026-09", 0, 2_204, 291, 38, 0, 87, 9, 8_420_118),
-    ("2026-10", 0, 2_390, 322, 40, 0, 96, 14, 8_810_441),
-    (S.MONTH, 0, 2_611, 340, 41, 0, 112, 12, 9_104_220),
+REMOVALS = [  # month: retention, superseded, deleted, expired, unexplained, back, audited
+    ("2026-09", 0, 2_204, 291, 38, 87, 9, 8_420_118),
+    ("2026-10", 0, 2_390, 322, 40, 96, 14, 8_810_441),
+    (S.MONTH, 0, 2_611, 340, 41, 112, 12, 9_104_220),
 ]
 
 
 def removals_block():
     rows = []
-    for m, ret, sup, dele, exp, ncl, unx, back, aud in REMOVALS:
-        rows.append([d(m), n(ret), n(sup), n(dele), n(exp), n(ncl), n(unx), n(back), W.big(aud),
+    for m, ret, sup, dele, exp, unx, back, aud in REMOVALS:
+        rows.append([d(m), n(ret), n(sup), n(dele), n(exp), n(unx), n(back), W.big(aud),
                      f'<span title="{unx:,} of {aud:,} ids audited">{small_pct(unx / aud)}</span>'])
     cols = [C("Month", "key"), C("Retention", "num"), C("Superseded", "num"), C("Deleted", "num"), C("Expired", "num"),
-            C("Not classifiable", "num"), C("No cause in the record", "num"), C("Back", "num"), C("Ids audited", "num"), C("No cause, share", "num")]
+            C("No cause in the record", "num"), C("Back", "num"), C("Ids audited", "num"), C("No cause, share", "num")]
     return W.block("removals", "Removals by cause",
                    W.say("Events that the relay did not return when an audit asked again, by cause. Retention, "
                          "a newer version, a deletion and expiry are causes that the NIPs allow. The relay declares a retention "
@@ -461,7 +461,7 @@ MEANING = {
     "interrupted": "the stretch walked and checked; the next visit starts there",
     "saturated": "all but one second that held more events than a page",
     "refused": "the host pause began; the stretch walked until then",
-    "budget": "the governor took the credit; the stretch walked until then",
+    "no_credit": "the governor took the credit; the stretch walked until then",
     "refused_auth": "the relay asked for AUTH; nothing covered",
     "refused_size": "NIP-77 refused even at a 1 h window; nothing covered",
     "refused_age": "the relay refuses dates past an age; nothing covered",
@@ -492,7 +492,7 @@ ANNOUNCED24 = sum(s[7] for s in SESSIONS24 if s[6] and s[1] == "neg")
 RECEIVED_TOTAL, ANNOUNCED_TOTAL = 352_118_407, 1_904_220_331
 SESSIONS7 = {"open": (1, 0, 0), "ok": (6, 41, 173),     # neg: 168 hourly revisits of the last 48 h + 5 daily audits
              "interrupted": (1, 2, 0), "saturated": (0, 1, 0), "refused": (0, 0, 0),
-             "budget": (0, 3, 0), "refused_auth": (0, 0, 0), "refused_size": (0, 0, 0), "refused_age": (0, 0, 0),
+             "no_credit": (0, 3, 0), "refused_auth": (0, 0, 0), "refused_size": (0, 0, 0), "refused_age": (0, 0, 0),
              "violation": (0, 0, 0), "inconsistent": (0, 1, 2)}
 
 
@@ -789,7 +789,7 @@ def refused():
                   W.figs([("Share of the relay's events", W.pct(soh_share), f"{n(soh_events)} events of the month")], "On no other relay")
                   + W.say(f"Among {n(S.RELAYS_COVERED)} relays that covered {d(S.MONTH)}. The month was read before the refusals."),
                   span=5, source=W.src(["bb.seen_on_no_other", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.nostr.bg?since={S.MONTH}&until={S.MONTH}",
-                                       sql=f"SELECT declared, events\nFROM bb.seen_on_no_other\nWHERE relay_url = '{BG}' AND month = 202611;"))
+                                       sql=f"SELECT declared, events\nFROM bb.seen_on_no_other\nWHERE relay_url = '{BG}' AND month = '2026-11-01';"))
     body = (header(BG, facts, BG_JSON, words, answer=answer)
             + figs + tabs("summary", BG_PATH)
             # the block of this state leads; then the order of every relay page
@@ -918,7 +918,7 @@ def stale():
                     f"The last census check of this relay ran {q(1, 'h')} {q(51, 'min')} ago, more than 3 × its check interval ({q(1, 'h')} {q(30, 'min')}). "
                     "A health word that old is not shown as current: it reads <code>unknown</code> until a new check runs. "
                     "The live socket of collect still delivers.",
-                    ways=["bigbrotr census status", "docker compose ps census"])
+                    ways=["bigbrotr status census", "docker compose ps census"])
     body = (header(S.RELAY, facts, JSON, [LIMITED], notes=note,
                    answer=damus_answer(f"open {q(88, 'ms')} (median, 24 h; last measured {d('08:38Z')})"))
             + figures(open_sub=f"last measured {d('08:38Z')}") + tabs("summary")
@@ -947,7 +947,7 @@ def not_collected():
                     "knows this relay from the registry, so the relay has a page, but no session reads it and no census "
                     "round checks it. That is “not collected” and “not measured by this installation”, never “empty” "
                     "or “down”.",
-                    ways=[f'[collect] relays: add "{KNOWN}"', "bigbrotr config check", "docker compose restart collect census"])
+                    ways=[f'[collect] relays: add "{KNOWN}"', "bigbrotr config check", "bigbrotr config env && docker compose up -d"])
     nums = W.figs([
         ("Reachable, 30 d", W.unknown(nm), "no census round checks it"),
         ("Open, median 24 h", W.unknown(nm), "no census round checks it"),

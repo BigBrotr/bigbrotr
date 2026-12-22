@@ -61,8 +61,7 @@ SIG = ("1a26f3c041b7a011147fba838553109abe0a91ed7c90ba3374454e60f3d34d70"
        "9403798fd869f4d46ed28e05c176e5c9c1de94e302e8d83086d0e638faeb2107")
 CREATED_AT = 1795874591                                      # 2026-11-28 14:03:11 UTC
 PRESENCE = {"relays": 1482, "served": 24, "announced": 2, "absent": 1204, "gone": 1, "unknown": 252,
-            "gone_by_cause": {"retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "not_classifiable": 0,
-                                 "unexplained": 1},
+            "gone_by_cause": {"retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1},
             "unknown_by_reason": {"not_asked": 230, "refused": 14, "not_provable": 8, "restricted_kind": 0, "removed": 0}}
 assert PRESENCE["served"] + PRESENCE["announced"] + PRESENCE["absent"] + PRESENCE["unknown"] == PRESENCE["relays"]
 assert sum(PRESENCE["unknown_by_reason"].values()) == PRESENCE["unknown"]

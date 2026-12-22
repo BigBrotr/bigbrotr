@@ -229,7 +229,7 @@ def normal():
                                    sql="-- one row per relay, access and method; the five parts follow from these rows\n"
                                        "-- by the rule of the denominators (statistics, coverage)\n"
                                        "SELECT relay_url, access, method, covered_s / window_s AS covered, kinds_skipped, statuses\n"
-                                       "FROM bb.coverage_month WHERE month = 202611\nORDER BY relay_url, access, method;"))
+                                       "FROM bb.coverage_month WHERE month = '2026-11-01'\nORDER BY relay_url, access, method;"))
             + W.block("relays", "By relay and method",
                       W.filters([("network", [("clearnet", "/coverage?network=clearnet", True, None), ("tor", "/coverage?network=tor", True, None),
                                       ("i2p", "/coverage?network=i2p", False, None), ("loki", "/coverage?network=loki", False, None)]),
