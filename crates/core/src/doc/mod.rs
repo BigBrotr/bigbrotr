@@ -71,7 +71,7 @@ pub use presence::{
     WriteRelays,
 };
 use presence::{add_up, sum};
-pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
+pub use problem::{Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
     DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
