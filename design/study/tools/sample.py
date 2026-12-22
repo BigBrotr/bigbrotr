@@ -323,6 +323,18 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 # ---------------------------------------------------------------- facts and drawn routes of one group of pages
 # Each group adds its shared facts and its DRAWN.update({...}) between its two lines.
 # group event: the event page and the event list
+# The events that a list or a page links by id open their drawn state: a coordinate and its older version, a kind
+# stored lean, an event that a deletion request marks, an event of a withheld kind (the forms of an anonymous reader).
+import hashlib as _hashlib
+DRAWN.update({
+    "/events/c7e14b0a5d93f2e861b4a07c3d9e52f18a6b0c4d7e29f3a15b8c6d0e4f7a9b21": "event-address.html",
+    "/events/5a0e9c3b7d14f2a68e1b5c07d9f3a2e4b6c8d0f1a3e5c7b9d2f4a6c8e0b1d3f5": "event-replaced.html",
+    "/events/c49f2e07b81d4a63f5e09c2b7d18a4e6f30b9c5d2e7a14f8b6c03d9e5a2f40d5": "event-lean.html",
+    "/events/e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3": "event-deleted-public.html",
+    "/events/" + _hashlib.sha256(b"an encrypted direct message").hexdigest(): "event-withheld.html",
+    "/events?kinds=4": "events-withheld.html",
+    "/events?authors=" + NPUB + "&kinds=4": "events-withheld-author.html",
+})
 # end of group event
 # group author: the author page
 # end of group author
