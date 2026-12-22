@@ -3,14 +3,20 @@
 
 use std::fmt;
 
-use super::LOW;
+use askama::Template;
+
+use super::axis::index;
+use super::{Frame, LOW};
+use crate::web::html::Html;
 
 /// The hatch is at least two strokes wide, so that it reads as a hatch.
-const HATCH_MIN: f64 = 10.0;
+pub(super) const HATCH_MIN: f64 = 10.0;
 /// The advance of a character at the text size of a chart, 12 px: the mono face has one, the text face at most this
 /// for the words that a chart writes.
 const MONO: f64 = 6.0;
 const PROSE: f64 = 6.5;
+/// The same for the name of a row, 13 px, in the mono face.
+pub(super) const NAME: f64 = 7.0;
 /// The side of the field in which a path gives its places: the plot stretches it to its own width and height.
 pub(super) const FIELD: f64 = 1000.0;
 /// The baseline of the words over the plot, above its top.
@@ -60,10 +66,10 @@ pub(super) fn width(parts: &[Part]) -> f64 {
         .map(|(class, text)| {
             let chars = u32::try_from(text.chars().count()).map_or(f64::MAX, f64::from);
             chars
-                * if matches!(*class, "val" | "tick" | "v" | "meth") {
-                    MONO
-                } else {
-                    PROSE
+                * match *class {
+                    "val" | "tick" | "v" | "meth" => MONO,
+                    "lab" => NAME,
+                    _ => PROSE,
                 }
         })
         .sum()
@@ -84,14 +90,21 @@ pub(super) enum Anchor {
     End,
 }
 
-/// The end of the box in which a rect stands.
+/// Where a rect stands along the plot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Across {
     /// From one fraction of the plot, as wide as another.
     Share(Pc, Pc),
-    /// So many pixels around a fraction of the plot.
-    Around(Pc, Px),
+    /// So many pixels that start, end, or have their middle at a fraction of the plot.
+    Pixels(Pc, Px, Anchor),
 }
+
+/// A mark in pieces, one under the other: the class, the first pixel and the height of each. A drawing and its key take
+/// it from one place.
+pub(super) type Form = &'static [(&'static str, f64, f64)];
+
+/// The hatch as a key draws it.
+pub(super) const HATCH: Form = &[("hatchbox", 0.0, 14.0)];
 
 pub(super) enum Mark {
     Horizontal {
@@ -102,7 +115,9 @@ pub(super) enum Mark {
         x: Pc,
         y0: Px,
         y1: Px,
+        class: &'static str,
     },
+    /// A rect that says something has a title.
     Rect {
         x: Across,
         y: Px,
@@ -113,6 +128,7 @@ pub(super) enum Mark {
     Dot {
         x: Pc,
         y: Px,
+        radius: Px,
         class: String,
         title: String,
     },
@@ -135,16 +151,17 @@ pub(super) struct Text {
     pub parts: Vec<Part>,
 }
 
-/// One form of a chart.
+/// One SVG of a chart.
 pub(super) struct Drawing {
-    pub narrow: bool,
+    /// The width of the smallest box that it stands in.
+    smallest: f64,
     pub class: &'static str,
     /// The padding on the left and on the right: whole steps of 4 px.
     pub left: f64,
     pub right: f64,
     pub height: Px,
     pub marks: Vec<Mark>,
-    /// The words of hatches that found no room in the drawing.
+    /// The words of hatches that found no room in the drawing: the key says them.
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
@@ -153,7 +170,8 @@ pub(super) struct Drawing {
 }
 
 impl Drawing {
-    /// A form with room for labels of `left` and `right` pixels beside its plot.
+    /// A form with room for labels of `left` and `right` pixels beside its plot. Its smallest box is 236 px, a column of a
+    /// page at 320 px, or 720 px, from which on the stylesheet shows the wide form.
     pub(super) fn new(narrow: bool, class: &'static str, left: f64, right: f64) -> Drawing {
         // the room of every count below 2^53 (docs/spec/api.md#conventions) with three characters of a name
         let most = if narrow {
@@ -162,11 +180,20 @@ impl Drawing {
             (320.0, 240.0)
         };
         Drawing {
-            narrow,
-            class,
             left: padding(left, most.0),
             right: padding(right, most.1),
-            height: Px(0.0),
+            ..Drawing::bare(class, if narrow { 236.0 } else { 720.0 }, 0.0)
+        }
+    }
+
+    /// A drawing of one height with nothing beside its plot, the same in every box from `smallest` pixels on.
+    pub(super) fn bare(class: &'static str, smallest: f64, height: f64) -> Drawing {
+        Drawing {
+            smallest,
+            class,
+            left: 0.0,
+            right: 0.0,
+            height: Px(height),
             marks: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
@@ -174,10 +201,27 @@ impl Drawing {
         }
     }
 
-    /// The width of the plot in the smallest box of the form: 236 px, a column of a page at 320 px, or 720 px, from
-    /// which on the stylesheet shows the wide form.
+    /// The width of the plot in the smallest box.
     pub(super) fn plot(&self) -> f64 {
-        (if self.narrow { 236.0 } else { 720.0 }) - self.left - self.right
+        self.smallest - self.left - self.right
+    }
+
+    /// The SVG, named `what`, tied to the numbers of the chart. `id` is its own in the page.
+    pub(super) fn svg(&self, frame: &Frame<'_>, id: &str, what: &str) -> Html {
+        #[derive(Template)]
+        #[template(path = "chart-svg.html")]
+        struct Svg<'a> {
+            numbers: &'a str,
+            id: &'a str,
+            what: &'a str,
+            drawing: &'a Drawing,
+        }
+        Html::of(&Svg {
+            numbers: frame.id,
+            id,
+            what,
+            drawing: self,
+        })
     }
 
     /// The box of a text in the smallest box of the form: left, right, top, bottom.
@@ -198,7 +242,7 @@ impl Drawing {
     }
 
     /// Writes a text that meets no other one and stays in the figure; else gives false.
-    fn write_if_free(&mut self, text: Text) -> bool {
+    pub(super) fn write_if_free(&mut self, text: Text) -> bool {
         let [l, r, t, b] = self.place(&text);
         let meets = self
             .taken
@@ -227,8 +271,52 @@ impl Drawing {
             })
     }
 
+    /// `least` pixels in place of `from..to` (fractions of the plot), where the smallest box gives it fewer: around its
+    /// middle, and inside the plot.
+    fn widened(&self, (from, to): (f64, f64), least: f64) -> Option<Across> {
+        let (plot, middle) = (self.plot(), f64::midpoint(from, to));
+        let (at, anchor) = match middle * plot {
+            _ if (to - from) * plot >= least => return None,
+            x if x < least / 2.0 => (0.0, Anchor::Start),
+            x if x > plot - least / 2.0 => (1.0, Anchor::End),
+            _ => (middle, Anchor::Middle),
+        };
+        Some(Across::Pixels(Pc(at), Px(least), anchor))
+    }
+
+    /// A span of time in its form, `least` pixels wide at least in every box: where a box may give it fewer, the pixels
+    /// lie under the span itself. It stands on the ground of the page from `top` on, so no other span shows through it.
+    pub(super) fn span(
+        &mut self,
+        (from, to): (f64, f64),
+        least: f64,
+        (top, height): (f64, f64),
+        form: &[(&'static str, f64, f64)],
+        title: &str,
+    ) {
+        let own = Across::Share(Pc(from), Pc(to - from));
+        for x in self.widened((from, to), least).into_iter().chain([own]) {
+            self.marks.push(Mark::Rect {
+                x,
+                y: Px(top),
+                height: Px(height),
+                class: "plate",
+                title: String::new(),
+            });
+            for (class, y, height) in form {
+                self.marks.push(Mark::Rect {
+                    x,
+                    y: Px(*y),
+                    height: Px(*height),
+                    class,
+                    title: title.to_owned(),
+                });
+            }
+        }
+    }
+
     /// The hatched band of the periods `from..to` (fractions of the plot) that have no value, over the whole height,
-    /// with its words over it.
+    /// with its words over it, where the drawing has room for them there.
     pub(super) fn gap(
         &mut self,
         (from, to): (f64, f64),
@@ -238,11 +326,9 @@ impl Drawing {
         title: String,
     ) {
         let middle = Pc(f64::midpoint(from, to));
-        let x = if (to - from) * self.plot() < HATCH_MIN {
-            Across::Around(middle, Px(HATCH_MIN))
-        } else {
-            Across::Share(Pc(from), Pc(to - from))
-        };
+        let x = self
+            .widened((from, to), HATCH_MIN)
+            .unwrap_or(Across::Share(Pc(from), Pc(to - from)));
         self.marks.push(Mark::Rect {
             x,
             y: Px(top),
@@ -250,11 +336,12 @@ impl Drawing {
             class: "hatchbox",
             title,
         });
-        if self.beside(middle, top - OVER, "note", &[("", words.to_owned())]) {
+        if top > OVER && self.beside(middle, top - OVER, "note", &[("", words.to_owned())]) {
             self.marks.push(Mark::Vertical {
                 x: middle,
                 y0: Px(top - 4.0),
                 y1: Px(top),
+                class: "axis",
             });
         } else {
             self.unnamed.push(words);
@@ -264,11 +351,12 @@ impl Drawing {
     /// A value of a period with low coverage: the hatch with the height of the value, named in the key.
     pub(super) fn low(&mut self, x: Across, scale: &Scale, value: f64, title: String) {
         self.unnamed.push(LOW);
+        let height = scale.height_of(value);
         self.marks.push(Mark::Rect {
             x,
-            y: Px(scale.y(value)),
-            height: Px(scale.floor() - scale.y(value)),
-            class: "hatchbox",
+            y: Px(scale.floor() - height),
+            height: Px(height),
+            class: "hatchbox lowbar",
             title,
         });
     }
@@ -279,6 +367,8 @@ impl Drawing {
 pub(super) struct Scale {
     pub top: f64,
     step: f64,
+    /// The unit of the ticks, what stands beside them, and the words for it.
+    unit: (f64, &'static str, &'static str),
     /// The plot: its first pixel and its height.
     y: f64,
     pub height: f64,
@@ -289,9 +379,40 @@ impl Scale {
     /// steps.
     pub(super) fn over(most: f64, whole: bool, steps: f64, y: f64, height: f64) -> Scale {
         let (top, step) = round_top(most * 1.04, whole, steps);
+        let unit = match top {
+            t if t >= 1e13 => (1e12, "T", "T is a trillion"),
+            t if t >= 1e10 => (1e9, "B", "B is a billion"),
+            t if t >= 1e6 => (1e6, "M", "M is a million"),
+            t if t >= 3e3 => (1e3, "k", "k is a thousand"),
+            _ => (1.0, "", ""),
+        };
         Scale {
             top,
             step,
+            unit,
+            y,
+            height,
+        }
+    }
+
+    /// The scale of a share, 0 to 100 %.
+    pub(super) fn share(y: f64, height: f64) -> Scale {
+        Scale {
+            top: 1.0,
+            step: 0.25,
+            unit: (0.01, "%", ""),
+            y,
+            height,
+        }
+    }
+
+    /// The scale of a small chart, whose highest value fills it: it has no ticks, and its words say the value.
+    pub(super) fn to(most: f64, y: f64, height: f64) -> Scale {
+        let top = if most > 0.0 { most } else { 1.0 };
+        Scale {
+            top,
+            step: top,
+            unit: (1.0, "", ""),
             y,
             height,
         }
@@ -301,13 +422,22 @@ impl Scale {
         self.y + self.height - value / self.top * self.height
     }
 
+    /// The height of a column. A count that is not zero is never drawn as nothing.
+    pub(super) fn height_of(&self, value: f64) -> f64 {
+        if value == 0.0 {
+            0.0
+        } else {
+            (self.floor() - self.y(value)).max(1.0)
+        }
+    }
+
     pub(super) fn floor(&self) -> f64 {
         self.y + self.height
     }
 
     /// The value of a tick, and what stands beside it: thousands as k, millions as M.
     fn tick(&self, value: f64) -> Vec<Part> {
-        let (unit, letter, _) = self.letter();
+        let (unit, letter, _) = self.unit;
         let mut parts = vec![("tick", super::number(value / unit))];
         if value > 0.0 && !letter.is_empty() {
             parts.push(("u", format!(" {letter}")));
@@ -315,19 +445,8 @@ impl Scale {
         parts
     }
 
-    /// The unit of the ticks, its letter, and the words for it.
-    fn letter(&self) -> (f64, &'static str, &'static str) {
-        match self.top {
-            t if t >= 1e13 => (1e12, "T", "T is a trillion"),
-            t if t >= 1e10 => (1e9, "B", "B is a billion"),
-            t if t >= 1e6 => (1e6, "M", "M is a million"),
-            t if t >= 3e3 => (1e3, "k", "k is a thousand"),
-            _ => (1.0, "", ""),
-        }
-    }
-
     pub(super) fn words(&self) -> &'static str {
-        self.letter().2
+        self.unit.2
     }
 
     fn ticks(&self) -> impl Iterator<Item = f64> + '_ {
@@ -410,4 +529,51 @@ pub(super) fn spread(places: &[f64], gap: f64, least: f64, most: f64) -> Vec<f64
         }
     }
     out
+}
+
+/// `whole` shared out by the values of its parts, each with the least that it needs to be seen. A part that is not zero
+/// has its least, taken from the parts that have more; where `whole` has no room for that, no part has more than an even
+/// share of it for its least.
+pub(super) fn portions(parts: &[(f64, f64)], whole: f64) -> Vec<f64> {
+    let some = parts.iter().filter(|(value, _)| *value > 0.0).count();
+    let even = whole / index(some.max(1));
+    let mut held = vec![false; parts.len()];
+    loop {
+        let sum = |which: bool, of: fn(&(f64, f64)) -> f64| -> f64 {
+            let all = parts.iter().zip(&held);
+            all.filter(|(_, held)| **held == which)
+                .map(|(part, _)| of(part).min(if which { even } else { f64::MAX }))
+                .sum()
+        };
+        let rest = whole - sum(true, |(_, least)| *least);
+        let free = sum(false, |(value, _)| *value);
+        let shares: Vec<f64> = parts
+            .iter()
+            .zip(&held)
+            .map(|((value, least), held)| match value {
+                v if *v <= 0.0 => 0.0,
+                _ if *held => least.min(even),
+                v => v / free * rest,
+            })
+            .collect();
+        let mut settled = true;
+        for ((held, share), (value, least)) in held.iter_mut().zip(&shares).zip(parts) {
+            if *value > 0.0 && !*held && *share < least.min(even) {
+                *held = true;
+                settled = false;
+            }
+        }
+        if settled {
+            return shares;
+        }
+    }
+}
+
+/// `name` with at most `longest` characters: the end is cut, and `…` says so. The title and the numbers have it whole.
+pub(super) fn cut(name: &str, longest: usize) -> String {
+    if name.chars().count() <= longest {
+        return name.to_owned();
+    }
+    let kept = name.chars().take(longest.saturating_sub(1));
+    kept.chain(['…']).collect()
 }

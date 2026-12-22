@@ -7,11 +7,18 @@
 //! least width of a hatch, the room of a label) is worked out for the smallest box of its form.
 
 mod axis;
+mod bands;
 mod columns;
+mod cumulative;
 mod draw;
+mod health;
 mod lines;
 mod meter;
+mod multiples;
+mod ranked;
 mod spark;
+mod stacked;
+mod timeline;
 
 use askama::Template;
 use axum::extract::FromRequestParts;
@@ -21,13 +28,21 @@ use super::blocks::Source;
 use super::fmt;
 use super::html::Html;
 use crate::http::{Problem, params};
-use draw::{Across, Anchor, Drawing, Mark};
+use axis::index;
+use draw::{Drawing, Form, HATCH};
 
 pub use axis::Axis;
+pub use bands::{Band, Bands, band_lines, bands};
 pub use columns::columns;
-pub use lines::{Line, series};
+pub use cumulative::{Cover, Curve, cumulative};
+pub use health::{Day, Health, health_strip};
+pub use lines::series;
 pub use meter::{Part, Share, meter, meter_bar};
+pub use multiples::multiples;
+pub use ranked::{Compared, Rank, Ranking, Whole, ranked};
 pub use spark::{Sparklines, sparklines};
+pub use stacked::stacked;
+pub use timeline::{Arrival, timeline};
 
 /// A value of a chart, or why there is none. A number that is negative, infinite or no number is drawn as a gap too: a
 /// chart states only what was counted.
@@ -125,73 +140,117 @@ pub struct Plot<'a> {
     pub unit: &'a str,
 }
 
-/// "The numbers": the values of the marks as a table, one row for each period or part.
+/// One named series of a chart: a line, a small chart, a part of a stack.
+#[derive(Clone, Debug)]
+pub struct Series<'a> {
+    pub name: &'a str,
+    pub values: Vec<Value>,
+}
+
+/// A series as a chart draws it and as its numbers print it: its name, and one value for each period.
+type Column = (String, Vec<Value>);
+
+/// The columns of `series`, and their periods: as many as the longest one has.
+fn named(series: &[Series<'_>]) -> (Vec<Column>, usize) {
+    let n = series.iter().map(|s| s.values.len()).max().unwrap_or(0);
+    let columns = series
+        .iter()
+        .map(|s| (fmt::visible(s.name), shown(&s.values, n)))
+        .collect();
+    (columns, n)
+}
+
+/// The values of a chart as it draws them, `n` of them.
+fn shown(values: &[Value], n: usize) -> Vec<Value> {
+    let known = values.iter().map(Value::shown);
+    known
+        .chain(std::iter::repeat(Value::None(NO_NUMBER)))
+        .take(n)
+        .collect()
+}
+
+/// "The numbers": what the marks say, as a table.
 #[derive(Template)]
 #[template(path = "chart-numbers.html")]
 struct Numbers<'a> {
     id: &'a str,
     open: bool,
-    head: Vec<String>,
-    /// The last column of `head` holds the words of the values.
-    noted: bool,
-    rows: Vec<Row>,
+    head: Vec<Head>,
+    rows: Vec<Vec<Cell>>,
 }
 
-enum Row {
-    /// The key, the cells, the words.
-    Values(String, Vec<Cell>, String),
-    /// A period with no value: the hatch and its words.
-    Gap(String, &'static str),
+/// The head of a column of words, or of numbers.
+enum Head {
+    Words(String),
+    Number(String),
 }
 
 enum Cell {
+    /// A period, an instant, a word of a closed list.
+    Text(String),
+    /// A name of any length.
+    Name(String),
     Number(String),
-    Share(Html),
-    Words(&'static str),
+    /// A number with its unit.
+    Quantity(Html),
+    /// In the place of a number: why there is none.
+    Missing(&'static str),
+    Note(String),
+    /// The hatch over so many columns, and its words.
+    Gap(usize, &'static str),
 }
 
-/// The table of the values of `columns`, each a name and one value per period.
-fn numbers(frame: &Frame<'_>, plot: &Plot<'_>, n: usize, columns: &[(String, Vec<Value>)]) -> Html {
-    let mut noted = false;
-    let rows = (0..n)
-        .map(|k| {
-            let at: Vec<&Value> = columns
-                .iter()
-                .filter_map(|(_, values)| values.get(k))
-                .collect();
-            if let Some(words) = silent(columns, k) {
-                return Row::Gap(plot.x.key(k), words);
-            }
-            let words: Vec<&str> = at
-                .iter()
-                .filter(|v| v.number().is_some())
-                .filter_map(|v| v.note())
-                .collect();
-            noted |= !words.is_empty();
-            let cells = at
-                .iter()
-                .map(|v| match v {
-                    Value::None(words) => Cell::Words(words),
-                    Value::Whole(v) | Value::Part(v, _) | Value::Low(v) => Cell::Number(number(*v)),
-                })
-                .collect();
-            Row::Values(plot.x.key(k), cells, words.join("; "))
-        })
-        .collect();
-    let mut head = vec![plot.x.head(plot.period)];
-    head.extend(columns.iter().map(|(name, _)| name.clone()));
-    head.extend(noted.then(|| "Note".to_owned()));
+fn unrecorded(row: &[Cell]) -> bool {
+    row.iter().any(|cell| matches!(cell, Cell::Gap(..)))
+}
+
+fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
     Html::of(&Numbers {
         id: frame.id,
         open: frame.tables == Tables::Open,
         head,
-        noted,
         rows,
     })
 }
 
+/// The table of the values of `columns`: a row for each period, with the words of its values at its end.
+fn numbers(frame: &Frame<'_>, plot: &Plot<'_>, n: usize, columns: &[Column]) -> Html {
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for k in 0..n {
+        let mut row = vec![Cell::Text(plot.x.key(k))];
+        let mut words: Vec<&str> = Vec::new();
+        if let Some(why) = silent(columns, k) {
+            row.push(Cell::Gap(columns.len(), why));
+        } else {
+            for value in columns.iter().filter_map(|(_, values)| values.get(k)) {
+                row.push(match value {
+                    Value::None(words) => Cell::Missing(words),
+                    Value::Whole(v) | Value::Part(v, _) | Value::Low(v) => Cell::Number(number(*v)),
+                });
+                let note = value.number().and_then(|_| value.note());
+                words.extend(note.filter(|note| !words.contains(note)));
+            }
+        }
+        rows.push(row);
+        notes.push(words.join("; "));
+    }
+    let mut head = vec![Head::Words(plot.x.head(plot.period))];
+    head.extend(columns.iter().map(|(name, _)| Head::Number(name.clone())));
+    if notes.iter().any(|note| !note.is_empty()) {
+        head.push(Head::Words("Note".to_owned()));
+        for (row, note) in rows.iter_mut().zip(notes) {
+            match row.last_mut() {
+                Some(Cell::Gap(columns, _)) => *columns += 1,
+                _ => row.push(Cell::Note(note)),
+            }
+        }
+    }
+    table(frame, head, rows)
+}
+
 /// The reason why no column has a value in period `k`.
-fn silent(columns: &[(String, Vec<Value>)], k: usize) -> Option<&'static str> {
+fn silent(columns: &[Column], k: usize) -> Option<&'static str> {
     let mut why = None;
     for (_, values) in columns {
         match values.get(k) {
@@ -202,79 +261,150 @@ fn silent(columns: &[(String, Vec<Value>)], k: usize) -> Option<&'static str> {
     why
 }
 
-/// The values of a chart as it draws them, each list `n` long.
-fn shown(values: &[Value], n: usize) -> Vec<Value> {
-    let known = values.iter().map(Value::shown);
-    known
-        .chain(std::iter::repeat(Value::None(NO_NUMBER)))
-        .take(n)
-        .collect()
-}
-
-#[derive(Template)]
-#[template(path = "chart.html")]
-struct Figure<'a> {
-    id: &'a str,
-    what: &'a str,
-    /// The words of the hatches that no words in a drawing name.
-    key: Vec<&'static str>,
-    /// The wide form, then the narrow one.
-    forms: [Drawing; 2],
-    above: String,
-    below: Html,
-    numbers: Html,
-    source: Html,
-}
-
-/// The figure of a chart on two axes.
-fn figure(
-    frame: &Frame<'_>,
-    plot: &Plot<'_>,
-    n: usize,
-    forms: [Drawing; 2],
-    numbers: Html,
-) -> Html {
-    let mut key: Vec<&'static str> = Vec::new();
-    for words in forms.iter().flat_map(|form| &form.unnamed) {
-        if !key.contains(words) {
-            key.push(words);
-        }
-    }
-    let mut above = plot.unit.to_owned();
-    if let Some(scale) = forms
-        .first()
-        .map(|form| form.scale)
-        .filter(|s| !s.is_empty())
-    {
-        above = format!("{above}; {scale}");
+/// The partial of every chart: the key, the drawing in its forms, the numbers, the source line.
+fn figure(frame: &Frame<'_>, key: Html, body: Html, numbers: Html) -> Html {
+    #[derive(Template)]
+    #[template(path = "chart.html")]
+    struct Figure {
+        key: Html,
+        body: Html,
+        numbers: Html,
+        source: Html,
     }
     Html::of(&Figure {
-        id: frame.id,
-        what: frame.what,
         key,
-        forms,
-        above,
-        below: plot.x.words(plot.period, n),
+        body,
         numbers,
         source: frame.source.clone().into(),
     })
 }
 
-/// In place of a chart of no period at all: an empty plot would read as zero.
-fn nothing(frame: &Frame<'_>) -> Html {
+/// The key: each form of a mark with its words. Nothing for a chart that names its marks beside them.
+fn key(frame: &Frame<'_>, parts: Vec<(Form, String)>) -> Html {
+    #[derive(Template)]
+    #[template(path = "chart-key.html")]
+    struct Key<'a> {
+        id: &'a str,
+        parts: Vec<(Form, String)>,
+    }
+    if parts.is_empty() {
+        return Html::default();
+    }
+    Html::of(&Key {
+        id: frame.id,
+        parts,
+    })
+}
+
+/// The hatches of `drawings` that no words in a drawing name, each once, as parts of a key.
+fn hatches<'a>(drawings: impl IntoIterator<Item = &'a Drawing>) -> Vec<(Form, String)> {
+    let mut words: Vec<&'static str> = Vec::new();
+    for unnamed in drawings.into_iter().flat_map(|d| &d.unnamed) {
+        if !words.contains(unnamed) {
+            words.push(unnamed);
+        }
+    }
+    words.iter().map(|w| (HATCH, (*w).to_owned())).collect()
+}
+
+/// A drawing, its name, and the words over it: what its y axis counts.
+struct Panel {
+    what: String,
+    above: Html,
+    drawing: Drawing,
+}
+
+/// The wide and the narrow form of a chart: drawings under each other on one x axis, whose words stand under them.
+fn both(frame: &Frame<'_>, [wide, narrow]: [Vec<Panel>; 2], below: &Html) -> Html {
+    #[derive(Template)]
+    #[template(path = "chart-forms.html")]
+    struct Forms<'a> {
+        /// The class of the form, and the words and the SVG of each drawing.
+        forms: [(&'static str, Vec<(Html, Html)>); 2],
+        below: &'a Html,
+    }
+    let form = |class, side: &str, panels: Vec<Panel>| {
+        let drawings = panels.into_iter().enumerate().map(|(i, panel)| {
+            let id = format!("{}{side}{i}", frame.id);
+            let svg = panel.drawing.svg(frame, &id, &panel.what);
+            (panel.above, svg)
+        });
+        (class, drawings.collect())
+    };
+    Html::of(&Forms {
+        forms: [form("chart-w", "w", wide), form("chart-n", "n", narrow)],
+        below,
+    })
+}
+
+/// The figure of a chart on two axes. `parts` is the start of its key, before the hatches.
+fn plotted(
+    frame: &Frame<'_>,
+    plot: &Plot<'_>,
+    n: usize,
+    mut parts: Vec<(Form, String)>,
+    forms: [Drawing; 2],
+    numbers: Html,
+) -> Html {
+    parts.extend(hatches(&forms));
+    let forms = forms.map(|drawing| {
+        let above = if drawing.scale.is_empty() {
+            plot.unit.to_owned()
+        } else {
+            format!("{}; {}", plot.unit, drawing.scale)
+        };
+        vec![Panel {
+            what: frame.what.to_owned(),
+            above: Html::text(&above),
+            drawing,
+        }]
+    });
+    let below = plot.x.words(plot.period, n);
+    figure(
+        frame,
+        key(frame, parts),
+        both(frame, forms, &below),
+        numbers,
+    )
+}
+
+/// In place of a drawing that has nothing to draw: an empty plot would read as zero.
+fn message(lead: &str, words: &str) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<figure class="chart"><div class="ch-field in"><div class="ch-msg"><b>No period to draw.</b><span>{{ what }}: the question names no day or month that is over.</span></div></div>{{ source }}</figure>"#,
+        source = r#"<div class="ch-field in"><div class="ch-msg"><b>{{ lead }}</b><span>{{ words }}</span></div></div>"#,
         ext = "html"
     )]
-    struct Nothing<'a> {
-        what: &'a str,
-        source: Html,
+    struct Message<'a> {
+        lead: &'a str,
+        words: &'a str,
     }
-    Html::of(&Nothing {
-        what: frame.what,
-        source: frame.source.clone().into(),
-    })
+    Html::of(&Message { lead, words })
+}
+
+/// In place of a chart of no period at all.
+fn nothing(frame: &Frame<'_>) -> Html {
+    let words = format!(
+        "{}: the question names no day or month that is over.",
+        frame.what
+    );
+    figure(
+        frame,
+        Html::default(),
+        message("No period to draw.", &words),
+        Html::default(),
+    )
+}
+
+/// In place of a chart whose document has no row, or only zeros.
+fn no_rows(frame: &Frame<'_>) -> Html {
+    let words = format!("{}: the document counts nothing.", frame.what);
+    figure(
+        frame,
+        Html::default(),
+        message("Nothing to draw.", &words),
+        Html::default(),
+    )
 }
 
 /// A number of a chart in full: a count with its thousands; else two decimals, or two digits of a number too small for
@@ -314,4 +444,28 @@ fn gaps(
         }
     }
     runs
+}
+
+/// Draws the runs of periods in which no column has a value, from `top` on.
+fn draw_gaps(
+    drawing: &mut Drawing,
+    plot: &Plot<'_>,
+    columns: &[Column],
+    n: usize,
+    (top, height): (f64, f64),
+) {
+    for (first, last, words) in gaps(n, |k| silent(columns, k)) {
+        let title = format!("{words} · {}", run(plot, first, last));
+        let span = (index(first) / index(n), index(last + 1) / index(n));
+        drawing.gap(span, top, height, words, title);
+    }
+}
+
+/// The periods `first..=last` in words.
+fn run(plot: &Plot<'_>, first: usize, last: usize) -> String {
+    if first == last {
+        plot.x.key(first)
+    } else {
+        format!("{} to {}", plot.x.key(first), plot.x.key(last))
+    }
 }

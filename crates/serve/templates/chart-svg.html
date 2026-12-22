@@ -1,0 +1,22 @@
+<svg class="ch {{ drawing.class }}{% if drawing.left > 0.0 %} pl-{{ drawing.left }}{% endif %}{% if drawing.right > 0.0 %} pr-{{ drawing.right }}{% endif %}" width="100%" height="{{ drawing.height }}" role="img" aria-label="{{ what }}" aria-describedby="nums-{{ numbers }}"><defs><pattern id="pat-{{ id }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>
+{%- for mark in drawing.marks -%}
+{%- match mark -%}
+{%- when Mark::Horizontal { y, class } -%}
+<line x1="0" x2="100%" y1="{{ y }}" y2="{{ y }}" class="{{ class }}"/>
+{%- when Mark::Vertical { x, y0, y1, class } -%}
+<line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}" class="{{ class }}"/>
+{%- when Mark::Rect { x, y, height, class, title } -%}
+<rect {% match x %}{% when Across::Share(from, width) %}x="{{ from }}" width="{{ width }}"{% when Across::Pixels(at, width, anchor) %}x="{{ at }}" width="{{ width }}"{% match anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} transform="translate(-{{ width.half() }} 0)"{% when Anchor::End %} transform="translate(-{{ width }} 0)"{% endmatch %}{% endmatch %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ id }})"{% endif %}{% if title.is_empty() %}/>{% else %}><title>{{ title }}</title></rect>{% endif %}
+{%- when Mark::Dot { x, y, radius, class, title } -%}
+<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><title>{{ title }}</title><circle r="{{ radius }}" class="mk"/></svg>
+{%- when Mark::Lines { y, height, paths } -%}
+<svg x="0" y="{{ y }}" width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for (class, d) in paths %}<path d="{{ d }}" class="{{ class }}"/>{% endfor %}</svg>
+{%- when Mark::Text(text) -%}
+<text x="{{ text.x }}"{% if text.dx.0 != 0.0 %} dx="{{ text.dx }}"{% endif %} y="{{ text.y }}"{% match text.anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} text-anchor="middle"{% when Anchor::End %} text-anchor="end"{% endmatch %}{% if !text.class.is_empty() %} class="{{ text.class }}"{% endif %}>
+{%- for (class, words) in text.parts -%}
+{%- if class.is_empty() || *class == "tick" || *class == text.class -%}{{ words }}{%- else -%}<tspan class="{{ class }}">{{ words }}</tspan>{%- endif -%}
+{%- endfor -%}
+</text>
+{%- endmatch -%}
+{%- endfor -%}
+</svg>

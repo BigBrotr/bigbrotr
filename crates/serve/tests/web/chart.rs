@@ -3,12 +3,15 @@ use std::process::Command;
 
 use axum::Router;
 use axum::routing::get as on_get;
-use bigbrotr_core::doc::MissingWord;
+use bigbrotr_core::Method;
+use bigbrotr_core::doc::{MissingWord, Window};
+use bigbrotr_core::session::Status;
 use bigbrotr_serve::http::Routes;
 use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
-    self, Axis, Frame, Line, Part, Plot, Share, Tables, Value, columns, meter, meter_bar, series,
-    sparklines,
+    self, Arrival, Axis, Band, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
+    Ranking, Series, Share, Tables, Value, Whole, band_lines, bands, columns, cumulative,
+    health_strip, meter, meter_bar, multiples, ranked, series, sparklines, stacked, timeline,
 };
 use bigbrotr_serve::web::{Html, fmt, state};
 use bigbrotr_store::testkit::TempDb;
@@ -38,6 +41,10 @@ fn days(first: i64) -> Plot<'static> {
 
 fn whole(values: &[f64]) -> Vec<Value> {
     values.iter().map(|v| Value::Whole(*v)).collect()
+}
+
+fn one(name: &str, values: Vec<Value>) -> Series<'_> {
+    Series { name, values }
 }
 
 /// A mark that states a value or a gap: its class, and its points in pixels of a box.
@@ -346,7 +353,7 @@ fn table_twin_equals_marks() {
     }
 
     // a line: each point is at the middle of its day, and as high as its value; the hatch of the low day has its height
-    let lines = [Line {
+    let lines = [Series {
         name: "seen",
         values: values.clone(),
     }];
@@ -389,7 +396,7 @@ fn table_twin_equals_marks() {
     let spark = sparklines(
         &frame("p"),
         &days(20_785),
-        &[("a", values.clone()), ("b", whole(&[0.5; 10]))],
+        &[one("a", values.clone()), one("b", whole(&[0.5; 10]))],
     );
     let rows = table(&tags(spark.numbers.as_str()));
     let marks = marks(&tags(spark.lines[0].as_str()), "", 112.0);
@@ -450,6 +457,153 @@ fn table_twin_equals_marks() {
         (drawn.len(), rows[3][1].as_str(), rows[3][2].as_str()),
         (3, "0", "0\u{a0}%")
     );
+    for (name, twins) in twins() {
+        assert!(!twins.is_empty(), "{name}");
+        for (row, mark) in twins {
+            assert_eq!(row, mark, "{name}");
+        }
+    }
+}
+
+/// For the forms whose marks have titles, what each row of the numbers says and what its marks say, in one form of words:
+/// a row with no mark has none, and a mark with no row is one too many.
+fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
+    let titles = |html: &Html, form: &str| -> Vec<String> {
+        let found = tags(html.as_str());
+        let from = found.iter().position(|t| t.is(form)).unwrap();
+        let found = found[from..].iter().take_while(|t| t.name != "/figure");
+        let found = found.take_while(|t| !t.is("chart-nums") && !t.is("chart-n"));
+        let mut titles: Vec<String> = found
+            .filter(|t| t.name == "title")
+            .map(|t| t.text.clone())
+            .collect();
+        titles.sort();
+        titles.dedup();
+        titles
+    };
+    // the rows as the titles of their marks
+    let pairs = |html: &Html, form: &str, of: &dyn Fn(&[String]) -> Vec<String>| {
+        let rows = table(&tags(html.as_str()));
+        let mut rows: Vec<String> = rows.iter().flat_map(|row| of(row)).collect();
+        rows.sort();
+        let mut marks = titles(html, form);
+        let longest = rows.len().max(marks.len());
+        rows.resize(longest, "no row".to_owned());
+        marks.resize(longest, "no mark".to_owned());
+        rows.into_iter().zip(marks).collect::<Vec<_>>()
+    };
+    let bands = pairs(&year_of_bands(), "strips", &|row| {
+        vec![format!(
+            "{} · {} to {} · {}",
+            row[0], row[1], row[2], row[3]
+        )]
+    });
+
+    let relay = Health {
+        relay: "wss://relay.damus.io",
+        days: week(),
+    };
+    let health = health_strip(&frame("h"), 20_785, 7, &[relay]);
+    let health = pairs(&health, "chart-w", &|row| match row {
+        [day, why] => vec![format!("{why} · {day}")],
+        [
+            day,
+            all,
+            answered,
+            limited,
+            refused,
+            failed,
+            unknown,
+            open,
+            read,
+        ] => {
+            let rounds = [answered, limited, refused, failed, unknown];
+            let sum: f64 = rounds.iter().map(|n| number(n)).sum();
+            assert!(near(number(all), sum, 0.1), "{row:?}");
+            let mut said = vec![format!(
+                "{day} · answered {answered} · limited {limited} · refused {refused} · failed {failed} · unknown {unknown}"
+            )];
+            // the medians have a mark with a title on the last day, and the hatch of a day with none
+            if day == WEEK[6] {
+                said.push(format!("open · {} · {day}", open.replace('\u{a0}', " ")));
+                said.push(format!("read · {} · {day}", read.replace('\u{a0}', " ")));
+            }
+            if open == "no time measured" {
+                said.push(format!("{open} · {day}"));
+            }
+            said
+        }
+        _ => panic!("{row:?}"),
+    });
+
+    let given = [
+        arrival("wss://a.example", Method::Live, 412),
+        arrival("wss://b.example", Method::Req, 9_000),
+        arrival("wss://c.example", Method::Live, 3_100),
+    ];
+    let timeline = timeline(&frame("t"), 1_795_874_591, &given);
+    let timeline = pairs(&timeline, "chart-w", &|row| {
+        let live = row[2] == "live";
+        let after = row[4].replace('\u{a0}', " ");
+        live.then(|| format!("{} · live · {after} after created_at", row[0]))
+            .into_iter()
+            .collect()
+    });
+
+    let values = vec![
+        Value::Whole(5_000.0),
+        Value::Whole(0.0),
+        Value::None("not recorded"),
+        Value::Low(3_000.0),
+        Value::Part(2_000.0, "until 09:14 UTC".to_owned()),
+    ];
+    let two = [one("a", values), one("b", whole(&[7.0; 5]))];
+    let note = |row: &[String]| match row.last().unwrap().as_str() {
+        "" => String::new(),
+        note => format!(" · {note}"),
+    };
+    let small = multiples(&frame("m"), &months(), &two[..1]);
+    let small = pairs(&small, "ch-mults", &|row| match row {
+        [month, why] => vec![format!("{why} · {month}")],
+        _ => vec![format!("{} · {} events{}", row[0], row[1], note(row))],
+    });
+    let stack = stacked(&frame("s"), &months(), &two);
+    let stack = pairs(&stack, "chart-w", &|row| {
+        let (month, a, b, all) = (&row[0], &row[1], &row[2], &row[3]);
+        let part =
+            |name: &str, v: &str| format!("{month} · {name} · {v} of {all} events{}", note(row));
+        match (all.as_str(), note(row).as_str()) {
+            ("not recorded", _) => vec![format!("not recorded · {month}")],
+            (_, " · low coverage") => vec![format!("{month} · {all} events · low coverage")],
+            // a part of zero has no height
+            _ if a == "0" => vec![part("b", b)],
+            _ => vec![part("a", a), part("b", b)],
+        }
+    });
+
+    // the curve has no title at each step: its corners are the points of the rows
+    let points = cover(300, &[(1.0, 0.2), (300.0, 1.0)]);
+    let html = curve(&points);
+    let found = tags(html.as_str());
+    let place = |x: f64, share: f64| format!("{x:.3} {share:.1}");
+    let line = marks(&found, "chart-w", 1_000.0 + 60.0);
+    let line = &line.iter().find(|m| m.class == "line c-ink").unwrap().at;
+    let corners = line[1..].iter().step_by(2);
+    let corners = corners.map(|(x, y)| place(x / line[line.len() - 1].0, (188.0 - y) / 1.6));
+    let rows = table(&found);
+    let rows = rows.iter().map(|row| {
+        let rank = number(&row[0]).ln() / 300_f64.ln();
+        place(rank, number(&row[1]))
+    });
+    let curve = rows.zip(corners).collect();
+    vec![
+        ("bands", bands),
+        ("health", health),
+        ("timeline", timeline),
+        ("multiples", small),
+        ("stacked", stack),
+        ("cumulative", curve),
+    ]
 }
 
 /// The charts of the reference drawer: for each name its data in the form of this module, and its drawing.
@@ -467,7 +621,9 @@ json.dump({
     "ins-days": {"first": ms(days["days"][0]) // 86400000, "values": days["values"]},
     "spark-relays": {"rows": [[r[0], r[3]] for r in sorted(spark, key=lambda r: (r[4] is None, -(r[4] or 0)))]},
     "meter-coverage": meter,
-    "html": {n: C.figure(n, "1") for n in ("rate-24h", "ins-days", "spark-relays", "meter-coverage")},
+    **{n: data(n) for n in ("families-months", "gone-causes", "cover-curve")},
+    "html": {n: C.figure(n, "1") for n in ("rate-24h", "ins-days", "spark-relays", "meter-coverage",
+                                           "families-months", "gone-causes", "cover-curve")},
 }, sys.stdout, default=str)
 "#;
     let tools = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/study/tools");
@@ -514,8 +670,9 @@ fn same(name: &str, ours: &[Mark], reference: &[Mark]) {
     }
 }
 
-// Property: for one data set, this module draws the marks of the drawer of the design, at the same places. Source of
-// truth: design/study/tools/charts.py with chart_data.py, run here. The meter is compared in the smallest box of
+// Property: for one data set, this module draws the marks of the drawer of the design, at the same places; of a
+// cumulative curve its three marks. Source of truth: design/study/tools/charts.py with chart_data.py, run here. The
+// meter is compared in the smallest box of
 // its wide form: in a box of 236 px the design draws the part of 1.3 % 6 px wide, and here it is 10 px
 // (`geometry_is_attributes`).
 #[test]
@@ -546,7 +703,7 @@ fn same_marks_as_reference() {
     let drawn = series(
         &frame("r"),
         &plot,
-        &[Line {
+        &[Series {
             name: "all",
             values: values(&rate["values"]),
         }],
@@ -581,11 +738,11 @@ fn same_marks_as_reference() {
         );
     }
 
-    let rows: Vec<(&str, Vec<Value>)> = reference["spark-relays"]["rows"]
+    let rows: Vec<Series<'_>> = reference["spark-relays"]["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| (row[0].as_str().unwrap(), values(&row[1])))
+        .map(|row| one(row[0].as_str().unwrap(), values(&row[1])))
         .collect();
     let drawn = sparklines(&frame("s"), &days(20_785), &rows);
     let theirs = html("spark-relays");
@@ -593,14 +750,14 @@ fn same_marks_as_reference() {
         .filter(|i| theirs[*i].is("ch-spark"))
         .collect();
     assert_eq!((drawn.lines.len(), starts.len()), (rows.len(), rows.len()));
-    for ((line, from), (name, _)) in drawn.lines.iter().zip(starts).zip(&rows) {
+    for ((line, from), row) in drawn.lines.iter().zip(starts).zip(&rows) {
         let end = from
             + theirs[from..]
                 .iter()
                 .position(|t| t.name == "/svg")
                 .unwrap();
         same(
-            name,
+            row.name,
             &marks(&tags(line.as_str()), "", 112.0),
             &marks(&theirs[from..=end], "", 112.0),
         );
@@ -624,6 +781,67 @@ fn same_marks_as_reference() {
         &parts(&tags(drawn.as_str()), "chart-w", 720.0),
         &parts(&html("meter-coverage"), "", 720.0),
     );
+
+    let of_year = |name: &str, month| {
+        let given = &reference[name];
+        let list = given.get("series").unwrap_or(&given["parts"]);
+        let list = list.as_array().unwrap().iter();
+        let series = list.map(|s| one(s[0].as_str().unwrap(), values(&s[1])));
+        let x = Axis::Months { year: 2026, month };
+        (Plot { x, ..months() }, series.collect::<Vec<Series<'_>>>())
+    };
+    let (plot, mut families) = of_year("families-months", 5);
+    for family in &mut families {
+        let Value::Whole(v) = family.values[4] else {
+            panic!("no value")
+        };
+        family.values[4] = Value::Low(v);
+    }
+    let ours = tags(multiples(&frame("f"), &plot, &families).as_str());
+    let theirs = html("families-months");
+    let (ours, theirs) = (small(&ours), small(&theirs));
+    assert_eq!((ours.len(), theirs.len()), (families.len(), families.len()));
+    for (((_, ours, _), (_, theirs, _)), family) in ours.iter().zip(&theirs).zip(&families) {
+        same(
+            family.name,
+            &marks(ours, "", 240.0),
+            &marks(theirs, "", 240.0),
+        );
+    }
+
+    // the room of the labels at the sides is not the same, so both have a plot of one width; and in a narrow box the
+    // design has no last value over its columns, which takes 12 px
+    let (plot, causes) = of_year("gone-causes", 6);
+    let ours = tags(stacked(&frame("g"), &plot, &causes).as_str());
+    let theirs = html("gone-causes");
+    let of_plot = |tags: &[Tag], form: &str, width: f64| {
+        let from = tags.iter().position(|t| t.is(form)).unwrap();
+        let svg = tags[from..].iter().find(|t| t.name == "svg").unwrap();
+        let sides = svg.padding("pl-") + svg.padding("pr-");
+        marks(tags, form, width + f64::from(sides))
+    };
+    for (form, width, lower) in [("chart-w", 520.0, 0.0), ("chart-n", 196.0, 12.0)] {
+        let mut theirs = of_plot(&theirs, form, width);
+        for mark in &mut theirs {
+            mark.at.iter_mut().for_each(|(_, y)| *y += lower);
+        }
+        same("gone-causes", &of_plot(&ours, form, width), &theirs);
+    }
+
+    let points: Vec<(u64, f64)> = reference["cover-curve"]["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p[0].as_u64().unwrap(), p[1].as_f64().unwrap()))
+        .collect();
+    let ours = tags(curve(&points).as_str());
+    let theirs = html("cover-curve");
+    let (ours, theirs) = (marked(&ours, "chart-w"), marked(&theirs, "chart-w"));
+    assert_eq!((ours.len(), theirs.len()), (3, 3));
+    for (ours, theirs) in ours.iter().zip(&theirs) {
+        assert!(near(ours.1, theirs.1, 0.001), "{ours:?} for {theirs:?}");
+        assert!(near(ours.2, theirs.2, 1.0), "{ours:?} for {theirs:?}");
+    }
 }
 
 // Property: days without provenance are one hatch with their words, and no line goes from the day before them to the
@@ -636,7 +854,7 @@ fn gap_is_hatched() {
     let mut values = whole(&[5.0, 6.0, 0.0, 0.0, 7.0, 8.0, 9.0]);
     values[2] = Value::None(unrecorded);
     values[3] = Value::None(unrecorded);
-    let lines = [Line {
+    let lines = [Series {
         name: "keys",
         values: values.clone(),
     }];
@@ -688,7 +906,10 @@ fn gap_is_hatched() {
     let found = tags(columns(&frame("l"), &months, &values).as_str());
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let marks = marks(&found, form, width);
-        let low: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
+        let low: Vec<&Mark> = marks
+            .iter()
+            .filter(|m| m.class == "hatchbox lowbar")
+            .collect();
         assert_eq!(low.len(), 1);
         assert_eq!(low[0].title, "2026-10 · 20,000,000 events · low coverage");
         let highest = marks
@@ -734,7 +955,7 @@ fn counts_start_at_zero() {
         &[9e15, 1.0],
     ];
     for values in cases {
-        let line = [Line {
+        let line = [Series {
             name: "all",
             values: whole(values),
         }];
@@ -794,42 +1015,39 @@ fn counts_start_at_zero() {
     );
 }
 
-/// The texts of a form in its smallest box, `width` pixels wide: the first and the last pixel of each, from the start
-/// of the figure, by the advance of the two faces at 12 px (mono 6 px, words at most 6.5 px), and its words.
+/// The texts of the drawings of a form in its smallest box, `width` pixels wide: the first and the last pixel of each,
+/// from the start of the figure, by the advance of the two faces at 12 px (mono 6 px, words at most 6.5 px) and of the
+/// mono face at 13 px (7 px), and its words.
 fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
     let from = tags.iter().position(|t| t.is(form)).unwrap();
-    let form: Vec<&Tag> = tags[from..]
-        .iter()
-        .take_while(|t| t.name != "/div")
-        .collect();
-    let svg = form.iter().find(|t| t.name == "svg").unwrap();
-    let padding = |side: &str| {
-        let mut classes = svg.get("class").unwrap().split(' ');
-        classes
-            .find_map(|c| c.strip_prefix(side))
-            .map_or(0.0, |v| v.parse::<f64>().unwrap())
-    };
-    let (left, right) = (padding("pl-"), padding("pr-"));
-    let plot = width - left - right;
-    assert!(plot > 0.0);
+    let form = tags[from..].split(|t| t.name == "/div").next().unwrap();
     let mut out = Vec::new();
-    for (i, text) in form.iter().enumerate().filter(|(_, t)| t.name == "text") {
-        let parts = form[i..].iter().take_while(|t| t.name != "/text");
-        let (mut words, mut wide) = (String::new(), 0.0);
-        for part in parts {
-            let prose = ["u", "word", "note"].iter().any(|class| part.is(class));
-            let count = f64::from(u32::try_from(part.text.chars().count()).unwrap());
-            wide += count * if prose { 6.5 } else { 6.0 };
-            words.push_str(&part.text);
+    for svg in svgs(form) {
+        let [left, right] = ["pl-", "pr-"].map(|side| f64::from(svg[0].padding(side)));
+        let plot = width - left - right;
+        assert!(plot > 0.0);
+        for (i, text) in svg.iter().enumerate().filter(|(_, t)| t.name == "text") {
+            let (mut words, mut wide) = (String::new(), 0.0);
+            for part in svg[i..].iter().take_while(|t| t.name != "/text") {
+                let prose = ["u", "word", "note"].iter().any(|class| part.is(class));
+                let count = f64::from(u32::try_from(part.text.chars().count()).unwrap());
+                wide += count
+                    * match part {
+                        _ if part.is("lab") => 7.0,
+                        _ if prose => 6.5,
+                        _ => 6.0,
+                    };
+                words.push_str(&part.text);
+            }
+            let at = left + along(text, "x", plot) + text.px("dx");
+            let start = match text.get("text-anchor") {
+                None => at,
+                Some("middle") => at - wide / 2.0,
+                Some("end") => at - wide,
+                other => panic!("{other:?}"),
+            };
+            out.push((start, start + wide, words));
         }
-        let at = left + along(text, "x", plot) + text.px("dx");
-        let start = match text.get("text-anchor") {
-            None => at,
-            Some("middle") => at - wide / 2.0,
-            Some("end") => at - wide,
-            other => panic!("{other:?}"),
-        };
-        out.push((start, start + wide, words));
     }
     out
 }
@@ -851,7 +1069,7 @@ fn labels_stay_whole() {
         let before_a_gap = |v: f64| [last(v), vec![gap.clone()]].concat();
         let shapes: [&dyn Fn(f64) -> Vec<Value>; 2] = [&last, &before_a_gap];
         for of in shapes {
-            let line = |name, v| Line {
+            let line = |name, v| Series {
                 name,
                 values: of(v),
             };
@@ -899,6 +1117,36 @@ fn labels_stay_whole() {
                     }
                 }
             }
+            // a stack in a wide box: each part after its name, or before a gap the whole
+            let found = tags(stacked(&frame("k"), &days(20_785), &two).as_str());
+            let texts = texts(&found, "chart-w", 720.0);
+            let values = if of(most).len() == 2 {
+                vec![("signed", most), ("wrote", less), ("all", most + less)]
+            } else {
+                vec![("", most + less)]
+            };
+            for (name, v) in values {
+                let whole = fmt::count(format!("{v}").parse().unwrap());
+                let mut said = texts.iter().map(|(_, _, words)| words);
+                assert!(
+                    said.any(|t| t.starts_with(name) && t.contains(&whole)),
+                    "stack: {name} {whole} in {texts:?}"
+                );
+            }
+        }
+    }
+    for (what, html) in every_form() {
+        let found = tags(html.as_str());
+        for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+            if !found.iter().any(|t| t.is(form)) || found.iter().any(|t| t.is("meter")) {
+                continue;
+            }
+            for (from, to, words) in texts(&found, form, width) {
+                assert!(
+                    from >= -0.01 && to <= width + 0.01,
+                    "{what} {form}: {words:?} from {from} to {to}"
+                );
+            }
         }
     }
 }
@@ -908,7 +1156,7 @@ fn labels_stay_whole() {
 #[test]
 fn values_have_labels() {
     let values = whole(&[50.0, 91.0, 40.0, 23.0, 40.0, 62.0]);
-    let line = |name| Line {
+    let line = |name| Series {
         name,
         values: values.clone(),
     };
@@ -934,7 +1182,7 @@ fn values_have_labels() {
     let near_it = whole(&[45.0, 82.0, 36.0, 18.0, 36.0, 55.0]);
     let two = [
         line("a"),
-        Line {
+        Series {
             name: "b",
             values: near_it,
         },
@@ -984,11 +1232,11 @@ fn every_form() -> Vec<(&'static str, Html)> {
     let mut out = Vec::new();
     for (name, values) in inputs {
         let two = [
-            Line {
+            Series {
                 name: "signed an event",
                 values: values.clone(),
             },
-            Line {
+            Series {
                 name: "wrote a note",
                 values: values.clone(),
             },
@@ -996,7 +1244,9 @@ fn every_form() -> Vec<(&'static str, Html)> {
         out.push((name, columns(&frame("c"), &days(20_785), &values)));
         out.push((name, series(&frame("s"), &days(20_785), &two[..1])));
         out.push((name, series(&frame("t"), &days(20_785), &two)));
-        let spark = sparklines(&frame("p"), &days(20_785), &[("relay", values)]);
+        out.push((name, multiples(&frame("m"), &days(20_785), &two)));
+        out.push((name, stacked(&frame("k"), &days(20_785), &two)));
+        let spark = sparklines(&frame("p"), &days(20_785), &[one("relay", values)]);
         out.extend(spark.lines.into_iter().map(|line| (name, line)));
         out.push((name, spark.numbers));
     }
@@ -1018,7 +1268,98 @@ fn every_form() -> Vec<(&'static str, Html)> {
         out.push(("meter", meter(&frame("m"), &parts)));
         out.push(("meter bar", meter_bar("Coverage", &parts)));
     }
+    out.extend(own_forms());
     out
+}
+
+/// The forms that have rows of their own, each with an ordinary input and with the smallest, the largest and a wrong one.
+fn own_forms() -> Vec<(&'static str, Html)> {
+    let band = |windows| Band {
+        relay: Some(ONION),
+        method: Method::Req,
+        windows,
+        covered: f64::NAN,
+    };
+    let odd = [
+        window(0, 1, Status::Open),
+        window(5, u64::MAX, Status::Inconsistent),
+    ];
+    // a round each second of the day, for each outcome
+    let largest = [86_400; 5];
+    let relay = |relay, days| Health { relay, days };
+    let extremes: Vec<Arrival<'_>> = [i64::MIN, -2_000, 0, 1, 2_000, i64::MAX]
+        .map(|delay| Arrival {
+            delay_ms: Some(delay),
+            first_seen_ms: delay,
+            ..arrival(ONION, Method::Live, 0)
+        })
+        .into();
+    let ranking = |whole| Ranking {
+        things: "Relay",
+        unit: "Events",
+        whole,
+        rows: 20,
+        compared: Compared::Position("2026-10"),
+    };
+    let rank = |value| Rank {
+        name: ONION,
+        link: None,
+        value,
+        before: Some(u64::MAX),
+    };
+    let year = 31_536_000;
+    vec![
+        ("bands", year_of_bands()),
+        (
+            "bands",
+            bands(&frame("b"), (0, u64::MAX), &[band(&odd), band(&[])]),
+        ),
+        ("bands", bands(&frame("b"), (0, 1), &[band(&odd)])),
+        ("bands", bands(&frame("b"), (50 * year, 57 * year), &[])),
+        (
+            "health",
+            health_strip(&frame("h"), 20_785, 7, &[relay("wss://a.example", week())]),
+        ),
+        (
+            "health",
+            health_strip(
+                &frame("h"),
+                20_785,
+                1,
+                &[relay(
+                    ONION,
+                    vec![day(WEEK[0], largest, Some((0, (1 << 53) - 1)))],
+                )],
+            ),
+        ),
+        (
+            "health",
+            health_strip(&frame("h"), 20_785, 730, &[relay(ONION, week())]),
+        ),
+        ("timeline", timeline(&frame("t"), u64::MAX, &extremes)),
+        ("timeline", timeline(&frame("t"), 0, &extremes[..1])),
+        (
+            "ranked",
+            ranked(
+                &frame("r"),
+                &ranking(Whole::Parts(u64::MAX)),
+                &[rank(u64::MAX), rank(u64::MAX)],
+            ),
+        ),
+        (
+            "ranked",
+            ranked(&frame("r"), &ranking(Whole::Overlap(0)), &[rank(0)]),
+        ),
+        (
+            "cumulative",
+            curve(&cover(1_482, &[(1.0, 0.19), (1_482.0, 1.0)])),
+        ),
+        ("cumulative", curve(&[(1, 0.0), (u64::MAX, 7.0)])),
+        (
+            "cumulative",
+            curve(&[(1, f64::INFINITY), (2, 0.5), (2, 0.4), (3, 0.1)]),
+        ),
+    ]
 }
 
 // Property: no form writes a style, a colour or a font, or a number that is none; and a part that is not zero is at
@@ -1026,7 +1367,7 @@ fn every_form() -> Vec<(&'static str, Html)> {
 // and the layout rule of the stylesheet.
 #[test]
 fn geometry_is_attributes() {
-    let mut narrow = 0;
+    let (mut narrow, mut hatched) = (0, 0);
     for (name, html) in every_form() {
         let found = tags(html.as_str());
         for tag in &found {
@@ -1059,15 +1400,20 @@ fn geometry_is_attributes() {
                 assert!(part.at[1].0 <= 236.01, "{name}: {part:?}");
             }
         }
-        if found.iter().any(|t| t.is("chart-n")) && !name.starts_with("meter") {
-            for gap in marks(&found, "chart-n", 236.0)
-                .iter()
-                .filter(|m| m.title.contains("not recorded"))
-            {
-                assert!(gap.at[1].0 - gap.at[0].0 >= 10.0, "{name}: {gap:?}");
+        for (width, svg) in in_smallest_boxes(&found) {
+            // the spans of one title are one hatch
+            let mut hatches: BTreeMap<String, f64> = BTreeMap::new();
+            for mark in said(svg, width).iter().filter(|m| m.class == "hatchbox") {
+                let wide = hatches.entry(mark.title.clone()).or_default();
+                *wide = wide.max(mark.at[1].0 - mark.at[0].0);
+            }
+            for (title, wide) in hatches {
+                hatched += 1;
+                assert!(wide >= 9.99, "{name}: {title} is {wide} px wide");
             }
         }
     }
+    assert!(hatched > 20, "{hatched}");
     assert!(narrow > 20);
 }
 
@@ -1081,7 +1427,7 @@ fn odd_values_are_named() {
             series(
                 &frame("s"),
                 &days(20_785),
-                &[Line {
+                &[Series {
                     name: "all",
                     values,
                 }],
@@ -1138,7 +1484,7 @@ async fn tables_open() {
             ..frame(id)
         };
         let values = whole(&[1.0, 2.0]);
-        let lines = [Line {
+        let lines = [Series {
             name: "all",
             values: values.clone(),
         }];
@@ -1159,8 +1505,45 @@ async fn tables_open() {
             charts: vec![
                 columns(&frame("a"), &days(20_785), &values),
                 series(&frame("b"), &days(20_785), &lines),
-                sparklines(&frame("c"), &days(20_785), &[("relay", values.clone())]).numbers,
+                sparklines(&frame("c"), &days(20_785), &[one("relay", values.clone())]).numbers,
                 chart::meter(&frame("d"), &parts),
+                multiples(&frame("e"), &days(20_785), &lines),
+                stacked(&frame("f"), &days(20_785), &lines),
+                health_strip(
+                    &frame("g"),
+                    20_785,
+                    7,
+                    &[Health {
+                        relay: "wss://a.example",
+                        days: week(),
+                    }],
+                ),
+                timeline(
+                    &frame("h"),
+                    1_795_874_591,
+                    &[arrival("wss://a.example", Method::Live, 3_100)],
+                ),
+                bands(
+                    &frame("i"),
+                    (0, DAY),
+                    &[Band {
+                        relay: None,
+                        method: Method::Req,
+                        windows: &[window(0, 9, Status::Ok)],
+                        covered: 0.0,
+                    }],
+                ),
+                cumulative(
+                    &frame("j"),
+                    &Cover {
+                        things: "relays",
+                        whole: "events",
+                        curves: &[Curve {
+                            name: "all",
+                            points: &[(1, 1.0)],
+                        }],
+                    },
+                ),
             ],
         })
     }
@@ -1169,8 +1552,8 @@ async fn tables_open() {
     let addr = start(bare(&db).await, Routes::default(), web).await;
     for (query, open) in [
         ("", 0),
-        ("?tables=open", 4),
-        ("?since=1&tables=open", 4),
+        ("?tables=open", 10),
+        ("?since=1&tables=open", 10),
         ("?tables=closed", 0),
         ("?tables", 0),
     ] {
@@ -1178,7 +1561,7 @@ async fn tables_open() {
         assert_eq!(answer.status, 200);
         let found = tags(answer.text());
         let numbers: Vec<&Tag> = found.iter().filter(|t| t.is("chart-nums")).collect();
-        assert_eq!(numbers.len(), 4);
+        assert_eq!(numbers.len(), 10);
         assert_eq!(
             numbers.iter().filter(|t| t.get("open").is_some()).count(),
             open,
@@ -1193,5 +1576,1242 @@ async fn tables_open() {
             assert!(numbers.iter().any(|t| t.get("id") == Some(id)), "{id}");
             assert!(!tag.get("aria-label").unwrap().is_empty());
         }
+        // each hatch finds its own pattern, and no two elements have one name
+        let mut ids: Vec<&str> = found.iter().filter_map(|t| t.get("id")).collect();
+        let fills = found.iter().filter_map(|t| t.get("fill"));
+        for pattern in fills.filter_map(|fill| fill.strip_prefix("url(#")) {
+            assert!(ids.contains(&pattern.trim_end_matches(')')), "{pattern}");
+        }
+        let all = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all);
     }
+}
+
+const DAY: u64 = 86_400;
+const ONION: &str = "ws://b4voatfeqlwlyipnmfwwqk2fh6dryjpsvoxbl2hcsdjztoct52c63qyd.onion";
+const NEVER: &str = "never asked = unknown, not empty";
+
+/// Each SVG of `tags` that is in no other one.
+fn svgs(tags: &[Tag]) -> Vec<&[Tag]> {
+    let (mut out, mut depth, mut from) = (Vec::new(), 0, 0);
+    for (i, tag) in tags.iter().enumerate() {
+        match tag.name.as_str() {
+            "svg" => {
+                from = if depth == 0 { i } else { from };
+                depth += 1;
+            }
+            "/svg" => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(&tags[from..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Each drawing of a figure with the width of the smallest box that the stylesheet gives it: the two forms, the band
+/// of a table cell (`td.bandc`), and the column of a small chart (`.ch-mults`).
+fn in_smallest_boxes(tags: &[Tag]) -> Vec<(f64, &[Tag])> {
+    let forms = |form: &str| {
+        let from = tags.iter().position(|t| t.is(form));
+        let form = from.map(|from| tags[from..].split(|t| t.name == "/div").next().unwrap());
+        form.map(svgs).unwrap_or_default()
+    };
+    let of = |class: &str| {
+        svgs(tags)
+            .into_iter()
+            .filter(|svg| svg[0].is(class))
+            .collect()
+    };
+    [
+        (720.0, forms("chart-w")),
+        (236.0, forms("chart-n")),
+        (160.0, of("ch-band")),
+        (200.0, of("ch-mult")),
+    ]
+    .into_iter()
+    .flat_map(|(width, svgs): (f64, Vec<&[Tag]>)| svgs.into_iter().map(move |svg| (width, svg)))
+    .collect()
+}
+
+/// The marks of one SVG in a box `width` pixels wide that say something.
+fn said(svg: &[Tag], width: f64) -> Vec<Mark> {
+    let mut marks = marks(svg, "", width);
+    marks.retain(|m| !m.title.is_empty());
+    marks
+}
+
+fn words(tags: &[Tag]) -> String {
+    tags.iter().map(|t| t.text.as_str()).collect()
+}
+
+fn window(t_from: u64, t_to: u64, status: Status) -> Window {
+    Window {
+        t_from,
+        t_to,
+        status,
+    }
+}
+
+/// The bands of one relay over 2025, with a time that was never asked.
+fn year_of_bands() -> Html {
+    const FROM: u64 = 1_735_689_600; // 2025-01-01
+    let at = |day: u64| FROM + day * DAY;
+    // 31 + 28 days to 1 March, 31 more to 1 April, 30 + 31 + 30 more to 1 July, 31 + 31 + 30 more to 1 October
+    let req = [
+        window(at(0), at(59), Status::Ok),
+        window(at(59), at(90), Status::Interrupted),
+        window(at(181), at(273), Status::Refused),
+        window(at(273), at(365), Status::Ok),
+    ];
+    let neg = [
+        window(at(0), at(90), Status::Interrupted),
+        window(at(90), at(365), Status::Open),
+    ];
+    let band = |method, windows, covered| Band {
+        relay: None,
+        method,
+        windows,
+        covered,
+    };
+    let given = [
+        band(Method::Req, req.as_slice(), 0.4137),
+        band(Method::Neg, neg.as_slice(), 0.0),
+    ];
+    bands(&frame("b"), (at(0), at(365)), &given)
+}
+
+// Property: each span of a band has a row with its method, its window and its result, each row its span at the place
+// of its window, and a time that no session asked for is the hatch with its words. Source of truth: the windows of the
+// fixture and the lengths of the months of 2025, counted by hand.
+#[test]
+fn bands_table_twin() {
+    let found = tags(year_of_bands().as_str());
+    let rows = table(&found);
+    // the days of the year at which each row starts and ends
+    let expected = [
+        ("req", "2025-01-01", "2025-03-01", "ok", 0.0, 59.0),
+        ("req", "2025-03-01", "2025-04-01", "interrupted", 59.0, 90.0),
+        ("req", "2025-04-01", "2025-07-01", NEVER, 90.0, 181.0),
+        ("req", "2025-07-01", "2025-10-01", "refused", 181.0, 273.0),
+        ("req", "2025-10-01", "2026-01-01", "ok", 273.0, 365.0),
+        ("neg", "2025-01-01", "2025-04-01", "interrupted", 0.0, 90.0),
+        ("neg", "2025-04-01", "2026-01-01", "open", 90.0, 365.0),
+    ];
+    let midnight = |day: &str| format!("{day} 00:00:00");
+    let printed: Vec<Vec<String>> = expected
+        .iter()
+        .map(|(method, from, to, result, ..)| {
+            vec![
+                (*method).to_owned(),
+                midnight(from),
+                midnight(to),
+                (*result).to_owned(),
+            ]
+        })
+        .collect();
+    assert_eq!(rows, printed);
+
+    let drawings: Vec<&[Tag]> = svgs(&found)
+        .into_iter()
+        .filter(|svg| svg[0].is("ch-band"))
+        .collect();
+    assert_eq!(drawings.len(), 2);
+    for (drawing, method) in drawings.iter().zip(["req", "neg"]) {
+        for width in [160.0, 960.0] {
+            let mut spans = said(drawing, width);
+            spans.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
+            // the two pieces of one form are one span
+            spans.dedup_by(|a, b| a.title == b.title);
+            let rows: Vec<_> = expected.iter().filter(|row| row.0 == method).collect();
+            assert_eq!(spans.len(), rows.len(), "{method}");
+            for (span, (_, from, to, result, first, last)) in spans.iter().zip(rows) {
+                assert_eq!(
+                    span.title,
+                    format!(
+                        "{method} · {} to {} · {result}",
+                        midnight(from),
+                        midnight(to)
+                    )
+                );
+                assert!(
+                    near(span.at[0].0, first / 365.0 * width, 0.01)
+                        && near(span.at[1].0, last / 365.0 * width, 0.01),
+                    "{span:?}"
+                );
+                let class = match (*result, method) {
+                    ("ok", _) => "cell-full",
+                    (NEVER, _) => "hatchbox",
+                    ("open", _) => "band-out",
+                    // a NIP-77 session is all or nothing
+                    (_, "neg") => "cell-ring",
+                    _ => "cell-half",
+                };
+                assert_eq!(span.class, class, "{span:?}");
+            }
+        }
+    }
+    let text = words(&found);
+    assert!(text.contains("41.4\u{a0}% covered") && text.contains("0\u{a0}% covered"));
+    for words in [
+        "ok: covered",
+        "covered up to a point",
+        "covers nothing",
+        "still running",
+        NEVER,
+    ] {
+        assert!(
+            found.iter().any(|t| t.name == "/svg" && t.text == words),
+            "no {words} in the key"
+        );
+    }
+    for year in ["2025-01", "2025-07"] {
+        assert!(
+            found.iter().any(|t| t.is("tick") && t.text == year),
+            "{year}"
+        );
+    }
+}
+
+/// The mark that a reader sees at `x`.
+fn seen_at(marks: &[Mark], x: f64) -> &Mark {
+    let mut over = marks.iter().rev();
+    over.find(|m| m.at[0].0 <= x && x <= m.at[1].0).unwrap()
+}
+
+// Property: a relay that was never asked is one hatch; windows that overlap show what covers the time; a window outside
+// the axis or with no length has no mark and no row; a gap of one second in six years is seen; and a list with no band
+// says so. Source of truth: the two rules of docs/spec/data.md#sessions, "a gap is unknown" and "only `ok` covers".
+#[test]
+fn bands_of_odd_windows() {
+    const FROM: u64 = 1_577_836_800; // 2020-01-01
+    let at = |day: u64| FROM + day * DAY;
+    let draw = |windows: &[Window]| {
+        let band = Band {
+            relay: Some(ONION),
+            method: Method::Req,
+            windows,
+            covered: 0.5,
+        };
+        let lines = band_lines(&frame("b"), (at(0), at(2000)), &[band]);
+        let marks = said(&tags(lines.lines[0].as_str()), 160.0);
+        (marks, table(&tags(lines.numbers.as_str())))
+    };
+    let (marks, rows) = draw(&[]);
+    assert_eq!((marks.len(), rows.len()), (1, 1));
+    assert_eq!((marks[0].at[0].0, marks[0].at[1].0), (0.0, 160.0));
+    assert_eq!((rows[0][0].as_str(), rows[0][4].as_str()), (ONION, NEVER));
+
+    let (marks, rows) = draw(&[
+        window(at(0), at(1000), Status::Refused),
+        window(at(400), at(600), Status::Ok),
+        window(at(900), at(2000), Status::Ok),
+        window(at(2000), at(2100), Status::Ok),
+        window(at(700), at(700), Status::RefusedSize),
+        window(FROM - DAY, FROM, Status::Ok),
+    ]);
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row[4] != NEVER));
+    assert_eq!(seen_at(&marks, 40.0).class, "cell-full");
+    assert_eq!(seen_at(&marks, 20.0).class, "cell-halffill");
+    assert_eq!(seen_at(&marks, 75.0).class, "cell-full");
+
+    let (marks, rows) = draw(&[
+        window(at(0), at(1000), Status::Ok),
+        window(at(1000) + 1, at(2000), Status::Ok),
+    ]);
+    assert_eq!(rows[1][4], NEVER);
+    let gap: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
+    let widest = gap
+        .iter()
+        .map(|m| m.at[1].0 - m.at[0].0)
+        .fold(0.0, f64::max);
+    assert!(near(widest, 10.0, 0.01), "{widest}");
+    assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
+
+    // as many windows as a year of daily sessions with a result that changes gives, each with its row
+    let many: Vec<Window> = (0..2000)
+        .map(|day| {
+            let status = [Status::Ok, Status::Saturated][usize::try_from(day % 2).unwrap()];
+            window(at(day), at(day + 1), status)
+        })
+        .collect();
+    assert_eq!(draw(&many).1.len(), 2000);
+
+    for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
+        let band = Band {
+            relay: None,
+            method: Method::Req,
+            windows: &[],
+            covered: 0.0,
+        };
+        let found = tags(bands(&frame("b"), axis, &vec![band; given]).as_str());
+        assert!(found.iter().any(|t| t.text == "Nothing to draw."));
+        assert!(found.iter().all(|t| t.name != "svg" && t.name != "table"));
+    }
+}
+
+fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {
+    Arrival {
+        relay,
+        presence: "served",
+        method,
+        first_seen_ms: 1_795_874_591_000 + delay_ms,
+        delay_ms: (method == Method::Live).then_some(delay_ms),
+    }
+}
+
+/// The dots of a timeline: the relay of each, and its place as a part of the axis.
+fn dots(tags: &[Tag], form: &str) -> Vec<(String, f64)> {
+    let from = tags.iter().position(|t| t.is(form)).unwrap();
+    let form = tags[from..].iter().take_while(|t| t.name != "/div");
+    let form: Vec<&Tag> = form.collect();
+    let dots = form.windows(4).filter(|four| four[3].name == "circle");
+    dots.map(|dot| {
+        let relay = dot[1].text.split(" · ").next().unwrap().to_owned();
+        (relay, along(dot[0], "x", 1.0))
+    })
+    .collect()
+}
+
+/// The ticks of the axis under the first drawing of a form: the words of each, and its place as a part of the axis.
+fn ticks_under(tags: &[Tag], form: &str) -> Vec<(String, f64)> {
+    let from = tags.iter().position(|t| t.is(form)).unwrap();
+    let form = tags[from..].iter().take_while(|t| t.name != "/div");
+    form.filter(|t| t.name == "text" && t.is("tick") && t.get("dx") != Some("-8"))
+        .map(|t| (t.text.clone(), along(t, "x", 1.0)))
+        .collect()
+}
+
+// Property: each live sighting has one mark at its delay after `created_at` on a log axis with ticks at 1 s, 1 min, 1 h
+// and 1 d, and a `req` or `neg` sighting has a row and no mark. Source of truth: docs/spec/web.md#event, and the
+// logarithm of the delay, computed here.
+#[test]
+fn timeline_live_only() {
+    let live = [
+        ("wss://a.example", 1_000, "< 2\u{a0}s"),
+        ("wss://b.example", 41_000, "41\u{a0}s"),
+        ("wss://c.example", 60_000, "1\u{a0}min"),
+        ("wss://d.example", 3_600_000, "1\u{a0}h"),
+        ("wss://e.example", 33_120_000, "9\u{a0}h 12\u{a0}min"),
+        ("wss://f.example", 86_400_000, "24\u{a0}h"),
+    ];
+    let mut given: Vec<Arrival<'_>> = live
+        .iter()
+        .map(|(relay, delay, _)| arrival(relay, Method::Live, *delay))
+        .collect();
+    given.insert(2, arrival("wss://history.example", Method::Req, 9_000_000));
+    given.push(arrival("wss://listed.example", Method::Neg, 9_000_000));
+    let found = tags(timeline(&frame("t"), 1_795_874_591, &given).as_str());
+
+    let place = |s: f64| (1.0 + s / 0.1).log10() / (1.0 + 86_400.0 / 0.1_f64).log10();
+    for form in ["chart-w", "chart-n"] {
+        let dots = dots(&found, form);
+        assert_eq!(dots.len(), live.len(), "{form}");
+        for ((relay, x), (name, delay, _)) in dots.iter().zip(live) {
+            let s = f64::from(i32::try_from(delay).unwrap()) / 1000.0;
+            assert_eq!(relay, name);
+            assert!(near(*x, place(s), 1e-5), "{form} {relay}: {x}");
+        }
+        let ticks = ticks_under(&found, form);
+        let named = [
+            ("1 s", 1.0),
+            ("1 min", 60.0),
+            ("1 h", 3_600.0),
+            ("1 d", 86_400.0),
+        ];
+        assert_eq!(ticks.len(), named.len(), "{ticks:?}");
+        for ((words, x), (name, s)) in ticks.iter().zip(named) {
+            assert_eq!(words, name);
+            assert!(near(*x, place(s), 1e-5), "{form} {name}: {x}");
+        }
+    }
+    assert!(words(&found).contains("log scale"));
+
+    let rows = table(&found);
+    assert_eq!(rows.len(), given.len());
+    for (row, sighting) in rows.iter().zip(&given) {
+        assert_eq!(
+            (row[0].as_str(), row[1].as_str()),
+            (sighting.relay, "served")
+        );
+        assert_eq!(row[2], sighting.method.as_str());
+        let after = match sighting.method {
+            Method::Req => "found by history",
+            Method::Neg => "listed by NIP-77",
+            _ => live.iter().find(|(name, ..)| *name == row[0]).unwrap().2,
+        };
+        assert_eq!(row[4], after);
+    }
+    assert_eq!(rows[1][3], "2026-11-28 14:03:52.000");
+}
+
+// Property: a delay under 2 s has one place, a sighting later than a day has its mark on an axis that goes on, one
+// before `created_at` stands at the start with a minus, 500 sightings all have a mark in a drawing that stays short, and
+// an event with no live sighting has no axis. Source of truth: "under 2 s is one value" of docs/spec/api.md#conventions
+// and the page limit of the resource.
+#[test]
+fn timeline_of_odd_delays() {
+    let draw = |given: &[Arrival<'_>]| tags(timeline(&frame("t"), 1_795_874_591, given).as_str());
+    let given = [
+        arrival("wss://a.example", Method::Live, 0),
+        arrival("wss://b.example", Method::Live, 1_999),
+        arrival("wss://c.example", Method::Live, -1_999),
+        arrival("wss://d.example", Method::Live, -3_600_000),
+        arrival("wss://e.example", Method::Live, 400 * 86_400_000),
+    ];
+    let found = draw(&given);
+    let places = dots(&found, "chart-w");
+    assert!(places[0].1 == places[1].1 && places[1].1 == places[2].1 && places[0].1 > 0.0);
+    assert_eq!(places[3].1, 0.0);
+    let ticks = ticks_under(&found, "chart-w");
+    assert_eq!(ticks[4], ("10 y".to_owned(), 1.0));
+    assert!(ticks[3].1 < places[4].1 && places[4].1 < 1.0);
+    let rows = table(&found);
+    assert_eq!(
+        (rows[2][4].as_str(), rows[3][4].as_str()),
+        ("< 2\u{a0}s", "−1\u{a0}h")
+    );
+
+    let many: Vec<Arrival<'_>> = (0..500)
+        .map(|i| arrival("wss://many.example", Method::Live, i * 1_000))
+        .collect();
+    let found = draw(&many);
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let rug = marks(&found, form, width);
+        let rug = rug.iter().filter(|m| m.class.starts_with("line"));
+        assert_eq!(dots(&found, form).len() + rug.count(), 500, "{form}");
+        let from = found.iter().position(|t| t.is(form)).unwrap();
+        let svg = found[from..].iter().find(|t| t.name == "svg").unwrap();
+        assert!(svg.px("height") < 1_100.0, "{form}");
+    }
+    assert!(words(&found).contains("476 more sightings"));
+    assert_eq!(table(&found).len(), 500);
+
+    let found = draw(&[arrival("wss://a.example", Method::Req, 0)]);
+    assert!(found.iter().any(|t| t.text == "No live sighting."));
+    assert!(found.iter().all(|t| t.name != "circle"));
+    assert_eq!(table(&found).len(), 1);
+    assert!(draw(&[]).iter().any(|t| t.text == "Nothing to draw."));
+}
+
+fn day(day: &str, counts: [u32; 5], medians: Option<(u64, u64)>) -> Day<'_> {
+    let [answered, limited, refused, failed, unknown] = counts;
+    Day {
+        day,
+        answered,
+        limited,
+        refused,
+        failed,
+        unknown,
+        open_p50_ms: medians.map(|(open, _)| open),
+        read_p50_ms: medians.map(|(_, read)| read),
+    }
+}
+
+const WEEK: [&str; 7] = [
+    "2026-11-28",
+    "2026-11-29",
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02",
+    "2026-12-03",
+    "2026-12-04",
+];
+
+/// A week of 288 rounds a day from 2026-11-28, day 20,785 since 1970-01-01: no round on its fourth day.
+fn week() -> Vec<Day<'static>> {
+    vec![
+        day(WEEK[0], [288, 0, 0, 0, 0], Some((80, 120))),
+        day(WEEK[1], [144, 72, 36, 36, 0], Some((90, 140))),
+        day(WEEK[2], [0, 0, 0, 288, 0], None),
+        day(WEEK[4], [287, 0, 0, 1, 0], Some((85, 130))),
+        day(WEEK[5], [0, 0, 0, 0, 0], None),
+        day(WEEK[6], [280, 0, 0, 0, 8], Some((99, 133))),
+    ]
+}
+
+// Property: a day with no round is grey, the hatch over the whole day with "census stopped: unknown", in the drawing and
+// in the table, and never the colour of a failed one; a day whose rounds failed has that colour over its whole height.
+// Source of truth: docs/spec/web.md#relay and the days of the fixture.
+#[test]
+fn health_strip_unknown_grey() {
+    let stopped = "census stopped: unknown";
+    let relay = Health {
+        relay: "wss://relay.damus.io",
+        days: week(),
+    };
+    let found = tags(health_strip(&frame("h"), 20_785, 7, &[relay]).as_str());
+    let rows = table(&found);
+    assert_eq!(rows.len(), 7);
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let from = found.iter().position(|t| t.is(form)).unwrap();
+        let strip = svgs(&found[from..])[0];
+        assert!(strip[0].is("ch-rh"));
+        let plot = width
+            - f64::from(
+                [strip[0].padding("pl-"), strip[0].padding("pr-")]
+                    .iter()
+                    .sum::<u32>(),
+            );
+        let marks = said(strip, width);
+        for (k, date) in WEEK.iter().enumerate() {
+            let middle = (f64::from(u32::try_from(k).unwrap()) + 0.5) / 7.0 * plot;
+            let there: Vec<&Mark> = marks
+                .iter()
+                .filter(|m| m.at[0].0 <= middle && middle <= m.at[1].0)
+                .collect();
+            let high = |m: &Mark| m.at[1].1 - m.at[0].1;
+            assert!(
+                near(there.iter().map(|m| high(m)).sum(), 40.0, 0.05),
+                "{form} {date}: {there:?}"
+            );
+            if k == 3 || k == 5 {
+                assert_eq!(rows[k], [*date, stopped]);
+                assert_eq!(there.len(), 1);
+                assert_eq!(there[0].class, "hatchbox");
+                assert_eq!(there[0].title, format!("{stopped} · {date}"));
+            } else {
+                assert!(there.iter().all(|m| m.title.starts_with(date)), "{there:?}");
+                assert!(!there.iter().any(|m| m.title.contains(stopped)));
+            }
+        }
+        let failed: Vec<&Mark> = marks.iter().filter(|m| m.class == "seg-fail").collect();
+        // days 2, 3 and 5: the one failed round of 288 is seen
+        assert_eq!(failed.len(), 3, "{form}");
+        assert!(near(failed[1].at[1].1 - failed[1].at[0].1, 40.0, 0.05));
+        assert!(near(failed[2].at[1].1 - failed[2].at[0].1, 2.0, 0.05));
+    }
+    // two such days: the words over the second one have no room in a narrow box, so the key has them
+    assert!(found.iter().any(|t| t.name == "/svg" && t.text == stopped));
+    // the medians have the same hatch, and another word where the day had rounds
+    let lines = marks(&found, "chart-w", 720.0);
+    let lines = lines.iter().filter(|m| m.class.starts_with("line")).count();
+    assert_eq!(lines, 2 * 3);
+    assert!(words(&found).contains("no time measured"));
+}
+
+// Property: a relay that never answered has no axis of times; relays under each other have each day at one place; a
+// list with no relay and a time with no day say so. Source of truth: "unknown is not zero" (docs/spec/web.md#states),
+// and the places of the days of the first strip.
+#[test]
+fn health_of_odd_relays() {
+    let refused: Vec<Day<'_>> = WEEK.iter().map(|d| day(d, [0, 0, 4, 0, 0], None)).collect();
+    let relays = [
+        Health {
+            relay: "wss://relay.damus.io",
+            days: week(),
+        },
+        Health {
+            relay: ONION,
+            days: refused.clone(),
+        },
+        Health {
+            relay: "wss://none.example",
+            days: Vec::new(),
+        },
+    ];
+    let found = tags(health_strip(&frame("h"), 20_785, 7, &relays[1..2]).as_str());
+    assert!(found.iter().all(|t| t.name != "path" || t.is("hl")));
+    assert!(
+        ticks_under(&found, "chart-w")
+            .iter()
+            .any(|(day, _)| day == "11-28")
+    );
+    assert_eq!(table(&found)[0][1..3], ["4", "0"]);
+
+    let found = tags(health_strip(&frame("h"), 20_785, 7, &relays).as_str());
+    let from = found.iter().position(|t| t.is("chart-w")).unwrap();
+    let strips = &svgs(&found[from..])[..3];
+    let places = |svg: &[Tag]| -> Vec<f64> {
+        let marks = said(svg, 720.0);
+        let mut places: Vec<f64> = marks
+            .iter()
+            .filter(|m| m.class != "hatchbox")
+            .map(|m| m.at[0].0)
+            .collect();
+        places.dedup();
+        places
+    };
+    let (first, second) = (places(strips[0]), places(strips[1]));
+    assert!(
+        first
+            .iter()
+            .all(|x| second.iter().any(|other| near(*x, *other, 0.01)))
+    );
+    assert_eq!(said(strips[2], 720.0).len(), 1);
+    let rows = table(&found);
+    assert_eq!(rows.len(), 21);
+    assert_eq!(rows[7][0], ONION);
+    assert_eq!(
+        rows[20],
+        [
+            "wss://none.example",
+            "2026-12-04",
+            "census stopped: unknown"
+        ]
+    );
+
+    for (n, relays) in [(0, &relays[..]), (7, &[])] {
+        let found = tags(health_strip(&frame("h"), 20_785, n, relays).as_str());
+        assert!(found.iter().any(|t| t.text == "Nothing to draw."));
+    }
+}
+
+/// The rows of a ranked list: each cell as its text.
+fn list(html: &Html) -> Vec<Vec<String>> {
+    let found = tags(html.as_str());
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for tag in found
+        .iter()
+        .skip_while(|t| t.name != "tbody")
+        .take_while(|t| t.name != "/tbody")
+    {
+        match tag.name.as_str() {
+            "tr" => rows.push(Vec::new()),
+            "td" => rows.last_mut().unwrap().push(tag.text.clone()),
+            "span" | "a" | "/a" | "/span" | "svg" | "/svg" => rows
+                .last_mut()
+                .unwrap()
+                .last_mut()
+                .unwrap()
+                .push_str(&tag.text),
+            _ => {}
+        }
+    }
+    rows
+}
+
+// Property: a ranking of 25 shows 20 rows and one row "others", whose shares add up to the whole; a row says how many
+// places it moved, and a new one says so. Source of truth: the row "a ranking" of docs/spec/web.md#charts, and the sums
+// of the fixture: 25 values from 2,500 down by 100, together 32,500.
+#[test]
+fn ranked_list() {
+    let names: Vec<String> = (1..=25).map(|i| format!("family {i}")).collect();
+    let rows: Vec<Rank<'_>> = names
+        .iter()
+        .zip(1..)
+        .map(|(name, i)| Rank {
+            name,
+            link: (i == 1).then_some("/kinds"),
+            value: 2_600 - 100 * i,
+            before: match i {
+                2 => Some(3),
+                3 => Some(5),
+                4 => None,
+                5 => Some(2),
+                i => Some(i),
+            },
+        })
+        .collect();
+    let ranking = Ranking {
+        things: "Family",
+        unit: "Events",
+        whole: Whole::Parts(32_500),
+        rows: 20,
+        compared: Compared::Position("2026-10"),
+    };
+    let html = ranked(&frame("r"), &ranking, &rows);
+    let found = list(&html);
+    assert_eq!(found.len(), 21);
+    assert_eq!(found[0], ["1 family 1", "2,500", "7.7\u{a0}%", "", "same"]);
+    let moved: Vec<&str> = found.iter().take(6).map(|row| row[4].as_str()).collect();
+    assert_eq!(moved, ["same", "+1", "+2", "new", "−3", "same"]);
+    // the last five: 500 + 400 + 300 + 200 + 100
+    assert_eq!(found[20], [" others", "1,500", "4.6\u{a0}%", "", ""]);
+    let events: f64 = found.iter().map(|row| number(&row[1])).sum();
+    let shares: f64 = found.iter().map(|row| number(&row[2])).sum();
+    assert!(
+        near(events, 32_500.0, 0.5) && near(shares, 100.0, 21.0 * 0.05),
+        "{shares}"
+    );
+    // the bar of each row is its part of the largest one
+    let found = tags(html.as_str());
+    let bars: Vec<f64> = found
+        .iter()
+        .filter(|t| t.is("bar"))
+        .map(|t| along(t, "width", 1.0))
+        .collect();
+    assert_eq!(bars.len(), 21);
+    assert!(near(bars[0], 1.0, 1e-6) && near(bars[3], 0.88, 1e-6) && near(bars[20], 0.6, 1e-6));
+    assert!(
+        found
+            .iter()
+            .any(|t| t.name == "a" && t.get("href") == Some("/kinds"))
+    );
+
+    // the same column with the change of the value
+    let changed = Ranking {
+        compared: Compared::Value("2026-10"),
+        ..ranking
+    };
+    let row = Rank {
+        value: 58_240_000,
+        before: Some(56_000_000),
+        ..rows[0]
+    };
+    let changed = list(&ranked(&frame("r"), &changed, &[row, rows[3]]));
+    assert!(
+        changed[0][4].contains("4.0\u{a0}% on 2026-10"),
+        "{changed:?}"
+    );
+    assert_eq!(changed[1][4], "new");
+
+    // rows that overlap leave nothing to state, and with no period before there is no column of it
+    let ranking = Ranking {
+        whole: Whole::Overlap(5_000),
+        compared: Compared::Nothing,
+        rows: 500,
+        ..ranking
+    };
+    let found = list(&ranked(&frame("r"), &ranking, &rows));
+    assert_eq!((found.len(), found[0].len()), (20, 4));
+    assert_eq!(found[0][2], "50.0\u{a0}%");
+    // a whole that its rows have passed since it was counted, and one of nothing
+    for (whole, value, share, len) in [
+        (0, 0, "0\u{a0}%", 1),
+        (3, 4, "100.0\u{a0}%", 1),
+        (8, 4, "50.0\u{a0}%", 2),
+    ] {
+        let ranking = Ranking {
+            whole: Whole::Parts(whole),
+            ..ranking
+        };
+        let row = Rank { value, ..rows[0] };
+        let found = list(&ranked(&frame("r"), &ranking, &[row]));
+        assert_eq!((found[0][2].as_str(), found.len()), (share, len));
+    }
+    let none = ranked(&frame("r"), &ranking, &[]);
+    assert!(none.as_str().contains("Nothing to draw."));
+}
+
+/// A cover of `most` relays whose share goes through `knots` and between them with the logarithm of the rank.
+fn cover(most: u32, knots: &[(f64, f64)]) -> Vec<(u64, f64)> {
+    (1..=most)
+        .map(|rank| {
+            let at = f64::from(rank);
+            let pair = knots.windows(2).find(|pair| at <= pair[1].0).unwrap();
+            let ((r0, s0), (r1, s1)) = (pair[0], pair[1]);
+            let share = s0 + (s1 - s0) * (at / r0).ln() / (r1 / r0).ln();
+            (u64::from(rank), share)
+        })
+        .collect()
+}
+
+fn curve(points: &[(u64, f64)]) -> Html {
+    let cover = Cover {
+        things: "relays",
+        whole: "events of 2027-05",
+        curves: &[Curve {
+            name: "all events",
+            points,
+        }],
+    };
+    cumulative(&frame("c"), &cover)
+}
+
+/// The dots of the first SVG of a form: the title of each, and its place in a box `width` pixels wide.
+fn marked(tags: &[Tag], form: &str) -> Vec<(String, f64, f64)> {
+    let from = tags.iter().position(|t| t.is(form)).unwrap();
+    let form: Vec<&Tag> = tags[from..]
+        .iter()
+        .take_while(|t| t.name != "/div")
+        .collect();
+    let dots = form.windows(4).filter(|four| four[3].name == "circle");
+    dots.map(|dot| (dot[1].text.clone(), along(dot[0], "x", 1.0), dot[0].px("y")))
+        .collect()
+}
+
+// Property: the curve has its marks at the first rank that holds 50 %, 90 % and 99 %, each with its label, on a log axis
+// that says so, from the first relay to 100 % at the last. Source of truth: the fixture, whose shares go through these
+// ranks, and the logarithm of a rank.
+#[test]
+fn cumulative_marks() {
+    let points = cover(
+        1_482,
+        &[
+            (1.0, 0.19),
+            (5.0, 0.5),
+            (41.0, 0.9),
+            (612.0, 0.99),
+            (1_482.0, 1.0),
+        ],
+    );
+    let found = tags(curve(&points).as_str());
+    assert!(words(&found).contains("relays, the largest first · log scale"));
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let dots = marked(&found, form);
+        let [high, low] = [100.0, 0.0].map(|percent| {
+            let labels = labels(&found, form);
+            labels
+                .iter()
+                .find(|(v, _)| near(*v, percent, 0.1))
+                .unwrap()
+                .1
+                - 4.0
+        });
+        assert_eq!(dots.len(), 3);
+        for ((title, x, y), (rank, percent)) in
+            dots.iter().zip([(5.0, 50.0), (41.0, 90.0), (612.0, 99.0)])
+        {
+            assert_eq!(*title, format!("{rank} relays · {percent} %"));
+            assert!(
+                near(*x, f64::ln(rank) / f64::ln(1_482.0), 1e-5),
+                "{title}: {x}"
+            );
+            assert!(
+                near(*y, low + (high - low) * percent / 100.0, 1.0),
+                "{title}: {y}"
+            );
+            let texts = texts(&found, form, width);
+            let (long, short) = (title.clone(), format!("{rank} · {percent} %"));
+            assert!(
+                texts
+                    .iter()
+                    .any(|(.., text)| *text == long || *text == short),
+                "{form}: {texts:?}"
+            );
+        }
+        let line = marks(&found, form, width);
+        let line = &line
+            .iter()
+            .find(|m| m.class.starts_with("line"))
+            .unwrap()
+            .at;
+        let (first, last) = (line[0], line[line.len() - 1]);
+        assert!(
+            near(first.1, low, 1.0) && near(last.1, high, 1.0),
+            "{first:?} {last:?}"
+        );
+        // a step has no slope
+        assert!(
+            line.windows(2)
+                .all(|p| p[0].0 == p[1].0 || p[0].1 == p[1].1)
+        );
+    }
+    let rows = table(&found);
+    assert_eq!(rows[rows.len() - 1], ["1,482", "100.0\u{a0}%", ""]);
+    let noted: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|r| !r[2].is_empty())
+        .map(|r| (r[0].as_str(), r[2].as_str()))
+        .collect();
+    assert_eq!(noted, [("5", "50 %"), ("41", "90 %"), ("612", "99 %")]);
+}
+
+// Property: one relay is one mark, relays of one size are a straight rise, a sum that misses its share by the last digit
+// has its mark, two curves have one axis and their names, and 100,000 relays give a drawing that stays small. Source of
+// truth: 10 relays with 0.1 each, whose sum in floating point is 0.99…, and the largest rank of the two curves.
+#[test]
+fn cumulative_of_odd_covers() {
+    let found = tags(curve(&[(1, 1.0)]).as_str());
+    let dots = marked(&found, "chart-w");
+    assert_eq!(
+        (dots.len(), dots[0].0.as_str(), dots[0].1),
+        (1, "1 · 99 %", 0.0)
+    );
+    assert_eq!(table(&found), [["1", "100.0\u{a0}%", "99 %"]]);
+
+    let mut sum = 0.0;
+    let equal: Vec<(u64, f64)> = (1..=10)
+        .map(|rank| {
+            sum += 0.1;
+            (rank, sum)
+        })
+        .collect();
+    let titles: Vec<String> = marked(&tags(curve(&equal).as_str()), "chart-w")
+        .into_iter()
+        .map(|d| d.0)
+        .collect();
+    assert_eq!(
+        titles,
+        ["5 relays · 50 %", "9 relays · 90 %", "10 relays · 99 %"]
+    );
+
+    let many = cover(100_000, &[(1.0, 0.0001), (100_000.0, 1.0)]);
+    let html = curve(&many);
+    let rows = table(&tags(html.as_str()));
+    assert!(
+        rows.len() < 130 && html.as_str().len() < 40_000,
+        "{} rows",
+        rows.len()
+    );
+    assert_eq!(rows[rows.len() - 1][0], "100,000");
+
+    // the points of the second curve end before the axis
+    let two = [
+        Curve {
+            name: "all events",
+            points: &equal,
+        },
+        Curve {
+            name: "notes",
+            points: &[(1, 0.6), (2, 0.95), (4, 1.0)],
+        },
+    ];
+    let cover = Cover {
+        things: "relays",
+        whole: "events of 2027-05",
+        curves: &two,
+    };
+    let found = tags(cumulative(&frame("c"), &cover).as_str());
+    let titles: Vec<String> = marked(&found, "chart-w").into_iter().map(|d| d.0).collect();
+    assert_eq!(
+        titles[3..],
+        [
+            "notes 1 · 50 %",
+            "notes 2 relays · 90 %",
+            "notes 4 relays · 99 %"
+        ]
+    );
+    let rows = table(&found);
+    assert_eq!(rows[1], ["2", "20.0\u{a0}%", "95.0\u{a0}%", "notes 90 %"]);
+    assert_eq!(
+        rows[9],
+        ["10", "100.0\u{a0}%", "100.0\u{a0}%", "all events 99 %"]
+    );
+
+    for points in [&[][..], &[(0, 0.5)], &[(1, f64::NAN)]] {
+        assert!(
+            curve(points).as_str().contains("Nothing to draw."),
+            "{points:?}"
+        );
+    }
+}
+
+fn months() -> Plot<'static> {
+    Plot {
+        x: Axis::Months {
+            year: 2027,
+            month: 1,
+        },
+        period: "Month",
+        unit: "events",
+    }
+}
+
+/// The small charts of a figure: the text over each, its SVG, and the text under it.
+fn small(tags: &[Tag]) -> Vec<(String, &[Tag], String)> {
+    let starts = tags.iter().enumerate().filter(|(_, t)| t.is("mult"));
+    starts
+        .map(|(from, _)| {
+            let end = from + tags[from..].iter().position(|t| t.name == "/div").unwrap();
+            let chart = &tags[from..end];
+            let svg = svgs(chart)[0];
+            let at = chart.iter().position(|t| t.name == "svg").unwrap();
+            (
+                words(&chart[..at]),
+                svg,
+                words(&chart[at + svg.len() - 1..]),
+            )
+        })
+        .collect()
+}
+
+// Property: six series are six small charts whose columns stand at the same places, one for each period, and each has a
+// scale of its own: its largest column fills it and its words say that value. Source of truth: the row "events by
+// family over time" of docs/spec/web.md#charts and the largest value of each series of the fixture.
+#[test]
+fn multiples_share_x() {
+    let given: Vec<Vec<f64>> = (0..6)
+        .map(|i| [3.0, 4.0, 1.0, 2.0].map(|v| v * 10_f64.powi(i)).into())
+        .collect();
+    let names = ["Reactions", "Notes", "Lists", "Wraps", "Reposts", "Zaps"];
+    let series: Vec<Series<'_>> = names
+        .iter()
+        .zip(&given)
+        .map(|(name, v)| one(name, whole(v)))
+        .collect();
+    let found = tags(multiples(&frame("m"), &months(), &series).as_str());
+    let charts = small(&found);
+    assert_eq!(charts.len(), 6);
+    let mut first: Option<Vec<(f64, f64)>> = None;
+    for (((over, svg, under), values), name) in charts.iter().zip(&given).zip(names) {
+        let count = |v: f64| fmt::count(format!("{v}").parse().unwrap());
+        assert_eq!(*over, format!("{name} {}", count(values[3])));
+        assert_eq!(
+            *under,
+            format!("2027-01largest {}, 2027-022027-04", count(values[1]))
+        );
+        let bars = said(svg, 240.0);
+        let across: Vec<(f64, f64)> = bars.iter().map(|b| (b.at[0].0, b.at[1].0)).collect();
+        assert_eq!(first.get_or_insert_with(|| across.clone()), &across);
+        let floor = bars[0].at[1].1;
+        for (bar, v) in bars.iter().zip(values) {
+            assert!(
+                near(floor - bar.at[0].1, 46.0 * v / values[1], 0.02),
+                "{name}: {bar:?}"
+            );
+        }
+    }
+    let rows = table(&found);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows[1],
+        ["2027-02", "4", "40", "400", "4,000", "40,000", "400,000"]
+    );
+}
+
+// Property: with 80 series each has its chart, its column in the table and hatches of its own; a series with no value,
+// with zeros only or shorter than the others is no chart of another shape. Source of truth: the count of the series, and
+// "unknown is not zero" (docs/spec/web.md#states).
+#[test]
+fn multiples_of_many() {
+    let names: Vec<String> = (0..80).map(|i| format!("kind {i}")).collect();
+    let mut series: Vec<Series<'_>> = names
+        .iter()
+        .map(|n| one(n, whole(&[1.0, 2.0, 3.0])))
+        .collect();
+    series[0].values = whole(&[0.0; 3]);
+    series[1].values = vec![Value::None("not recorded"); 3];
+    series[2].values = whole(&[7.0]);
+    series[3].values[1] = Value::Low(2.0);
+    let found = tags(multiples(&frame("m"), &months(), &series).as_str());
+    let charts = small(&found);
+    assert_eq!((charts.len(), table(&found)[0].len()), (80, 82));
+    assert!(
+        said(charts[0].1, 240.0)
+            .iter()
+            .all(|m| near(m.at[0].1, m.at[1].1, 0.01))
+    );
+    assert!(charts[0].2.contains("largest 0,"));
+    let hatch = said(charts[1].1, 240.0);
+    assert_eq!((hatch.len(), hatch[0].class.as_str()), (1, "hatchbox"));
+    assert!(charts[1].0.ends_with("not recorded") && !charts[1].2.contains("largest"));
+    assert_eq!(said(charts[2].1, 240.0).len(), 2);
+    assert!(charts[2].0.ends_with("no value"));
+    assert!(
+        said(charts[3].1, 240.0)
+            .iter()
+            .any(|m| m.class == "hatchbox lowbar")
+    );
+    let key: Vec<&str> = found
+        .iter()
+        .filter(|t| t.name == "/svg" && !t.text.is_empty())
+        .map(|t| t.text.as_str())
+        .collect();
+    assert_eq!(key[..3], ["not recorded", "no value", "low coverage"]);
+    assert!(
+        multiples(&frame("m"), &months(), &[])
+            .as_str()
+            .contains("No period to draw.")
+    );
+}
+
+// Property: in each column the heights of the parts add up to the height of their whole on the axis, each part as high as
+// its value, and the table has a column for each part and one for all. Source of truth: the sums of the fixture and the
+// labels of the axis.
+#[test]
+fn stacked_parts_add_up() {
+    let names = [
+        "retention",
+        "superseded",
+        "deleted",
+        "expired",
+        "other",
+        "no cause",
+    ];
+    let given = [
+        [41_200.0, 43_900.0, 0.0, 47_800.0],
+        [28_400.0, 29_100.0, 0.0, 31_200.0],
+        [9_100.0, 9_400.0, 0.0, 10_300.0],
+        [2_100.0, 2_300.0, 0.0, 2_600.0],
+        [800.0, 760.0, 0.0, 1.0],
+        [3_900.0, 3_700.0, 7.0, 3_800.0],
+    ];
+    let parts: Vec<Series<'_>> = names
+        .iter()
+        .zip(given)
+        .map(|(name, v)| one(name, whole(&v)))
+        .collect();
+    let found = tags(stacked(&frame("s"), &months(), &parts).as_str());
+    let rows = table(&found);
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let labels = labels(&found, form);
+        let (floor, last) = (labels[0].1, labels[labels.len() - 1]);
+        // the labels say thousands
+        let unit = (floor - last.1) / (last.0 * 1_000.0);
+        let marks = marks(&found, form, width);
+        for (k, row) in rows.iter().enumerate() {
+            let column: Vec<&Mark> = marks
+                .iter()
+                .filter(|m| m.title.starts_with(&row[0]))
+                .collect();
+            let high = |m: &Mark| m.at[1].1 - m.at[0].1;
+            let whole: f64 = given.iter().map(|part| part[k]).sum();
+            assert_eq!(number(&row[7]), whole);
+            let drawn: f64 = column.iter().map(|m| high(m)).sum();
+            assert!(near(drawn, whole * unit, 1.0), "{form} {row:?}: {drawn}");
+            for (i, (name, part)) in names.iter().zip(given).enumerate() {
+                assert_eq!(number(&row[i + 1]), part[k]);
+                let mark = column
+                    .iter()
+                    .find(|m| m.title.contains(&format!(" {name} ")));
+                assert_eq!(mark.is_some(), part[k] > 0.0, "{form} {row:?} {name}");
+                let Some(mark) = mark else { continue };
+                assert!(near(high(mark), part[k] * unit, 1.0), "{form} {mark:?}");
+                assert!(high(mark) >= 0.99);
+                assert_eq!(mark.class, format!("band cp-{}", i + 1));
+                assert!(
+                    mark.title
+                        .contains(&format!(" {} of {} events", row[i + 1], row[7]))
+                );
+            }
+        }
+    }
+}
+
+// Property: a month in which a part has no value has no whole and is a gap, one with low coverage is one hatch as high
+// as its whole, a seventh part goes with the last ones into "others", and the numbers print what is drawn. Source of
+// truth: the row "events gone by cause" and the rules of docs/spec/web.md#charts, and the sums of the fixture.
+#[test]
+fn stacked_of_odd_parts() {
+    let names: Vec<String> = (1..=9).map(|i| format!("cause {i}")).collect();
+    let mut parts: Vec<Series<'_>> = names.iter().map(|n| one(n, whole(&[10.0; 5]))).collect();
+    parts[0].values[1] = Value::None("not audited");
+    parts[8].values[2] = Value::Low(10.0);
+    parts[8].values[4] = Value::Part(5.0, "so far".to_owned());
+    let found = tags(stacked(&frame("s"), &months(), &parts).as_str());
+    let rows = table(&found);
+    assert_eq!(
+        rows[0],
+        ["2027-01", "10", "10", "10", "10", "10", "40", "90", ""]
+    );
+    assert_eq!(
+        rows[1],
+        [
+            "2027-02",
+            "not audited",
+            "10",
+            "10",
+            "10",
+            "10",
+            "40",
+            "not audited",
+            ""
+        ]
+    );
+    assert_eq!(rows[2][6..], ["40", "90", "low coverage"]);
+    assert_eq!(rows[4][6..], ["35", "85", "so far"]);
+    assert!(words(&found).contains("4 others"));
+    for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let marks = marks(&found, form, width);
+        let of = |month: &str| -> Vec<&Mark> {
+            marks.iter().filter(|m| m.title.contains(month)).collect()
+        };
+        let high = |m: &Mark| m.at[1].1 - m.at[0].1;
+        let sum = |month: &str| of(month).iter().map(|m| high(m)).sum::<f64>();
+        assert_eq!(
+            (of("2027-02").len(), of("2027-02")[0].class.as_str()),
+            (1, "hatchbox")
+        );
+        assert_eq!(
+            (of("2027-03").len(), of("2027-03")[0].class.as_str()),
+            (1, "hatchbox lowbar")
+        );
+        assert!(
+            near(sum("2027-03"), sum("2027-01"), 0.1)
+                && near(sum("2027-05") / sum("2027-01"), 85.0 / 90.0, 0.01)
+        );
+    }
+    for given in [&[][..], &[one("a", Vec::new())]] {
+        assert!(
+            stacked(&frame("s"), &months(), given)
+                .as_str()
+                .contains("No period to draw.")
+        );
+    }
+    let zero = tags(stacked(&frame("s"), &months(), &[one("a", whole(&[0.0]))]).as_str());
+    assert!(marks(&zero, "chart-w", 720.0).is_empty());
+    assert_eq!(table(&zero), [["2027-01", "0", "0"]]);
+}
+
+// Property: the name of a relay, of a series and of a row is text in a drawing, in its title and in the numbers, never
+// markup, and a control that turns a line is written as an escape; a name of a relay that a drawing cuts is whole in its
+// title and in the numbers. Source of truth: the rule of docs/spec/security.md#output, read back by a tokenizer that
+// knows no template.
+#[test]
+fn names_are_text() {
+    const HOSTILE: &str = "wss://a.example/\"><script>alert(1)</script>\u{202e}<!--'&amp;";
+    let shown = HOSTILE.replace('\u{202e}', "\\u{202e}");
+    let draw = |name: &str| -> Vec<Html> {
+        let series = [one(name, whole(&[1.0, 2.0])), one(name, whole(&[3.0, 4.0]))];
+        let window = [window(0, DAY, Status::Ok)];
+        let band = Band {
+            relay: Some(name),
+            method: Method::Req,
+            windows: &window,
+            covered: 1.0,
+        };
+        let relay = || Health {
+            relay: name,
+            days: week(),
+        };
+        let ranking = Ranking {
+            things: "Client",
+            unit: "Events",
+            whole: Whole::Overlap(9),
+            rows: 20,
+            compared: Compared::Nothing,
+        };
+        let rank = Rank {
+            name,
+            link: Some("/stats/clients"),
+            value: 3,
+            before: None,
+        };
+        let points = [(1, 0.6), (2, 1.0)];
+        let curve = Curve {
+            name,
+            points: &points,
+        };
+        let cover = Cover {
+            things: "relays",
+            whole: "events",
+            curves: &[curve, curve],
+        };
+        vec![
+            bands(&frame("a"), (0, DAY), &[band]),
+            health_strip(&frame("b"), 20_785, 7, &[relay(), relay()]),
+            timeline(&frame("c"), 1, &[arrival(name, Method::Live, 5_000)]),
+            ranked(&frame("d"), &ranking, &[rank]),
+            cumulative(&frame("e"), &cover),
+            multiples(&frame("f"), &months(), &series),
+            stacked(&frame("g"), &months(), &series),
+            sparklines(&frame("h"), &months(), &series).numbers,
+        ]
+    };
+    let shape = |html: &Html| -> Vec<(String, usize)> {
+        let found = tags(html.as_str()).into_iter();
+        found.map(|t| (t.name, t.attributes.len())).collect()
+    };
+    for (harmless, hostile) in draw(&"x".repeat(shown.chars().count()))
+        .iter()
+        .zip(draw(HOSTILE))
+    {
+        assert_eq!(shape(harmless), shape(&hostile));
+        let found = tags(hostile.as_str());
+        assert!(!hostile.as_str().contains('\u{202e}'));
+        assert!(words(&found).contains(&shown), "{}", words(&found));
+    }
+    let drawn = timeline(&frame("c"), 1, &[arrival(ONION, Method::Live, 5_000)]);
+    let found = tags(drawn.as_str());
+    let labels: Vec<&Tag> = found.iter().filter(|t| t.is("lab")).collect();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels
+            .iter()
+            .all(|t| t.text.starts_with("ws://b4voat") && t.text.ends_with('…'))
+    );
+    assert!(
+        found
+            .iter()
+            .any(|t| t.name == "title" && t.text.starts_with(ONION))
+    );
+    assert_eq!(table(&found)[0][0], ONION);
 }

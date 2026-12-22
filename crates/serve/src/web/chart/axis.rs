@@ -23,11 +23,11 @@ pub enum Axis {
 }
 
 /// A tick: its place, its label, a second line, and whether it is the last period.
-struct Tick {
-    at: f64,
-    label: String,
-    under: Option<String>,
-    last: bool,
+pub(super) struct Tick {
+    pub at: f64,
+    pub label: String,
+    pub under: Option<String>,
+    pub last: bool,
 }
 
 /// The centre of period `k` of `n`, as a fraction of the plot.
@@ -112,46 +112,8 @@ impl Axis {
 
     /// Draws the axis under the plot whose floor is `y`, and gives the drawing its height.
     pub(super) fn draw(&self, drawing: &mut Drawing, n: usize, y: f64) {
-        let base = y + 0.5;
-        let mut lines = false;
-        for tick in self.ticks(n, drawing.plot()) {
-            let label = [("tick", tick.label)];
-            let half = width(&label) / 2.0;
-            let anchor = if tick.at * drawing.plot() + drawing.left < half {
-                Anchor::Start
-            } else if (1.0 - tick.at) * drawing.plot() + drawing.right < half {
-                Anchor::End
-            } else {
-                Anchor::Middle
-            };
-            let at = Pc(tick.at);
-            drawing.marks.push(Mark::Vertical {
-                x: at,
-                y0: Px(base),
-                y1: Px(base + 4.0),
-            });
-            let class = if tick.last { "tick sub" } else { "tick" };
-            drawing.write(Text {
-                x: at,
-                dx: Px(0.0),
-                y: Px(base + 16.0),
-                anchor,
-                class,
-                parts: label.into(),
-            });
-            if let Some(under) = tick.under {
-                lines = true;
-                drawing.write(Text {
-                    x: at,
-                    dx: Px(0.0),
-                    y: Px(base + 30.0),
-                    anchor,
-                    class: "tick sub",
-                    parts: vec![("tick", under)],
-                });
-            }
-        }
-        drawing.height = Px(base + if lines { 36.0 } else { 22.0 });
+        let ticks = self.ticks(n, drawing.plot());
+        draw(drawing, ticks, y);
     }
 
     fn ticks(&self, n: usize, plot: f64) -> Vec<Tick> {
@@ -233,4 +195,49 @@ impl Axis {
             }
         }
     }
+}
+
+/// Draws the ticks of an axis under the plot whose floor is `y`, and gives the drawing its height.
+pub(super) fn draw(drawing: &mut Drawing, ticks: Vec<Tick>, y: f64) {
+    let base = y + 0.5;
+    let mut lines = false;
+    for tick in ticks {
+        let label = [("tick", tick.label)];
+        let half = width(&label) / 2.0;
+        let anchor = if tick.at * drawing.plot() + drawing.left < half {
+            Anchor::Start
+        } else if (1.0 - tick.at) * drawing.plot() + drawing.right < half {
+            Anchor::End
+        } else {
+            Anchor::Middle
+        };
+        let at = Pc(tick.at);
+        drawing.marks.push(Mark::Vertical {
+            x: at,
+            y0: Px(base),
+            y1: Px(base + 4.0),
+            class: "axis",
+        });
+        let class = if tick.last { "tick sub" } else { "tick" };
+        drawing.write(Text {
+            x: at,
+            dx: Px(0.0),
+            y: Px(base + 16.0),
+            anchor,
+            class,
+            parts: label.into(),
+        });
+        if let Some(under) = tick.under {
+            lines = true;
+            drawing.write(Text {
+                x: at,
+                dx: Px(0.0),
+                y: Px(base + 30.0),
+                anchor,
+                class: "tick sub",
+                parts: vec![("tick", under)],
+            });
+        }
+    }
+    drawing.height = Px(base + if lines { 36.0 } else { 22.0 });
 }
