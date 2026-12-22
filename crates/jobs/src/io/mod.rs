@@ -1,6 +1,5 @@
-//! The commands that move the record in and out of an installation: `export`, `import`, `keep`, `refetch`
-//! (docs/spec/code.md#lanes, lane data-io). A new command is a variant of `IoCmd`, and `lib.rs` never changes.
+//! The commands that move the record in and out of an installation (docs/spec/code.md#lanes, lane data-io).
 
-/// The io commands, flattened into `JobsCmd`. Empty until the first of them.
+/// Empty until the first command of the lane: `JobsCmd` flattens it already, so a command is a variant here alone.
 #[derive(clap::Subcommand, Debug)]
 pub enum IoCmd {}

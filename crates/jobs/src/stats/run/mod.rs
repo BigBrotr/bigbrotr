@@ -1,6 +1,5 @@
-//! The one runner of the job statements (docs/spec/statistics.md#limits, #slices, #in-place): each statement goes
-//! through the bulk door after the go-ahead of the governor. The door sets its limits, so nothing here and no SQL file
-//! names one. `slices` cuts the work into bounded ranges, `place` puts the rows of a step in place.
+//! The one runner of the job statements (docs/spec/statistics.md#limits, #slices, #in-place). The bulk door sets the
+//! limits of a statement, so nothing here and no SQL file names one.
 //!
 //! A step of a table: `place::next` makes `<table>_next`, one `statement` after the other, one per slice, fills it (its
 //! SQL file names `<table>_next`), then `place::attach`, `replace_partition` or `exchange` puts it in place. The caller
@@ -22,16 +21,16 @@ use crate::Error;
 
 pub use slices::{Counts, Slice, count, slices};
 
-/// How often a statement that waits for the go-ahead asks again: collect writes the `governor` row each 10 s.
+/// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
 const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 
 /// What the blocks of a job run on.
 #[derive(Clone, Copy)]
 pub struct Job<'s> {
     pub store: &'s Store,
-    /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the guard of the governor
-    /// tick that the go-ahead runs itself while collect does not run (docs/spec/flow.md#governor). `go_ahead` takes it
-    /// from #1998 on; until then a job waits while collect is stopped.
+    /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
+    /// go-ahead while collect does not run (docs/spec/flow.md#governor). Not read before #1998: until then a job waits
+    /// while collect is stopped.
     pub disk_free_min: DiskFreeMin,
 }
 
@@ -66,7 +65,6 @@ pub async fn rows<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// Returns once the governor gives bulk work the go-ahead (docs/spec/flow.md#governor).
 async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
@@ -82,7 +80,6 @@ fn open(store: &Store, sql: &str, params: Params<'_>, kind: &str) -> Result<Quer
         .fold(query, |query, (name, value)| query.param(name, value)))
 }
 
-/// The error of a job statement that the engine refused or stopped.
 fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
     move |source| {
         Error::Store(bigbrotr_store::Error::ClickHouse {

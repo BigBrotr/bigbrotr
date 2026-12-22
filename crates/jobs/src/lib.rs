@@ -1,27 +1,22 @@
-//! The jobs on derived data (docs/spec/code.md#workspace): the statistics per insert day, their rebuilds, and the
-//! export and import of the record. Each ClickHouse statement of this crate goes through the bulk door,
-//! `Store::job_query` (docs/spec/flow.md#jobs-limits), and its SQL lives in the files of `crates/jobs/sql/`.
-//!
-//! The two sub-lanes have their own entry points, so neither edits this file for a command or a table: `stats` (lane
-//! data) and `io` with `IoCmd` (lane data-io) (docs/spec/code.md#lanes).
+//! The jobs (docs/spec/code.md#workspace): `stats` (lane data) and `io` (lane data-io). Each lane adds its tables and
+//! commands in its own module, so the two never meet in this file.
 
 pub mod io;
 pub mod stats;
 
-/// The commands of this crate: the binary joins them into its command tree with one flatten line
-/// (docs/spec/code.md#workspace).
+/// The commands of this crate, which the binary flattens into its own.
 #[derive(clap::Subcommand, Debug)]
 pub enum JobsCmd {
     #[command(flatten)]
     Io(io::IoCmd),
 }
 
-/// The errors of the jobs.
 #[derive(Debug)]
 pub enum Error {
     /// `crates/jobs/sql/` has no file of this name: a bug of the caller.
-    NoSql { name: String },
-    /// A statement, the go-ahead or a row of the store failed.
+    NoSql {
+        name: String,
+    },
     Store(bigbrotr_store::Error),
 }
 

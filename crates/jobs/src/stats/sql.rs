@@ -1,15 +1,13 @@
-//! The SQL files of the jobs, `crates/jobs/sql/<name>.sql` (docs/spec/code.md#dependency-rules, rule 7: never inline
-//! in Rust).
+//! The SQL files of the jobs (docs/spec/code.md#dependency-rules, rule 7).
 //!
-//! A file holds one statement, with no `;`. Its values are the query parameters of ClickHouse, `{d:UInt16}`: the
-//! engine parses each value by its type, so no value can change the statement, and `system.query_log` shows the text
-//! with the values in place. A part that only some callers want, as the key filter that the day job has and a rebuild
+//! A file holds one statement, with no `;`. Its values are query parameters, `{d:UInt16}`, so no value can change the
+//! statement. A part that only some callers want, as the key filter that the day job has and a rebuild
 //! leaves out (docs/spec/statistics.md#rebuild), is a `Bool` parameter in the one file, `({every:Bool} OR (created_at,
 //! id) IN (…))`: with `true` the engine never reads the subquery, with `false` it uses the key (measured, 26.8.59.11).
 
 use crate::Error;
 
-/// Each file of `sql/` with its name, in the order of the names (`build.rs`).
+/// Name and text, written by `build.rs`.
 const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/sql.rs"));
 
 /// The text of `crates/jobs/sql/<name>.sql`.

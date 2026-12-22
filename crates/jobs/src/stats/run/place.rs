@@ -69,7 +69,6 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &swap, table, "exchange").await
 }
 
-/// Sends one statement of `table` now, with the kind `<table>.<what>`.
 async fn run(store: &Store, sql: &str, table: &str, what: &str) -> Result<(), Error> {
     let kind = format!("{table}.{what}");
     open(store, sql, &[], &kind)?
