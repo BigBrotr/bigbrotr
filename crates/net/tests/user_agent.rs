@@ -184,9 +184,20 @@ mod net {
 
     /// Builds this test target with `BIGBROTR_BUILD_COMMIT` set to `commit` and runs `tests` of it. The build is in
     /// the target folder of this one and takes its dependencies from there. The debug level of `net`, which nothing
-    /// else sets, gives the artefacts of `net` other names, so no artefact of this build is replaced.
+    /// else sets, gives the artefacts of `net` other names, so none of this build is replaced. The runner of a test
+    /// sets the variables of its package, which the build script of `ring` watches: with them this build, and then
+    /// the next one outside a test, would compile `ring` and the crates above it again, so they go.
     fn build_of(commit: &str, tests: &[&str]) -> Output {
-        Command::new(env!("CARGO"))
+        let mut cargo = Command::new(env!("CARGO"));
+        for (name, _) in std::env::vars_os() {
+            let of_the_package = |n: &str| {
+                n == "OUT_DIR" || n.starts_with("CARGO_PKG_") || n.starts_with("CARGO_MANIFEST_")
+            };
+            if name.to_str().is_some_and(of_the_package) {
+                cargo.env_remove(&name);
+            }
+        }
+        cargo
             .args(["test", "--workspace", "--locked", "--offline"])
             .args(["--test", "user_agent"])
             .args(["--config", "profile.dev.package.bigbrotr-net.debug=0"])

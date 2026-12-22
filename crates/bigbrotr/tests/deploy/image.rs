@@ -351,6 +351,60 @@ fn static_binary_is_the_cli() {
     assert_eq!(doc["memory"]["collect_bytes"], collect, "{doc}");
 }
 
+/// What the build step of the Dockerfile gives cargo as `BIGBROTR_BUILD_COMMIT` with the build arguments `given`, or
+/// `unset`: its RUN line in `sh`, with the defaults of its ARG lines, and with `cargo` and `cp` as functions.
+fn commit_of_the_build(given: &[(&str, &str)]) -> String {
+    let joined = read("Dockerfile").replace("\\\n", " ");
+    let args = joined
+        .lines()
+        .filter_map(|l| l.strip_prefix("ARG ")?.split_once('='));
+    let run = joined.lines().find_map(|l| l.strip_prefix("RUN ")).unwrap();
+    let words: Vec<&str> = run
+        .split_whitespace()
+        .filter(|w| !w.starts_with("--mount="))
+        .collect();
+    let script = format!(
+        "cargo() {{ echo \"${{BIGBROTR_BUILD_COMMIT-unset}}\"; }}; cp() {{ :; }}; {}",
+        words.join(" ")
+    );
+    let out = Command::new("sh")
+        .args(["-ec", &script])
+        .env_remove("BIGBROTR_BUILD_COMMIT")
+        .envs(args)
+        .envs(given.iter().copied())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{script}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+// Property: an image passes for a release only when its build asks for that with BIGBROTR_RELEASE=yes. With no argument,
+// or with another word there, the build gets the null id of git, so its version is marked `+0000000`; a commit that is
+// given reaches cargo as it is, an empty one too, which build.rs refuses (net::user_agent_names_the_build). Source of
+// truth: docs/spec/collect.md#user-agent, and the null id as git defines it, 40 zeros.
+#[test]
+fn image_with_no_commit_is_marked() {
+    let null = "0".repeat(40);
+    let commit = "8ecf9941e561488f8b8ace105184317f44249643";
+    for (given, want) in [
+        (&[][..], null.as_str()),
+        (&[("BIGBROTR_RELEASE", "")], &null),
+        (&[("BIGBROTR_RELEASE", "true")], &null),
+        (&[("BIGBROTR_BUILD_COMMIT", commit)], commit),
+        (&[("BIGBROTR_BUILD_COMMIT", "")], ""),
+        (&[("BIGBROTR_RELEASE", "yes")], "unset"),
+        (
+            &[
+                ("BIGBROTR_BUILD_COMMIT", commit),
+                ("BIGBROTR_RELEASE", "yes"),
+            ],
+            "unset",
+        ),
+    ] {
+        assert_eq!(commit_of_the_build(given), want, "{given:?}");
+    }
+}
+
 /// An image reference that this repository pins: an earlier stage (by name or index), or a digest of 64 hex digits.
 fn pinned(image: &str, stages: &[String]) -> bool {
     let digest = image.split_once("@sha256:").map(|(_, d)| d);

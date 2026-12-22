@@ -325,16 +325,13 @@ fn install_labels_the_image_with_its_commit() {
     let sha = head(&root());
     let build = build_folder_of(&dir, &sha);
     let dockerfile = std::fs::read_to_string(build.join("Dockerfile")).unwrap();
-    let args: Vec<&str> = dockerfile
+    let arg = dockerfile
         .lines()
-        .filter_map(|l| l.strip_prefix("ARG "))
-        .collect();
-    let [arg] = args[..] else {
-        panic!("one build argument, the commit: {args:?}")
-    };
+        .find(|l| l.starts_with("ARG BIGBROTR_BUILD_COMMIT"))
+        .expect("the build argument of the commit");
     std::fs::write(
         build.join("Dockerfile"),
-        format!("FROM busybox:1.37\nARG {arg}\nLABEL test.argument=${arg}\n"),
+        format!("FROM busybox:1.37\n{arg}\nLABEL test.argument=$BIGBROTR_BUILD_COMMIT\n"),
     )
     .unwrap();
     let built = Built {

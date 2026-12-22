@@ -2,8 +2,10 @@
 # empty base, and the same binary alone for the release tarball (docs/spec/deploy.md#static-binary).
 #   docker build -t bigbrotr .                                          the image
 #   docker build --target binary --output type=local,dest=out .         out/bigbrotr, the bytes of the image's binary
-# A build that is not a release names its commit (docs/spec/collect.md#user-agent), in each of the two commands:
-#   --build-arg BIGBROTR_BUILD_COMMIT=$(git rev-parse HEAD)
+# Its version names the build (docs/spec/collect.md#user-agent), by an argument of each of the two commands:
+#   --build-arg BIGBROTR_BUILD_COMMIT=$(git rev-parse HEAD)             0.1.0+<7 digits of the commit>
+#   none                                                                0.1.0+0000000, the null id of git
+#   --build-arg BIGBROTR_RELEASE=yes                                    0.1.0; only the release workflow
 # The build stage: the toolchain of rust-toolchain.toml (deploy::image_toolchain_is_pinned holds the two equal),
 # pinned by digest, with musl-dev and gcc in it (the C parts of ring and secp256k1-sys), so no package is fetched;
 # the versions of Cargo.lock (--locked). No test feature: the release dial guard (docs/spec/collect.md#dial-guard).
@@ -22,10 +24,12 @@ COPY config config
 # cache is in it too: two builds at once take turns on a download, not on the whole build. Two builds of one commit
 # give the same bytes. Its own id: the default id is the target, which any other Dockerfile on the host can share and
 # fill, and cargo does not check an unpacked source again.
-# No default: a build without the argument leaves the variable unset, and that is a release.
-ARG BIGBROTR_BUILD_COMMIT
+# The default of the commit marks a build that names none, so no image passes for a release by mistake.
+ARG BIGBROTR_BUILD_COMMIT=0000000000000000000000000000000000000000
+ARG BIGBROTR_RELEASE=no
 RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
-    CARGO_HOME=/cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p bigbrotr \
+    if [ "$BIGBROTR_RELEASE" = yes ]; then unset BIGBROTR_BUILD_COMMIT; fi \
+    && CARGO_HOME=/cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p bigbrotr \
     && cp target/x86_64-unknown-linux-musl/release/bigbrotr /bigbrotr
 
 FROM scratch AS binary
