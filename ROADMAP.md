@@ -86,7 +86,7 @@ Also: reader CPU limits; for v0.5, on live relays: transitions per sighting on 2
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
 | web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/static/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
 
-A file is in the lane of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). No file is in two lanes. A lane takes at most three bundles at once, `store-schema` two (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
+A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). A lane takes at most `lane_cap` workers at once; from cap 2, one defect more (`DECISIONS.md`, lane capacity). A sub-lane's first own issue is in the stage of its From cell; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 
 ## Locks
 

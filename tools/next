@@ -12,6 +12,13 @@ A reporter issue ("ci/<job> failed", "flaky: <test>", "longrun/<job> failed") ha
 wrote: the one lane of the files of its failing tests, or of the path that the job needs ("--lane", below). So it
 holds a place of that lane in flight, and a flaky issue stands in the queue and in the bundles of its lane.
 A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 3, store and collect 4, app 3, store-schema 2); a lock holds one.
+A defect (the label correctness; a RED issue always starts) is READY while each of its lanes has at most lane_cap
+workers with an issue of that lane (with or without an open PR): one place above the cap, and the diff of an open PR of
+another lane does not hold a lane for it. Any other issue is READY only while each of its lanes has fewer than lane_cap
+holders of any kind. When one of its lanes is full for any other issue, a defect starts alone: no issue rides its place.
+A lane of cap 1 is one writer at a time: no place above the cap, and the diff of a PR holds it for a defect too.
+The accepted cost: the fix can overlap an open PR of another lane, which had 2 to 2,775 lines in the lane on 2026-12-22
+(DECISIONS.md, "Lane capacity").
 A worker is one issue, or a bundle: the issues of one PR, or of one claim before its PR ("tools/tick --claim N M ...",
 one line "N M ..." in .git/loop.bundles). It holds one place in each lane and the union of the locks of its issues.
 An issue whose title starts with "Study:" holds no lane and takes no worker slot: the planner runs it.
@@ -40,7 +47,7 @@ READY   = dependencies closed, lanes free, locks free, and a place up to the sta
           correctness issue with no milestone is in the wave.
 held    = "<- stage M": a place two or more stages after the start stage M, or a "Hardening" issue with a place after
           M: the fill never takes it; in no lane queue. RED, correctness and "Run:" issues are never held so. Else:
-          dependencies closed, but a lane is full (its cap) or a lock is taken: by FLIGHT issues, by open PRs whose diff touches its paths ("Paths" of the tables "Lanes" and "Locks" of ROADMAP.md; checked with two lanes or
+          dependencies closed, but a lane is full (its cap; for a defect: above) or a lock is taken: by FLIGHT issues, by open PRs whose diff touches its paths ("Paths" of the tables "Lanes" and "Locks" of ROADMAP.md; checked with two lanes or
           more; a file is in the lane with the longest path that holds it, and in every lock that holds it; the PR of a
           FLIGHT issue counts once), or by READY issues before it ("queue"). The diff of a PR whose body says
           "Refs #<a Close issue>" (a sweeper or close-pass PR) holds nothing: the train settles an overlap. The diff of
@@ -424,6 +431,10 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             if h not in holders.get(k, []) and not any("#%d" % n in holders.get(k, []) for n in closes.get(pr, ())):
                 holders.setdefault(k, []).append(h)
     full = lambda k, by: len(by.get(k, [])) >= limit(k)
+    # A defect counts only the workers with an issue of the lane ("#N"), not the PR diffs of other lanes ("PR #P"), and
+    # has one place above the cap. Not where the limit is 1: a lane of one writer, or a lock.
+    has_room = lambda k, by, i: (len([h for h in by.get(k, []) if h.startswith("#")]) <= limit(k)
+                                 if fixing(i) and limit(k) > 1 else len(by.get(k, [])) < limit(k))
     rows = []
     for i in wave:
         n = i["number"]
@@ -445,7 +456,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         if n in done:  # its replacement is closed and it is still open: the work is done or lost; it never starts again
             i["replaced"] = done[n]
             waiting.append("replaced by #%d, closed" % done[n])
-        busy = ["%s: %s" % (k, " ".join(holders[k])) for k in keys(i) if full(k, holders)]
+        busy = ["%s: %s" % (k, " ".join(holders[k])) for k in keys(i) if not has_room(k, holders, i)]
         kind = ("FLIGHT" if i in flight else "parked" if n in off else "RED" if red(i) else "LOOSE" if not i.get("milestone") and not fixing(i) else
                 "blocked" if waiting else "OWNER" if "needs-owner" in labels(i) else "held" if busy else "READY")
         since = i.get("updatedAt") if kind == "FLIGHT" and now else None
@@ -519,7 +530,7 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
     key = lambda r: (GROUP[r[0]], rank(r), r[1].get("createdAt") or "" if rank(r) == 2 else "",
                      r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
                      "critical" not in labels(r[1]), r[3], r[1]["number"])
-    # READY issues fill a lane up to its cap, a lock up to one; the next waits. A bundle (BUNDLE, BOXES) holds one place:
+    # READY issues fill a lane up to its cap (a defect: has_room), a lock up to one; the next waits. A bundle (BUNDLE, BOXES) holds one place:
     # a READY head takes up to BUNDLE - 1 more issues with no lane that it lacks, none started, while the boxes of the
     # team stay at most BOXES (an issue that does not fit is passed over; a smaller one after it may join), each with
     # its place up to the stage after the start stage, as the head: the issues of the earlier stage first, and of one
@@ -536,15 +547,16 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         i = row[1]
         if row[0] != "READY" or i["number"] in taken:
             continue
-        queue = ["%s: %s" % (k, " ".join(load[k])) for k in keys(i) if full(k, load)]
+        queue = ["%s: %s" % (k, " ".join(load[k])) for k in keys(i) if not has_room(k, load, i)]
         if queue:
             row[0], row[2] = "held", "  <- queue " + ", ".join(queue)
             continue
         name, team = "#%d" % i["number"], [i]
+        alone = any(full(k, load) for k in keys(i))  # a lane is full for any other issue: none rides the place of the defect
         taken.add(i["number"])
         for k in keys(i):
             load.setdefault(k, []).append(name)
-        while joins(i) and len(team) < BUNDLE:
+        while joins(i) and not alone and len(team) < BUNDLE:
             nums, room = {t["number"] for t in team}, BOXES - sum(boxes(t) for t in team)
             fits = lambda o: (o["number"] not in taken | nums and joins(o) and set(lanes_of(o)) <= set(lanes_of(i)) and boxes(o) <= room
                               and (not last or o["place"] == i["place"])  # the phase build: the issues of one stage
@@ -1273,11 +1285,41 @@ def self_test():
     full = [old(97, body="Lane: ops"), old(89, body="Lane: ops", createdAt="2025-12-31T00:00:00Z"), work(98, "Lane: ops", assignees=[{"login": "a"}]),
             work(86, "Lane: ops", assignees=[{"login": "a"}]), work(87, "Lane: ops"), work(88, "Lane: io")]
     two = {"default": 2}
-    lot = plan(full, set(), "v0.1", [], now, cap=two)
-    assert [(r[1]["number"], r[0], r[2]) for r in lot if r[0] == "held"] == [(n, "held", "  <- lane ops: #86 #98") for n in (97, 89, 87)], lot
+    lot = plan(full + [old(85, body="Lane: ops", assignees=[{"login": "a"}])], set(), "v0.1", [], now, cap=two)  # #85: a defect above the cap
+    assert [(r[1]["number"], r[0], r[2]) for r in lot if r[0] == "held"] == [(n, "held", "  <- lane ops: #85 #86 #98") for n in (97, 89, 87)], lot
     on, line = defects(lot, now)
     assert (on, line) == (False, "  fixes   2 open  <- #97 correctness 54 h (held), #89 correctness 30 h (held)"), line
-    assert act(lot, first=on)[0] == "start   #88 (io)  <- workers 3, 2 in flight", "the full lane holds its defects; lane io starts"
+    assert act(lot, first=on, prof={"workers": 4, "workers_raised": 4})[0] == "start   #88 (io)  <- workers 4, 3 in flight", \
+        "the full lane holds its defects; lane io starts"
+    print("--- a defect takes one place above the cap of a full lane: one defect at a time, alone; a feature never does")
+    lot = plan(full, set(), "v0.1", [], now, cap=two)  # lane ops, cap 2: the features #86 and #98 are in flight
+    assert [(r[1]["number"], r[0], r[2]) for r in lot if r[1]["number"] in (97, 89, 87)] == [
+        (97, "READY", "  [correctness]"), (89, "held", "  <- queue lane ops: #86 #98 #97"), (87, "held", "  <- lane ops: #86 #98")], \
+        "the oldest defect is READY above the cap; the second defect waits behind it; the feature stays held by the cap"
+    assert [r[1].get("team") for r in lot if r[1]["number"] == 97] == [[97]], "above the cap a defect starts alone: no issue rides its place"
+    assert defects(lot, now) == (True, "  fixes   first  <- #97 correctness 54 h, #89 correctness 30 h (held)"), "no (held) for the defect that starts"
+    assert act(lot, first=True) == ["start   #97 (ops)  <- fixes first"], act(lot, first=True)
+    diffs = plan([i for i in full if i["number"] in (97, 89, 87)], set(), "v0.1", [], now, cap=two, touched={"lane ops": ["PR #300", "PR #301", "PR #302"]})
+    assert [(r[1]["number"], r[0], r[2], r[1].get("team")) for r in diffs] == [
+        (97, "READY", "  [correctness]", [97]), (89, "READY", "  [correctness]", [89]), (87, "held", "  <- lane ops: PR #300 PR #301 PR #302", None)], \
+        "a lane full by the PR diffs of other lanes: they do not hold it for a defect (each defect alone), and they hold it for a feature"
+    assert [r[0] for r in plan([i for i in full if i["number"] in (97, 89)] + [old(n, body="Lane: ops", createdAt="2026-01-01T00:00:00Z") for n in (81, 82)],
+                               set(), "v0.1", [], now, cap=two, touched={"lane ops": ["PR #300", "PR #301"]})] == ["READY", "READY", "READY", "held"], \
+        "the defects themselves fill the lane up to its cap + 1"
+    inside = plan([i for i in full if i["number"] != 86] + [old(85, body="Lane: ops", assignees=[{"login": "a"}])], set(), "v0.1", [], now, cap=two)
+    assert [(r[1]["number"], r[0], r[2]) for r in inside if r[1]["number"] in (97, 89)] == [
+        (97, "READY", "  [correctness]"), (89, "held", "  <- queue lane ops: #85 #98 #97")], "a defect in flight inside the cap leaves the place above it: cap + 1, no more"
+    wide = plan([dict(i, body="Lane: io, ops") if i["number"] == 97 else i for i in full], set(), "v0.1", [], now, cap=two)
+    assert [(r[1]["number"], r[0], r[1].get("team")) for r in wide if r[1]["number"] in (97, 88)] == [(97, "READY", [97]), (88, "READY", [88])], \
+        "a defect of two lanes, only one of them full: alone; the feature of the free lane does not ride its place"
+    fixed = plan([old(97, body="Lane: ops\nLocks: deps"), work(98, "Lane: ops", assignees=[{"login": "a"}]), work(86, "Lane: io\nLocks: deps", assignees=[{"login": "a"}])],
+                 set(), "v0.1", [], now, cap=two)
+    assert fixed[0][0] == "held" and fixed[0][2] == "  <- lock deps: #86", "a lock holds one, also for a defect: only the lane gives the place"
+    one_writer = {"default": 2, "store-schema": 1}
+    schema = [old(97, body="Lane: store-schema"), work(98, "Lane: store-schema", assignees=[{"login": "a"}])]
+    assert plan(schema, set(), "v0.1", [], now, cap=one_writer)[0][2] == "  <- lane store-schema: #98", "a lane of cap 1 is one writer: no place above it"
+    assert plan(schema[:1], set(), "v0.1", [], now, cap=one_writer, touched={"lane store-schema": "PR #300"})[0][2] == "  <- lane store-schema: PR #300", \
+        "and the PR diff of another lane holds it, also for a defect"
     lot = plan([i for i in full if i["number"] != 86], set(), "v0.1", [], now, cap=two)  # the PR of #86 merged: one free place in lane ops
     assert [r[1].get("team") for r in lot if r[1].get("team")] == [[97, 89, 87], [88]], "the oldest defect takes the place, then the other defect, then the other work"
     on, line = defects(lot, now)
@@ -1285,9 +1327,9 @@ def self_test():
     assert act(lot, first=on) == ["start   #97+#89 (ops)  <- fixes first"], "the defects of the bundle start; no other issue does"
     alone = plan([dict(i, milestone=None) if i["number"] == 97 else i for i in full if i["number"] != 86], set(), "v0.1", [], now, cap=two)
     assert [(r[1]["number"], r[0], r[2]) for r in alone if r[1]["number"] in (97, 89, 87)] == [
-        (97, "READY", "  [correctness]"), (89, "held", "  <- queue lane ops: #98 #97"), (87, "held", "  <- queue lane ops: #98 #97")], \
-        "a defect that joins no bundle (no milestone) takes the place alone: the others of the lane wait behind it"
-    assert defects(alone, now) == (True, "  fixes   first  <- #97 correctness 54 h, #89 correctness 30 h (held)")
+        (97, "READY", "  [correctness]"), (89, "READY", "  [correctness]"), (87, "held", "  <- queue lane ops: #98 #97 #89")], \
+        "a defect that joins no bundle (no milestone) takes the place alone; the next defect takes the place above the cap; the feature waits"
+    assert defects(alone, now) == (True, "  fixes   first  <- #97 correctness 54 h, #89 correctness 30 h")
     in_review = plan([old(99, body="Lane: ops")], set(), "v0.1", [{"number": 300, "closingIssuesReferences": [{"number": 99}]}], now)
     assert in_review[0][0] == "FLIGHT" and defects(in_review, now) == (False, None), "its fix PR is in review: not first"
     assert defects(rows, now, lag=49)[0] and not defects(rows, now, lag=47)[0] and defects([], now) == (False, None)
@@ -1622,6 +1664,9 @@ def self_test():
     assert teams([dict(flaky, body="This test failed"), lane(261, "Lane: app")], trusted={"o"}) == [[260], [261]], "no Lane line, as before: in no bundle"
     got = {r[1]["number"]: (r[0], r[2]) for r in plan([lane(262, "Lane: app", assignees=[{"login": "a"}]), flaky, red], set(), "v0.1", [], now, trusted={"o"})}
     assert got[260] == ("held", "  <- lane app: #262") and got[263] == ("RED", ""), "the flaky issue waits in the queue of its lane; RED starts beyond the cap\n%s" % got
+    got = {r[1]["number"]: (r[0], r[2]) for r in plan([lane(262, "Lane: app", assignees=[{"login": "a"}]), flaky], set(), "v0.1", [], now, trusted={"o"},
+                                                      cap={"default": 2}, touched={"lane app": "PR #400"})}
+    assert got[260] == ("READY", "  [correctness]"), "a flaky issue is a defect: with a cap of 2 it has the place above it\n%s" % got
     got = {r[1]["number"]: (r[0], r[2]) for r in plan([dict(red, assignees=[{"login": "a"}]), lane(261, "Lane: app")], set(), "v0.1", [], now, trusted={"o"})}
     assert got[261] == ("held", "  <- lane app: #263"), "a RED issue in flight holds a place of its lane before its PR is open\n%s" % got
     print("--- a Close issue waits for every open issue of its milestone with no label later, whatever its Depends on line names")
