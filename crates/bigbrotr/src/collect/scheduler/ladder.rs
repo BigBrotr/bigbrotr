@@ -21,8 +21,9 @@ pub(crate) struct End {
     /// Its written window is not empty: it covered a window, also only a part of the one it asked.
     pub(crate) covered: bool,
     /// A close of the failure class on the relay's own history connection ended it: its dial, its socket, silence,
-    /// another `CLOSED`, or a body request to this relay that did not go out. A stop of collect, the relay leaving
-    /// the registry, or a body request to another relay that did not go out is none.
+    /// another `CLOSED`, or a body request to this relay that did not go out for such a cause. A stop of collect, the
+    /// relay leaving the registry, a body request that credit 0 or a refusal kept from going out, or a body request to
+    /// another relay that did not go out is none.
     pub(crate) own_close: bool,
     /// The random part of the wait it gives, in thousandths of the wait (`retry::spread`).
     pub(crate) spread: i32,
@@ -283,6 +284,7 @@ mod tests {
                 open: open.clone(),
                 credit: 1 << 30,
                 slots,
+                nip77: true,
                 memory: u64::MAX,
                 floor: 0,
                 density: Vec::new(),
@@ -483,6 +485,7 @@ mod tests {
             open: Vec::new(),
             credit: 1,
             slots: 1,
+            nip77: true,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),

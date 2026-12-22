@@ -155,7 +155,7 @@ async fn notify_delivers() {
         (firing.method.as_str(), firing.path.as_str()),
         ("POST", "/hook/secret-path-7f3a?token=secret-query-9c1e")
     );
-    assert_eq!(firing.user_agent, crate::config::relays_see());
+    assert_eq!(firing.user_agent, bigbrotr_net::USER_AGENT);
     let doc: NotifyDoc = serde_json::from_slice(&firing.body).unwrap();
     let rule = super::super::rule("RecordPartBroken").unwrap();
     assert_eq!(
@@ -393,6 +393,7 @@ async fn heartbeat_stops_when_unhealthy() {
             assert_eq!((a.sent, a.error), (Sent::Heartbeat, None));
             let g = got.recv().await.unwrap();
             assert_eq!((g.method.as_str(), g.body.len()), ("GET", 0));
+            assert_eq!(g.user_agent, bigbrotr_net::USER_AGENT);
             beats.push(k);
         }
     }

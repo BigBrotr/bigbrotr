@@ -94,6 +94,9 @@ pub(crate) struct Inputs {
     pub(crate) credit: u64,
     /// The history sessions that may start now: the free sockets of the history pool.
     pub(crate) slots: usize,
+    /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
+    /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
+    pub(crate) nip77: bool,
     /// The bytes of the collector share that the open windows leave free (docs/spec/collect.md#dedupe-map).
     pub(crate) memory: u64,
     /// With less `memory` than this no range is cut: it opens whole or not at all (`floor`).
@@ -121,8 +124,9 @@ pub(crate) enum Assign {
 /// The next step of the plan. Credit goes in order of bytes served in 24 h, fewest first (rule 3); each relay gets
 /// the newest part of what `left` gives it, inside one month; a window opens in the current or the previous month, in a
 /// hot month of history, or in a new month while fewer than `HISTORY_MONTHS` other months are open (rule 2), and is cut
-/// until its load fits the memory left (`fit_around`). A NIP-77 relay without the broad-filters flag gets a window whose top is the
-/// top of a `refused_size` window by paged `REQ` (docs/spec/collect.md#history-asks).
+/// until its load fits the memory left (`fit_around`). A NIP-77 relay without the broad-filters flag gets a window whose
+/// top is the top of a `refused_size` window by paged `REQ` (docs/spec/collect.md#history-asks), also while new NIP-77
+/// sessions are held (`Inputs::nip77`), when it gets no other session.
 pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
     let clock = inputs.clock;
     let mut steps = Vec::new();
@@ -181,6 +185,15 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         let Some(gap) = left(relay, inputs) else {
             continue;
         };
+        let by_req = relay.class == Class::Nip77
+            && !relay.broad_filters
+            && relay
+                .refused
+                .iter()
+                .any(|r| r.status == Status::RefusedSize && r.top == gap.t_to);
+        if relay.class == Class::Nip77 && !by_req && !inputs.nip77 {
+            continue;
+        }
         let second = gap.t_to - 1;
         if closing.iter().any(|w| w.contains(second)) {
             continue;
@@ -212,12 +225,6 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
                 w
             }
         };
-        let by_req = relay.class == Class::Nip77
-            && !relay.broad_filters
-            && relay
-                .refused
-                .iter()
-                .any(|r| r.status == Status::RefusedSize && r.top == gap.t_to);
         // Within one month: an open window of the inputs can span months, a session never does.
         steps.push(Assign::History {
             relay: relay.id,
@@ -382,7 +389,7 @@ pub(crate) fn fit_around(
 /// The least memory left in which a range is cut, of `share` bytes for the open windows, when the last cut was at `cut`.
 /// Each cut takes about half of what is left, and each cut window is one more session for every relay: with no floor a
 /// relay ahead of the others gets windows down to one second. With 1/16 about five windows share the memory; a larger
-/// part makes every relay wait for the slowest window (docs/spec/collect.md#dedupe-map, "The least size of a cut"). No
+/// part makes the relays wait for the slowest window (docs/spec/collect.md#dedupe-map, "The least size of a cut"). No
 /// relay waits for the floor longer than `CUT_WAIT_S` after a cut, whatever the open windows free.
 pub(crate) fn floor(share: u64, cut: u64, clock: u64) -> u64 {
     if cut.saturating_add(CUT_WAIT_S) <= clock {
@@ -586,6 +593,7 @@ mod tests {
             open: Vec::new(),
             credit: 1 << 30,
             slots: 100,
+            nip77: true,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),
@@ -769,6 +777,10 @@ mod tests {
                     } else {
                         assert_eq!(*class, r.class);
                     }
+                    assert!(
+                        inputs.nip77 || *class != Class::Nip77,
+                        "a NIP-77 session while they are held"
+                    );
                     assert_ne!(r.class, Class::Live, "history for a live relay");
                     assert!(
                         r.class != Class::Nip77 || r.wanted < 1_000_000,
@@ -902,6 +914,7 @@ mod tests {
                     open: open.clone(),
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     slots: usize::try_from(draw(&mut rng) % 6).unwrap(),
+                    nip77: !draw(&mut rng).is_multiple_of(4),
                     memory,
                     floor: if draw(&mut rng).is_multiple_of(2) { 0 } else { draw(&mut rng) % 200_000_000 },
                     density: density.clone(),
@@ -2016,5 +2029,66 @@ mod tests {
         size.cursor = Some(DEC);
         size.covered.pop();
         assert_eq!(left(&size, &inputs(vec![size.clone()])), None);
+    }
+
+    // Property of the plan: while new NIP-77 sessions are held (`Inputs::nip77` is false), a NIP-77 relay of the
+    // inputs gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row, and no other
+    // session, and its slot and its window go to no NEG session; a paged relay gets its session as before. With `nip77`
+    // true the NIP-77 relay with no refused window gets its NEG session. That the runner gives the plan these relays in
+    // the hold: `scheduler::refused_size_window_asked_in_the_hold`. Source of truth: docs/spec/flow.md#neg ("The bound
+    // holds only the work that adds `wanted` rows"), docs/spec/collect.md#history-asks (a `refused_size` window by
+    // paged `REQ`); the windows by hand.
+    #[test]
+    fn held_nip77_keeps_the_paged_walk() {
+        let mut size = relay(1, Class::Nip77, 0);
+        size.cursor = Some(DEC);
+        size.covered = vec![w(DEC, NOW)];
+        size.refused = vec![Refused {
+            status: Status::RefusedSize,
+            top: DEC,
+            started_ms: 5,
+        }];
+        let mut neg = relay(2, Class::Nip77, 1);
+        neg.cursor = Some(DEC);
+        neg.covered = vec![w(DEC, NOW)];
+        let mut paged = relay(3, Class::Paged, 2);
+        paged.cursor = Some(DEC);
+        paged.covered = vec![w(DEC, NOW)];
+        let classes = |input: &Inputs| {
+            let steps = next(input);
+            check_step(input, &steps);
+            steps
+                .into_iter()
+                .filter_map(|s| match s {
+                    Assign::History {
+                        relay,
+                        window,
+                        class,
+                    } => Some((relay.0, window, class)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let relays = vec![size, neg, paged];
+        let held = Inputs {
+            nip77: false,
+            slots: 2,
+            ..inputs(relays.clone())
+        };
+        assert_eq!(
+            classes(&held),
+            [
+                (1, w(NOV, DEC), Class::Paged),
+                (3, w(NOV, DEC), Class::Paged)
+            ]
+        );
+        assert_eq!(
+            classes(&inputs(relays)),
+            [
+                (1, w(NOV, DEC), Class::Paged),
+                (2, w(NOV, DEC), Class::Nip77),
+                (3, w(NOV, DEC), Class::Paged)
+            ]
+        );
     }
 }

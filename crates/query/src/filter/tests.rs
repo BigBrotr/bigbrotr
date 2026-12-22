@@ -141,13 +141,41 @@ fn every_field_named() {
     let (_, fields) = refused(&json!({ long.clone(): ["x"] }));
     assert_eq!(fields, [long.chars().take(256).collect::<String>()]);
 
-    // a repeated key, which a JSON map would hide
-    let err = Filter::parse(br#"{"kinds":[1],"kinds":[2]}"#);
-    match err {
-        Err(ReadError::InvalidFilter { errors, .. }) => {
-            assert_eq!(errors, [FieldError::new("kinds", "given twice")]);
+    // a repeated key, which a JSON map would hide: one entry, with the first reason, however often it is given
+    let limit = "not a number from 0 to 500";
+    for (body, named) in [
+        (
+            r#"{"kinds":[1],"kinds":[2]}"#,
+            vec![("kinds", "given twice")],
+        ),
+        (r#"{"limit":501,"limit":3}"#, vec![("limit", limit)]),
+        (r#"{"limit":3,"limit":501}"#, vec![("limit", "given twice")]),
+        (
+            r#"{"limit":501,"limit":502,"limit":3}"#,
+            vec![("limit", limit)],
+        ),
+        (
+            r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
+            vec![("limit", "given twice"), ("since", "given twice")],
+        ),
+        (
+            r#"{"tags":1,"tags":2}"#,
+            vec![("tags", "an unknown field; a tag is # and one letter")],
+        ),
+    ] {
+        match Filter::parse(body.as_bytes()) {
+            Err(ReadError::InvalidFilter {
+                status: 400,
+                errors,
+            }) => {
+                let got: Vec<(&str, &str)> = errors
+                    .iter()
+                    .map(|e| (e.field.as_str(), e.reason.as_str()))
+                    .collect();
+                assert_eq!(got, named, "{body}");
+            }
+            other => panic!("{body} gave {other:?}"),
         }
-        other => panic!("{other:?}"),
     }
     // an author key is no event id, and an event reference no author
     let npub = nip19::encode(&Input::Author(PubKey([7; 32])));
