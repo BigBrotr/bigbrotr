@@ -14,11 +14,13 @@
 //! `default` and `[collect.kinds]`.
 
 mod admit;
+mod budget;
 mod evidence;
 mod flow;
 mod health;
 mod history;
 pub(crate) mod metrics;
+mod relays;
 mod rows;
 mod scheduler;
 mod spot;
@@ -50,7 +52,7 @@ use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
-use bigbrotr_store::pg::{CollectLock, SessionIds};
+use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
@@ -134,20 +136,19 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         )
         .print(out);
     };
-    // `config check` gives a "discovered" file as `unbuilt`, never as `valid` (`config::build::refusal`), and refuses
-    // every rule set that core's resolver refuses, so the `else` never runs.
-    let (Relays::Listed(list), Ok(policy)) = (&config.relays, policy(&config.kinds)) else {
-        return Failure::internal(
-            "a valid file gives no relay list or kind policy".into(),
-            String::new(),
-        )
-        .print(out);
+    // `config check` refuses every rule set that core's resolver refuses, so the `else` never runs.
+    let Ok(policy) = policy(&config.kinds) else {
+        return Failure::internal("a valid file gives no kind policy".into(), String::new())
+            .print(out);
     };
-    let urls: Vec<RelayUrl> = list
-        .iter()
-        .filter(|u| config.networks.contains(&u.network()))
-        .cloned()
-        .collect();
+    let urls: Vec<RelayUrl> = match &config.relays {
+        Relays::Discovered => Vec::new(),
+        Relays::Listed(list) => list
+            .iter()
+            .filter(|u| config.networks.contains(&u.network()))
+            .cloned()
+            .collect(),
+    };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
     let pool = flow::pools(&derived, &handles.core);
@@ -165,11 +166,17 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         (derived.collect.cold_total, derived.collect.cold_per_relay),
     );
     let setup = history::Setup {
-        listed: urls
-            .iter()
-            .map(|u| u.as_str().to_owned())
-            .collect::<BTreeSet<_>>(),
+        listed: match config.relays {
+            Relays::Discovered => None,
+            Relays::Listed(_) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
+        },
         networks: config.networks.clone(),
+        // `config check` read the list, so it can be read; with none the order is that of the relay ids.
+        seeds: Arc::new(match Seeds::load() {
+            Some(Ok(seeds)) => seeds.order(),
+            Some(Err(_)) | None => HashMap::new(),
+        }),
+        sockets: relays::Sockets::of(&derived.collect),
         since: match derived.since {
             config::Window::All => Some(0),
             config::Window::LiveOnly => None,
@@ -192,7 +199,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         urls,
         admitting,
         pools,
-        (setup, tally, logged(&config, list)),
+        (setup, tally, logged(&config)),
         &handles,
     )) {
         Ok(Stopped::Term) => 0,
@@ -215,16 +222,15 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the relays with their ids, what each relay's actor starts from (the start of the live gap that it asks first, its
-/// live `pos`, and the broad-filters flag of its last probe), and the dedupe map of the start load.
+/// the live gaps of the relays, and the dedupe map of the start load. The history runner starts the actors, at its
+/// first read of the registry.
 struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    /// Each listed relay with its id and the id of its host (0: its row has none).
-    relays: Vec<(bigbrotr_core::RelayId, RelayUrl, u32)>,
-    /// What each relay's actor starts from: its live `pos` and the broad-filters flag of its last probe.
-    stored: HashMap<bigbrotr_core::RelayId, actor::Stored>,
+    /// The live `pos` of each `active` relay of the registry that has one: the start of the gap that its first live
+    /// subscription asks.
+    gaps: HashMap<RelayId, i64>,
     map: Map,
 }
 
@@ -302,13 +308,17 @@ impl Inputs<'_> {
         let tally = self.tally.next_run();
         let begun = async {
             let started = start(ch, pg, self.urls.clone(), &self.logged, &handles.store).await?;
-            // The governor and the relay status rows have connections of their own, so a row never waits behind an
-            // epoch transaction.
-            let of_governor = (connect(ch, pg).await?, Coordination::connect(pg).await?);
+            // The governor, the relay status rows and the connection budget have connections of their own, so a row
+            // never waits behind an epoch transaction, nor a count behind a tick.
+            let of_governor = (
+                connect(ch, pg).await?,
+                Coordination::connect(pg).await?,
+                Coordination::connect(pg).await?,
+            );
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             Ok::<_, Ended>((started, of_governor, engines(ch, pg, &self.resolver).await?))
         };
-        let (started, (of_governor, of_rows), engines) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), engines) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => return Ok(Outcome::Stopped(how)),
         };
@@ -316,16 +326,16 @@ impl Inputs<'_> {
             store,
             writer,
             schema,
-            relays,
-            stored,
+            gaps,
             map,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
+        let guard = Guard::default().with_engines(engines);
         let shared = shared(
             Arc::clone(&self.resolver),
-            Guard::default().with_engines(engines),
+            guard.clone(),
             Arc::new(StoreIds {
                 block: Mutex::new(writer.session_ids()),
             }),
@@ -387,10 +397,9 @@ impl Inputs<'_> {
             cold: chain_out.cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
-        let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
-        tracing::info!(relays = relays.len(), "collect starts");
-        for (id, url, host) in &relays {
-            board.add(*id, url.clone(), *host);
+        tracing::info!(relays = gaps.len(), "collect starts");
+        for (relay, from) in gaps {
+            board.gap(relay, Some(from));
         }
         let actors: flow::Actors = Arc::default();
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
@@ -403,20 +412,15 @@ impl Inputs<'_> {
             chain_out.cold.clone(),
         )
         .await;
-        *actors.write().unwrap_or_else(PoisonError::into_inner) = relays
-            .into_iter()
-            .map(|(id, url, _)| {
-                let a = actor::spawn(
-                    id,
-                    url,
-                    stored.get(&id).copied().unwrap_or_default(),
-                    shared.clone(),
-                    pool.clone(),
-                    reports.clone(),
-                );
-                (id, a)
-            })
-            .collect();
+        // Before any actor dials too: the table reports each new connection from here on.
+        let budget = budget::Budget::new(
+            of_budget,
+            shared.table.clone(),
+            Arc::clone(&shared.clock),
+            board.clone(),
+        );
+        let (budget_stop, budget_stopped) = oneshot::channel();
+        let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
         let (ask, mut asked) = oneshot::channel();
         let summary = flow::Summary {
@@ -430,7 +434,7 @@ impl Inputs<'_> {
             governed_flow(
                 governed,
                 Arc::clone(&actors),
-                shares,
+                shares.clone(),
                 (chain_out, epoch, neg),
                 (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
@@ -449,16 +453,19 @@ impl Inputs<'_> {
                 spawn: {
                     let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
                     Box::new(move |id, url, stored| {
-                        actor::spawn(
-                            id,
-                            url,
-                            stored,
-                            shared.clone(),
-                            pool.clone(),
-                            reports.clone(),
-                        )
+                        let (shared, pool, sink) = (shared.clone(), pool.clone(), reports.clone());
+                        match stored {
+                            Some(stored) => flow::Acting::with_live(actor::spawn(
+                                id, url, stored, shared, pool, sink,
+                            )),
+                            None => flow::Acting::without_live(actor::spawn_probe(
+                                id, url, shared, pool, sink,
+                            )),
+                        }
                     })
                 },
+                lookup: lookup(guard, Arc::clone(&self.resolver)),
+                shares,
                 ids: Arc::clone(&shared.ids),
                 map: map_of_runner,
                 credit: pool.credit(),
@@ -477,7 +484,6 @@ impl Inputs<'_> {
         let stage = tokio::spawn(admit::stage(
             reports_rx,
             reports,
-            tls,
             items,
             acks_rx,
             admission,
@@ -526,6 +532,9 @@ impl Inputs<'_> {
             for (relay, a) in actors {
                 last.push((relay, a.join().await));
             }
+            // No actor dials any more: the budget counts the last connections.
+            let _ = budget_stop.send(());
+            joined(budget).await;
             joined(stage).await;
             last
         };
@@ -798,45 +807,41 @@ async fn start(
         })
         .await?;
     let map = load_map(&store, now_ms, logged.provenance == Provenance::All).await?;
-    let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
-        let (id, host) = store.relay_host(&url, "operator").await?;
-        relays.push((id, url, host));
+        store.relay_host(&url, "operator").await?;
     }
     // After the repair, which closes the open sessions at this W, and before the first epoch. No `batch` row of
     // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
     // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
-    let ids: Vec<_> = relays.iter().map(|(id, ..)| *id).collect();
-    let stored = stored(&store, &mut writer, &ids).await?;
+    let active: Vec<RelayId> = store
+        .relays()
+        .await?
+        .into_iter()
+        .filter(|r| r.state == State::Active)
+        .map(|r| r.id)
+        .collect();
+    let gaps = writer.live_gaps(&active).await?;
     Ok(Started {
         store,
         writer,
         schema,
-        relays,
-        stored,
+        gaps,
         map,
     })
 }
 
-/// What the actor of each of `relays` starts from, after the repair and before the first epoch: the live `pos` from
-/// which it asks its gap (`Writer::live_gaps`), and the broad-filters flag of its last probe, so that a flagged relay
-/// gets no live subscription after a restart either, until a probe clears the flag (docs/spec/collect.md#class).
-async fn stored(
-    store: &Store,
-    writer: &mut Writer,
-    relays: &[bigbrotr_core::RelayId],
-) -> Result<HashMap<bigbrotr_core::RelayId, actor::Stored>, Error> {
-    let mut stored: HashMap<_, actor::Stored> = HashMap::new();
-    for (id, at) in writer.live_gaps(relays).await? {
-        stored.entry(id).or_default().gap_from_ms = Some(at);
-    }
-    for p in store.probes(relays).await? {
-        if p.probe.broad_filters_refused == Some(true) {
-            stored.entry(p.relay).or_default().broad_filters_refused = true;
-        }
-    }
-    Ok(stored)
+/// The addresses that a dial of a relay would try, by the checks of the dial (docs/spec/collect.md#dial-guard).
+fn lookup(guard: Guard, resolver: Arc<Resolver>) -> history::Lookup {
+    Arc::new(move |url| {
+        let (guard, resolver) = (guard.clone(), Arc::clone(&resolver));
+        Box::pin(async move {
+            match guard.resolve(&url, &*resolver).await {
+                Ok(addresses) => addresses.iter().map(SocketAddr::ip).collect(),
+                Err(_) => Vec::new(),
+            }
+        })
+    })
 }
 
 /// Start step 2 beside a prune (docs/spec/collect.md#prune-pause, step 4): the collect lock, then one read of
@@ -1031,9 +1036,9 @@ fn policy(kinds: &Kinds) -> Result<KindPolicy, PolicyError> {
 /// (docs/spec/data.md#small-record). `levels` maps each kind rule, its left side as the file writes it without quotes
 /// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
 /// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
-/// files that say the same give the same hash, whatever their order, comments or spelling. `listed`: the relays of the
-/// file, canonical (`role` takes no `"discovered"` file yet).
-fn logged(config: &Config, listed: &[RelayUrl]) -> ConfigStart {
+/// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
+/// canonical.
+fn logged(config: &Config) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
             r.left.key().trim_matches('"').to_owned(),
@@ -1053,7 +1058,12 @@ fn logged(config: &Config, listed: &[RelayUrl]) -> ConfigStart {
     } else {
         Provenance::Off
     };
-    let relays: Vec<&str> = listed.iter().map(RelayUrl::as_str).collect();
+    let relays = match &config.relays {
+        Relays::Discovered => serde_json::json!("discovered"),
+        Relays::Listed(list) => {
+            serde_json::json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>())
+        }
+    };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
     let collect: BTreeMap<&str, serde_json::Value> = [
         (
@@ -1064,7 +1074,7 @@ fn logged(config: &Config, listed: &[RelayUrl]) -> ConfigStart {
         ("max_event_size", config.max_event_size.into()),
         ("networks", networks.into()),
         ("provenance", serde_json::json!(provenance)),
-        ("relays", relays.into()),
+        ("relays", relays),
         ("since", stages::since_text(config.since).into()),
     ]
     .into();
@@ -1502,13 +1512,9 @@ mod tests {
         }
     }
 
-    /// The `config_log` row of the file `text`, with the relays of its list.
+    /// The `config_log` row of the file `text`.
     fn logged_of(name: &str, text: &str) -> ConfigStart {
-        let (config, _) = checked_of(name, text);
-        let Relays::Listed(list) = &config.relays else {
-            panic!("no list");
-        };
-        logged(&config, list)
+        logged(&checked_of(name, text).0)
     }
 
     /// The file `text`, checked as valid on the day of the seeds.
@@ -1570,8 +1576,10 @@ mod tests {
                 (derived.collect.cold_total, derived.collect.cold_per_relay),
             ),
             setup: history::Setup {
-                listed: BTreeSet::new(),
+                listed: Some(BTreeSet::new()),
                 networks: config.networks.clone(),
+                seeds: Arc::default(),
+                sockets: relays::Sockets::of(&derived.collect),
                 since: None,
                 provenance: true,
                 kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),

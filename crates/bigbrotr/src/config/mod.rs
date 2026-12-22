@@ -25,10 +25,12 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
+#[cfg(test)]
+pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::{
-    AUTO_FLOOR, COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR,
-    MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY,
+    AUTO_FLOOR, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR, MESSAGE_POOL,
+    POOL_FLOOR, SOCKET, Split, WORKING_MEMORY,
 };
 use filters::Filters;
 use kinds::{Kinds, Left, Rule};
@@ -192,7 +194,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`, `this-build`, `secret-file`.
+    /// `deletions`, `toml`, `file`, `secret-file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -215,9 +217,6 @@ pub(crate) struct Checked {
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
     pub(crate) valid: Option<(Config, Derived)>,
-    /// A file that only collect of this build refuses (`this-build`): what it gives, for the output and for the roles
-    /// other than collect (the census validates candidates with `"discovered"`).
-    pub(crate) unbuilt: Option<(Config, Derived)>,
 }
 
 /// Reads and checks the file at `path` on the day `today` (UTC), with the seed list `seeds` (`Seeds::load`): phase
@@ -247,7 +246,7 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
                 rule: "file".into(),
                 message: format!("cannot read {}: {e}", path.display()),
             });
-            return file.finish(None, None);
+            return file.finish(None);
         }
     }
     let text = file.text.clone();
@@ -280,18 +279,7 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
         file.phase_two(&c, &derived, &s);
         file.errors.is_empty().then_some((c, derived))
     });
-    // Phase three: a file that the spec takes but collect of this build does not run is refused here, so that
-    // collect, which starts with this check, never refuses a file that `config check` passes.
-    let refusal = valid.as_ref().and_then(|(c, _)| build::refusal(c));
-    match refusal {
-        Some(message) => {
-            let at = file.origins.get("collect.relays").copied();
-            let f = file.finding("collect.relays", at, "this-build", message.to_owned());
-            file.errors.push(f);
-            file.finish(None, valid)
-        }
-        None => file.finish(valid, None),
-    }
+    file.finish(valid)
 }
 
 /// Every setup gap of docs/spec/deploy.md#monitoring that is open, in the words of the `setup` line: no backup target,
@@ -436,18 +424,13 @@ struct ResourceKeys {
 }
 
 impl File {
-    fn finish(
-        mut self,
-        valid: Option<(Config, Derived)>,
-        unbuilt: Option<(Config, Derived)>,
-    ) -> Checked {
+    fn finish(mut self, valid: Option<(Config, Derived)>) -> Checked {
         // In the order of the file; a missing key (no line) last.
         let order = |f: &Finding| (f.line.is_none(), f.line, f.column);
         self.errors.sort_by_key(order);
         self.warnings.sort_by_key(order);
         let values = valid
             .as_ref()
-            .or(unbuilt.as_ref())
             .map(|(c, d)| self.values(c, d))
             .unwrap_or_default();
         Checked {
@@ -456,7 +439,6 @@ impl File {
             warnings: self.warnings,
             notes: self.notes,
             valid,
-            unbuilt,
         }
     }
 

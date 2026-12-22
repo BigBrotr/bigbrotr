@@ -806,13 +806,13 @@ pub(super) async fn runner_alone(
     let spawn: Spawn = {
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
         Box::new(move |id, url, stored| {
-            actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+            super::acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default())))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), Some(actor::Stored::default()))))
             .collect(),
     ));
     let board = Board::default();
@@ -829,6 +829,8 @@ pub(super) async fn runner_alone(
             actors,
             board,
             spawn,
+            lookup: Arc::new(|_| Box::pin(async { vec![super::LOOPBACK] })),
+            shares: Shares::default(),
             ids,
             map,
             credit: pool.credit(),
@@ -844,8 +846,10 @@ pub(super) async fn runner_alone(
             .1,
         },
         Setup {
-            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
+            seeds: Arc::default(),
+            sockets: super::SOCKETS,
             since,
             provenance: true,
             kinds: None,

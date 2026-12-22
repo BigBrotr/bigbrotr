@@ -230,12 +230,8 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         if !doc.errors.is_empty() {
             count.push_str(" in ");
             count.push_str(&doc.file);
-            // `collect-share` comes from the checks across keys and `this-build` after them: both mean they ran.
-            if doc
-                .errors
-                .iter()
-                .any(|f| f.rule != "collect-share" && f.rule != "this-build")
-            {
+            // `collect-share` comes from the checks across keys, so they ran.
+            if doc.errors.iter().any(|f| f.rule != "collect-share") {
                 count.push_str(". Checks across keys did not run");
             }
             count.push_str(". Nothing was started.");

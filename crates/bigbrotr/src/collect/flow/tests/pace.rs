@@ -50,8 +50,10 @@ async fn upgrades(key: usize) -> Vec<i64> {
         (derived.bandwidth, derived.collect_gap, true),
         (turns.clone(), &NetMetrics::default()),
     );
-    // Only the waits of the table are turns; the actors keep their timers on a clock of their own.
+    // Only the dials wait on the clock of the table: the actors keep their timers on a clock of their own, and with no
+    // evidence a connected relay does not wait for the end of its delivery bucket.
     shared.clock = Arc::new(TokioClock::default());
+    shared.evidence = false;
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     let (sink, mut reports) = mpsc::channel(512);
     let drain = tokio::spawn(async move { while reports.recv().await.is_some() {} });

@@ -16,12 +16,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::metrics::PermitMetrics;
 use bigbrotr_core::permit::{Credit, Pool, PoolKind};
 use bigbrotr_core::{EventId, Method, RelayId};
+use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
@@ -44,9 +47,16 @@ use crate::render::form::ratio;
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
 /// subscription first past the history guard (start value).
 pub(super) const SOLE_SOURCE_HIGH: f64 = 0.25;
-/// The sole-source share is counted in buckets of this many milliseconds, over `SHARE_BUCKETS` of them.
-const SHARE_BUCKET_MS: i64 = 3_600_000;
-const SHARE_BUCKETS: usize = 24;
+/// The spans over which `Shares` counts: 24 h in hours for the sole-source share, and 7 days in parts of 6 h for the
+/// order of the live budget (docs/spec/collect.md#relays, rule 2).
+const DAY: Span = Span {
+    bucket_ms: 3_600_000,
+    buckets: 24,
+};
+const WEEK: Span = Span {
+    bucket_ms: 6 * 3_600_000,
+    buckets: 28,
+};
 /// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
 /// waited for (the governor takes the median of a tick).
 const CHAIN_TIMES: usize = 64;
@@ -73,8 +83,8 @@ pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governo
     }
 }
 
-/// The sample of the sole-source share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in
-/// the 24 h (docs/spec/flow.md#sole-source).
+/// The sample of a share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in its span
+/// (docs/spec/flow.md#sole-source).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
     pub(super) every: u64,
@@ -87,72 +97,102 @@ pub(super) const SAMPLE: Sample = Sample {
     floor: 1_000,
 };
 
-/// The sole-source share of each relay (docs/spec/flow.md#sole-source): of the sampled bodies that a live copy made
-/// new in the last 24 h, the share whose first copy came on the relay's live subscription and of which no other
-/// relay gave a copy since. The admission stage tells it every copy; the flow reads. Clones share the counts.
+/// The sample of the 7 days: at 3 M new events a day it holds about 41,000 ids.
+const WEEK_SAMPLE: Sample = Sample {
+    every: 512,
+    floor: 1_000,
+};
+
+/// `buckets` buckets of `bucket_ms` milliseconds.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    bucket_ms: i64,
+    buckets: i64,
+}
+
+impl Span {
+    fn ms(self) -> i64 {
+        self.bucket_ms * self.buckets
+    }
+}
+
+/// The share of each relay in the bodies that no other relay gave: over 24 h the sole-source share
+/// (docs/spec/flow.md#sole-source), of the sampled bodies that a live copy made new, the share whose first copy came on
+/// the relay's live subscription and of which no other relay gave a copy since; over 7 days the order of the live
+/// budget (`week`), of the bodies of that week that any copy made new. The admission stage tells it every copy; the
+/// flow and the history runner read. Clones share the counts.
 #[derive(Clone)]
-pub(super) struct Shares(Arc<Mutex<Sampled>>);
+pub(super) struct Shares {
+    day: Arc<Mutex<Sampled>>,
+    week: Arc<Mutex<Sampled>>,
+}
 
 impl Default for Shares {
     fn default() -> Shares {
-        Shares::new(SAMPLE)
+        Shares::new(SAMPLE, WEEK_SAMPLE)
     }
 }
 
 struct Sampled {
     sample: Sample,
+    span: Span,
     /// The key of the process: a relay cannot choose ids that fall in the sample.
     key: RandomState,
-    /// Each sampled id that live made new in the 24 h: the relay of its first copy, its hour, and whether that relay
-    /// is still alone on it.
+    /// Each sampled id made new in the span: the relay of its first copy, its bucket, and whether that relay is still
+    /// alone on it.
     ids: HashMap<EventId, First>,
-    /// The hours of the 24 h, oldest first.
-    hours: VecDeque<Hour>,
+    /// The buckets of the span, oldest first.
+    buckets: VecDeque<Bucket>,
 }
 
 #[derive(Clone, Copy)]
 struct First {
     relay: RelayId,
-    hour: i64,
+    bucket: i64,
     alone: bool,
 }
 
-/// One hour: its number since 1970, the sampled ids that live made new in it, and those still alone, by relay.
-struct Hour {
-    hour: i64,
+/// One bucket: its number since 1970, the sampled ids made new in it, and those still alone, by relay.
+struct Bucket {
+    bucket: i64,
     new: u64,
     alone: HashMap<RelayId, u64>,
 }
 
 impl Shares {
-    pub(super) fn new(sample: Sample) -> Shares {
-        Shares(Arc::new(Mutex::new(Sampled {
-            sample,
-            key: RandomState::new(),
-            ids: HashMap::new(),
-            hours: VecDeque::new(),
-        })))
+    pub(super) fn new(day: Sample, week: Sample) -> Shares {
+        let sampled = |sample, span| {
+            Arc::new(Mutex::new(Sampled {
+                sample,
+                span,
+                key: RandomState::new(),
+                ids: HashMap::new(),
+                buckets: VecDeque::new(),
+            }))
+        };
+        Shares {
+            day: sampled(day, DAY),
+            week: sampled(week, WEEK),
+        }
     }
 
-    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: it made the body new. Every copy that reaches
-    /// admission comes here, whatever its method and its verdict.
+    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: the `created_at` of the body that it made new.
+    /// Every copy that reaches admission comes here, whatever its method and its verdict. A body older than the week is
+    /// not in the share of the week: a relay whose history is read first would get the first copy of every old event.
     pub(super) fn copy(
         &self,
         relay: RelayId,
         id: &EventId,
         method: Method,
-        new: bool,
+        new: Option<u64>,
         now_ms: i64,
     ) {
-        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !s.key.hash_one(id).is_multiple_of(s.sample.every.max(1)) {
-            return;
-        }
-        if new && method == Method::Live {
-            s.first(relay, *id, now_ms.div_euclid(SHARE_BUCKET_MS));
-        } else {
-            s.also(relay, id);
-        }
+        let of_week = new.is_some_and(|created_at| {
+            let created_ms = i64::try_from(created_at).unwrap_or(0).saturating_mul(1_000);
+            created_ms > now_ms - WEEK.ms()
+        });
+        lock(&self.day).copy(relay, id, new.is_some() && method == Method::Live, now_ms);
+        lock(&self.week).copy(relay, id, of_week, now_ms);
     }
 
     /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
@@ -168,55 +208,84 @@ impl Shares {
     /// The share of each relay alone on a body in the 24 h before `now_ms`; a relay that is not in the map has 0.
     /// `None` while the sample is under its floor: no relay has a share.
     pub(super) fn of(&self, now_ms: i64) -> Option<HashMap<RelayId, f64>> {
-        let first = now_ms.div_euclid(SHARE_BUCKET_MS) - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
-        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        lock(&self.day).shares(now_ms)
+    }
+
+    /// The same for the 7 days before `now_ms`, of the bodies of those days by any method: a relay with no live socket
+    /// has a share too.
+    pub(super) fn week(&self, now_ms: i64) -> Option<HashMap<RelayId, f64>> {
+        lock(&self.week).shares(now_ms)
+    }
+}
+
+fn lock(sampled: &Mutex<Sampled>) -> MutexGuard<'_, Sampled> {
+    sampled.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Sampled {
+    /// A copy of `id` from `relay` at `now_ms`; `first`: it made new a body that the share counts.
+    fn copy(&mut self, relay: RelayId, id: &EventId, first: bool, now_ms: i64) {
+        if !self
+            .key
+            .hash_one(id)
+            .is_multiple_of(self.sample.every.max(1))
+        {
+            return;
+        }
+        if first {
+            self.first(relay, *id, now_ms.div_euclid(self.span.bucket_ms));
+        } else {
+            self.also(relay, id);
+        }
+    }
+
+    fn shares(&self, now_ms: i64) -> Option<HashMap<RelayId, f64>> {
+        let before = now_ms.div_euclid(self.span.bucket_ms) - self.span.buckets;
         let mut alone: HashMap<RelayId, u64> = HashMap::new();
         let mut new = 0;
-        for h in s.hours.iter().filter(|h| h.hour > first) {
-            new += h.new;
-            for (relay, n) in &h.alone {
+        for b in self.buckets.iter().filter(|b| b.bucket > before) {
+            new += b.new;
+            for (relay, n) in &b.alone {
                 *alone.entry(*relay).or_default() += n;
             }
         }
-        (new >= s.sample.floor).then(|| {
+        (new >= self.sample.floor).then(|| {
             alone
                 .into_iter()
                 .map(|(relay, n)| (relay, ratio(n, new)))
                 .collect()
         })
     }
-}
 
-impl Sampled {
-    /// A sampled id that a live copy of `relay` made new in `hour`.
-    fn first(&mut self, relay: RelayId, id: EventId, hour: i64) {
-        if self.hours.back().is_none_or(|h| h.hour < hour) {
-            self.hours.push_back(Hour {
-                hour,
+    /// A sampled id that a copy of `relay` made new in `bucket`.
+    fn first(&mut self, relay: RelayId, id: EventId, bucket: i64) {
+        if self.buckets.back().is_none_or(|b| b.bucket < bucket) {
+            self.buckets.push_back(Bucket {
+                bucket,
                 new: 0,
                 alone: HashMap::new(),
             });
-            // The hours that left the 24 h leave with their ids: the sample holds one day.
-            let first = hour - i64::try_from(SHARE_BUCKETS).unwrap_or(0);
-            if self.hours.front().is_some_and(|h| h.hour <= first) {
-                self.hours.retain(|h| h.hour > first);
-                self.ids.retain(|_, f| f.hour > first);
+            // The buckets that left the span leave with their ids: the sample holds one span.
+            let before = bucket - self.span.buckets;
+            if self.buckets.front().is_some_and(|b| b.bucket <= before) {
+                self.buckets.retain(|b| b.bucket > before);
+                self.ids.retain(|_, f| f.bucket > before);
             }
         }
-        let Some(h) = self.hours.back_mut() else {
+        let Some(b) = self.buckets.back_mut() else {
             return;
         };
         // A body that the dedupe map made new twice (its id left the map) keeps its first relay.
         if self.ids.contains_key(&id) {
             return;
         }
-        h.new += 1;
-        *h.alone.entry(relay).or_default() += 1;
+        b.new += 1;
+        *b.alone.entry(relay).or_default() += 1;
         self.ids.insert(
             id,
             First {
                 relay,
-                hour: h.hour,
+                bucket: b.bucket,
                 alone: true,
             },
         );
@@ -231,28 +300,87 @@ impl Sampled {
             return;
         }
         f.alone = false;
-        let (of, hour) = (f.relay, f.hour);
+        let (of, bucket) = (f.relay, f.bucket);
         if let Some(n) = self
-            .hours
+            .buckets
             .iter_mut()
-            .find(|h| h.hour == hour)
-            .and_then(|h| h.alone.get_mut(&of))
+            .find(|b| b.bucket == bucket)
+            .and_then(|b| b.alone.get_mut(&of))
         {
             *n = n.saturating_sub(1);
         }
     }
 }
 
+/// A running actor, with what the steering asked of it: each order goes out once, at its change, and a relay that got
+/// a new actor has none of the orders of the one before.
+pub(super) struct Acting {
+    handle: Handle,
+    /// With no live part the relay is in socket state `revisit` (docs/spec/collect.md#relays, rule 3).
+    live: bool,
+    held: AtomicBool,
+    closed: AtomicBool,
+}
+
+impl Acting {
+    fn new(handle: Handle, live: bool) -> Acting {
+        Acting {
+            handle,
+            live,
+            held: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    /// An actor with a live part (`actor::spawn`).
+    pub(super) fn with_live(handle: Handle) -> Acting {
+        Acting::new(handle, true)
+    }
+
+    /// An actor with only its history part (`actor::spawn_probe`).
+    pub(super) fn without_live(handle: Handle) -> Acting {
+        Acting::new(handle, false)
+    }
+
+    pub(super) fn has_live(&self) -> bool {
+        self.live
+    }
+
+    pub(super) fn status(&self) -> Status {
+        placed(self.live, self.handle.status())
+    }
+
+    pub(super) async fn join(self) -> Status {
+        placed(self.live, self.handle.join().await)
+    }
+}
+
+/// The status `s` of an actor. One with no live part never leaves the first state of `net`: its relay is in `revisit`.
+fn placed(live: bool, mut s: Status) -> Status {
+    if !live {
+        s.socket = Socket::Revisit;
+    }
+    s
+}
+
+impl Deref for Acting {
+    type Target = Handle;
+
+    fn deref(&self) -> &Handle {
+        &self.handle
+    }
+}
+
 /// The running actors of the role, by relay. The history runner adds and removes them at each read of the registry
 /// (docs/spec/collect.md#relays); the steering reads them. No guard lives across an await.
-pub(super) type Actors = Arc<RwLock<BTreeMap<RelayId, Handle>>>;
+pub(super) type Actors = Arc<RwLock<BTreeMap<RelayId, Acting>>>;
 
 /// The actors to read; a panic aborts a release build, so only a test sees the lock poisoned.
-pub(super) fn read_actors(actors: &Actors) -> RwLockReadGuard<'_, BTreeMap<RelayId, Handle>> {
+pub(super) fn read_actors(actors: &Actors) -> RwLockReadGuard<'_, BTreeMap<RelayId, Acting>> {
     actors.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What collect asks of its actors and of the history pool, kept so that each order goes out once, at its change.
+/// What collect asks of its actors and of the history pool.
 pub(super) struct Steer {
     /// The credit of the history pool of the actors.
     pub(super) credit: Credit,
@@ -263,9 +391,6 @@ pub(super) struct Steer {
     pub(super) shares: Shares,
     /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
     cold_per_relay: u64,
-    /// The relays whose reads wait for their cold rows, and those whose live subscription is closed.
-    held: HashSet<RelayId>,
-    closed: HashSet<RelayId>,
     live: Live,
 }
 
@@ -283,8 +408,6 @@ impl Steer {
             actors,
             shares,
             cold_per_relay,
-            held: HashSet::new(),
-            closed: HashSet::new(),
             live: Live::Reading,
         }
     }
@@ -296,19 +419,14 @@ impl Steer {
     }
 
     /// Each relay at `cold_per_relay` cold bytes or more stops its reads; below, it reads again.
-    pub(super) fn cold(&mut self, cold: &ColdBytes) {
+    pub(super) fn cold(&self, cold: &ColdBytes) {
         for (relay, actor) in read_actors(&self.actors).iter() {
             let over = cold
                 .relays
                 .get(relay)
                 .is_some_and(|&b| b >= self.cold_per_relay);
-            if over != self.held.contains(relay) {
+            if over != actor.held.swap(over, Ordering::Relaxed) {
                 actor.hold_reads(over);
-                if over {
-                    self.held.insert(*relay);
-                } else {
-                    self.held.remove(relay);
-                }
             }
         }
     }
@@ -317,27 +435,22 @@ impl Steer {
     /// the relays above `SOLE_SOURCE_HIGH`, `reading` none. A subscription that the state no longer closes opens
     /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
     pub(super) fn live(&mut self, live: Live, now_ms: i64) {
-        let closed: HashSet<RelayId> = match live {
-            Live::Reading => HashSet::new(),
-            Live::Closed => read_actors(&self.actors).keys().copied().collect(),
+        let sole = match live {
+            Live::Reading | Live::Closed => HashSet::new(),
             Live::SoleClosed => self.shares.above(SOLE_SOURCE_HIGH, now_ms),
         };
-        let actors = read_actors(&self.actors);
-        for (relay, actor) in actors.iter() {
-            let close = closed.contains(relay);
-            if close != self.closed.contains(relay) {
+        let mut closed = 0;
+        for (relay, actor) in read_actors(&self.actors).iter() {
+            let close = live == Live::Closed || sole.contains(relay);
+            if close != actor.closed.swap(close, Ordering::Relaxed) {
                 actor.live(if close { LiveSub::Close } else { LiveSub::Open });
             }
+            closed += usize::from(close);
         }
-        self.closed = closed
-            .into_iter()
-            .filter(|r| actors.contains_key(r))
-            .collect();
-        drop(actors);
         if live != self.live {
             tracing::info!(
                 live = live.as_str(),
-                closed = self.closed.len(),
+                closed,
                 "live subscriptions follow the governor"
             );
             self.live = live;

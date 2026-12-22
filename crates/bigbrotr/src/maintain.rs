@@ -45,7 +45,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         date::Date::today(),
         config::seeds::Seeds::load(),
     );
-    let Some((config, derived)) = checked.valid.or(checked.unbuilt) else {
+    let Some((config, derived)) = checked.valid else {
         return Failure::config(
             format!(
                 "{} has an error, so maintain does not start",

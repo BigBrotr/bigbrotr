@@ -91,18 +91,17 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) ok: bool,
     /// The file as named on the command line or by `-c`.
     pub(crate) file: String,
-    /// Empty when the file has an error, but for a file that only this build refuses (`this-build`).
+    /// Empty when the file has an error.
     pub(crate) values: Vec<Setting>,
-    /// `null` when the file has an error, but for a file that only this build refuses.
+    /// `null` when the file has an error.
     pub(crate) memory: Option<MemorySplit>,
-    /// `null` when the file has an error, but for a file that only this build refuses.
+    /// `null` when the file has an error.
     pub(crate) collect: Option<CollectPlan>,
-    /// `null` when the file has an error, but for a file that only this build refuses.
+    /// `null` when the file has an error.
     pub(crate) disk: Option<DiskPlan>,
-    /// `null` when the file has an error, but for a file that only this build refuses.
+    /// `null` when the file has an error.
     pub(crate) traffic: Option<TrafficPlan>,
-    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error, but for a file that only this
-    /// build refuses.
+    /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kind`, and the rule that decides it; empty without `--kind`.
     pub(crate) kinds: Vec<KindLine>,
@@ -252,8 +251,7 @@ impl ConfigCheckDoc {
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        // A file that only this build refuses still shows what it gives.
-        let read = checked.valid.as_ref().or(checked.unbuilt.as_ref());
+        let read = checked.valid.as_ref();
         let kinds: Vec<KindLine> = read
             .map(|(c, _)| {
                 asked

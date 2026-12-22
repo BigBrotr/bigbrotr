@@ -4,7 +4,8 @@
 # The file holds no secrets and no engine addresses: those are BIGBROTR_* variables and secret files.
 
 [collect]
-# Required in this build: the relays to collect. Each URL is read in its canonical form; a duplicate is a warning.
+# The relays to collect: a list, each URL read in its canonical form, a duplicate a warning; or "discovered", every
+# active relay that the census knows, with memory = "7GB" or more ("11GB" for a live socket on each).
 relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # networks = ["clearnet"]            # "tor" comes at v0.5: one more service and a legal choice, never on silently
 # since = "all"                      # the oldest created_at that history asks for: the whole history, fetched once
@@ -26,4 +27,4 @@ memory = "6GB"
 # bandwidth = "5MB/s"                # the ceiling of history and audit downloads; live has none
 # transfer_per_month = "0"           # no limit; config check prints the expected live traffic of a month
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
-# connections = "auto"               # not applied in this build (#645): a live socket per listed relay, no cap
+# connections = "auto"               # a live socket per relay, then the history pool, as the collect share holds

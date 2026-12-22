@@ -177,10 +177,13 @@ async fn guard_closes_subscriptions() {
     let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
-    let shares = Shares::new(Sample {
-        every: 1,
-        floor: 30,
-    });
+    let shares = Shares::new(
+        Sample {
+            every: 1,
+            floor: 30,
+        },
+        SAMPLE,
+    );
     let mut registry = Registry::default();
     let admission = Admission {
         read: admit::read_of(Arc::clone(&store)),
@@ -204,7 +207,6 @@ async fn guard_closes_subscriptions() {
     let stage = tokio::spawn(admit::stage(
         stage_rx,
         stage_tx.clone(),
-        HashMap::new(),
         items,
         acks.clone(),
         admission,
@@ -257,7 +259,7 @@ async fn guard_closes_subscriptions() {
                     pool.clone(),
                     tap.clone(),
                 );
-                (*id, a)
+                (*id, Acting::with_live(a))
             })
             .collect(),
     ));
@@ -289,7 +291,7 @@ async fn guard_closes_subscriptions() {
     tokio::time::timeout(DEADLINE, async {
         loop {
             let all = {
-                let s = shares.0.lock().unwrap();
+                let s = shares.day.lock().unwrap();
                 s.ids.values().filter(|f| others.contains(&f.relay)).count()
             };
             let alone = alone(&shares);
@@ -456,7 +458,7 @@ fn id(n: u64) -> EventId {
 
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
-    let s = shares.0.lock().unwrap();
+    let s = shares.day.lock().unwrap();
     let mut out = HashMap::new();
     for f in s.ids.values().filter(|f| f.alone) {
         *out.entry(f.relay).or_default() += 1;
@@ -476,19 +478,19 @@ fn sole_source_counts_only_this_relay() {
     let now = 1_000 * 3_600_000;
     let methods = [Method::Live, Method::Req, Method::Neg];
     for n in 0..60_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
         let by = methods[usize::try_from(n % 3).unwrap()];
-        shares.copy(RelayId(2), &id(n), by, false, now);
+        shares.copy(RelayId(2), &id(n), by, None, now);
     }
     for n in 60_000..100_000 {
-        shares.copy(RelayId(3), &id(n), Method::Live, true, now);
-        shares.copy(RelayId(3), &id(n), Method::Live, false, now);
+        shares.copy(RelayId(3), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(3), &id(n), Method::Live, None, now);
     }
     // History bodies: new, but by `req`, so in no share and not in the sample's total.
     for n in 100_000..200_000 {
-        shares.copy(RelayId(4), &id(n), Method::Req, true, now);
+        shares.copy(RelayId(4), &id(n), Method::Req, Some(0), now);
     }
-    let sampled = shares.0.lock().unwrap().ids.len();
+    let sampled = shares.day.lock().unwrap().ids.len();
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
     assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
     assert_eq!(
@@ -508,25 +510,28 @@ fn sole_source_floor_and_key() {
     let shares = Shares::default();
     // 30,000 / 64 = 469 sampled ids, far under 1,000.
     for n in 0..30_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
     assert!(shares.above(SOLE_SOURCE_HIGH, now).is_empty());
-    let few = Shares::new(Sample {
-        every: 1,
-        floor: 10,
-    });
+    let few = Shares::new(
+        Sample {
+            every: 1,
+            floor: 10,
+        },
+        SAMPLE,
+    );
     for n in 0..9 {
-        few.copy(RelayId(1), &id(n), Method::Live, true, now);
+        few.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
     assert!(few.above(SOLE_SOURCE_HIGH, now).is_empty(), "9 ids of 10");
-    few.copy(RelayId(1), &id(9), Method::Live, true, now);
+    few.copy(RelayId(1), &id(9), Method::Live, Some(0), now);
     assert_eq!(few.above(SOLE_SOURCE_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
-        other.copy(RelayId(1), &id(n), Method::Live, true, now);
+        other.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
-    let (a, b) = (shares.0.lock().unwrap(), other.0.lock().unwrap());
+    let (a, b) = (shares.day.lock().unwrap(), other.day.lock().unwrap());
     let both = a.ids.keys().filter(|k| b.ids.contains_key(k)).count();
     // Independent samples share about 469 / 64 = 7 ids.
     assert!(both < 60, "{both} ids in both samples");
@@ -538,15 +543,15 @@ fn sole_source_floor_and_key() {
 // by hand.
 #[test]
 fn sole_source_of_the_last_24_hours() {
-    let shares = Shares::new(Sample { every: 1, floor: 1 });
+    let shares = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     let hour = 3_600_000;
     let start = 1_000 * hour;
     for n in 0..6 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, start);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), start);
     }
     for n in 6..8 {
-        shares.copy(RelayId(2), &id(n), Method::Live, true, start + hour);
-        shares.copy(RelayId(3), &id(n + 2), Method::Live, true, start + hour);
+        shares.copy(RelayId(2), &id(n), Method::Live, Some(0), start + hour);
+        shares.copy(RelayId(3), &id(n + 2), Method::Live, Some(0), start + hour);
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
@@ -559,12 +564,18 @@ fn sole_source_of_the_last_24_hours() {
         [RelayId(2), RelayId(3)].into()
     );
     // A live body of the next hour drops the ids of the first one from the sample.
-    shares.copy(RelayId(5), &id(11), Method::Live, true, start + 24 * hour);
-    assert_eq!(shares.0.lock().unwrap().ids.len(), 5);
+    shares.copy(
+        RelayId(5),
+        &id(11),
+        Method::Live,
+        Some(0),
+        start + 24 * hour,
+    );
+    assert_eq!(shares.day.lock().unwrap().ids.len(), 5);
     // One of 4 is exactly 25%: not above.
-    let even = Shares::new(Sample { every: 1, floor: 1 });
+    let even = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     for r in 1..=4 {
-        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, true, start);
+        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, Some(0), start);
     }
     assert!(even.above(SOLE_SOURCE_HIGH, start).is_empty());
     assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());
@@ -817,7 +828,6 @@ impl Role {
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
@@ -912,7 +922,10 @@ impl Role {
             self.pool.clone(),
             self.tap.clone(),
         );
-        self.actors.write().unwrap().insert(relay, a);
+        self.actors
+            .write()
+            .unwrap()
+            .insert(relay, Acting::with_live(a));
     }
 
     fn status(&self, relay: RelayId) -> net_status::Status {

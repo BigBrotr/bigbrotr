@@ -61,7 +61,7 @@ fn census_gap(key: usize) -> Duration {
         Some(Ok(seeds)),
     );
     std::fs::remove_file(&path).unwrap();
-    let (_, derived) = checked.valid.or(checked.unbuilt).unwrap();
+    let (_, derived) = checked.valid.unwrap();
     derived.census_gap
 }
 

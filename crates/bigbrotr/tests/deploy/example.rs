@@ -189,7 +189,7 @@ fn example_says_what_this_build_does_not_apply() {
         ),
         (
             "# connections = \"auto\"",
-            "a socket per listed relay, then the history pool, as the collect share holds",
+            "not applied in this build (#645): a live socket per listed relay, no cap",
         ),
     ] {
         let line = text

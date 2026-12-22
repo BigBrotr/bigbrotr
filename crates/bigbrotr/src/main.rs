@@ -238,14 +238,11 @@ fn file_of_store(
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    checked
-        .valid
-        .or(checked.unbuilt)
-        .map(|(c, _)| bigbrotr_store::ops::Checked {
-            path: global.config.clone(),
-            disk_free_min: c.disk_free_min.of_store(),
-            clickhouse_share: config::Split::of(c.memory).clickhouse,
-        })
+    checked.valid.map(|(c, _)| bigbrotr_store::ops::Checked {
+        path: global.config.clone(),
+        disk_free_min: c.disk_free_min.of_store(),
+        clickhouse_share: config::Split::of(c.memory).clickhouse,
+    })
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
@@ -331,7 +328,7 @@ fn checked_file(
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    match checked.valid.or(checked.unbuilt) {
+    match checked.valid {
         Some(file) => Ok(file),
         None => Err(Failure::config(
             format!("{} has an error, so {without}", global.config.display()),

@@ -196,7 +196,6 @@ impl Run {
         let stage = tokio::spawn(stage(
             reports,
             actor.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             Admission {
@@ -393,7 +392,6 @@ async fn runner_rows_with(provenance: bool) {
     let stage = tokio::spawn(stage(
         reports,
         actor.clone(),
-        HashMap::new(),
         items,
         acks_rx,
         Admission {
@@ -551,7 +549,6 @@ fn hub_stage_read(
     let (items, chain) = mpsc::channel(64);
     let s = Stage::new(
         items,
-        HashMap::new(),
         Admission {
             read: Arc::new(|_| Box::pin(async { Vec::new() })),
             want: Arc::new(|_, _| Box::pin(async {})),
@@ -987,7 +984,6 @@ async fn final_rows_wait_for_w() {
     let stage = tokio::spawn(stage(
         reports,
         actor.clone(),
-        HashMap::new(),
         items,
         acks_rx,
         bare(),
@@ -1090,7 +1086,7 @@ fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
 async fn final_rows_keep_order() {
     let (a, b) = (RelayId(1), RelayId(2));
     let (items, mut chain) = mpsc::channel(64);
-    let mut s = Stage::new(items, HashMap::new(), bare());
+    let mut s = Stage::new(items, bare());
     let mut w = 0;
 
     // At an advance of W: a gap start, then its answer with the earlier end; relay b ends with them.
@@ -1154,7 +1150,6 @@ async fn final_rows_keep_order() {
     let stage = tokio::spawn(stage(
         reports,
         actor.clone(),
-        HashMap::new(),
         items,
         acks_rx,
         bare(),
@@ -1503,7 +1498,7 @@ async fn later_copies_need_no_read() {
         metrics: metrics.clone(),
         ..bare()
     };
-    let mut s = Stage::new(items, HashMap::new(), admission);
+    let mut s = Stage::new(items, admission);
     let (a, b) = (RelayId(1), RelayId(2));
     let events = synthetic(2);
     let (stored, new) = (&events[0], &events[1]);
@@ -1565,12 +1560,15 @@ async fn later_copies_need_no_read() {
 #[tokio::test]
 async fn sole_source_counts_dropped_and_needed_copies() {
     let (items, _chain) = mpsc::channel(64);
-    let shares = Shares::new(super::super::flow::Sample { every: 1, floor: 1 });
+    let shares = Shares::new(
+        super::super::flow::Sample { every: 1, floor: 1 },
+        super::super::flow::SAMPLE,
+    );
     let admission = Admission {
         shares: shares.clone(),
         ..bare()
     };
-    let mut s = Stage::new(items, HashMap::new(), admission);
+    let mut s = Stage::new(items, admission);
     let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
     let events = synthetic(2);
     let (dropped, needed) = (&events[0], &events[1]);
@@ -1617,7 +1615,7 @@ async fn permit_goes_whole_to_the_chain() {
     let (items, mut chain) = mpsc::channel(64);
     let admission = bare();
     let map = Arc::clone(&admission.map);
-    let mut s = Stage::new(items, HashMap::new(), admission);
+    let mut s = Stage::new(items, admission);
     let events = synthetic(2);
     let (known_id, new) = (&events[0], &events[1]);
     known(&map, std::slice::from_ref(known_id));
@@ -2384,7 +2382,6 @@ async fn need_split() {
     });
     let mut s = Stage::new(
         items,
-        HashMap::new(),
         Admission {
             read: read_of(Arc::clone(&store)),
             want,
@@ -2826,7 +2823,7 @@ mod dedupe {
             hub: Some(hub),
             ..bare()
         };
-        let mut s = Stage::new(items, HashMap::new(), admission);
+        let mut s = Stage::new(items, admission);
         let swept = &synthetic(1)[0];
         // The id is in the map at `t`, after an expiry at `t`: each check is 2 s after the one before.
         let held = |s: &Stage, t: i64| {

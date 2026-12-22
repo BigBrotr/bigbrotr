@@ -312,8 +312,8 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live and chain::cold_relay_quota_at_small_memory. Property: one replay relay
 // sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that
-// the configuration gives one relay (32 MB at 64 GB; an eighth of the total at 6 GB, where a fixed 32 MB is above the
-// whole total) and stops its reads; the total never holds; its live session
+// the configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB, where a fixed 32 MB is
+// above the whole total) and stops its reads; the total never holds; its live session
 // ends by the pause limit and, once its rows went out and it read again, also after it filled its quota a second time,
 // it asks its gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the
 // quota of one relay by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live
@@ -324,17 +324,29 @@ async fn cold_total_holds_history() {
 // Hostile: the relay of 242 months, which sends more of them once it is read again. Restricted: the smallest memory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_ends_only_its_live() {
-    let share = config_with("memory = \"64GB\"").collect;
+    let share = share_of(24, 2_000, 10_000_000, 20_000_000);
     assert_eq!(share.cold_per_relay, 32_000_000);
     heavy_relay(share).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_relay_quota_at_small_memory() {
-    let share = config_with("memory = \"6GB\"").collect;
-    assert!(share.cold_per_relay < share.cold_total / 7, "{share:?}");
+    let share = share_of(6, 20, 1_940_000, 5_000_000);
     assert!(share.cold_total < 32_000_000, "{share:?}");
+    assert_eq!(share.cold_per_relay, share.cold_total / 8);
     heavy_relay(share).await;
+}
+
+/// The collector share of a column of docs/spec/flow.md#permits: `memory` in GB, the relays, their new events a day and
+/// `bandwidth`.
+fn share_of(memory: u64, relays: u64, events: u64, bandwidth: u64) -> config::Collect {
+    config::Collect::of(
+        config::Split::of(memory * config::GB).collect,
+        relays,
+        events,
+        Some(bandwidth),
+        config::Connections::Auto,
+    )
 }
 
 async fn heavy_relay(share: config::Collect) {

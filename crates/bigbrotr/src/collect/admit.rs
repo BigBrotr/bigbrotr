@@ -26,6 +26,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen, Skipped};
+use bigbrotr_net::addr;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
@@ -539,13 +540,12 @@ struct Closed;
 pub(super) async fn stage(
     mut reports: mpsc::Receiver<Report>,
     own: mpsc::Sender<Report>,
-    tls: HashMap<RelayId, bool>,
     items: mpsc::Sender<Item>,
     mut acks: watch::Receiver<Option<Ack>>,
     admission: Admission,
     mut stopping: oneshot::Receiver<()>,
 ) {
-    let mut s = Stage::new(items, tls, admission);
+    let mut s = Stage::new(items, admission);
     let mut own = Some(own);
     let mut open = true;
     let mut acks_open = true;
@@ -691,8 +691,6 @@ impl Open {
 
 struct Stage {
     items: mpsc::Sender<Item>,
-    /// `wss` relays: a session on one ran over a verified chain (the dial refuses any other).
-    tls: HashMap<RelayId, bool>,
     w_ms: i64,
     /// Final rows that wait, in report order, each with the change of its relay's live `pos` that rides with it: they
     /// end after W, a copy of their session waits for its fallback answer, or an earlier row of one of their cursors
@@ -734,10 +732,9 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(items: mpsc::Sender<Item>, tls: HashMap<RelayId, bool>, admission: Admission) -> Stage {
+    fn new(items: mpsc::Sender<Item>, admission: Admission) -> Stage {
         Stage {
             items,
-            tls,
             w_ms: 0,
             held: Vec::new(),
             last_end_ms: 0,
@@ -854,6 +851,9 @@ impl Stage {
                 Ok(())
             }
             Report::Dial(d) => {
+                if let (addr::Kind::Live, Ok(o)) = (d.kind, &d.outcome) {
+                    self.board.reached(d.relay, o.peer.map(|p| p.ip()));
+                }
                 let row = self.host(d.relay).map(|(e, host)| e.dial(&d, host));
                 self.check(row).await
             }
@@ -899,6 +899,9 @@ impl Stage {
                 }
             }
             Report::SessionEnd(e) => {
+                if let Some(from) = e.gap_from_ms {
+                    self.board.gap(e.relay, from);
+                }
                 if e.method == Method::Neg {
                     self.verdict(&e).await?;
                 }
@@ -951,7 +954,7 @@ impl Stage {
         if !open.asked.matches(copy.event()) {
             // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
             let (relay, id) = (copy.relay(), copy.event().id);
-            self.shares.copy(relay, &id, copy.method(), false, now);
+            self.shares.copy(relay, &id, copy.method(), None, now);
             open.out_of_filter += 1;
             self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
@@ -1014,7 +1017,7 @@ impl Stage {
                 match map.known_id(&id) {
                     Some(known) => {
                         // The relay holds the body: a `neg` copy for the sole-source share.
-                        self.shares.copy(open.relay, &id, Method::Neg, false, now);
+                        self.shares.copy(open.relay, &id, Method::Neg, None, now);
                         if let Some(claims) = open.claims.as_mut() {
                             claims.need(known);
                         }
@@ -1269,7 +1272,7 @@ impl Stage {
             p.copy.relay(),
             &p.copy.event().id,
             p.copy.method(),
-            seen == Seen::New,
+            (seen == Seen::New).then_some(p.copy.event().created_at),
             now,
         );
         self.metrics.count(result, 1);
@@ -1676,8 +1679,9 @@ impl Stage {
         })
     }
 
+    /// A session on a `wss` relay ran over a verified chain: the dial refuses any other.
     fn tls(&self, relay: RelayId) -> bool {
-        self.tls.get(&relay).copied().unwrap_or(false)
+        self.board.url(relay).is_some_and(|u| u.tls())
     }
 
     /// The verdicts of an actor: every copy that it did not keep, by reason, one count each in

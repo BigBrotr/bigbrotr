@@ -20,6 +20,7 @@
 //! (`Board::writes`), so a tick never writes back a probe field that it read before that probe was written.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -54,6 +55,14 @@ pub(super) struct Board {
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
     /// The `wanted` rows of each relay as the runner counted them at its last plan step.
     wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
+    /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
+    /// start read it (docs/spec/collect.md#live, "Recovery after a gap"): where the next actor of the relay starts.
+    gaps: Arc<Mutex<HashMap<RelayId, Option<i64>>>>,
+    /// The address that the last live socket of each relay reached; none behind a proxy.
+    peers: Arc<Mutex<HashMap<RelayId, IpAddr>>>,
+    /// The hosts whose pause the 403 rule holds (`Barred`), as the last read of the rows left them, and the relays
+    /// that have no actor for it.
+    barred: Arc<Mutex<Barred>>,
     /// The last snapshot of each actor that the runner stopped, for the next tick.
     ended: Arc<Mutex<Vec<(RelayId, Status)>>>,
     invalid: Arc<Mutex<Invalid>>,
@@ -100,6 +109,22 @@ impl Invalid {
     }
 }
 
+/// The hosts that get no new connection of collect beside the daily check of the census (docs/spec/collect.md#backoff,
+/// rule 7).
+#[derive(Default)]
+struct Barred {
+    /// By host: the end of its pause in the rows, in Unix ms, and the URL of one of its relays.
+    hosts: HashMap<String, (i64, RelayUrl)>,
+    out: BTreeSet<RelayId>,
+}
+
+/// A host whose pause has a wait above this loses the actors of its relays with no open socket: the refusal rule
+/// doubles a pause up to 6 h, so a longer one is of the 403 rule, or the relay asked for it itself.
+const BARRED_ABOVE_S: i32 = 21_600;
+/// The end of a pause alone gives no actor back for this long: the census checks the host again in that time, and
+/// either renews the pause or ends it.
+const BARRED_REST_MS: i64 = 3_600_000;
+
 /// A key of a session's `rejected` map that is a reject reason: `skipped` and `out_of_filter` are counted and
 /// dropped, never errors (docs/spec/collect.md#verification).
 fn is_reject(key: &str) -> bool {
@@ -113,6 +138,16 @@ impl Board {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&relay)
             .cloned()
+    }
+
+    /// The URL of each relay that had an actor in this run.
+    pub(super) fn all(&self) -> Vec<RelayUrl> {
+        self.urls
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// The registry host id of `relay`, when its row has one.
@@ -136,6 +171,54 @@ impl Board {
         } else {
             hosts.insert(relay, host);
         }
+    }
+
+    /// The live gap of `relay` starts at `from`, or it has none.
+    pub(super) fn gap(&self, relay: RelayId, from: Option<i64>) {
+        self.gaps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(relay, from);
+    }
+
+    /// What `gap` said last of `relay`; `None`: nothing in this run.
+    pub(super) fn gap_of(&self, relay: RelayId) -> Option<Option<i64>> {
+        self.gaps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&relay)
+            .copied()
+    }
+
+    /// A new live socket of `relay` reached `ip`; `None` behind a proxy.
+    pub(super) fn reached(&self, relay: RelayId, ip: Option<IpAddr>) {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        match ip {
+            Some(ip) => peers.insert(relay, ip.to_canonical()),
+            None => peers.remove(&relay),
+        };
+    }
+
+    pub(super) fn peer(&self, relay: RelayId) -> Option<IpAddr> {
+        self.peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&relay)
+            .copied()
+    }
+
+    fn barred(&self) -> std::sync::MutexGuard<'_, Barred> {
+        self.barred.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the 403 rule holds the host of `url` (docs/spec/collect.md#backoff, rule 7).
+    pub(super) fn bars(&self, url: &RelayUrl) -> bool {
+        self.barred().hosts.contains_key(url.host())
+    }
+
+    /// The relays that have no actor because of the 403 rule: the summary counts them beside the actors.
+    pub(super) fn out(&self, relays: BTreeSet<RelayId>) {
+        self.barred().out = relays;
     }
 
     pub(super) fn wanted(&self, relay: RelayId, rows: u64) {
@@ -292,7 +375,11 @@ impl Rows {
             cold,
         };
         match rows.coordination.relay_statuses().await {
-            Ok(listed) => rows.take_pauses(&listed, SystemTime::now()),
+            Ok(listed) => {
+                let at = SystemTime::now();
+                rows.take_pauses(&listed, at);
+                rows.bar(&listed, at);
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "host pauses not read at the start; the first tick reads them")
             }
@@ -349,6 +436,7 @@ impl Rows {
             }
         };
         self.take_pauses(&rows, at);
+        self.bar(&rows, at);
         self.board.seed(&rows, at);
         // A running actor of a relay wins over the last snapshot of an earlier actor of it. The others wait for the
         // next tick if this write fails: no actor of theirs gives a later snapshot.
@@ -403,12 +491,19 @@ impl Rows {
             .filter_map(|l| Some((l.row.tick.relay, unix_ms(l.row.refused_since?))))
             .collect();
         let mut seen = Seen::default();
-        for (relay, s) in snapshots {
+        // A relay with no actor because of the 403 rule still refuses this installation.
+        let out = self.board.barred().out.clone();
+        let refused = Socket::Refused.as_str();
+        let relays = snapshots
+            .iter()
+            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes))
+            .chain(out.iter().map(|relay| (relay, refused, 0)));
+        for (relay, socket, credit_bytes) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
-            seen.states.count(s.socket.as_str(), run, at_ms);
-            if s.credit_bytes > 0 {
+            seen.states.count(socket, run, at_ms);
+            if credit_bytes > 0 {
                 seen.requests += 1;
             }
             if let Some(url) = self.board.url(*relay) {
@@ -444,6 +539,45 @@ impl Rows {
                 .and_then(|w| u32::try_from(w).ok())
                 .unwrap_or(0);
             self.table.pause(&url, Pause { until_ms, wait_s });
+        }
+    }
+
+    /// The hosts of the 403 rule at `at`, from the pauses of `rows`. A host whose rows no longer hold the pause that a
+    /// read before saw running got an answer that is no 403: the census took the pause out of the rows, so it ends in
+    /// the table too, before `write_pauses` could write it back.
+    fn bar(&self, rows: &[Listed], at: SystemTime) {
+        let now = unix_ms(at);
+        let mut hosts: HashMap<String, (i64, RelayUrl)> = HashMap::new();
+        for l in rows {
+            let (Some(until), Some(wait)) = (l.row.refused_until.map(unix_ms), l.row.refused_wait)
+            else {
+                continue;
+            };
+            if wait <= BARRED_ABOVE_S || until + BARRED_REST_MS <= now {
+                continue;
+            }
+            let Ok(url) = canonical(&l.url) else {
+                continue;
+            };
+            let host = url.host().to_owned();
+            let h = hosts.entry(host).or_insert((until, url));
+            h.0 = h.0.max(until);
+        }
+        let before = std::mem::replace(&mut self.board.barred().hosts, hosts.clone());
+        for (host, (until, url)) in before {
+            if until > now && !hosts.contains_key(&host) {
+                tracing::info!(
+                    host,
+                    "the 403 pause of a host ended: its relays are read again"
+                );
+                self.table.pause(
+                    &url,
+                    Pause {
+                        until_ms: now,
+                        wait_s: 0,
+                    },
+                );
+            }
         }
     }
 

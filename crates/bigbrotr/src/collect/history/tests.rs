@@ -36,8 +36,9 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
-use super::super::flow::{self, Actors};
+use super::super::flow::{self, Acting, Actors};
 use super::super::metrics;
+use super::super::relays::Sockets;
 use super::*;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01, 2023-12-01 at 00:00.
@@ -107,7 +108,7 @@ impl Resolve for Loopback {
         if self.down.contains(host) {
             return Err(Dns::NoName);
         }
-        Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        Ok(vec![LOOPBACK])
     }
 }
 
@@ -180,6 +181,37 @@ struct Wiring {
     policy: KindPolicy,
     /// What the dedupe map may hold.
     room: Room,
+    /// The live budget and the history pool.
+    sockets: Sockets,
+    /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
+    /// at once.
+    runner_starts: bool,
+    /// `relays = "discovered"`; else the list of the relays of the test.
+    discovered: bool,
+    /// The seed list, in its order.
+    seeds: Vec<RelayUrl>,
+}
+
+/// More sockets than any test here has relays, but for the tests of the live budget.
+const SOCKETS: Sockets = Sockets {
+    live: 1_000,
+    history: 1_000,
+};
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// The actor that the role starts for a relay (`collect::once`).
+fn acting(
+    relay: RelayId,
+    url: RelayUrl,
+    stored: Option<actor::Stored>,
+    shared: actor::Shared<Loopback>,
+    pool: Pool,
+    sink: mpsc::Sender<Report>,
+) -> Acting {
+    match stored {
+        Some(stored) => Acting::with_live(actor::spawn(relay, url, stored, shared, pool, sink)),
+        None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
+    }
 }
 
 /// Room for every window that a test does not bound.
@@ -217,6 +249,10 @@ impl Default for Wiring {
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
             room: ROOM,
+            sockets: SOCKETS,
+            runner_starts: false,
+            discovered: false,
+            seeds: Vec::new(),
         }
     }
 }
@@ -414,9 +450,16 @@ impl Role {
         let mut writer = db.writer().await;
         super::super::repair(db.store(), &mut writer).await.unwrap();
         let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
-        let stored = super::super::stored(db.store(), &mut writer, &listed)
+        writer.live_gaps(&listed).await.unwrap();
+        let flagged: BTreeSet<RelayId> = db
+            .store()
+            .probes(&listed)
             .await
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.probe.broad_filters_refused == Some(true))
+            .map(|p| p.relay)
+            .collect();
         if let Some(keys) = wiring.wanted_limit {
             writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
                 clock: Arc::new(OneStatement::default()),
@@ -459,6 +502,7 @@ impl Role {
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
+        let shares = flow::Shares::default();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -466,7 +510,7 @@ impl Role {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            shares: flow::Shares::default(),
+            shares: shares.clone(),
             hub: Some(hub.clone()),
             refused: None,
             board: Board::default(),
@@ -478,12 +522,14 @@ impl Role {
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());
+        for (id, url) in relays {
+            stage_board.add(*id, url.clone(), 0);
+        }
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
@@ -642,11 +688,12 @@ impl Role {
         let actors: Actors = Arc::new(RwLock::new(
             relays
                 .iter()
+                .filter(|_| !wiring.runner_starts)
                 .map(|(id, url)| {
                     // What the role passes, but the gap start: these tests restart with no live recovery.
                     let stored = actor::Stored {
                         gap_from_ms: None,
-                        ..stored.get(id).copied().unwrap_or_default()
+                        broad_filters_refused: flagged.contains(id),
                     };
                     let a = actor::spawn(
                         *id,
@@ -656,7 +703,7 @@ impl Role {
                         pool.clone(),
                         sink.clone(),
                     );
-                    (*id, a)
+                    (*id, Acting::with_live(a))
                 })
                 .collect(),
         ));
@@ -758,19 +805,15 @@ impl Role {
                 toward,
                 stage: finals,
                 actors: Arc::clone(&actors),
-                board: {
-                    let board = Board::default();
-                    for (id, url) in relays {
-                        board.add(*id, url.clone(), 0);
-                    }
-                    board
-                },
+                board: stage_board.clone(),
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
                     Box::new(move |id, url, stored| {
-                        actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+                        acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
                     })
                 },
+                lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
+                shares,
                 ids,
                 map,
                 credit: pool.credit(),
@@ -782,8 +825,16 @@ impl Role {
                 keys,
             },
             Setup {
-                listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+                listed: (!wiring.discovered)
+                    .then(|| relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
                 networks: vec![Network::Clearnet],
+                seeds: Arc::new(
+                    (1..)
+                        .zip(&wiring.seeds)
+                        .map(|(i, u)| (u.as_str().to_owned(), i))
+                        .collect(),
+                ),
+                sockets: wiring.sockets,
                 since: Some(since),
                 provenance: true,
                 kinds: bigbrotr_net::live::Kinds::history(&wiring.policy).asked(),

@@ -5,7 +5,7 @@
 //! local set of each window.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -182,7 +182,6 @@ impl<'a> Harness<'a> {
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
