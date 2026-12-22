@@ -1,11 +1,14 @@
 //! `alert_state`: one row per alert rule, written by maintain at each tick (docs/spec/flow.md#alerts). maintain
-//! evaluates the rules; this keeps their state.
+//! evaluates the rules; this keeps their state. `crates/bigbrotr` holds no PostgreSQL client
+//! (docs/spec/code.md#dependency-rules, rule 7), so it reads and writes the rows through the doors of `Coordination`.
 
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::text_enum;
+use super::{get, text_enum};
+use crate::coordination::Coordination;
+use crate::pg::Again;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -58,4 +61,61 @@ pub async fn put(c: &impl GenericClient, a: &Alert) -> Result<(), Error> {
     .await
     .map_err(pg_error("put an alert state"))?;
     Ok(())
+}
+
+/// Every row, by rule name in byte order.
+pub async fn list(c: &impl GenericClient) -> Result<Vec<Alert>, Error> {
+    let at = "read the alert state";
+    let rows = c
+        .query(
+            "SELECT alert, severity, state, since, value, resolved_at, notified_at, notify_error \
+             FROM alert_state ORDER BY alert COLLATE \"C\"",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            Ok(Alert {
+                alert: get(r, 0, at)?,
+                severity: get(r, 1, at)?,
+                state: get(r, 2, at)?,
+                since: get(r, 3, at)?,
+                value: get(r, 4, at)?,
+                resolved_at: get(r, 5, at)?,
+                notified_at: get(r, 6, at)?,
+                notify_error: get(r, 7, at)?,
+            })
+        })
+        .collect()
+}
+
+impl Coordination {
+    /// Every `alert_state` row, by rule name in byte order, in one statement: the rows of one committed tick of
+    /// maintain.
+    pub async fn alerts(&self) -> Result<Vec<Alert>, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = list(&c).await;
+            (c, rows)
+        })
+        .await
+    }
+
+    /// Writes the rows of one tick of maintain in one transaction: a reader sees every row of this tick or none of
+    /// them. Each row is the whole row of its rule, so a call whose answer was lost runs again whole.
+    pub async fn put_alerts(&self, alerts: &[Alert]) -> Result<(), Error> {
+        self.run(Again::Always, |mut c| async move {
+            let written = async {
+                let at = "write the alert state of a tick";
+                let tx = c.transaction().await.map_err(pg_error(at))?;
+                for a in alerts {
+                    put(&tx, a).await?;
+                }
+                tx.commit().await.map_err(pg_error(at))
+            }
+            .await;
+            (c, written)
+        })
+        .await
+    }
 }

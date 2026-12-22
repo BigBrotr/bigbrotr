@@ -1219,7 +1219,7 @@ fn live_first_under_memory() {
 /// exit codes are read on the same file with one listed relay. Source of truth: the default file of
 /// docs/spec/config.md#example-default and the output of the example of docs/spec/config.md#config-check, read from
 /// the spec text; keys of later releases in the example (`keep`, `auth`, `[census.publish]`, `[rank]`) are named here
-/// and must be the only ones missing.
+/// and must be the only ones missing. `relays_see` is the `User-Agent` constant of net, and names no operator contact.
 #[test]
 fn check_origins() {
     let text = spec("config.md");
@@ -1295,6 +1295,10 @@ fn check_origins() {
     assert_eq!(
         doc["setup"],
         serde_json::json!(["backup none", "notify off", "heartbeat off"])
+    );
+    assert_eq!(
+        doc["relays_see"],
+        format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
     );
     let (_, shown) = shown(&path, &[]);
     let setup_line = setup_line.unwrap();

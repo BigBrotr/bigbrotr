@@ -4,10 +4,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::migrations::{CLICKHOUSE, statements};
+use bigbrotr_store::Store;
+use bigbrotr_store::migrations::users::{USERS, set_users};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
+use crate::users::{OwnClickHouse, admin, secret_file, secrets};
 
 /// The error of `sql` as `reader` in `db`, or `None` when it runs.
 async fn as_reader(db: &TempDb, sql: &str) -> Option<String> {
@@ -193,12 +196,11 @@ async fn reader_cannot_raise_limits() {
     assert!(refused(time.as_deref(), "TIMEOUT_EXCEEDED"), "{time:?}");
 }
 
-/// The statements of the file `reader` that make the user, with `user` in place of `reader`. Users are global on the
-/// shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
+/// The statements of the schema file that make the user `reader`, with `user` in place of `reader`. Users are global
+/// on the shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
-    let file = CLICKHOUSE.iter().find(|m| m.name == "reader").unwrap();
-    statements(file.sql)
+    statements(CLICKHOUSE[0].sql)
         .into_iter()
         .map(|s| {
             let code: Vec<&str> = s
@@ -212,12 +214,14 @@ fn user_statements(user: &str) -> Vec<String> {
                 .iter()
                 .any(|p| s.starts_with(p))
         })
-        // the name is a word of its own in each of them, also as the last word
-        .map(|s| format!("{s} ").replace(" reader ", &format!(" {user} ")))
+        // the name is a word of its own in each of them, also as the last word; collect and census are other users
+        .map(|s| format!("{s} "))
+        .filter(|s| s.contains(" reader "))
+        .map(|s| s.replace(" reader ", &format!(" {user} ")))
         .collect()
 }
 
-/// Runs the user statements of the file `reader` for `user`, as migrate runs them: with the password of the URL. An
+/// Runs the user statements of `reader` for `user`, as migrate runs them: with the password of the URL. An
 /// error, never a panic: the caller removes its user before it asserts.
 async fn make_user(db: &TempDb, user: &str) -> Result<(), String> {
     let sqls = user_statements(user);
@@ -256,13 +260,14 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
     }
 }
 
-// Property: after the file `reader` ran, the user logs in with the password of the engine URL and with no other, also
-// when it was there before with other passwords; and the run leaves the profile list of the user as it was, so a
-// profile that a later file adds to the list stays and its limits hold. Source of truth: the logins that the engine
-// accepts or refuses, and system.settings_profile_elements. The user before the run is the one that made every reader
-// login of a full gate fail with AUTHENTICATION_FAILED (the train log of #1332): a reader that a hand made on the
-// shared engine with another password, which `CREATE USER IF NOT EXISTS` leaves as it is. Here it has two passwords,
-// as `ADD IDENTIFIED` gives, and a second profile with one limit that bb_reader does not set.
+// Property: after the user statements of the schema file ran, the user logs in with the password of the engine URL and
+// with no other, also when it was there before with other passwords; and it has the profile list of the file, whole,
+// also when it had another: a profile of an earlier list goes, with its limit (docs/spec/data.md#global-objects).
+// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user
+// before the run is the one that made every reader login of a full gate fail with AUTHENTICATION_FAILED (the train
+// log of #1332): a reader that a hand made on the shared engine with another password, which `CREATE USER IF NOT
+// EXISTS` leaves as it is. Here it has two passwords, as `ADD IDENTIFIED` gives, and a second profile that the file
+// does not name, with one limit that bb_reader does not set.
 #[tokio::test]
 async fn stale_reader_takes_the_url_password() {
     let db = TempDb::new().await;
@@ -311,12 +316,12 @@ async fn stale_reader_takes_the_url_password() {
     assert_eq!(made, Ok(()));
     assert!(refused(&after[0]), "{:?}", after[0]);
     assert!(refused(&after[1]), "{:?}", after[1]);
-    assert_eq!(after[2], Ok((4, 77)));
-    assert_eq!(profiles.unwrap(), ["bb_reader".to_owned(), later]);
+    assert_eq!(after[2], Ok((4, 0)));
+    assert_eq!(profiles.unwrap(), ["bb_reader", "bb_reader_modes"]);
 }
 
-// Property: a session of the user logs in and has its limits at every moment while the file `reader` runs again and
-// again beside it, as the migrations of other test databases and other checkouts do on the shared engine: no login
+// Property: a session of the user logs in and has its limits at every moment while the user statements of the schema
+// file run again and again beside it, as the migrations of other test databases and other checkouts do on the shared engine: no login
 // is refused and no session is without the profile. Source of truth: the engine's answer to each login of two tasks,
 // 300 each at least, which log in until two other tasks have run the user statements 100 times each. A form that
 // removes the user and makes it again fails here: one of two runs at once finds the user of the other.
@@ -421,4 +426,118 @@ async fn workloads_split_the_cores() {
         resource,
         "CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)"
     );
+}
+
+/// The reader limits as the engine holds them: the memory of one query, of all queries of a reader user and the
+/// concurrency of `bb_reader`, each with its writability, and the workload `reads`.
+type Held = (Vec<(String, String, String)>, String);
+
+async fn held(ch: &clickhouse::Client) -> Held {
+    let profile = ch
+        .query(
+            "SELECT assumeNotNull(setting_name), assumeNotNull(value), toString(assumeNotNull(writability)) \
+             FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_reader' AND setting_name IN \
+               ('max_memory_usage', 'max_memory_usage_for_user', 'max_concurrent_queries_for_user') \
+             ORDER BY setting_name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let workload = ch
+        .query("SELECT create_query FROM system.workloads WHERE name = 'reads'")
+        .fetch_one()
+        .await
+        .unwrap();
+    (profile, workload)
+}
+
+/// `Held` of the values (memory of one query, of all queries, concurrency, CPU share of reads), written here.
+fn want(query_bytes: u64, user_bytes: u64, queries: u64, threads: u64) -> Held {
+    let row = |name: &str, value: u64| (name.to_owned(), value.to_string(), "CONST".to_owned());
+    (
+        vec![
+            row("max_concurrent_queries_for_user", queries),
+            row("max_memory_usage", query_bytes),
+            row("max_memory_usage_for_user", user_bytes),
+        ],
+        format!(
+            "CREATE WORKLOAD reads IN `all` SETTINGS priority = 1, max_concurrent_threads = {threads}"
+        ),
+    )
+}
+
+// Property: the user step of `migrate` writes the reader limits of the machine at each start, after it made the users
+// again, and a start with other values replaces them: at the ClickHouse shares of `memory = "6GB"` (2,388,560,138 B)
+// and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
+// query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
+// and `system.workloads` the CPU share max(1, cores / 2); the user `reader` then runs with them. A start with no share
+// from the binary leaves the profile and the workload of the schema file. Source of truth: the formulas of
+// docs/spec/flow.md#reader-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
+// tables of the engine and the settings of a reader session. On a server of its own: the profile and the workload are
+// global, and every test of the shared server reads through them (docs/spec/code.md#own-engine, case 1).
+#[tokio::test]
+async fn limits_follow_the_machine() {
+    let own = OwnClickHouse::start();
+    let db = TempDb::unmigrated().await;
+    let dir = secrets(&db);
+    for user in USERS {
+        secret_file(
+            &dir,
+            &format!("ch_{user}"),
+            format!("{user}-1\n").as_bytes(),
+            0o600,
+        );
+    }
+    let url = own.url();
+    let store = Store::connect(
+        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr"),
+        &db.postgres_url(),
+    )
+    .await
+    .unwrap();
+    let start = async |machine: Option<Machine>| {
+        migrations::run(&store, &Options::new()).await.unwrap();
+        set_users(&store, &dir, &USERS, machine).await.unwrap();
+    };
+    let small = 2_388_560_138;
+    let large = 13_548_560_138;
+    for (clickhouse_share, cores, values) in [
+        (small, 4, want(597_140_034, 1_194_280_069, 4, 2)),
+        (small, 28, want(597_140_034, 1_194_280_069, 4, 14)),
+        (large, 28, want(3_387_140_034, 6_774_280_069, 16, 14)),
+        (large, 4, want(3_387_140_034, 6_774_280_069, 16, 2)),
+    ] {
+        start(Some(Machine {
+            clickhouse_share,
+            cores,
+        }))
+        .await;
+        assert_eq!(
+            held(&admin(&url)).await,
+            values,
+            "share {clickhouse_share}, cores {cores}"
+        );
+    }
+    let reader = clickhouse::Client::default()
+        .with_url(&url)
+        .with_user("reader")
+        .with_password("reader-1");
+    let session: (u64, u64, u64) = reader
+        .query(
+            "SELECT toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_memory_usage_for_user')), \
+             toUInt64(getSetting('max_concurrent_queries_for_user'))",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(session, (3_387_140_034, 6_774_280_069, 16));
+
+    // No share: the profile of the file, with no memory of all queries, and the workload of the file, with half the
+    // cores of the server (docs/spec/data.md#global-objects).
+    start(None).await;
+    let file = Target::of(&admin(&url)).await.unwrap().reads_threads;
+    let (mut profile, workload) = want(4_000_000_000, 0, 16, file);
+    profile.retain(|(name, ..)| name != "max_memory_usage_for_user");
+    assert_eq!(held(&admin(&url)).await, (profile, workload));
 }

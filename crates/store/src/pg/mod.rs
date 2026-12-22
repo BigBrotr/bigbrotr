@@ -370,8 +370,8 @@ impl Store {
         Ok(out)
     }
 
-    /// The number of `wanted` rows of `relay`, one count in the engine: the history runner reads it at each plan step,
-    /// where the rows themselves, up to 1,000,000 a relay, would be read only to be counted (docs/spec/collect.md#nip77).
+    /// The number of `wanted` rows of `relay`, from the counts beside the table (docs/spec/data.md#wanted-count): the
+    /// history runner reads it for each NIP-77 relay at each plan step, and reads no row of `wanted` for it.
     pub async fn wanted_count(&self, relay: RelayId) -> Result<u64, Error> {
         let relay = relay_key(relay)?;
         let n = self
@@ -379,7 +379,7 @@ impl Store {
                 wanted::count_relay(pg, relay).await
             })
             .await?;
-        // `count(*)` is never negative.
+        // Below 0 only when rows left `wanted` with its triggers off: then the next start of collect counts them again.
         Ok(u64::try_from(n).unwrap_or(0))
     }
 

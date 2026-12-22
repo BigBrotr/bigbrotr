@@ -209,17 +209,17 @@ fn check_and_collect_agree() {
         "{problem}"
     );
 
-    // A value that the check marks not applied in this build (a monthly transfer limit, #2149) passes both.
+    // A value that the check marks not applied in this build (a pace of new connections, #1918) passes both.
     let unapplied = named(
-        "agree-transfer-limit",
-        &format!("{relays}[resources]\nmemory = \"6GB\"\ntransfer_per_month = \"500GB\"\n"),
+        "agree-connection-pace",
+        &format!("{relays}[resources]\nmemory = \"6GB\"\nnew_connections_per_second = 40\n"),
     );
     let (out, doc) = check(&unapplied, &[]);
     assert_eq!(out.status.code(), Some(0), "{doc}");
     let values = doc["values"].as_array().unwrap();
-    let marked = values
-        .iter()
-        .any(|v| v["key"] == "resources.transfer_per_month" && v["not_applied"].is_string());
+    let marked = values.iter().any(|v| {
+        v["key"] == "resources.new_connections_per_second" && v["not_applied"].is_string()
+    });
     assert!(marked, "{doc}");
     let (code, problem) = collect_verdict(&unapplied);
     assert_eq!(
@@ -329,7 +329,7 @@ const SENT: [u16; 5] = [1, 7, 4, 24133, 24134];
 
 /// What one collect run did with a file, read from what it wrote and served: the level of the body of each kind of
 /// `SENT` (`skip`: no body), the sightings of those bodies, `bb_store_disk_free_min_bytes` of its `/metrics`, and the
-/// bytes of the month in its `governor` row at a tick after the events came (`None`: not read).
+/// bytes of the month in its `governor` row at a tick after the bodies are stored (`None`: not read).
 struct Done {
     levels: BTreeMap<u16, String>,
     sightings: u64,
@@ -384,7 +384,7 @@ async fn disk_gauge(addr: SocketAddr) -> u64 {
 
 /// Runs collect on the file `path`, whose check is `doc`, against the replay relay of `net` until it stores what the
 /// check says, then stops it cleanly. Each run sends its own events (`round` is in their content). `tick`: wait for a
-/// governor tick after the events and read the bytes of the month.
+/// governor tick after the bodies are stored and read the bytes of the month.
 async fn collect_with(
     db: &TempDb,
     net: &bigbrotr_replay::Handle,
@@ -423,21 +423,27 @@ async fn collect_with(
         levels(db, &stored).await.len() == stored.len()
     })
     .await;
+    // A tick after this instant counts the bytes of the bodies.
+    let stored_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     wait_until("the governor sets its disk threshold", &c, || async {
         disk_gauge(addr).await > 0
     })
     .await;
     let disk_free_min = disk_gauge(addr).await;
     let month = "SELECT (stages -> 'transfer' ->> 'used')::bigint FROM governor WHERE at > to_timestamp($1)";
-    let after = sent_at.as_secs_f64();
+    let after = stored_at.as_secs_f64();
     let month_bytes = if tick {
-        wait_until("a governor tick after the events", &c, || async {
-            db.postgres()
-                .query_opt(month, &[&after])
-                .await
-                .unwrap()
-                .is_some()
-        })
+        wait_until(
+            "a governor tick after the bodies are stored",
+            &c,
+            || async {
+                db.postgres()
+                    .query_opt(month, &[&after])
+                    .await
+                    .unwrap()
+                    .is_some()
+            },
+        )
         .await;
         let row = db.postgres().query_one(month, &[&after]).await.unwrap();
         Some(row.get::<_, Option<i64>>(0).unwrap_or(0))

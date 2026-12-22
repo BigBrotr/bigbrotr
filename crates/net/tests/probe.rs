@@ -7,7 +7,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -209,8 +209,9 @@ async fn until_ignored_is_not_paged() {
 /// old and the gift wrap 1 s above `until`, its newest: step 3 fails (`above` 1) and the relay is `live`. Hostile: (c)
 /// a relay that ignores `until` and `limit` (the tap answers step 3 in its place) sends the gift wrap 1 s above
 /// `until`, then the note two hours old: no pass, as an event above `until` shows a relay that ignores it. A step 3
-/// with an event sends no step 4, though a known id is given. Source of truth: the replay corpus with the step 3 rule
-/// applied by hand, the tap's answer, and the step 3 request on the wire.
+/// with an event sends no step 4, though a known id is given. The answers are a measurement: the gift wrap, of a kind
+/// that relays store, goes to collect as no `Report::Skipped`, as no copy does (#2150). Source of truth: the replay
+/// corpus with the step 3 rule applied by hand, the tap's answer, and the step 3 request on the wire.
 #[tokio::test(start_paused = true)]
 async fn skipped_kind_counts_at_step_three() {
     let now = now_s();
@@ -310,6 +311,13 @@ async fn skipped_kind_counts_at_step_three() {
             asked,
             [format!(r#"["REQ","{sub}",{{"until":{until},"limit":1}}]"#)],
             "{name}"
+        );
+        let rest = run.stop(Stop::Clean).await;
+        assert!(
+            !rest
+                .iter()
+                .any(|r| matches!(r, Report::Skipped(_) | Report::Copy { .. })),
+            "{name}: {rest:?}"
         );
     }
 }
@@ -808,6 +816,172 @@ async fn flagged_relay_has_no_live_req() {
     );
     assert_eq!(run.open().await.method, Method::Live);
     assert_eq!(lives(&net), before + 1);
+}
+
+/// The probe measures again whether the relay ignores `limit:0` (docs/spec/collect.md#live), and the live part asks by
+/// it from its next connection on. The relay reads `limit:0` as its page of 500, or keeps to it. (a) Its first live
+/// `REQ` got the store, and so does step 1 of the probe: `since` beside `limit:0`. (b) At the next probe the relay
+/// keeps to it: `limit:0` alone. (c) Only step 1 of a probe gets the store: `since` again. Two probes tell nothing, and
+/// the `since` stays: (d) the relay refuses step 3, so there is no result; (e) the relay dropped the history socket,
+/// so step 1 does not go out. Source of truth: the live `REQ`s at the tap.
+#[tokio::test(start_paused = true)]
+async fn limit_zero_is_measured_again() {
+    let net = replay(config(old_events(200), 1, Vec::new())).await;
+    let ignores = Arc::new(AtomicBool::new(true));
+    let refuses = Arc::new(AtomicBool::new(false));
+    let mut play = Play::pass();
+    play.up = Box::new({
+        let (ignores, refuses) = (ignores.clone(), refuses.clone());
+        move |text| {
+            if refuses.load(Ordering::SeqCst) && step_of(text) == Some(3) {
+                let sub = sub_of(text);
+                return Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#));
+            }
+            Up::Pass(if ignores.load(Ordering::SeqCst) {
+                text.replace(r#""limit":0"#, r#""limit":500"#)
+            } else {
+                text.to_owned()
+            })
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    next_live(&mut run).await;
+    let all = Some(vec![1, 2, 3]);
+    for (case, ignored, steps, from_now) in [
+        ("a", true, all.clone(), true),
+        ("b", false, all.clone(), false),
+        ("c", true, all, true),
+        ("d", false, None, true),
+        ("e", false, Some(vec![2, 3]), true),
+    ] {
+        refuses.store(steps.is_none(), Ordering::SeqCst);
+        if case == "e" {
+            tap.reset.notify_waiters();
+            next_live(&mut run).await;
+        }
+        ignores.store(ignored, Ordering::SeqCst);
+        let got = probed(&run, Vec::new()).await;
+        assert_eq!(got.map(|p| numbers(&p.steps)), steps, "{case}");
+        // The relay keeps to `limit:0` at each later live `REQ`: only the probe can tell the actor otherwise.
+        ignores.store(false, Ordering::SeqCst);
+        net.closed(0, "error: the relay starts again");
+        next_live(&mut run).await;
+        let asked = last_live_req(&tap);
+        let want = if from_now {
+            r#"["REQ","live",{"since":"#
+        } else {
+            r#"["REQ","live",{"limit":0}]"#
+        };
+        assert!(asked.starts_with(want), "{case}: {asked}");
+        assert!(asked.ends_with(r#""limit":0}]"#), "{case}: {asked}");
+    }
+}
+
+/// Step 1 on a relay that sends no `EOSE` (docs/spec/collect.md#class): once an event came it ends as answered 30 s
+/// after its request, with a `CLOSE` on the same socket, not at the end of a stream of live events, and steps 2 and 3
+/// give the class as on any relay; with no event it ends by its silence, unanswered. What its answer says of
+/// `limit:0` (docs/spec/collect.md#live) shows at the next live `REQ`, in this order: (a) 199 old events in the 30 s
+/// and one each 10 s for an hour from then on: no page, `limit:0` alone; (b) 200 old events, then silence: `since`
+/// beside it; (c) `CLOSED` after 5 s: nothing learned, `since` stays; (d) silence: no page in its 30 s, `limit:0`
+/// alone; (e) 200 old events again, and (f) 199 with the stream of (a): it clears the mark. Source of truth: the times
+/// that the tap plays, the paused clock, and the live `REQ`s at the tap.
+#[tokio::test(start_paused = true)]
+async fn step_one_with_no_eose() {
+    const PLAIN: &str = r#"["REQ","live",{"limit":0}]"#;
+    /// Each wait from the request, with the event of the corpus that follows it; `None`: `CLOSED`.
+    type Answer = Vec<(Duration, Option<usize>)>;
+    let corpus = old_events(200);
+    let texts: Vec<String> = corpus
+        .iter()
+        .map(|e| String::from_utf8(e.to_json()).unwrap())
+        .collect();
+    let net = replay(config(corpus, 1, Vec::new())).await;
+    let secs = Duration::from_secs;
+    let page = |n: usize| (0..n).map(|i| (secs(1), Some(i))).collect::<Answer>();
+    let stream = [
+        page(199),
+        (3..360).map(|i| (secs(10 * i), Some(199))).collect(),
+    ]
+    .concat();
+    let cases = [
+        ("a", stream.clone(), End::Eose, 30_000, false),
+        ("b", page(200), End::Eose, 30_000, true),
+        (
+            "c",
+            vec![(secs(5), None)],
+            End::Closed { access: false },
+            5_000,
+            true,
+        ),
+        ("d", Vec::new(), End::Lost, 30_000, false),
+        ("e", page(200), End::Eose, 30_000, true),
+        ("f", stream, End::Eose, 30_000, false),
+    ];
+    let plays: Arc<std::sync::Mutex<Answer>> = Arc::default();
+    let mut play = Play::pass();
+    play.up = Box::new({
+        let plays = plays.clone();
+        move |text| {
+            if step_of(text) != Some(1) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = sub_of(text);
+            let answer = |event: Option<usize>| match event {
+                Some(i) => format!(r#"["EVENT","{sub}",{}]"#, texts[i]),
+                None => format!(r#"["CLOSED","{sub}","error: enough"]"#),
+            };
+            let plays = plays.lock().unwrap();
+            Up::Later(plays.iter().map(|&(at, e)| (at, answer(e))).collect())
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    next_live(&mut run).await;
+    for (case, answers, end, ms, from_now) in cases {
+        *plays.lock().unwrap() = answers;
+        let got = probed(&run, Vec::new()).await.unwrap();
+        assert_eq!(got.steps[0], Step::Live { end, ms }, "{case}");
+        assert_eq!(numbers(&got.steps), [1, 2, 3], "{case}");
+        // The `CLOSE` of step 1 goes out before step 2, on the socket of step 1.
+        let log = tap.log();
+        let asked = log.iter().rposition(|f| step_of(&f.text) == Some(1));
+        let asked = asked.unwrap();
+        let (_, sub) = log[asked].head();
+        let closed = log[asked..]
+            .iter()
+            .find(|f| f.out && f.head() == ("CLOSE", sub));
+        assert_eq!(
+            closed.map(|f| f.conn),
+            (end == End::Eose).then_some(log[asked].conn),
+            "{case}"
+        );
+        assert_eq!(got.probe.class, Class::Nip77, "{case}");
+        net.closed(0, "error: the relay starts again");
+        next_live(&mut run).await;
+        let asked = last_live_req(&tap);
+        assert_eq!(asked != PLAIN, from_now, "{case}: {asked}");
+    }
+}
+
+/// The next live session, past the other reports.
+async fn next_live(run: &mut Run) {
+    loop {
+        if let Report::SessionOpen(o) = run.next().await
+            && o.method == Method::Live
+        {
+            return;
+        }
+    }
+}
+
+/// The text of the last live `REQ` at the tap.
+fn last_live_req(tap: &Tap) -> String {
+    tap.log()
+        .into_iter()
+        .rfind(|f| f.out && f.head() == ("REQ", "live"))
+        .unwrap()
+        .text
 }
 
 /// The probe of a relay whose step 3 is empty and whose step 4, for the id `asked`, is the `EVENT` of `body`, a kind

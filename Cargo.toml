@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 # Dependencies point down only; crates/bigbrotr/tests/layers.rs holds the allowed edges (lane `app`).
-# query and jobs join at v0.4, serve at v0.6 (docs/spec/code.md#workspace).
-members = ["crates/core", "crates/net", "crates/store", "crates/census", "crates/replay", "crates/bigbrotr"]
+# serve joins at v0.6 (docs/spec/code.md#workspace).
+members = ["crates/core", "crates/net", "crates/store", "crates/query", "crates/census", "crates/jobs", "crates/replay", "crates/bigbrotr"]
 exclude = ["crates/core/fuzz", "crates/net/fuzz"]
 
 [workspace.package]
@@ -44,6 +44,9 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  
 prometheus-client = "=0.26.0"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.5"
+# The patterns of the test schema::no_trail, which it reads from docs/spec/README.md#no-trail: a dev-dependency of
+# store only (DECISIONS.md).
+regex = "=1.13.2"
 # Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
 # and HMAC of RustCrypto, and the XML of a list.
 rusty-s3 = "=0.12.0"
@@ -61,6 +64,9 @@ tokio-postgres = "=0.7.19"
 # No default features: they would add aws-lc-rs; the TLS of a relay socket uses the ring provider of rustls
 # (DECISIONS.md, "TLS of a relay socket").
 tokio-rustls = { version = "=0.26.6", default-features = false }
+# The SOCKS5 client of an overlay relay, over the socket that the dial guard opened (DECISIONS.md). Without the feature
+# tor, which asks the proxy to resolve a name.
+tokio-socks = { version = "=0.5.3", default-features = false, features = ["tokio"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 toml = "=1.2.3"
 tracing = "=0.1.44"

@@ -176,6 +176,8 @@ struct Wiring {
     wanted_limit: Option<usize>,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
+    /// The kind policy of the actors and the runner.
+    policy: KindPolicy,
 }
 
 /// The first report of a relay from which the tap holds every report of that relay (`Tapped::hold_from`).
@@ -205,6 +207,7 @@ impl Default for Wiring {
             wanted_max: None,
             wanted_limit: None,
             credit: CREDIT,
+            policy: KindPolicy::all(Level::Full),
         }
     }
 }
@@ -328,6 +331,7 @@ impl Tapped {
 fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayId> {
     match r {
         Report::Copy { copy, .. } => Some(copy.relay()),
+        Report::Skipped(k) => Some(k.relay),
         Report::Fetched { relay, .. }
         | Report::Refused { relay, .. }
         | Report::Answered { relay, .. } => Some(*relay),
@@ -371,6 +375,8 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The permit pool of the actors.
+    pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
     credit: bigbrotr_core::permit::Credit,
     runner_stop: oneshot::Sender<()>,
@@ -396,6 +402,10 @@ impl Role {
     ) -> Role {
         let mut writer = db.writer().await;
         super::super::repair(db.store(), &mut writer).await.unwrap();
+        let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
+        let stored = super::super::stored(db.store(), &mut writer, &listed)
+            .await
+            .unwrap();
         if let Some(keys) = wiring.wanted_limit {
             writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
                 clock: Arc::new(OneStatement::default()),
@@ -437,7 +447,7 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        let (hub, toward) = Hub::new();
+        let (hub, toward, checks) = Hub::new();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -599,10 +609,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (
-                Limits::start(512 << 10),
-                Arc::new(KindPolicy::all(Level::Full)),
-            ),
+            (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
             admit::fingerprints(&map),
             (None, true),
             &NetMetrics::default(),
@@ -625,10 +632,15 @@ impl Role {
             relays
                 .iter()
                 .map(|(id, url)| {
+                    // What the role passes, but the gap start: these tests restart with no live recovery.
+                    let stored = actor::Stored {
+                        gap_from_ms: None,
+                        ..stored.get(id).copied().unwrap_or_default()
+                    };
                     let a = actor::spawn(
                         *id,
                         url.clone(),
-                        None,
+                        stored,
                         shared.clone(),
                         pool.clone(),
                         sink.clone(),
@@ -744,8 +756,8 @@ impl Role {
                 },
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
-                    Box::new(move |id, url| {
-                        actor::spawn(id, url, None, shared.clone(), pool.clone(), sink.clone())
+                    Box::new(move |id, url, stored| {
+                        actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
                     })
                 },
                 ids,
@@ -763,6 +775,7 @@ impl Role {
                 networks: vec![Network::Clearnet],
                 since: Some(since),
                 provenance: true,
+                kinds: bigbrotr_net::live::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 clock: plan_clock,
             },
@@ -773,7 +786,7 @@ impl Role {
             tapped: Arc::clone(&tapped),
             steps: Arc::clone(&steps),
         });
-        let runner = tokio::spawn(runner.run(runner_stopped).with_subscriber(pages));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
             acks,
             keys: waiting,
@@ -791,6 +804,7 @@ impl Role {
             paused_at,
             actors,
             credit: pool.credit(),
+            pool,
             runner_stop,
             runner,
             stopping,
@@ -2310,6 +2324,85 @@ async fn rate_limited_fetch_ends() {
     );
     role.stop().await;
     watcher.abort();
+}
+
+/// The broad-filters flag of `relay` in its status row.
+async fn broad_flag(db: &TempDb, relay: RelayId) -> Option<bool> {
+    db.postgres()
+        .query_opt(
+            "SELECT broad_filters_refused FROM relay_status WHERE relay = $1",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+// scheduler::broad_flag_after_restart (#2153). Property: a relay that its probe flagged `broad filters refused` gets no
+// live subscription after a restart of collect, until a probe clears the flag (docs/spec/collect.md#class). F answers
+// a filter without `ids` with an empty `EOSE` and serves by id (`Hostile::EmptyAnswer`); the record holds a sighting
+// on F of one event of its store, older than the probe's `now` - 1 h, so step 4 asks it and F serves it: the first
+// role flags F. Then F serves as a normal relay, and its row says that its last probe is more than 7 days old, so the
+// second role probes F at its first step, and that probe clears the flag. Restricted: the relay is flagged. Oracle:
+// the request log of F, in order: a live subscription (`live`, `gap`) of the second role comes only after the last
+// request of its probe, step 3 (`until` and `limit` 1, no `ids`); and the status row of F.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn broad_flag_after_restart() {
+    let db = TempDb::new().await;
+    let events = synthetic(5);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: events.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::EmptyAnswer],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let f = relays[0].0;
+    sightings_by_writer(&db, &[(&events[0], f)]).await;
+    assert!(events[0].created_at + 3_600 <= START_S);
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("F flagged by its probe", || async {
+        broad_flag(&db, f).await == Some(true)
+    })
+    .await;
+    role.stop().await;
+
+    let before = net.counters(0).reqs.len();
+    net.set_hostile(0, None).unwrap();
+    db.postgres()
+        .execute(
+            "UPDATE relay_status SET probed_at = timestamptz '2023-11-01 00:00:00+00' WHERE relay = $1",
+            &[&i32::try_from(f.0).unwrap()],
+        )
+        .await
+        .unwrap();
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let live = |q: &bigbrotr_replay::Req| q.sub.starts_with("live") || q.sub.starts_with("gap");
+    role.until("the flag cleared, and a live subscription of F", || async {
+        broad_flag(&db, f).await == Some(false) && net.counters(0).reqs[before..].iter().any(live)
+    })
+    .await;
+    role.stop().await;
+
+    let reqs = net.counters(0).reqs.split_off(before);
+    let step_3 = reqs
+        .iter()
+        .rposition(|q| {
+            q.filters.iter().any(|f| {
+                f.ids.is_none() && f.since.is_none() && f.until.is_some() && f.limit == Some(1)
+            })
+        })
+        .expect("the probe of the second role");
+    let first_live = reqs.iter().position(live).unwrap();
+    assert!(
+        first_live > step_3,
+        "a live subscription before the probe cleared the flag: {:?}",
+        reqs.iter().map(|q| q.sub.as_str()).collect::<Vec<_>>()
+    );
 }
 
 mod asks;

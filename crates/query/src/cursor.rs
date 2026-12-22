@@ -1,0 +1,148 @@
+//! The cursor of a page (docs/spec/api.md#pagination): base64url with no padding of `{"k": [<the sort key of the last
+//! item>, <its id>], "f": <the filter hash>}`. The server keeps no state: the cursor binds a position to one filter,
+//! and the filter always comes from the request, so a cursor made by hand can move the position and nothing else.
+
+use std::fmt;
+
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::ProblemField;
+use serde::{Deserialize, Serialize};
+
+use crate::ReadError;
+use crate::filter::{Filter, invalid};
+
+/// The most bytes of a cursor after decoding (docs/spec/security.md#input-limits, start value).
+pub const MAX_BYTES: usize = 512;
+/// The most base64url characters of `MAX_BYTES` bytes: a longer text is refused before it is decoded.
+const MAX_CHARS: usize = (MAX_BYTES * 4).div_ceil(3);
+
+/// The position of a page in its order: the sort key of the last item given (`created_at`, or the insert epoch with
+/// `order=arrival`) and its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Key {
+    pub(crate) at: u64,
+    pub(crate) id: EventId,
+}
+
+/// A position bound to one filter. Opaque outside the crate: a page gives it as `next`, `parse` reads it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    key: Key,
+    hash: [u8; 8],
+}
+
+/// The JSON of a cursor, every key required and no other.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    k: (u64, String),
+    f: String,
+}
+
+impl Cursor {
+    /// The cursor of the item at `key` on a page of `filter`.
+    pub(crate) fn after(filter: &Filter, key: Key) -> Cursor {
+        Cursor {
+            key,
+            hash: filter.hash(),
+        }
+    }
+
+    /// The text of a `next` value. A text that is not one, or over `MAX_BYTES`, is `400 invalid-filter` on the field
+    /// `cursor`; its filter is checked by `key`.
+    pub fn parse(text: &str) -> Result<Cursor, ReadError> {
+        let bad = |reason: &str| invalid(vec![ProblemField::new("cursor", reason.to_owned())]);
+        if text.len() > MAX_CHARS {
+            return Err(bad("longer than 512 bytes"));
+        }
+        let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
+        let wire: Wire =
+            serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))?;
+        let id = hex32(&wire.k.1).ok_or_else(|| bad("not a cursor of a page"))?;
+        let hash = hex8(&wire.f).ok_or_else(|| bad("not a cursor of a page"))?;
+        Ok(Cursor {
+            key: Key {
+                at: wire.k.0,
+                id: EventId(id),
+            },
+            hash,
+        })
+    }
+
+    /// The position, when the cursor was made for `filter`; else `400 cursor-filter-mismatch`.
+    pub(crate) fn key(&self, filter: &Filter) -> Result<Key, ReadError> {
+        if self.hash == filter.hash() {
+            Ok(self.key)
+        } else {
+            Err(ReadError::CursorFilterMismatch)
+        }
+    }
+}
+
+impl fmt::Display for Cursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let wire = Wire {
+            k: (self.key.at, hex::encode(self.key.id.0)),
+            f: hex::encode(self.hash),
+        };
+        // a number and two strings of hex: serde_json has no error to give for them
+        let json = serde_json::to_vec(&wire).unwrap_or_default();
+        f.write_str(&b64url(&json))
+    }
+}
+
+/// 64 lower-case hex characters.
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    lower_hex(text, 64).and_then(|b| b.try_into().ok())
+}
+
+/// 16 lower-case hex characters.
+fn hex8(text: &str) -> Option<[u8; 8]> {
+    lower_hex(text, 16).and_then(|b| b.try_into().ok())
+}
+
+/// The bytes of exactly `chars` lower-case hex characters: the form this module writes, and no other spelling.
+fn lower_hex(text: &str, chars: usize) -> Option<Vec<u8>> {
+    let ok = text.len() == chars && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    ok.then(|| hex::decode(text).ok()).flatten()
+}
+
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// base64url with no padding (RFC 4648, section 5).
+fn b64url(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .zip([16u32, 8, 0])
+            .fold(0u32, |n, (b, shift)| n | (u32::from(*b) << shift));
+        for shift in [18u32, 12, 6, 0].into_iter().take(chunk.len() + 1) {
+            let six = usize::try_from((n >> shift) & 63).unwrap_or_default();
+            out.extend(B64URL.get(six).map(|c| char::from(*c)));
+        }
+    }
+    out
+}
+
+/// The bytes of a base64url text with no padding, as `b64url` writes it; `None` for any other text, so one cursor has
+/// one spelling.
+fn from_b64url(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let six = u32::try_from(B64URL.iter().position(|b| *b == c)?).ok()?;
+        // acc keeps at most 13 bits that count: fewer than 8 left, and 6 new
+        acc = ((acc << 6) | six) & 0x3fff;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((acc >> bits) & 0xff).ok()?);
+        }
+    }
+    // a text of 4n + 1 characters leaves 6 bits; the encoder leaves fewer, all zero
+    (bits < 6 && acc & ((1 << bits) - 1) == 0).then_some(out)
+}
+
+#[cfg(test)]
+mod tests;

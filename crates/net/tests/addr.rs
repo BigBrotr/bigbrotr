@@ -22,7 +22,7 @@ mod addr {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
-        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, REQUESTS_FLOOR,
+        LIVE_SOCKETS, NewConnection, OPENS_PER_SECOND, OTHER_SOCKETS, Part, REQUESTS_FLOOR,
         REQUESTS_PER_MINUTE, RISE_EVERY, SocketSlot, Table, TokioClock,
     };
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Socket, dial};
@@ -121,9 +121,18 @@ mod addr {
         // The hand-written copy of docs/spec/collect.md#limits: each spec row, its value, and the value in the code.
         // The new connections of a relay and of a host are the "Together" column: the table counts those that the
         // role read for the other roles beside its own (`shared_hour_budget`); the census column of the other sockets
-        // is the census's own cap, from v0.3.
+        // and of the requests is the part of the census (`Part::CENSUS`), the collect column the part of every other
+        // table.
         let n = |v: u32| usize::try_from(v).unwrap();
-        let rows: [(&str, usize, usize); 8] = [
+        let collect = Part::default();
+        assert_eq!(
+            (collect.other_sockets, collect.requests_per_minute),
+            (OTHER_SOCKETS, REQUESTS_PER_MINUTE)
+        );
+        let refusal_row = "| after a refusal | collect's request rate halves (down to 1 a minute), then rises by 1 \
+                                   every 10 min without a refusal | — | the host pause ([#backoff](#backoff)) | nothing \
+                                   new goes out |";
+        let rows: [(&str, usize, usize); 13] = [
             (
                 "| connection opens | 4 a second, shared |",
                 4,
@@ -134,6 +143,11 @@ mod addr {
                 "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
                 12,
                 OTHER_SOCKETS,
+            ),
+            (
+                "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
+                4,
+                Part::CENSUS.other_sockets,
             ),
             (
                 "| new connections per relay | the rest | 2 an hour | 12 an hour |",
@@ -151,15 +165,24 @@ mod addr {
                 n(REQUESTS_PER_MINUTE),
             ),
             (
-                "collect's request rate halves (down to 1 a minute)",
-                1,
-                n(REQUESTS_FLOOR),
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                2,
+                n(Part::CENSUS.requests_per_minute),
             ),
             (
-                "then rises by 1 every 10 min without a refusal",
+                "| requests (`REQ`, `COUNT`, `NEG-OPEN`, requests by ids) | 18 a minute | 2 a minute | 20 a minute |",
+                20,
+                n(REQUESTS_PER_MINUTE + Part::CENSUS.requests_per_minute),
+            ),
+            (refusal_row, 1, n(REQUESTS_FLOOR)),
+            (
+                refusal_row,
                 600,
                 usize::try_from(RISE_EVERY.as_secs()).unwrap(),
             ),
+            // The collect cell halves; the census cell is "—": a refusal gives the census only the host pause.
+            (refusal_row, 1, usize::from(collect.halves)),
+            (refusal_row, 0, usize::from(Part::CENSUS.halves)),
         ];
         let section = limits_section();
         for (row, written, code) in rows {
@@ -1321,24 +1344,96 @@ mod addr {
         assert_eq!(metrics.hosts_paused.get(), 1);
     }
 
-    /// A relay that answers between its refusals to keep its rate: a success starts a new run of refusals at the
-    /// first wait, while a pause that runs stays, and the halved rate does not come back by an answer, only by its
-    /// rise of 1 a minute every 10 min. Source of truth: docs/spec/collect.md#backoff and #limits, by hand.
+    /// A relay that answers between its refusals to keep its rate: the answer leaves a pause that runs as it is, and
+    /// the run of refusals goes on until the host has been quiet for the wait of its last pause, to the millisecond;
+    /// then the next refusal starts at the first wait. A host that answered nothing since its pause began goes on
+    /// with its run, however long ago that was. The halved rate does not come back by an answer, only by its rise of
+    /// 1 a minute every 10 min. Source of truth: docs/spec/collect.md#backoff and #limits, by hand.
     #[test]
     fn answer_between_refusals() {
         let clock = FakeClock::new();
         let (table, _) = table(&clock);
         let r = relay(0, 0);
-        let pause = table.refused(&r, Refusal::Http(429), None, 0);
+        let refused = |own_s| table.refused(&r, Refusal::Http(429), own_s, 0).wait_s;
+        assert_eq!(refused(None), 60);
+        let pause = table.paused(&r);
         table.on_success(&r);
-        assert_eq!(table.paused(&r).map(|p| p.until_ms), Some(pause.until_ms));
+        assert_eq!(table.paused(&r), pause);
         clock.advance(MINUTE);
-        let next = table.refused(&r, Refusal::Http(429), None, 0);
-        assert_eq!(next.wait_s, 60, "a success ends the run");
+        assert_eq!(refused(None), 120, "at the end of the pause");
         assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 4);
-        // Without the success the run goes on: the next refusal doubles.
-        clock.advance(MINUTE);
-        assert_eq!(table.refused(&r, Refusal::Http(429), None, 0).wait_s, 120);
+
+        // The pause of 120 s, then its quiet time less 1 ms.
+        clock.advance(2 * MINUTE);
+        table.on_success(&r);
+        clock.advance(2 * MINUTE - Duration::from_millis(1));
+        assert_eq!(refused(None), 240);
+        // A refusal in the pause makes it longer, to 300 s here; it takes no answer back.
+        table.on_success(&r);
+        clock.advance(2 * MINUTE);
+        assert_eq!(refused(Some(180)), 240);
+        clock.advance(3 * MINUTE + 4 * MINUTE);
+        assert_eq!(refused(None), 60, "240 s after the longer pause");
+        // No answer since that pause began: a refusal in a row, also a day later.
+        clock.advance(24 * HOUR);
+        assert_eq!(refused(None), 120);
+    }
+
+    /// The pause that another role wrote with a longer wait raises the wait of the run: an answer of before it ends
+    /// nothing, and the next refusal doubles that wait. Source of truth: docs/spec/collect.md#backoff, by hand.
+    #[test]
+    fn pause_of_another_role_goes_on_with_its_run() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        table.on_success(&r);
+        let pause = Pause {
+            until_ms: UNIX0_MS + 1_000,
+            wait_s: 480,
+        };
+        table.pause(&r, pause);
+        clock.advance(Duration::from_secs(1 + 480));
+        assert_eq!(table.refused(&r, Refusal::Http(429), None, 0).wait_s, 960);
+    }
+
+    /// The census counts a run of its own, so its first refusal writes 60 s while collect is at 3,840 s: the wait of
+    /// the run stays, though a request succeeded and half an hour was quiet before that refusal. Once the run ended by
+    /// its quiet time, a pause of 60 s starts the new one. Source of truth: docs/spec/collect.md#backoff, by hand.
+    #[test]
+    fn shorter_pause_of_another_role_keeps_the_run() {
+        let clock = FakeClock::new();
+        let (table, _) = table(&clock);
+        let r = relay(0, 0);
+        let secs = Duration::from_secs;
+        let refused = || {
+            let wait_s = table.refused(&r, Refusal::Http(429), None, 0).wait_s;
+            clock.advance(secs(u64::from(wait_s)));
+            wait_s
+        };
+        // The first refusal of the census now, to its end.
+        let census = || {
+            let until_ms = clock.unix_ms() + 60_000;
+            table.pause(
+                &r,
+                Pause {
+                    until_ms,
+                    wait_s: 60,
+                },
+            );
+            assert_eq!(table.paused(&r).unwrap().until_ms, until_ms);
+            clock.advance(secs(60));
+        };
+        let waits: Vec<u32> = (0..7).map(|_| refused()).collect();
+        assert_eq!(waits, [60, 120, 240, 480, 960, 1_920, 3_840]);
+        table.on_success(&r);
+        clock.advance(secs(1_800));
+        census();
+        assert_eq!(refused(), 7_680);
+
+        table.on_success(&r);
+        clock.advance(secs(7_680));
+        census();
+        assert_eq!(refused(), 120);
     }
 
     /// `bb_net_hosts_paused` counts the hosts whose pause runs: a host leaves it at the first call of the table at
@@ -1453,6 +1548,150 @@ mod addr {
         // The places of the address are as the test holds them: the dials took none.
         assert!(table.socket(ip(0), Kind::Other).is_none());
         drop(places);
+    }
+
+    /// Property: a table with the part of the census gives 4 `Kind::Other` places on an address outside the CDN ranges
+    /// (a dial beyond waits for a returned place), no cap on a CDN address, and still 32 live places; and 2
+    /// requests to a host in any minute, the third one minute after the first, each host its own 2. A refusal pauses
+    /// the host and halves nothing: after the pause, 2 requests at once. Restricted: a lower part while 6 places are
+    /// held gives no place until 3 are held. Race: a dial that waits for a place gets one when the part is raised,
+    /// with no place returned. Source of truth: the census column of docs/spec/collect.md#limits (other sockets 4,
+    /// requests 2 a minute, "—" after a refusal, CDN addresses exempt), docs/spec/census.md#pace rules 3 and 4 (a
+    /// refusal pauses the host); the counts worked out by hand.
+    #[tokio::test]
+    async fn census_part() {
+        let clock = FakeClock::new();
+        let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), test_ranges());
+        table.part(Part::CENSUS);
+        let cdn: IpAddr = "104.16.0.1".parse().unwrap();
+        let mut held: Vec<SocketSlot> = (0..4)
+            .map(|_| table.socket(ip(0), Kind::Other).unwrap())
+            .collect();
+        assert!(table.socket(ip(0), Kind::Other).is_none());
+        assert_eq!(
+            table
+                .try_admit(&relay(0, 0), &at(0), Kind::Other)
+                .unwrap_err(),
+            None,
+            "a check beyond the 4 waits for a place"
+        );
+        for _ in 0..OTHER_SOCKETS + 1 {
+            held.push(table.socket(cdn, Kind::Other).unwrap());
+        }
+        for _ in 0..LIVE_SOCKETS {
+            held.push(table.socket(ip(0), Kind::Live).unwrap());
+        }
+        assert!(table.socket(ip(0), Kind::Live).is_none());
+        held.clear();
+
+        let (r, same_host, elsewhere) = (relay(0, 0), relay(1, 0), relay(0, 1));
+        let _first = table.try_request(&r).unwrap();
+        clock.advance(SECOND);
+        let _second = table.try_request(&same_host).unwrap();
+        clock.advance(SECOND);
+        assert_eq!(table.try_request(&r).unwrap_err(), MINUTE - 2 * SECOND);
+        for _ in 0..2 {
+            let _slot = table.try_request(&elsewhere).unwrap();
+        }
+        clock.advance(MINUTE - 2 * SECOND);
+        let _third = table.try_request(&r).unwrap();
+        assert!(table.try_request(&r).is_err());
+
+        // A refusal gives the census only the pause of its host: the ceiling stays 2, and when the pause has ended
+        // both requests of the minute go out at once.
+        let refuser = relay(0, 3);
+        let pause = table.refused(&refuser, Refusal::Http(429), None, 0);
+        table.on_refused(&refuser);
+        assert_eq!(table.ceiling(&refuser), 2);
+        let left = u64::try_from(pause.until_ms - clock.unix_ms()).unwrap();
+        clock.advance(Duration::from_millis(left) + SECOND);
+        assert_eq!(table.paused(&refuser), None);
+        for _ in 0..2 {
+            let _slot = table.try_request(&refuser).unwrap();
+        }
+        assert_eq!(table.try_request(&refuser).unwrap_err(), MINUTE);
+        assert_eq!(table.ceiling(&refuser), 2);
+
+        // A collect table lowered to the part of the census while it holds 6 places of an address.
+        let lowered = Table::new(clock.clone(), &NetMetrics::default());
+        let mut six: Vec<SocketSlot> = (0..6)
+            .map(|_| lowered.socket(ip(1), Kind::Other).unwrap())
+            .collect();
+        lowered.part(Part::CENSUS);
+        for left in [5, 4] {
+            six.pop();
+            assert!(lowered.socket(ip(1), Kind::Other).is_none(), "{left} held");
+        }
+        six.pop();
+        let fourth = lowered.socket(ip(1), Kind::Other).unwrap();
+        assert!(lowered.socket(ip(1), Kind::Other).is_none());
+
+        // A dial that waits for a place on the full address gets one when the part goes back to collect's.
+        let waiting = tokio::spawn({
+            let lowered = lowered.clone();
+            async move {
+                lowered
+                    .admit(&relay(2, 2), &at(1), Kind::Other)
+                    .await
+                    .unwrap()
+                    .len()
+            }
+        });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished());
+        lowered.part(Part::default());
+        assert_eq!(waiting.await.unwrap(), 1);
+        drop((six, fourth));
+    }
+
+    /// Property: `request_room` waits for room under the ceiling of the host and takes none. With room it returns at
+    /// once and counts no request; with the 2 of the census part taken in the minute it returns when the first leaves
+    /// the minute, and the request after it gets that room; a pause of the host that begins during the wait ends it.
+    /// Source of truth: the census column of docs/spec/collect.md#limits (2 a minute); docs/spec/collect.md#backoff,
+    /// rule 3 (nothing goes out in the pause); the counts worked out by hand.
+    #[tokio::test]
+    async fn request_room_takes_nothing() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        table.part(Part::CENSUS);
+        let r = relay(0, 0);
+        table.request_room(&r).await;
+        assert_eq!(metrics.requests.get(), 0);
+        let _first = table.try_request(&r).unwrap();
+        clock.advance(SECOND);
+        let _second = table.try_request(&r).unwrap();
+        let room = |table: &Table| {
+            let (table, r) = (table.clone(), r.clone());
+            tokio::spawn(async move { table.request_room(&r).await })
+        };
+        let waiting = room(&table);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        clock.advance(MINUTE - 2 * SECOND);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !waiting.is_finished(),
+            "room before the first left the minute"
+        );
+        clock.advance(SECOND);
+        waiting.await.unwrap();
+        assert_eq!(metrics.requests.get(), 2);
+        let _third = table.try_request(&r).unwrap();
+
+        let waiting = room(&table);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!waiting.is_finished());
+        let pause = table.refused(&relay(1, 0), Refusal::Http(429), None, 0);
+        waiting.await.unwrap();
+        assert_eq!(table.paused(&r), Some(pause));
+        assert_eq!(clock.now(), MINUTE);
     }
 
     /// The ranges of the test file, in the form that `gates/seeds/` writes.

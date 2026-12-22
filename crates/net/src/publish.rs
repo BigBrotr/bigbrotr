@@ -1,0 +1,236 @@
+//! One signed event to one relay (docs/spec/code.md#workspace, `publish`), for the write probe of the census and the
+//! own events (docs/spec/census.md#write-probe, docs/spec/nip66.md#own-events): a fresh connection through
+//! `dial::dial`, `["EVENT", <event>]`, the relay's `OK`, then the socket closes. With a key, an `OK false` with
+//! `auth-required:` gets one NIP-42 `AUTH` on the same socket, when the relay sent a challenge on it by then, and
+//! after its `OK true` one retry of the event; both answers are kept (docs/spec/census.md#write-probe, "AUTH, payment,
+//! PoW"). No other `AUTH`, no other retry.
+//!
+//! Every text of the relay is read for its type, its id and its prefix; the message of an `OK` is kept for the caller
+//! and never logged.
+
+use std::time::Duration;
+
+use bigbrotr_core::EventId;
+use bigbrotr_core::refusal::{Closed, Pause, Refusal};
+use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::sign::Signer;
+use bigbrotr_core::url::RelayUrl;
+use futures_util::StreamExt;
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::actor::{spread, write};
+use crate::addr::{Kind, Table};
+use crate::auth::{self, Nip42};
+use crate::dial::{self, Guard, Resolve, Socket};
+use crate::msg::{ClientMsg, RelayMsg, Reply};
+use crate::refused;
+use crate::validate::{self, CLOSE_WAIT, Failure, MESSAGE_MAX, Validation};
+
+/// The `OK` of an `EVENT` comes within this long: the `write` timeout of the census on clearnet, from the `EVENT` to
+/// its `OK` (docs/spec/census.md#checks), start value.
+pub const ACK_WAIT: Duration = Duration::from_secs(10);
+
+/// What the relay answered to the event: the first time, and after AUTH.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ack {
+    pub first: Answer,
+    /// The answer to the one retry after an `AUTH` that the relay accepted. `None` when no retry went out: no
+    /// `auth-required:` first, no key, no challenge of the relay on the socket, or an `AUTH` that the relay did not
+    /// accept (`OK false`, no `OK` within `auth::OK_WAIT`, the socket ended).
+    pub after_auth: Option<Answer>,
+}
+
+/// One answer to an `EVENT`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The `OK` of the event. `message` is relay text: read for its prefix (`Closed::parse`), never logged.
+    Ok { accepted: bool, message: String },
+    /// No `OK`: the dial failed (its reason), `ACK_WAIT` passed (`timeout`), or the socket ended or a send failed
+    /// (`protocol`). Nothing was dialled for an overlay URL (`not-applicable`, as in `validate`) and for bytes that
+    /// are no event (`invalid`).
+    Failed(Failure),
+    /// An answer of the refused class (an upgrade answer, or a `NOTICE` before the `OK`), and the relay's own wait in
+    /// seconds: the pause of the host is set in the table.
+    Refused(Refusal, Option<u32>),
+    /// The pause of the host ran before the event went out: it was not sent.
+    Paused(Pause),
+}
+
+impl Answer {
+    fn failed(reason: CheckReason) -> Self {
+        Answer::Failed(Failure {
+            reason,
+            http_status: None,
+        })
+    }
+
+    /// An `OK false` with `auth-required:`: the one answer that the retry after AUTH follows.
+    fn wants_auth(&self) -> bool {
+        matches!(self, Answer::Ok { accepted: false, message } if Closed::parse(message) == Closed::AuthRequired)
+    }
+}
+
+/// Sends the signed event whose JSON is `bytes` to the relay at `url`, byte for byte, and reads its `OK` (the module
+/// header). `auth`: the key that answers a challenge after `auth-required:`; `None` never sends `AUTH`. The dial goes
+/// through `guard` and the per-address `table`, as every dial; an upgrade answer of the refused class pauses the host
+/// as in `validate`. The `AUTH` event has the time of the table's clock.
+// Not a parser: the bytes are an event of this installation; `bigbrotr_core::parse`, which has a target, gives its id.
+pub async fn publish(
+    url: &RelayUrl,
+    bytes: &[u8],
+    auth: Option<&Signer>,
+    guard: &Guard,
+    resolver: &impl Resolve,
+    table: &Table,
+) -> Ack {
+    match open(url, bytes, guard, resolver, table).await {
+        Ok((event, socket)) => exchange(&event, socket, auth, url, table).await,
+        Err(first) => Ack {
+            first,
+            after_auth: None,
+        },
+    }
+}
+
+/// The event as it goes out twice at most: its frame, and the id that its `OK` names.
+struct Outgoing {
+    id: EventId,
+    frame: String,
+}
+
+/// The event of `bytes` and the connection to send it on; `Err` with why nothing goes out.
+async fn open(
+    url: &RelayUrl,
+    bytes: &[u8],
+    guard: &Guard,
+    resolver: &impl Resolve,
+    table: &Table,
+) -> Result<(Outgoing, Socket), Answer> {
+    let invalid = || Answer::failed(CheckReason::Invalid);
+    let id = bigbrotr_core::parse(bytes).map_err(|_| invalid())?.event.id;
+    let json = std::str::from_utf8(bytes)
+        .map_err(|_| invalid())?
+        .to_owned();
+    if !guard.dials(url.network()) {
+        return Err(Answer::failed(CheckReason::NotApplicable));
+    }
+    let paused = || table.paused(url).map_or(Ok(()), |p| Err(Answer::Paused(p)));
+    paused()?;
+    let dialled = dial::dial(url, guard, resolver, table, Kind::Other, MESSAGE_MAX).await;
+    let socket = dialled
+        .map_err(|failed| match validate::dial_failed(url, table, &failed) {
+            Validation::Fail(failure) => Answer::Failed(failure),
+            Validation::Refused(refusal, own) => Answer::Refused(refusal, own),
+            Validation::Paused(pause) => Answer::Paused(pause),
+            // A failed dial never passes.
+            Validation::Pass => Answer::failed(CheckReason::Protocol),
+        })?
+        .socket;
+    // A pause that another connection to the host met while this one opened.
+    paused()?;
+    let frame = ClientMsg::Event { json }.encode();
+    Ok((Outgoing { id, frame }, socket))
+}
+
+/// The event on its open connection, and the retry after AUTH; then the socket closes.
+async fn exchange(
+    event: &Outgoing,
+    mut socket: Socket,
+    auth: Option<&Signer>,
+    url: &RelayUrl,
+    table: &Table,
+) -> Ack {
+    let mut nip42 = Nip42::default();
+    let first = send(&mut socket, &mut nip42, event, url, table).await;
+    let mut after_auth = None;
+    if let Some(signer) = auth.filter(|_| first.wants_auth())
+        && authenticate(&mut socket, &mut nip42, signer, url, table).await
+    {
+        after_auth = Some(send(&mut socket, &mut nip42, event, url, table).await);
+    }
+    let _ = tokio::time::timeout(CLOSE_WAIT, socket.ws.close(None)).await;
+    Ack { first, after_auth }
+}
+
+/// The event and its answer, read until `ACK_WAIT`: the `OK` of its id, or a `NOTICE` of the refused class before it,
+/// which pauses the host. A challenge on the way is kept in `nip42`.
+async fn send(
+    socket: &mut Socket,
+    nip42: &mut Nip42,
+    event: &Outgoing,
+    url: &RelayUrl,
+    table: &Table,
+) -> Answer {
+    if write(socket, Message::text(event.frame.clone()))
+        .await
+        .is_err()
+    {
+        return Answer::failed(CheckReason::Protocol);
+    }
+    let deadline = Instant::now() + ACK_WAIT;
+    loop {
+        let text = match next_text(socket, deadline).await {
+            Ok(text) => text,
+            Err(reason) => return Answer::failed(reason),
+        };
+        if let Some(Reply::Ok {
+            id,
+            accepted,
+            message,
+        }) = RelayMsg::reply(text.as_bytes())
+            && id == event.id
+        {
+            return Answer::Ok { accepted, message };
+        }
+        nip42.read(text.as_bytes());
+        if let Ok(RelayMsg::Notice { message }) = RelayMsg::parse(text.as_bytes()) {
+            let answer = refused::Answer::Notice {
+                text: &message,
+                answered: false,
+            };
+            if let Some(refusal) = refused::classify(&answer) {
+                table.refused(url, refusal, None, spread());
+                return Answer::Refused(refusal, None);
+            }
+        }
+    }
+}
+
+/// The one `AUTH` of the socket, when the relay sent a challenge on it. Whether the relay accepted it within
+/// `auth::OK_WAIT`.
+async fn authenticate(
+    socket: &mut Socket,
+    nip42: &mut Nip42,
+    signer: &Signer,
+    url: &RelayUrl,
+    table: &Table,
+) -> bool {
+    let Some(frame) = nip42.answer(signer, url, table.unix_ms()) else {
+        return false;
+    };
+    if write(socket, Message::text(frame)).await.is_err() {
+        return false;
+    }
+    let deadline = Instant::now() + auth::OK_WAIT;
+    while let Ok(text) = next_text(socket, deadline).await {
+        if let Some(accepted) = nip42.read(text.as_bytes()) {
+            return accepted;
+        }
+    }
+    false
+}
+
+/// The next text frame before `deadline`. `Err`: `timeout` when it passed, `protocol` when the socket ended or failed.
+/// Other frames are read past: a close frame ends the socket at the next read, a binary message is a mark of a message
+/// above the limit (`limit::Limit`), and tungstenite answers a ping.
+async fn next_text(socket: &mut Socket, deadline: Instant) -> Result<String, CheckReason> {
+    loop {
+        match tokio::time::timeout_at(deadline, socket.ws.next()).await {
+            Err(_) => return Err(CheckReason::Timeout),
+            Ok(Some(Ok(Message::Text(text)))) => return Ok(text.to_string()),
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) => return Err(CheckReason::Protocol),
+        }
+    }
+}

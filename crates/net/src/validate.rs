@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify;
 use futures_util::StreamExt;
 use tokio::time::Instant;
@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::actor::{self, spread};
 use crate::addr::{Kind, Table};
 use crate::dial::{self, DialError, Guard, Resolve, Socket};
-use crate::msg::{ClientMsg, Filter, Reader, RelayMsg};
+use crate::msg::{ClientMsg, Filter, RelayMsg, Reply};
 use crate::refused::{self, Answer};
 
 /// The read timeout on clearnet: from the `REQ` to its answer (docs/spec/census.md#checks).
@@ -28,9 +28,9 @@ pub const SUB: &str = "validate";
 /// The largest message read: the start value of `max_event_size` and 1 KiB for the envelope
 /// (docs/spec/collect.md#verification, step 5). A larger one is read past and dropped (`limit::Limit`), so it is no
 /// answer and no `EVENT` to check.
-const MESSAGE_MAX: usize = 513 * 1024;
-/// The close frame at the end waits this long at most: a relay that reads nothing does not hold the validation.
-const CLOSE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const MESSAGE_MAX: usize = 513 * 1024;
+/// The close frame at the end waits this long at most: a relay that reads nothing does not hold the caller.
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// The result of one attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +48,8 @@ pub enum Validation {
 }
 
 /// Why an attempt failed: a reason of the closed list of docs/spec/census.md#check-result, with the status of an
-/// HTTP answer other than `101`. `not-applicable` (an overlay URL, not dialled before v0.5) and `monitor` (no route
-/// on this host) are not relay evidence: the caller does not count them as a failed attempt.
+/// HTTP answer other than `101`. `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no
+/// route on this host, no proxy) are not relay evidence: the caller does not count them as a failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: CheckReason,
@@ -77,20 +77,23 @@ impl Failure {
 /// After an `EVENT` of `SUB` or an `AUTH` challenge the socket is read on to `EOSE` or `CLOSED`, at most to the end
 /// of `READ_TIMEOUT`, so that a forged event after a valid one is seen. A refusal pauses the host in `table`
 /// (`Table::refused`) as one of collect would; a pass ends the run of refusals of the host. The `REQ` goes out with
-/// a request slot of the host ceiling. An overlay URL is refused before any dial.
+/// a request slot of the host ceiling, taken after the open; the dial waits for its room before the open
+/// (`Table::request_room`). A URL of a network that the guard does not dial is refused before any dial.
 pub async fn attempt(
     url: &RelayUrl,
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
 ) -> Validation {
-    if url.network() != Network::Clearnet {
+    if !guard.dials(url.network()) {
         return Failure::of(CheckReason::NotApplicable);
     }
     // A pause that runs is read before the lookup; one that begins while the dial waits for room ends the dial.
     if let Some(pause) = table.paused(url) {
         return Validation::Paused(pause);
     }
+    // The room of the `REQ` before the open, its slot after it: the socket does not wait idle for the slot.
+    table.request_room(url).await;
     let mut socket = match dial::dial(url, guard, resolver, table, Kind::Other, MESSAGE_MAX).await {
         Ok(dialed) => dialed.socket,
         Err(failed) => return dial_failed(url, table, &failed),
@@ -202,7 +205,10 @@ async fn read(socket: &mut Socket, table: &Table, deadline: Instant) -> Read {
                 }
                 notice = true;
             }
-            RelayMsg::Other => answered |= is_auth(text.as_bytes()),
+            // `["AUTH", <challenge>]`: the NIP-42 challenge of a relay, which is a NIP-01 answer.
+            RelayMsg::Other => {
+                answered |= matches!(RelayMsg::reply(text.as_bytes()), Some(Reply::Auth { .. }));
+            }
             // A frame of another subscription; `parse` reads no `COUNT` and no `NEG-*`.
             RelayMsg::Eose { .. }
             | RelayMsg::Closed { .. }
@@ -214,20 +220,9 @@ async fn read(socket: &mut Socket, table: &Table, deadline: Instant) -> Read {
     if answered { Read::Answer } else { Read::Broken }
 }
 
-/// `["AUTH", <challenge>]`: the NIP-42 challenge of a relay, which is a NIP-01 answer.
-fn is_auth(raw: &[u8]) -> bool {
-    let mut r = Reader { raw, at: 0 };
-    r.token(b'[').is_ok()
-        && r.string().is_ok_and(|kind| kind == "AUTH")
-        && r.token(b',').is_ok()
-        && r.string().is_ok()
-        && r.token(b']').is_ok()
-        && r.next_is_end()
-}
-
 /// The result of a dial that failed: an upgrade answer of the refused class pauses the host and is `Refused`, the
 /// pause of the host is `Paused`, any other failure is its reason.
-fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Validation {
+pub(crate) fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Validation {
     let status = match failed.reason {
         DialError::Http(status) => status,
         DialError::Paused(pause) => return Validation::Paused(pause),

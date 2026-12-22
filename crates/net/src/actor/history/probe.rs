@@ -8,19 +8,23 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
 use super::{Answer, EVENT_BYTES_START, History, IDS_PER_FILTER};
-use crate::actor::Running;
+use crate::actor::live::EOSE_WAIT;
+use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
+use crate::live::Stored;
 use crate::msg::{ClientMsg, Filter};
 use crate::probe::{self, Answers, End, Probed, Reconciliation, Step};
 use crate::walk::Fate;
@@ -38,12 +42,15 @@ static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
 struct NoResult;
 
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flag before it answers; without one,
+    /// Steps 1 to 5. With a result, the actor takes its frame limit and its flags before it answers; without one,
     /// `reply` drops and the actor keeps what it had.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
-        let Ok(steps) = self.steps(ids).await else {
+        let Ok((steps, stored)) = self.steps(ids).await else {
             return;
         };
+        if let Some(stored) = stored {
+            self.ctx.limit_zero_ignored.store(stored, Ordering::Relaxed);
+        }
         let page = u32::try_from(self.page).unwrap_or(u32::MAX);
         let probe = probe::classify(&Answers::of(&steps), page);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
@@ -53,19 +60,32 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let _ = reply.send(Probed { probe, steps });
     }
 
-    /// Each step that went out, in order. Step 4 goes out only after an empty step 3 and with an id to ask.
-    async fn steps(&mut self, ids: &[EventId]) -> Result<Vec<Step>, NoResult> {
-        let now = crate::actor::unix_s(self.ctx.shared.clock.unix_ms());
+    /// Each step that went out, in order, and whether the relay answered step 1 with a page of its store (`Stored`),
+    /// when its answer tells. Step 4 goes out only after an empty step 3 and with an id to ask.
+    async fn steps(&mut self, ids: &[EventId]) -> Result<(Vec<Step>, Option<bool>), NoResult> {
+        let now = unix_s(self.ctx.shared.clock.unix_ms());
         let mut steps = Vec::with_capacity(4);
 
         let filter = Filter {
             limit: Some(0),
             ..Filter::default()
         };
-        if let Some((end, ms)) = self
-            .step(|sub| ClientMsg::Req { sub, filter }, 0, false, |_| {})
-            .await?
-        {
+        let mut stored = Stored::default();
+        let clock = self.ctx.shared.clock.clone();
+        let live = self
+            .step(
+                |sub| ClientMsg::Req { sub, filter },
+                0,
+                false,
+                Some(EOSE_WAIT),
+                |copy| stored.event(created_at(copy), unix_s(clock.unix_ms())),
+            )
+            .await?;
+        // Fewer old events than a page tell only when the relay said `EOSE` or had its 30 s.
+        let whole = live
+            .is_some_and(|(end, ms)| end == End::Eose || Duration::from_millis(ms) >= EOSE_WAIT);
+        let stored = (stored.is_page() || whole).then_some(stored.is_page());
+        if let Some((end, ms)) = live {
             steps.push(Step::Live { end, ms });
         }
 
@@ -80,22 +100,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             until: Some(until),
             limit: Some(1),
         };
-        let (mut events, mut below, mut above, mut created_at) = (0u32, 0u32, 0u32, None);
+        let (mut events, mut below, mut above, mut first) = (0u32, 0u32, 0u32, None);
         let history = self
             .step(
                 |sub| ClientMsg::Req { sub, filter },
                 1,
                 false,
+                None,
                 |copy| {
                     events = events.saturating_add(1);
                     // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
                     // whether the relay keeps history and obeys `until`, whatever this installation keeps.
-                    let at = match copy {
-                        Ok(copy) => copy.event().created_at,
-                        Err(Reject::Skipped { created_at, .. }) => created_at,
-                        Err(_) => return,
+                    let Some(at) = created_at(copy) else {
+                        return;
                     };
-                    created_at.get_or_insert(at);
+                    first.get_or_insert(at);
                     if at <= until {
                         below = below.saturating_add(1);
                     } else {
@@ -105,20 +124,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             )
             .await?;
         let Some((end, ms)) = history else {
-            return Ok(steps);
+            return Ok((steps, stored));
         };
         steps.push(Step::History {
             end,
             events,
             below,
             above,
-            created_at,
+            created_at: first,
             ms,
         });
 
         let ids = &ids[..ids.len().min(IDS_PER_FILTER)];
         if Answers::of(&steps).history != probe::History::Empty(None) || ids.is_empty() {
-            return Ok(steps);
+            return Ok((steps, stored));
         }
         let mut served = 0u32;
         let answer = self
@@ -129,6 +148,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 },
                 ids.len(),
                 true,
+                None,
                 |copy| {
                     if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
@@ -144,19 +164,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 ms,
             });
         }
-        Ok(steps)
+        Ok((steps, stored))
     }
 
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
     /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
     /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
-    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `None`: the
-    /// request did not go out, as its send failed.
+    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `within`:
+    /// `Running::within`. `None`: the request did not go out, as its send failed.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
         events: usize,
         spot: bool,
+        within: Option<Duration>,
         mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         self.may_go()?;
@@ -170,6 +191,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
+        s.within = within;
         if spot {
             s.policy = Arc::clone(&EVERY_KIND);
         }
@@ -270,6 +292,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
         self.ctx
-            .running(SessionId(0), method, Filter::default(), at)
+            .running(SessionId(0), Access::Anon, method, Filter::default(), at)
     }
 }

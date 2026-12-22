@@ -1,6 +1,6 @@
 ---
 name: Task
-about: One work item, one mechanism. One PR does one issue or a bundle of up to 12 issues of one lane, of the start stage or the next.
+about: One work item, one mechanism. One PR does one issue or a bundle of up to 12 issues, in the lanes of its first.
 ---
 <!-- Title: the outcome, not the activity. At most 400 words, one complete mechanism inside one
 lane, no line limit. Acceptance: 3 to 6 boxes, each a command, a test name or a file; one is enough for an

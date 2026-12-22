@@ -217,6 +217,8 @@ pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<Rest
             fix: "bigbrotr restore --list names the complete backups".to_owned(),
         })?;
     confirmed(r, m)?;
+    // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
+    m.same_schema_files()?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
     // Under the lock (`Target::write_collection`).
@@ -245,7 +247,7 @@ async fn restore(
         },
     )
     .await?;
-    set_users(store, r.secrets, r.users)
+    set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
             UserError::Secret { .. } => Error::BackupRefused {
@@ -406,6 +408,7 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
                     "backup {} has the {engine} schema {backup:04}; this binary knows {last:04}",
                     m.id
                 ),
+                // The files that the backup has are those of this binary (`same_schema_files`): a newer build made it.
                 fix: "restore with the version that made the backup, or a newer one".to_owned(),
             });
         }

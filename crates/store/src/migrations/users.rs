@@ -6,11 +6,13 @@
 //! this step makes again what those files made for the users, then sets the password of each one. ClickHouse 26.8
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
-//! #1969); the next start repairs it.
+//! #1969); the next start repairs it. Last, it sets the reader limits of the machine (docs/spec/flow.md#reader-limits):
+//! the statements made again set the profile `bb_reader` of the file, so the limits come after them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::limits::{self, Machine, ReaderLimits};
 use super::secret::read_secret;
 use super::{CLICKHOUSE, Target, clickhouse_ledger, statements};
 use crate::{Error, Store, ch_error};
@@ -60,8 +62,8 @@ const ACCESS: [&str; 8] = [
     "REVOKE",
     "CREATE SETTINGS PROFILE",
     "ALTER SETTINGS PROFILE",
-    "CREATE RESOURCE",
-    "CREATE WORKLOAD",
+    "CREATE OR REPLACE RESOURCE",
+    "CREATE OR REPLACE WORKLOAD",
 ];
 
 /// The code of ClickHouse 26.8 for an access entity whose file cannot be read (`INCORRECT_ACCESS_ENTITY_DEFINITION`):
@@ -72,8 +74,14 @@ const UNREADABLE: &str = "Code: 515.";
 /// Makes each user of `users` again and sets its password from `<dir>/ch_<user>`. Every file is read before the first
 /// change, so a file that is missing or breaks the file rules changes no user. Then a user whose file ClickHouse cannot
 /// read is dropped, the statements of the applied ClickHouse files that make the users run again (`access`), and each
-/// password is set.
-pub async fn set_users(store: &Store, dir: &Path, users: &[&str]) -> Result<(), UserError> {
+/// password is set. Last, with a `machine` (the ClickHouse share that the binary read from its configuration file),
+/// the reader limits of that machine; with none, the profile keeps the values of the file.
+pub async fn set_users(
+    store: &Store,
+    dir: &Path,
+    users: &[&str],
+    machine: Option<Machine>,
+) -> Result<(), UserError> {
     let mut passwords = Vec::with_capacity(users.len());
     for user in users {
         let file = dir.join(format!("ch_{user}"));
@@ -117,13 +125,20 @@ pub async fn set_users(store: &Store, dir: &Path, users: &[&str]) -> Result<(), 
                 .map_err(UserError::Engine)?;
         }
     }
+    if let Some(m) = machine {
+        limits::set(ch, &ReaderLimits::of(m))
+            .await
+            .map_err(UserError::Engine)?;
+    }
     Ok(())
 }
 
 /// Runs again, in file order, each statement of the applied ClickHouse files that makes what a SQL user needs
 /// (`ACCESS`), as `migrate` ran it, but those that set a password, which the user step sets from the secret files. So a
 /// user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type. Each statement
-/// is safe to run again (`CREATE ... IF NOT EXISTS`, `GRANT`, `REVOKE`, `ALTER` to the same values).
+/// gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`, `GRANT`,
+/// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
+/// earlier content of the file, holds this one after a start.
 async fn access(store: &Store) -> Result<(), Error> {
     let applied: Vec<u32> = clickhouse_ledger(store)
         .await?

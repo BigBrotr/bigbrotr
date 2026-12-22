@@ -224,7 +224,7 @@ impl<'a> Harness<'a> {
         actor::spawn(
             relay,
             url,
-            None,
+            actor::Stored::default(),
             Shared {
                 guard: Guard::default(),
                 resolver: Arc::new(Loopback),
@@ -238,6 +238,7 @@ impl<'a> Harness<'a> {
                 bandwidth: None,
                 samples: false,
                 evidence: false,
+                auth: None,
             },
             pool,
             self.sink.clone(),
@@ -525,6 +526,7 @@ async fn unserved_id_covers_window() {
             method: Method::Req,
             filter: "{}".into(),
             started_ms: now_ms(),
+            retries: None,
         }))
         .await
         .unwrap();
@@ -562,6 +564,7 @@ async fn unserved_id_covers_window() {
         open: Vec::new(),
         credit: 1,
         slots: 1,
+        nip77: true,
         memory: u64::MAX,
         density: Vec::new(),
     };

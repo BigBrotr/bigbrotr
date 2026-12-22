@@ -398,6 +398,7 @@ fn handles_reach_the_role() {
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
 
+    use crate::collect::metrics::AdmitMetrics;
     use crate::metrics::{BigbrotrMetrics, Handles, SpotKind, SpotLabel, SpotResult};
 
     let (listener, addr) = loopback();
@@ -407,6 +408,7 @@ fn handles_reach_the_role() {
             net,
             store,
             bigbrotr,
+            admission,
             census,
         } = handles;
         // The core handle is set by a pool only.
@@ -469,9 +471,9 @@ fn handles_reach_the_role() {
         disk_free_min_bytes.set(29);
         let BigbrotrMetrics {
             live_lag_seconds,
-            spot_checks,
             relays_without_live,
-            clock_offset_seconds,
+            dedupe_hit_ratio,
+            spot_checks,
         } = bigbrotr;
         live_lag_seconds.set(1.5);
         spot_checks
@@ -481,7 +483,15 @@ fn handles_reach_the_role() {
             })
             .inc_by(31);
         relays_without_live.set(32);
-        clock_offset_seconds.set(-0.375);
+        dedupe_hit_ratio.set(0.375);
+        let AdmitMetrics {
+            admitted: _,
+            fallback_queue,
+            unserved_ids,
+        } = admission.clone();
+        admission.count("bad_sig", 35);
+        fallback_queue.set(36);
+        unserved_ids.inc_by(37);
         let CensusMetrics {
             relays,
             last_round_timestamp_seconds,
@@ -520,7 +530,10 @@ fn handles_reach_the_role() {
                 31.0,
             ),
             ("bb_bigbrotr_relays_without_live", 32.0),
-            ("bb_bigbrotr_clock_offset_seconds", -0.375),
+            ("bb_bigbrotr_dedupe_hit_ratio", 0.375),
+            ("bb_bigbrotr_admitted_total{result=\"bad_sig\"}", 35.0),
+            ("bb_bigbrotr_fallback_queue", 36.0),
+            ("bb_bigbrotr_unserved_ids_total", 37.0),
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),

@@ -1,15 +1,18 @@
 //! The NIP-77 client: the reconciliation as a pure state machine (docs/spec/collect.md#nip77). No socket, no clock,
 //! no task: the session sends what `Step::Send` holds and ends on every other step. The reconciliation is the pinned
-//! `negentropy` crate; the frames are those of `msg`.
+//! `negentropy` crate; the frames are those of `msg`. The server side is `server`.
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use bigbrotr_core::{EventId, Window};
+use bigbrotr_core::{EventId, Kind, Window};
 use negentropy::{Bound, Id, Item, Negentropy, NegentropyStorageBase, NegentropyStorageVector};
 
-use crate::msg::{ClientMsg, Malformed, RelayMsg};
+use crate::msg::{ClientMsg, Filter, Malformed, RelayMsg};
+
+mod server;
+pub use server::{Caps, Refused, ServerSet, Session};
 
 /// The largest message inside a NIP-77 session, in bytes (docs/spec/flow.md#path, step 2).
 pub const MESSAGE_MAX: usize = 2 << 20;
@@ -21,7 +24,7 @@ pub const FRAME_MAX: u64 = 500_000;
 /// (docs/spec/collect.md#nip77, "Windows"). It bounds `need`.
 pub const SET_MAX: usize = 1_000_000;
 
-/// Why a reconciliation ended without its lists. Caused by the relay: a session state, never a program error.
+/// Why a reconciliation ended early. Caused by the other side: a session state, never a program error.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NegError {
     /// The window holds no second.
@@ -29,7 +32,7 @@ pub enum NegError {
     /// A frame over `MESSAGE_MAX`, read no further.
     TooLarge,
     /// Not a `COUNT`, `NEG-MSG` or `NEG-ERR` frame of its shape, in strict JSON; or, for the reconciliation, a
-    /// frame of another type.
+    /// frame of another type; or, for the server side, a payload with a range that is not of the protocol's layout.
     Malformed,
     /// The `NEG-MSG` payload is not hex of whole bytes.
     BadHex,
@@ -151,12 +154,17 @@ impl Client {
         &self.sub
     }
 
-    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01).
-    pub fn open(&self) -> ClientMsg {
+    /// `NEG-OPEN` with the window as `since` and `until` (both included by NIP-01), and `kinds` when the session lists
+    /// them: the local set then holds ids of those kinds only (`actor::LocalSet`).
+    pub fn open(&self, kinds: Option<Arc<[Kind]>>) -> ClientMsg {
         ClientMsg::NegOpen {
             sub: self.sub.clone(),
-            since: self.window.t_from,
-            until: self.window.t_to - 1,
+            filter: Filter {
+                kinds,
+                since: Some(self.window.t_from),
+                until: Some(self.window.t_to - 1),
+                limit: None,
+            },
             payload: self.first.clone(),
         }
     }

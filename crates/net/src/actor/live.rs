@@ -1,19 +1,22 @@
 //! The live part of an actor (docs/spec/collect.md#live, docs/spec/collect.md#backoff): one socket with the live
 //! subscription and its recovery, the keepalive, the brakes of the reads and the failure ladder. `subscription`
 //! keeps the live subscription as collect and the clock want it; `frames` reads each message and ends the sessions
-//! of the socket.
+//! of the socket. With `Shared::auth`, a live `REQ` or a recovery that the relay refused for AUTH keeps the socket
+//! while its one `AUTH` waits for its `OK`, and goes out once more after `OK true`; every session that opens on the
+//! socket from then on reads with `access = auth` (docs/spec/collect.md#auth).
 
 mod frames;
+mod nip42;
 mod subscription;
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use bigbrotr_core::Method;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
+use bigbrotr_core::{Access, Method};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
@@ -25,8 +28,9 @@ use super::{
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
+use crate::auth::Nip42;
 use crate::dial::{DialError, Resolve, Socket};
-use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
+use crate::live::{Bucket, PAUSE_LIMIT, Pauses, Stored};
 use crate::msg::{ClientMsg, Filter};
 
 /// A WebSocket ping goes out this long after the socket opened, and again after each ping.
@@ -34,7 +38,7 @@ const PING_EVERY: Duration = Duration::from_secs(60);
 /// Pings in a row that got no pong before the next ping time: the socket closes.
 const MISSED_PONGS: u32 = 2;
 /// With no `EOSE` this long after the live `REQ`, the live session starts at the next event.
-const EOSE_WAIT: Duration = Duration::from_secs(30);
+pub(super) const EOSE_WAIT: Duration = Duration::from_secs(30);
 /// The recovery `REQ` starts this long before the end of the live coverage: the usual clock error of relays and
 /// authors (start value).
 const RECOVERY_MARGIN_S: u64 = 120;
@@ -181,6 +185,8 @@ struct Live {
     unanswered: u32,
     /// The clock time of the last `REQ` (`EOSE_WAIT`).
     asked_at: Duration,
+    /// The events of its answer before `EOSE_WAIT`.
+    stored: Stored,
     /// With `Shared::evidence`: the last `REQ` while it has no first answer (`Report::Answered`).
     awaits: Option<Awaits>,
     filter: Filter,
@@ -214,6 +220,14 @@ struct Live {
 }
 
 impl Live {
+    /// An event of `sub` at the clock time `now` comes before the first answer: no `EOSE` came, and `EOSE_WAIT` has
+    /// not passed.
+    fn waits_at(&self, now: Duration) -> bool {
+        self.session.is_none()
+            && self.unanswered > 0
+            && now.saturating_sub(self.asked_at) < EOSE_WAIT
+    }
+
     /// `sub` is the id of this subscription, or of the one it replaced while no answer to it came yet.
     fn owns(&self, sub: &str) -> bool {
         sub == self.sub || (self.unanswered > 0 && self.old_sub.as_deref() == Some(sub))
@@ -292,6 +306,24 @@ struct Conn {
     renew_at: Option<Duration>,
     /// The token bucket held the reads at the last check of the brakes (`braked`).
     bucket_brakes: bool,
+    /// The NIP-42 state of the socket: its challenge and its one `AUTH` (`crate::auth`).
+    nip42: Nip42,
+    /// The access of every session that opens on the socket: `auth` from the `OK true` of its `AUTH`.
+    access: Access,
+    /// While the `AUTH` of the socket waits for its `OK`.
+    auth_wait: Option<AuthWait>,
+}
+
+/// The `AUTH` of a socket that waits for its `OK` (`nip42::auth_due`).
+#[derive(Clone, Copy)]
+struct AuthWait {
+    /// The clock time at which it went out.
+    at: Duration,
+    /// The time since then in which the socket was not read: a brake of ours, as in `Awaits`.
+    unread: Duration,
+    /// The prefix of the `CLOSED` that refused the live `REQ`, when the relay refused it: it goes out once more after
+    /// `OK true`. A refused recovery needs no mark: its gap is still there (`Actor::gap_from_ms`).
+    live: Option<Closed>,
 }
 
 impl Conn {
@@ -402,7 +434,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         retry::failure(self.failures, now.saturating_sub(first), spread())
     }
 
-    /// A successful request ends the run of failures, and the run of refusals of the host.
+    /// A successful request ends the run of failures; the table hears of it for the run of refusals of the host.
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;
@@ -455,6 +487,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             live: Live {
                 unanswered: 0,
                 asked_at: now,
+                stored: Stored::default(),
                 awaits: None,
                 filter: Filter::default(),
                 session: None,
@@ -493,6 +526,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             pooled: Vec::new(),
             renew_at: None,
             bucket_brakes: false,
+            nip42: Nip42::default(),
+            access: Access::Anon,
+            auth_wait: None,
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
@@ -519,6 +555,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             if self.tick(c).await.is_err() {
                 return self.lost(c).await;
+            }
+            if let Some(after) = self.auth_late(c).await {
+                return after;
             }
             if c.slot.is_none() && (c.want_live.is_some() || c.want_gap) {
                 c.slot = Some(self.ctx.slot());
@@ -674,6 +713,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(a) = c.live.awaits.as_mut() {
                     a.unread += span.min(since_req);
                 }
+                if let Some(w) = c.auth_wait.as_mut() {
+                    w.unread += span.min(now.saturating_sub(w.at));
+                }
             }
             // A report that waited past the pause limit: the limit decides before the next frame is read.
             if c.pauses.unread(now) <= PAUSE_LIMIT {
@@ -681,7 +723,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
-        if silence_at(c).is_some_and(|at| now >= at) {
+        if silence_at(c, self.ctx.silent()).is_some_and(|at| now >= at) {
             self.answered(c, FirstAnswer::Silence, now).await;
         }
         if let Some(done) = self.delivered.ended(now_ms) {
@@ -728,7 +770,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         });
         let times = [
             bucket_end,
-            silence_at(c),
+            silence_at(c, self.ctx.silent()),
+            nip42::auth_due(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,
@@ -746,14 +789,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 }
 
-/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had 30 s of
-/// reading with none, the silence limit. Reading that stopped is no silence of the relay: an answer can wait unread.
-fn silence_at(c: &Conn) -> Option<Duration> {
+/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had `silent`
+/// (`Ctx::silent`) of reading with none. Reading that stopped is no silence of the relay: an answer can wait unread.
+fn silence_at(c: &Conn, silent: Duration) -> Option<Duration> {
     let a = c.live.awaits?;
     c.pauses
         .stopped_ms()
         .is_none()
-        .then(|| c.live.asked_at + a.unread + EOSE_WAIT)
+        .then(|| c.live.asked_at + a.unread + silent)
 }
 
 /// Reading stops at `now`, when it ran.

@@ -1,21 +1,27 @@
-//! `bigbrotr prune --before M` from the binary (docs/spec/cli.md#prune): `since` of `[collect]` in the file of `-c`,
-//! resolved today, goes to the store, which refuses while history would fetch the months again
-//! (docs/spec/config.md#prune). On a terminal without `--confirm` the plan of a dry run comes first, then the month is
-//! asked; in a script `--confirm=<month>` is the answer.
+//! `bigbrotr prune` from the binary (docs/spec/cli.md#prune): the facts of the file of `-c` that the refusals of
+//! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today, whether
+//! `provenance = "all"`, and the level at which `[collect.kinds]` stores the kind of `--kind`. On a terminal without
+//! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the kind, the npub
+//! or the id); in a script `--confirm=<name>` is the answer.
 
 use std::io::IsTerminal;
 
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::OpsCmd;
-use bigbrotr_store::ops::prune::{Args, History};
+use bigbrotr_store::ops::prune::{Action, Args, History};
 
 use crate::cli::{Failure, Global, Out};
-use crate::config::Window;
+use crate::config::{Config, Window, seeds::Seeds};
 use crate::render;
 
 pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
-    match crate::derived(global, out, "prune cannot tell what history asks for") {
-        Ok(derived) => args.since = Some(history(derived.since)),
+    match crate::checked_file(
+        global,
+        Seeds::load(),
+        out,
+        "prune cannot tell what collect would store again",
+    ) {
+        Ok((config, derived)) => file_facts(&mut args, &config, derived.since),
         Err(code) => return code,
     }
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
@@ -26,21 +32,18 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     let ran = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
         if ask {
+            let object = object(&args.action()?);
             let plan = Args {
                 dry_run: true,
                 confirm: None,
                 since: args.since,
-                ..args
+                ..args.clone()
             };
             let plan = OpsCmd::Prune(plan).run(&store).await?;
-            let month = args.before.to_string();
-            let answer = out.ask(
-                |style| render::ops(&plan, style),
-                "Type the month to confirm: ",
-            );
+            let answer = out.ask(|style| render::ops(&plan, style), &prompt(object));
             match answer {
                 Some(answer) => args.confirm = Some(answer),
-                None => return Ok(Err(no_answer(&month))),
+                None => return Ok(Err(no_answer(object, &args.name()))),
             }
         }
         OpsCmd::Prune(args).run(&store).await.map(Ok)
@@ -55,6 +58,15 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     }
 }
 
+/// The facts of the file that the store reads for its refusals, set on `args` for every form: what `since` asks
+/// history for, whether collect writes sightings, and the level of the kind of `--kind` by the precedence of
+/// docs/spec/config.md#kinds.
+fn file_facts(args: &mut Args, config: &Config, since: Window) {
+    args.since = Some(history(since));
+    args.sightings = Some(config.provenance);
+    args.stores = args.kind.map(|kind| config.kinds.level(kind));
+}
+
 /// What `since` asks history for, as the store reads it: a day as its first second. A day before 1970 asks for every
 /// month that a prune can drop, as second 0 does.
 fn history(since: Window) -> History {
@@ -65,12 +77,27 @@ fn history(since: Window) -> History {
     }
 }
 
-/// The input of the terminal ended before an answer: nothing was changed.
-fn no_answer(month: &str) -> Failure {
+/// What the name that confirms `action` is (docs/spec/cli.md#prune).
+fn object(action: &Action) -> &'static str {
+    match action {
+        Action::Before { .. } | Action::Provenance { .. } => "month",
+        Action::Kind { .. } => "kind",
+        Action::Author(_) => "npub",
+        Action::Id(_) => "id",
+    }
+}
+
+/// The question of a terminal: `Type the kind to confirm: ` for `--kind`.
+fn prompt(object: &str) -> String {
+    format!("Type the {object} to confirm: ")
+}
+
+/// The input of the terminal ended before an answer: nothing was changed. `name` is the answer it waited for.
+fn no_answer(object: &str, name: &str) -> Failure {
     Failure::usage(
-        "prune needs the month to go on".into(),
+        format!("prune needs the {object} to go on"),
         "the input ended before an answer; nothing was changed".into(),
-        vec![format!("--confirm={month}")],
+        vec![format!("--confirm={name}")],
     )
 }
 
@@ -90,5 +117,57 @@ mod tests {
         assert_eq!(history(day), History::From(1_735_689_600));
         let old = Date::parse_day("1969-12-31").map(Window::From).unwrap();
         assert_eq!(history(old), History::From(0));
+    }
+
+    #[derive(clap::Parser)]
+    struct Prune {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    // Property: the question names the object of the form and the answer it waits for is the name of the form: the
+    // month of `--before` and of `--provenance`, the kind of `--kind` also beside `--before`, the npub of an author
+    // given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm: 2025-01",
+    // "Type the kind to confirm: 4"; name: the month, the import number, the kind, the npub or the id) and the key
+    // pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
+    #[test]
+    fn the_question_names_the_object() {
+        let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+        for (line, object, name) in [
+            (vec!["--before", "2025-01"], "month", "2025-01"),
+            (
+                vec!["--provenance", "--before", "2025-01"],
+                "month",
+                "2025-01",
+            ),
+            (vec!["--kind", "4", "--to", "lean"], "kind", "4"),
+            (vec!["--kind", "4", "--before", "2025-01"], "kind", "4"),
+            (vec!["--author", hex], "npub", npub),
+            (vec!["--id", hex], "id", hex),
+        ] {
+            let mut args = <Prune as clap::Parser>::try_parse_from(
+                std::iter::once("prune").chain(line.clone()),
+            )
+            .unwrap()
+            .args;
+            args.since = Some(History::LiveOnly);
+            args.stores = Some(bigbrotr_core::Level::Lean);
+            let asked = super::object(&args.action().unwrap());
+            assert_eq!(
+                prompt(asked),
+                format!("Type the {object} to confirm: "),
+                "{line:?}"
+            );
+            let problem = no_answer(asked, &args.name()).problem;
+            assert_eq!(
+                (problem.title, problem.fix),
+                (
+                    format!("prune needs the {object} to go on"),
+                    vec![format!("--confirm={name}")]
+                ),
+                "{line:?}"
+            );
+        }
     }
 }

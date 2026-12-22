@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::relay_state::Outcome;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::backup_proof::{self, Proof};
 use bigbrotr_store::pg::rows::candidate::{self, Attempt, Candidate, Status};
@@ -1203,4 +1204,97 @@ async fn checkpoint_rows() {
         0
     );
     assert_eq!(dump(pg, "part_snapshot").await, Vec::<String>::new());
+}
+
+/// The rows of one tick of maintain: `DiskLow`, `InsertRejected` and `heartbeat`, each with `value` as the tick's mark.
+fn tick(mark: &str, at: u64) -> Vec<Alert> {
+    ["DiskLow", "InsertRejected", "heartbeat"]
+        .map(|alert| Alert {
+            alert: alert.to_owned(),
+            severity: Severity::Warn,
+            state: alert_state::State::Firing,
+            since: Some(t(at)),
+            value: Some(mark.to_owned()),
+            resolved_at: None,
+            notified_at: Some(t(at + 1)),
+            notify_error: None,
+        })
+        .to_vec()
+}
+
+/// The `value` of each `alert_state` row by rule name, read with SQL.
+async fn alert_values(pg: &tokio_postgres::Client) -> Vec<(String, Option<String>)> {
+    pg.query(
+        "SELECT alert, value FROM alert_state ORDER BY alert COLLATE \"C\"",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+// Property: `Coordination::put_alerts` writes the rows of one tick in one transaction and `Coordination::alerts`
+// reads every row: a read while a tick is half written sees every row of the tick before, none of the new one, and a
+// read after its commit sees every row of the new one; each row comes back whole. Race: the new tick is held at its
+// last row by a session that locks that row, so its first rows are written and not committed when the read runs. An
+// empty tick writes nothing; a row that no rule can write (a severity outside the check, planted past it) fails the
+// read, never gives a row without it. Source of truth: the rows written here, read with SQL, and the lock that the
+// test holds.
+#[tokio::test]
+async fn alert_rows_of_one_tick() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let writer = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    assert_eq!(reader.alerts().await.unwrap(), []);
+
+    let one = tick("1", DAY_START);
+    writer.put_alerts(&one).await.unwrap();
+    let mut by_name = one.clone();
+    by_name.sort_by(|a, b| a.alert.cmp(&b.alert));
+    assert_eq!(reader.alerts().await.unwrap(), by_name);
+    writer.put_alerts(&[]).await.unwrap();
+    assert_eq!(reader.alerts().await.unwrap(), by_name);
+
+    let two = tick("2", DAY_START + 10);
+    let last = &two.last().unwrap().alert;
+    pg.batch_execute("BEGIN").await.unwrap();
+    pg.query(
+        "SELECT 1 FROM alert_state WHERE alert = $1 FOR UPDATE",
+        &[last],
+    )
+    .await
+    .unwrap();
+    {
+        let mut call = pin!(writer.put_alerts(&two));
+        until_blocked(pg, &mut call).await;
+        assert_eq!(reader.alerts().await.unwrap(), by_name, "half a tick");
+        pg.batch_execute("COMMIT").await.unwrap();
+        call.await.unwrap();
+    }
+    let mut by_name = two.clone();
+    by_name.sort_by(|a, b| a.alert.cmp(&b.alert));
+    assert_eq!(reader.alerts().await.unwrap(), by_name);
+    assert_eq!(
+        alert_values(pg).await,
+        [
+            ("DiskLow".to_owned(), Some("2".to_owned())),
+            ("InsertRejected".to_owned(), Some("2".to_owned())),
+            ("heartbeat".to_owned(), Some("2".to_owned())),
+        ]
+    );
+
+    pg.batch_execute(
+        "ALTER TABLE alert_state DROP CONSTRAINT alert_state_severity_check; \
+         UPDATE alert_state SET severity = 'info' WHERE alert = 'DiskLow'",
+    )
+    .await
+    .unwrap();
+    let read = reader.alerts().await;
+    assert!(
+        matches!(&read, Err(Error::Postgres { at, .. }) if at == "read the alert state"),
+        "{read:?}"
+    );
 }

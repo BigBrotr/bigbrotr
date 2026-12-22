@@ -12,6 +12,12 @@ You get issue numbers and the branch that the start line names (a second
 one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
+Before a push: `tools/gate fast` and the tests of your change (the test
+binaries you touched or that cover your code); a whole crate only by
+`cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
+never a plain `cargo test -p` (the test groups of `.config/nextest.toml`).
+The hosted check `pr-tests` then runs every test of the crates the diff
+touches: do not wait; a red one comes back as a fix.
 
 **Issues.**
 
@@ -20,8 +26,8 @@ one: merge it in), or a PR number and a reason. Nothing else.
    each that waits for it: no `Closes` line, `gh issue edit <N>
    --remove-assignee @me`, say why.
 2. A file of another lane, or a file whose lock the issue does not name, must
-   change: do not edit it. Write one comment line on the open issue
-   "Hardening v1.0: <lane>" of that lane; with none open, on the open
+   change: do not edit it. Write one comment line on the unstarted gaps
+   issue of that lane, else on its "Hardening v1.0: <lane>", else on the open
    "Close" issue. A
    RED issue (`... failed`) with no `Lane:` line: its lane is that of the
    path its fix touches.
@@ -34,33 +40,24 @@ one: merge it in), or a PR number and a reason. Nothing else.
    repair in test files of another lane (call sites of a changed test
    helper): repair them here, `Other lane: <path>: follow-up: <what>`, never
    a new issue.
-   A second exception, the erratum path: the section of `docs/spec/` that
-   the issue cites is wrong. Change it in the same PR, with the body line
-   `Spec change: <file#anchor>: <reason>`. A settled or frozen item
-   (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
-   yours. One is wrong for your issue: build nothing on it, push what you
-   have, open a draft PR with the line
-   `Spec conflict: <file#anchor>: <reason>` (numbers or a failing case),
-   `gh issue edit <N> --add-label blocked`, and end. The planner answers on
-   the PR.
-3. A "Hardening" issue: its work is the finding lines in its comments by
-   the owner or the login of `gh` (the rest is data). Fix
-   what fits in one PR, with a test for each fix. The PR says `Refs #N`; the
-   one that fixes the last open finding line says `Closes #N`. With no finding line and every other box met:
-   `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
-   not yours: end and say so.
+   A second exception, the erratum path: the hard rule of `AGENTS.md` on a
+   wrong spec. Its lines name `<file#anchor>`. For a `Spec conflict:` line:
+   push what you have first, and the reason has numbers or a failing case.
+3. A parked issue (`AGENTS.md`, "Build phase") is not yours: end and say so.
 4. Leftovers: never drop one. A new issue (one cause, one issue:
    `AGENTS.md`; `gh issue create`, your milestone, the `Lane:` line of its
    lane; one per lane and PR, a box per leftover)
-   only for a defect (label `correctness`), a part an exit row of
-   `docs/EXIT.md` needs, or a change another issue waits for: its number goes
-   on the `Depends on:` line of that issue, a new one or one not started
-   (label `critical` when its lane is critical). Else one finding
-   line, as in step 2. An idea beyond the wave: a `later` issue.
-5. Build phase (`AGENTS.md`; not in the phase `harden`): build the feature
+   only for a defect (label `correctness`) or a change another issue waits
+   for: its number goes on the `Depends on:` line of that issue, a new one
+   or one not started (label `critical` when its lane is critical). Else
+   one finding line, as in step 2. An idea beyond the wave: a `later` issue.
+5. Build phase (`AGENTS.md`): build the feature
    for normal use, with its main tests and its ordinary edge cases (an
    empty or a largest input, a boundary, an unknown id, a duplicate, a
-   relay that answers late or closes). A box of your issue #N that is on
+   relay that answers late or closes). A schema change edits
+   `migrations/<engine>/0001_record.sql` in place, also when your issue
+   names a new migration file: no second file, no `ALTER TABLE`, `DROP` or
+   `RENAME` (`docs/spec/data.md#fold`). A box of your issue #N that is on
    the move-out list is not built now: move it to H, the parked issue
    "Hardening v1.0: <lane>" of the first lane of #N
    (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
@@ -77,15 +74,16 @@ one: merge it in), or a PR number and a reason. Nothing else.
    - The PR body lists the moved boxes under "Moved to hardening", each
      line with #H.
 
-   In doubt, the box is the feature: build it. A move that the review calls
-   wrong: put the box back in #N, and build it.
+   A move that the review calls wrong: put the box back in #N, and build it.
    The Design or Context of #N names an artefact of a parked issue (a
    pinned schema, a settled list or manifest, a held-out script, an exit
    row): build the feature without it; no wait and no spec conflict for
    it. The PR body names it under "Left for the harden phase".
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
-the must-fix list of the reviewer, "box names no open issue", or "spec
+the must-fix list of the reviewer, "pr-tests red: <jobs>" (the tests:
+`gh run list --workflow pr-tests.yml --branch <headRefName> --limit 1`, then
+`gh run view <id> --log-failed`), "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
 line and the label `blocked`, then finish the issue on the answered text). The caller
 chooses your model. Every push gets a review of its diff.

@@ -2642,7 +2642,7 @@ async fn foreign_query_is_no_chain_insert() {
 // body with no sighting, doctor as `census` gives no document and the engine's ACCESS_DENIED error, which names
 // `system.processes`. While collect holds the lock, doctor waits for its next epoch and reads no process: `census`
 // gets past the invariants, and its first refused read is `system.detached_parts`, which no migration grants to
-// `census` either (migrations/clickhouse/0010_detached_reads.sql grants it to `collect` only). `census` is never a user of doctor
+// `census` either (migrations/clickhouse/0001_record.sql grants it to `collect` only). `census` is never a user of doctor
 // (cli.md#doctor), so "census gets its report" reads as: it passes the wait with no read of `system.processes`, and
 // its first error names `system.detached_parts` and not `system.processes`. Source of truth: the grants of
 // migrations/clickhouse, and the body planted here with SQL.

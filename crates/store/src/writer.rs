@@ -7,6 +7,7 @@
 mod census;
 mod chain_id;
 mod cold;
+mod level;
 mod samples;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -32,6 +33,7 @@ pub use census::{
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form};
 pub use cold::{Cold, ColdBytes, Hot};
+pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 

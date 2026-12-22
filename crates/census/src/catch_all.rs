@@ -11,10 +11,13 @@
 //! nothing: the key waits `NO_RESULT_MS` in the memory of the run, so after a restart it is tried once more
 //! (docs/spec/census.md#alias-retest).
 //!
-//! Budget: each test dials inside the budget of its host, as a candidate does (`validate::budget`). A paused host, or
-//! one at its hourly ceiling, gets no test in the pass, and the next pass tries again; a refused answer pauses the host
-//! for both roles. The keys of one host are tested one after the other, `HOST_GAP` apart, at most `PARALLEL` hosts at
-//! once.
+//! Budget: each test takes the turn of its host (`Net::turn`), which the round and the validation attempts take too,
+//! then dials inside the budget of the host, as a candidate does (`validate::budget`). A paused host, or one at its
+//! hourly ceiling, in its rows or in the table of the process (`Turn::open`), gets no test in the pass, and the next
+//! pass tries again; a refused answer pauses the host for both roles. The keys of one host are tested one after the
+//! other, at most `PARALLEL` hosts at once. The sockets and the requests of the tests are in the census part of the
+//! shared limits (`Net::new`), beside those of the checks and of the validation attempts: 4 sockets on an address, 2
+//! requests to a host in any minute.
 //!
 //! The scope of a pass is read at its start: a relay set `dormant` meanwhile leaves its key in that pass, and the next
 //! pass, after the next stored epoch, reads it.
@@ -35,7 +38,7 @@ use bigbrotr_store::pg::{EndpointKey, Network, RelayEndpoint, State};
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::checks::{HOST_GAP, Net, PARALLEL, system_time, unix_ms};
+use crate::checks::{Net, PARALLEL, Turn, system_time, unix_ms};
 use crate::monitor::{self, Open, Read, ReadEnd};
 use crate::validate::{self, Budget};
 
@@ -168,10 +171,10 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
         }
     }
 
-    /// One pass at the time of `clock`: the due keys (`due`), the keys of one host one after the other, `HOST_GAP`
-    /// apart when one dialled, at most `PARALLEL` hosts at once. Each result is written as soon as its test ends, with
-    /// the time of `clock` at the start of the test as its `catch_all_at`. `Err` at the first read or write that
-    /// fails: the next pass tests the keys it left.
+    /// One pass at the time of `clock`: the due keys (`due`), the keys of one host one after the other, each in the
+    /// turn of the host, at most `PARALLEL` hosts at once. Each result is written as soon as its test ends, with the
+    /// time of `clock` at the start of the test, once its turn has come, as its `catch_all_at`. `Err` at the first read
+    /// or write that fails: the next pass tests the keys it left.
     pub async fn pass(&self, store: &Store, clock: &dyn chain::Clock) -> Result<(), Error> {
         let now_ms = clock.now_ms();
         let relays = store.relay_endpoints().await.map_err(Error::Store)?;
@@ -214,25 +217,19 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
         keys: Vec<Due>,
     ) -> Result<Tally, Error> {
         let mut tally = Tally::default();
-        let mut dialed = false;
         for d in keys {
-            if dialed {
-                self.net.clock.sleep(HOST_GAP).await;
-            }
-            let at_ms = clock.now_ms();
             let Some(url) = random_path(&d.relay, &d.key.parent, rand::random()) else {
                 tracing::warn!(
                     host = d.key.host,
                     "the URL rules refuse the random path of a parent path: no test"
                 );
-                dialed = false;
                 tally.no_result += 1;
-                self.wait(d.key, at_ms);
+                self.wait(d.key, clock.now_ms());
                 continue;
             };
-            let tested = self.test(&url, at_ms).await;
-            dialed = tested.is_some();
-            let step1 = match tested {
+            let turn = self.net.turn(&url).await;
+            let at_ms = clock.now_ms();
+            let step1 = match self.test(turn, &url, at_ms).await {
                 None => {
                     tally.late += 1;
                     continue;
@@ -269,9 +266,10 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
             .insert(key, at_ms.saturating_add(NO_RESULT_MS));
     }
 
-    /// The test of the random path `url` at `at_ms` (the instant of its count): the budget of its host, the `open` and
-    /// the `read`, then the pause of a refused answer. `None`: no dial, as the budget or a pause held it.
-    async fn test(&self, url: &RelayUrl, at_ms: i64) -> Option<Step1> {
+    /// The test of the random path `url` at `at_ms` (the instant of its count), in the `turn` of its host: the budget
+    /// of the host, the `open` and the `read`, then the pause of a refused answer. `None`: no connection, as the
+    /// budget or a pause held it.
+    async fn test(&self, turn: Turn, url: &RelayUrl, at_ms: i64) -> Option<Step1> {
         let net = self.net;
         let at = system_time(at_ms);
         if validate::budget(net, url, at).await != Budget::Dial {
@@ -280,7 +278,7 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
         // The test writes no `open` row, so the sockets of the host are not counted. The random path has no relay row,
         // so its request, as its refusal, goes into the day counters of no relay (data.md#postgresql), as a
         // candidate's.
-        let (open, read, _) = net.open_read(url, 0).await;
+        let (open, read, _) = net.open_read(turn, url, 0).await?;
         if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
             let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
             net.table.refused(url, refusal, own, spread);

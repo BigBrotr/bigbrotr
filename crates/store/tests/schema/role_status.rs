@@ -4,22 +4,18 @@
 //! the rows with SQL written here, never with the functions under test.
 
 use std::pin::pin;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bigbrotr_store::Error;
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Mode, Options, POSTGRES};
+use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
-use tokio::time::timeout;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::{dump, second, sqlstate, until_blocked};
 use crate::rows::{DAY_START, gov, t};
-
-/// A hang guard of the migration, never a measure.
-const HANG: Duration = Duration::from_secs(120);
 
 /// The row of `role` written at the tick `at`, by the run that started at `since`.
 fn row(role: Role, at: u64, state: State, since: u64, fields: Value) -> RoleStatus {
@@ -356,44 +352,18 @@ async fn list_reads_the_snapshot_of_status() {
     tx.commit().await.unwrap();
 }
 
-// Property: a reader that races the migration of the table never gets a wrong row. Before the migration its read is
-// an error, the missing table (42P01), not an empty list; a status snapshot opened before the migration does not hold
-// the migration back and reads no row, also after a role wrote one; a read after both gives that row. Source of
-// truth: the files of the ledger that the test applies, and the row written here.
+// Property: the read of the status rows never takes a database with no table for a database with no row: before
+// `migrate` the read is an error, the missing table (42P01), not an empty list; after `migrate` and the write of a
+// role it gives that row. Source of truth: the empty database of the test, and the row written here.
 #[tokio::test]
-async fn read_across_the_migration() {
+async fn read_before_the_migration_is_an_error() {
     let db = TempDb::unmigrated().await;
-    let at = POSTGRES
-        .iter()
-        .position(|m| m.name == "role_status")
-        .unwrap();
-    let earlier = Options {
-        files: Files {
-            clickhouse: CLICKHOUSE,
-            postgres: &POSTGRES[..at],
-        },
-        ..Options::new()
-    };
-    timeout(HANG, migrations::run(db.store(), &earlier))
-        .await
-        .unwrap()
-        .unwrap();
-
-    let mut reader = second(&db).await;
+    let reader = second(&db).await;
     let missing = role_status::list(&reader).await;
     assert_eq!(sqlstate(&missing).as_deref(), Some("42P01"), "{missing:?}");
 
-    let tx = snapshot(&mut reader).await;
-    assert_eq!(governor::read(&tx).await.unwrap(), None);
-    let applied = timeout(HANG, migrations::migrate(db.store(), Mode::Apply))
-        .await
-        .unwrap()
-        .unwrap();
-    // The files from role_status on: those after it in the ledger come with it.
-    assert_eq!(
-        applied.iter().map(|s| s.name).collect::<Vec<_>>(),
-        POSTGRES[at..].iter().map(|m| m.name).collect::<Vec<_>>()
-    );
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(role_status::list(&reader).await.unwrap(), []);
     let maintain = row(
         Role::Maintain,
         DAY_START + 10,
@@ -402,8 +372,5 @@ async fn read_across_the_migration() {
         json!({"next": []}),
     );
     role_status::upsert(db.postgres(), &maintain).await.unwrap();
-    assert_eq!(role_status::list(&tx).await.unwrap(), []);
-    tx.commit().await.unwrap();
-
     assert_eq!(role_status::list(&reader).await.unwrap(), [maintain]);
 }

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{Verdict, VerdictState};
+use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, Uri};
@@ -24,7 +25,6 @@ use tokio::sync::mpsc;
 use super::anchor;
 use super::eval::Change;
 use crate::date::unix_ms;
-use crate::key::{Refused, read_secret};
 
 /// The variables that name the two secret files.
 pub(crate) const NOTIFY_FILE: &str = "BIGBROTR_NOTIFY_URL_FILE";
@@ -356,7 +356,6 @@ impl Courier {
         let targets = Arc::clone(&self.targets);
         let client = self.client.clone();
         let tx = self.answers.0.clone();
-        let user_agent = crate::config::relays_see();
         tokio::spawn(async move {
             let request = match &sent {
                 Sent::Notify { doc, .. } => targets.notify.as_ref().map(|t| {
@@ -365,14 +364,14 @@ impl Courier {
                         .method(Method::POST)
                         .uri(t.url.clone())
                         .header(hyper::header::CONTENT_TYPE, "application/json")
-                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
                         .body(Full::new(Bytes::from(body)))
                 }),
                 Sent::Heartbeat => targets.heartbeat.as_ref().map(|t| {
                     Request::builder()
                         .method(Method::GET)
                         .uri(t.url.clone())
-                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
                         .body(Full::new(Bytes::new()))
                 }),
             };

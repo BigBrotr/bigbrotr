@@ -10,9 +10,10 @@ use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
     POSTGRES, SCHEMA_WAIT, SchemaLock, Target, migrate, statements,
 };
-use bigbrotr_store::ops::backup::manifest::{Cut, Manifest, ManifestFormat, SchemaVersions};
+use bigbrotr_store::ops::backup::manifest::{
+    Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
+};
 use bigbrotr_store::ops::backup::target::Target as BackupTarget;
-use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -301,7 +302,8 @@ const CASES_AT_ONCE: usize = 4;
 
 // Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
 // next migrate: it succeeds, the ledger has one row per file, and the schema equals that of a migrate that never
-// stopped. The files before the stopped one are applied with their ledger rows, as a real run leaves them.
+// stopped, and the mark of the file is gone. The files before the stopped one are applied with their ledger rows,
+// and the stopped one has its mark, as a real run leaves them.
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
 // pair migrated in one run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
@@ -354,11 +356,7 @@ async fn stopped_at(
             .param("password", db.clickhouse_password())
             .execute()
     };
-    run("CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
-         sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
-         SETTINGS fsync_after_insert = 1, fsync_part_directory = 1")
-        .await
-        .unwrap();
+    run(LEDGER).await.unwrap();
     for (before, row) in CLICKHOUSE[..j].iter().zip(ledger.iter()) {
         for s in statements(before.sql) {
             run(s).await.unwrap();
@@ -372,6 +370,9 @@ async fn stopped_at(
             .await
             .unwrap();
     }
+    // The mark that migrate writes before the first statement of a file: its name and its fingerprint.
+    let (version, name, sha256) = &ledger[j];
+    mark(&db, &format!("applying {version:04}_{name} {sha256}")).await;
     for s in &statements(m.sql)[..cut] {
         run(s).await.unwrap();
     }
@@ -382,6 +383,72 @@ async fn stopped_at(
         .unwrap_or_else(|e| panic!("{at}: {e}"));
     assert_eq!(without_time(&ch_ledger(&db).await), *ledger, "{at}");
     assert_eq!(ch_schema(&db).await, *whole, "{at}");
+    assert_eq!(marked(&db).await, "", "{at}: the mark is gone");
+}
+
+/// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
+const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
+     sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+
+/// Writes the mark of a ClickHouse file that is being applied: the comment of the ledger table.
+async fn mark(db: &TempDb, text: &str) {
+    db.clickhouse()
+        .query_raw(&format!(
+            "ALTER TABLE schema_migrations MODIFY COMMENT '{text}'"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The mark of the ClickHouse ledger, empty with none.
+async fn marked(db: &TempDb) -> String {
+    db.clickhouse()
+        .query(
+            "SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 'schema_migrations'",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: `migrate` goes on only with a ClickHouse database that its own file left half built. A database with a
+// table and neither a ledger row nor a mark, and a database with the mark of another fingerprint, are refused with
+// exit 2 and the message that names the file and the data folder, by Apply and by Check, and nothing is written: no
+// table and no ledger row in either engine. Hostile: the table is `sessions` with one column, as another content of
+// the file could have made it and as `CREATE TABLE IF NOT EXISTS` would keep it (the failing input of the review of
+// #2272); the mark has the fingerprint of no file. Source of truth: the tables of both engines before and after,
+// and docs/spec/data.md#migrations ("Run again").
+#[tokio::test]
+async fn half_built_by_another_file_is_refused() {
+    for with_mark in [false, true] {
+        let db = TempDb::unmigrated().await;
+        db.clickhouse()
+            .query("CREATE TABLE sessions (id UInt64) ENGINE = MergeTree ORDER BY id")
+            .execute()
+            .await
+            .unwrap();
+        if with_mark {
+            db.clickhouse().query_raw(LEDGER).execute().await.unwrap();
+            mark(&db, &format!("applying 0001_record {}", "0".repeat(64))).await;
+        }
+        let before = tables(&db).await;
+        for mode in [Mode::Apply, Mode::Check] {
+            let e = migrate(db.store(), mode).await.unwrap_err();
+            let msg = e.to_string();
+            assert!(
+                e.exit_code() == 2
+                    && msg.contains("migrations/clickhouse/0001_record.sql")
+                    && msg.contains("BIGBROTR_DATA"),
+                "mark {with_mark}, {mode:?}: {msg}"
+            );
+        }
+        assert_eq!(tables(&db).await, before, "mark {with_mark}");
+        if with_mark {
+            assert!(ch_ledger(&db).await.is_empty());
+        }
+    }
 }
 
 // Property: migrate writes one `collect_fence` row, and neither a second migrate nor the insert of its file run again
@@ -401,10 +468,9 @@ async fn collect_fence_once() {
     let first = tokens().await;
     assert_eq!(first.len(), 1);
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "collect_fence").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO collect_fence "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -432,10 +498,9 @@ async fn collect_stop_once() {
         .await
         .unwrap();
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "collect_stop").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO collect_stop "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -462,10 +527,9 @@ async fn chain_token_once_and_query_id_only() {
     let first = tokens().await;
     assert_eq!(first.len(), 1);
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "chain_token").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO chain_token "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -506,89 +570,6 @@ async fn chain_token_once_and_query_id_only() {
 
 /// A guard against a hang only: every wait of these tests ends on a fact long before it.
 const HANG: Duration = Duration::from_secs(120);
-
-// Property: a journal row that an earlier binary wrote, before the file that adds the samples columns, keeps its
-// sightings through that file and reads with no samples, and the delete by the content that `read` gives takes it.
-// Source of truth: the row written here with SQL in the columns of the earlier files, its 87 bytes laid out by hand
-// as docs/spec/data.md#postgresql gives them, and the defaults of `m` and `samples` there.
-#[tokio::test]
-async fn journal_row_before_samples_reads_none() {
-    let db = TempDb::unmigrated().await;
-    let at = POSTGRES
-        .iter()
-        .position(|m| m.name == "journal_samples")
-        .unwrap();
-    let earlier = Options {
-        files: Files {
-            clickhouse: CLICKHOUSE,
-            postgres: &POSTGRES[..at],
-        },
-        ..Options::new()
-    };
-    timeout(HANG, migrations::run(db.store(), &earlier))
-        .await
-        .unwrap()
-        .unwrap();
-    let mut rows = Vec::new();
-    rows.extend_from_slice(&1u16.to_le_bytes());
-    rows.extend_from_slice(&[0xaa; 32]);
-    rows.extend_from_slice(&1_700_000_000u64.to_le_bytes());
-    rows.extend_from_slice(&[0xbb; 32]);
-    rows.extend_from_slice(&17u32.to_le_bytes());
-    rows.push(2);
-    rows.extend_from_slice(&(-5i64).to_le_bytes());
-    db.postgres()
-        .execute(
-            "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (12, 20796, 1, $1)",
-            &[&rows],
-        )
-        .await
-        .unwrap();
-
-    let applied = migrate(db.store(), Mode::Apply).await.unwrap();
-    assert!(
-        applied.iter().any(|s| s.name == "journal_samples"),
-        "{applied:?}"
-    );
-    let entry = Entry {
-        kind: 1,
-        pubkey: [0xaa; 32],
-        created_at: 1_700_000_000,
-        id: [0xbb; 32],
-        relay: 17,
-        method: 2,
-        first_seen: -5,
-    };
-    let read = epoch_journal::read(db.postgres()).await.unwrap();
-    assert_eq!(
-        read,
-        [Journal {
-            epoch: 12,
-            ins: 20_796,
-            entries: vec![entry],
-            samples: vec![],
-        }]
-    );
-    let row = &read[0];
-    assert!(
-        epoch_journal::delete(
-            db.postgres(),
-            row.epoch,
-            row.ins,
-            &row.entries,
-            &row.samples
-        )
-        .await
-        .unwrap()
-    );
-    let left: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM epoch_journal", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(left, 0);
-}
 
 /// A ClickHouse file of a test after the files of this binary: `n` after the last one.
 fn after(n: u32, name: &'static str, sql: &'static str) -> Migration {
@@ -1231,6 +1212,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
             clickhouse: 1,
             postgres: 1,
         },
+        schema_files: SchemaFiles::default(),
         epoch: Cut {
             last_acked: None,
             ins: None,
@@ -1341,6 +1323,130 @@ async fn pre_backup_required() {
     let doc = run(3, true, false).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::Skipped);
     assert_eq!(doc.applied[0].name, "probe_three");
+}
+
+/// The rows of `migration_announce` as text, read with SQL of this test.
+async fn announce_rows(db: &TempDb) -> Vec<String> {
+    db.postgres()
+        .query("SELECT t::text FROM migration_announce t ORDER BY 1", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+// Property: a build whose version has a suffix asks for the backup of its version without the suffix, the tag that
+// `upgrade` takes: `0.2.0-next` needs `pre-0.2.0`, and so does `0.2.0-rc-1` (the part before the first `-`). Hostile:
+// a complete backup tagged with the suffix, `pre-0.2.0-next`, is not that backup: the pending migration exits 2, names
+// `bigbrotr backup run --tag pre-0.2.0`, and leaves the ledgers, the tables and the announcement as they were. With a
+// backup tagged `pre-0.2.0`, `--plan` finds it and the migration applies; a newer backup tagged `pre-0.2.0-rc` is not
+// the one of `0.2.0-rc-1`. Sources of truth: docs/spec/deploy.md#upgrade and docs/spec/cli.md#upgrade (the tag
+// without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this
+// test.
+#[tokio::test]
+async fn pre_backup_suffix() {
+    let db = TempDb::new().await;
+    let folder = Folder::new(&db);
+    let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
+    let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
+    let chain = with(&extra);
+    let run = async |release: &'static str, n: usize, plan: bool| -> Result<MigrateDoc, Error> {
+        let o = Options {
+            files: files(&chain[..CLICKHOUSE.len() + n]),
+            backup: Some(&target),
+            release,
+            plan,
+            ..Options::new()
+        };
+        migrations::run(db.store(), &o).await
+    };
+    let state = async || {
+        (
+            ch_ledger(&db).await,
+            pg_ledger(&db).await,
+            tables(&db).await,
+            announce_rows(&db).await,
+        )
+    };
+    db.clickhouse()
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+
+    // a. Only the tag with the suffix: refused, nothing written.
+    folder.manifest(
+        "2026-12-18T0900Z",
+        &manifest("2026-12-18T0900Z", Some("pre-0.2.0-next")),
+    );
+    let before = state().await;
+    let e = run("0.2.0-next", 1, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(
+        e.to_string()
+            .contains("run bigbrotr backup run --tag pre-0.2.0 first"),
+        "{e}"
+    );
+    assert!(
+        matches!(&e, Error::MigrateRefused { fix, .. } if fix.starts_with("bigbrotr backup run --tag pre-0.2.0;")),
+        "{e}"
+    );
+    assert_eq!(state().await, before);
+    let plan = run("0.2.0-next", 1, true).await.unwrap();
+    assert_eq!(
+        (plan.backup.result, plan.backup.tag.as_str()),
+        (BackupResult::Missing, "pre-0.2.0")
+    );
+
+    // b. The tag without the suffix: found, and the migration applies.
+    folder.manifest(
+        "2026-12-18T1000Z",
+        &manifest("2026-12-18T1000Z", Some("pre-0.2.0")),
+    );
+    let plan = run("0.2.0-next", 1, true).await.unwrap();
+    assert_eq!(
+        (
+            plan.backup.result,
+            plan.backup.tag.as_str(),
+            plan.backup.id.as_deref()
+        ),
+        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
+    );
+    assert_eq!(state().await, before, "--plan writes nothing");
+    let doc = run("0.2.0-next", 1, false).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Found);
+    assert_eq!(
+        doc.applied
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["probe"]
+    );
+    assert!(has_table(&db, "probe").await);
+
+    // c. A version with two dashes: the part before the first one.
+    folder.manifest(
+        "2026-12-18T1100Z",
+        &manifest("2026-12-18T1100Z", Some("pre-0.2.0-rc")),
+    );
+    let plan = run("0.2.0-rc-1", 2, true).await.unwrap();
+    assert_eq!(
+        (
+            plan.backup.result,
+            plan.backup.tag.as_str(),
+            plan.backup.id.as_deref()
+        ),
+        (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
+    );
+    let doc = run("0.2.0-rc-1", 2, false).await.unwrap();
+    assert_eq!(
+        doc.applied
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>(),
+        ["probe_two"]
+    );
 }
 
 // Property: a ledger row whose SHA-256 differs from the file makes migrate exit 2 with a message that names the
@@ -1686,7 +1792,7 @@ async fn batch_epochs(db: &TempDb) -> Vec<i64> {
 }
 
 // Property: a `batch` row is written only while no session holds the schema lock in exclusive mode
-// (0011_batch_fence.sql, docs/spec/deploy.md#upgrade, #1898): beside a role's shared hold it is written; beside an
+// (trigger batch_fence, docs/spec/deploy.md#upgrade, #1898): beside a role's shared hold it is written; beside an
 // exclusive hold, as a `migrate` that applies, it is refused with SQLSTATE 55P03 and nothing of its statement stays,
 // for collect and for an import; a transaction that wrote one holds off an exclusive take until it ends. Hostile: one
 // statement of two rows, the first of them before any refusal, refused whole. Race: the exclusive take while the

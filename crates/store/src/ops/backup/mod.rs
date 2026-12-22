@@ -762,7 +762,8 @@ async fn backup(
     }
     let newest = existing.last();
 
-    let (postgres, files, pg_schema, cut) = copy_postgres(lock.pg(), target, id).await?;
+    let (postgres, files, (pg_schema, pg_files), cut) =
+        copy_postgres(lock.pg(), target, id).await?;
     let Copied {
         tables,
         entries,
@@ -785,6 +786,11 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the ClickHouse ledger"))?;
+    let ch_files: Vec<String> = ch
+        .query("SELECT CAST(sha256 AS String) FROM schema_migrations ORDER BY version")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the ClickHouse ledger"))?;
     let named: BTreeSet<&str> = entries.iter().map(|e| e.piece.as_str()).collect();
     let pieces_shared = entries
         .iter()
@@ -800,6 +806,10 @@ async fn backup(
         schema: manifest::SchemaVersions {
             clickhouse: ch_schema,
             postgres: pg_schema,
+        },
+        schema_files: manifest::SchemaFiles {
+            clickhouse: ch_files,
+            postgres: pg_files,
         },
         epoch: cut,
         tables: entries.clone(),
@@ -835,12 +845,21 @@ async fn backup(
 }
 
 /// Every table of the PostgreSQL database, `COPY ... TO STDOUT` in text format, in one `REPEATABLE READ READ ONLY`
-/// transaction, so all come from one instant; with the ledger version and the last acknowledged epoch of that instant.
+/// transaction, so all come from one instant; with the ledger version, the fingerprints of the ledger by version, and
+/// the last acknowledged epoch of that instant.
 async fn copy_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     id: &str,
-) -> Result<(PostgresDone, Vec<PostgresFile>, u32, manifest::Cut), Error> {
+) -> Result<
+    (
+        PostgresDone,
+        Vec<PostgresFile>,
+        (u32, Vec<String>),
+        manifest::Cut,
+    ),
+    Error,
+> {
     pg.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .map_err(pg_error("begin the PostgreSQL copy"))?;
@@ -862,6 +881,16 @@ async fn copy_postgres(
         .await
         .map_err(pg_error("read the PostgreSQL ledger"))?
         .get(0);
+    let schema_files: Vec<String> = pg
+        .query(
+            "SELECT sha256::text FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the PostgreSQL ledger"))?
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
     let cut = pg
         .query_opt(
             "SELECT epoch, ins FROM batch ORDER BY epoch DESC LIMIT 1",
@@ -911,7 +940,12 @@ async fn copy_postgres(
         last_acked: cut.as_ref().map(|r| r.get(0)),
         ins: cut.as_ref().map(|r| r.get(1)),
     };
-    Ok((done, files, u32::try_from(schema).unwrap_or(0), cut))
+    Ok((
+        done,
+        files,
+        (u32::try_from(schema).unwrap_or(0), schema_files),
+        cut,
+    ))
 }
 
 /// One active partition of a record table now.
@@ -1512,21 +1546,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property (restricted): a credentials file of mode 0000, and a file of mode 0600 in a folder of mode 0000, are
-    // refused with exit 2 and the error of the system, which names the file and no byte of it; with the folder 0700
-    // the file is used. Before the fix the text was `cannot be read: permission denied`, with no rule of the loader.
-    // Source of truth: the permissions set here. Not as root, which may open any file.
+    // Property (restricted): a credentials file of mode 0000 is refused by its mode, and a file of mode 0600 in a
+    // folder of mode 0000 with the error of the system, each with exit 2, the name of the file and no byte of it; with
+    // the folder 0700 the file is used. Source of truth: docs/spec/security.md#secrets ("File rules") and the
+    // permissions set here. Not as root, which may open any file.
     #[test]
     fn credentials_unreadable_files() {
         let dir = folder("closed");
         let path = file(&dir, "backup_credentials", MARKED, 0o000);
-        let denied = "Permission denied (os error 13)";
-        assert_eq!(refused(&path), denied);
+        let mode = refused(&path);
+        assert!(mode.starts_with("mode 0000: "), "{mode}");
         std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
         std::fs::set_permissions(&dir, Permissions::from_mode(0o000)).unwrap();
         let inside = credentials_in(&path);
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(rule(&path, inside), denied);
+        assert_eq!(rule(&path, inside), "Permission denied (os error 13)");
         assert!(used(&path).as_bytes() == MARKED);
         std::fs::remove_dir_all(&dir).unwrap();
     }
