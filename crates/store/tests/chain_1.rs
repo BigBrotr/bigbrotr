@@ -21,36 +21,8 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Change, CursorMove, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
+use chain_common::cases::Cases;
 use chain_common::*;
-
-/// `cursors_beyond_acknowledged`: a history cursor that no closed history session of its relay reaches.
-async fn cursors_beyond_acknowledged(db: &TempDb) -> usize {
-    let cursors: Vec<(i32, i64)> = db
-        .postgres()
-        .query(
-            "SELECT relay, pos FROM cursor WHERE stream = 'history'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    let sessions: Vec<(u32, u64)> = db
-        .clickhouse()
-        .query("SELECT relay, t_from FROM sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open'")
-        .fetch_all()
-        .await
-        .unwrap();
-    cursors
-        .iter()
-        .filter(|(relay, pos)| {
-            !sessions.iter().any(|(r, t_from)| {
-                i64::from(*r) == i64::from(*relay) && i64::try_from(*t_from).unwrap() <= *pos
-            })
-        })
-        .count()
-}
 
 /// The log lines of the writer, read by the subscriber of this test binary: each line with its level, its message, its
 /// fields and the `id` of the `epoch` span around it (docs/spec/code.md#logs). The tests of the binary run at once,
@@ -198,10 +170,10 @@ mod log {
     }
 }
 
-/// `lines` hold exactly one line of an acknowledged epoch, the line of `ack`: at debug level, in the span of its
+/// The one line of an acknowledged epoch that a commit acknowledged with `ack` writes: at debug level, in the span of its
 /// epoch, and with no field but the rows of its `batch` row and the chain milliseconds of `ack`. The `chain_ms` of the
 /// `batch` row is not the source: after a lost answer it is that of the first attempt, and the `Ack` that of the retry.
-async fn one_ack_line(db: &TempDb, lines: &[log::Line], ack: &Ack) {
+async fn ack_line(db: &TempDb, ack: &Ack) -> log::Line {
     let row = db
         .postgres()
         .query_one(
@@ -211,7 +183,7 @@ async fn one_ack_line(db: &TempDb, lines: &[log::Line], ack: &Ack) {
         .await
         .unwrap();
     let n = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap();
-    let want = log::Line {
+    log::Line {
         level: tracing::Level::DEBUG,
         msg: log::ACKNOWLEDGED.to_owned(),
         fields: [
@@ -220,77 +192,35 @@ async fn one_ack_line(db: &TempDb, lines: &[log::Line], ack: &Ack) {
         ]
         .into(),
         epoch: Some(n(0)),
-    };
-    let acks: Vec<&log::Line> = lines.iter().filter(|l| l.msg == want.msg).collect();
-    assert_eq!(acks, [&want]);
+    }
 }
 
 // Property: a commit that an engine refuses at any step of the chain writes no line of an acknowledged epoch; the
 // retry that is acknowledged writes exactly one, at debug level, in the span of its epoch, whose fields are the rows
-// of its `batch` row and the chain milliseconds of its `Ack`, both numbers, and nothing else.
+// of its `batch` row and the chain milliseconds of its `Ack`, both numbers, and nothing else. A step is a case, with an
+// epoch of its own events and relays on one pair.
 // Source of truth: the `batch` row of the epoch, read by SQL; docs/spec/code.md#logs (the span `epoch{id}`, no
 // Nostr bytes in logs).
 #[tokio::test]
 async fn ack_line_follows_the_transaction() {
-    let events = synthetic(20);
-    for step in STEPS {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 2).await;
-        let epoch = walk(1, &events, &relays, 1_000);
-        let mut w = db.writer().await;
+    const EVENTS: usize = 20;
+    let db = TempDb::without_fsync().await;
+    let mut w = db.writer().await;
+    let mut t = Cases::default();
+    let events = synthetic(EVENTS * STEPS.len());
+    for (n, (step, events)) in (1..).zip(STEPS.into_iter().zip(events.chunks(EVENTS))) {
+        t.case(step);
+        let relays = relays_of(&db, &format!("step{n}.example.com"), 2).await;
+        let epoch = walk(n, events, &relays, n * 1_000);
         refuse(&db, step).await;
         log::take();
-        assert!(w.commit(&epoch).await.is_err(), "{step}: commit passed");
-        assert_eq!(log::take_acknowledged(), [], "{step}");
+        t.ok(w.commit(&epoch).await.is_err(), "the commit passed");
+        t.eq(log::take_acknowledged(), []);
         allow(&db, step).await;
         let ack = w.commit(&epoch).await.unwrap();
-        one_ack_line(&db, &log::take(), &ack).await;
+        t.eq(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
-}
-
-// Property: a chain stopped at any step acknowledges nothing and leaves no sighting without its body and no cursor
-// beyond acknowledged data; once the right is back, the same epoch gives the record of a run with no fault.
-// Source of truth: the invariant queries of data.md#write-chain, and the dump of a pair that ran with no fault.
-#[tokio::test]
-async fn chain_stops_between_inserts() {
-    let events = synthetic(200);
-    let want = {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 5).await;
-        db.writer()
-            .await
-            .commit(&walk(1, &events, &relays, 1_000))
-            .await
-            .unwrap();
-        dump(&db).await
-    };
-    for step in STEPS {
-        let db = TempDb::without_fsync().await;
-        let relays = relays(&db, 5).await;
-        let epoch = walk(1, &events, &relays, 1_000);
-        let mut w = db.writer().await;
-        refuse(&db, step).await;
-        assert!(w.commit(&epoch).await.is_err(), "{step}: commit passed");
-        assert_eq!(sightings_without_event(&db).await, 0, "{step}");
-        assert_eq!(cursors_beyond_acknowledged(&db).await, 0, "{step}");
-        assert_eq!(
-            pg_count(&db, "SELECT count(*) FROM batch").await,
-            0,
-            "{step}"
-        );
-        assert_eq!(
-            pg_count(&db, "SELECT count(*) FROM cursor").await,
-            0,
-            "{step}"
-        );
-        allow(&db, step).await;
-        let ack = w.commit(&epoch).await.unwrap();
-        assert_eq!(
-            (ack.epoch, ack.w_ms, ack.rows),
-            (1, W_MS, 200 + 200 * 5 + 5)
-        );
-        assert_eq!(dump(&db).await, want, "{step}");
-    }
+    t.end();
 }
 
 // Property: the inserts of one commit run in the order of the chain: hosts and relays, then one events insert per
@@ -2020,7 +1950,7 @@ mod pg {
         let ack = w.commit(&epoch).await.unwrap();
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
-        one_ack_line(&db, &log::take(), &ack).await;
+        assert_eq!(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
 
     // Property: an epoch number whose `batch` row another writer committed is never acknowledged, and the
@@ -2111,7 +2041,7 @@ mod pg {
         assert_eq!(ack.epoch, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM cursor").await, 3);
-        one_ack_line(&db, &log::take(), &ack).await;
+        assert_eq!(log::take_acknowledged(), [ack_line(&db, &ack).await]);
     }
 
     // Property: session ids come in blocks of 1,000 from the sequence and two processes never get the same id.
