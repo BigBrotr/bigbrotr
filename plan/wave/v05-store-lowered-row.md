@@ -3,7 +3,7 @@ Type: Feature
 Labels: critical
 Milestone: v0.5
 Lane: store-schema, store, store-ops
-Depends on: v04-core-meta-two-tags
+Depends on: #2382
 
 **Goal.** The record can hold an event at a lower level for good: no repeated body, import, raised level or `prune --kind` brings its content back.
 
