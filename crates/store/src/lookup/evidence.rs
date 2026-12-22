@@ -5,24 +5,27 @@
 //! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
 //! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
+use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use bigbrotr_core::Class;
 use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, LimitedAnswer, LimitedRounds, OpenCheck, OpenSuccess,
     Phases, ReadCheck, RefusedAnswer,
 };
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
-    self, Attempt, CheckReason, Open, Outcome, Read, Relay, Round, Slice, Writer,
+    self, Attempt, CheckReason, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
 };
+use bigbrotr_core::{Class, RelayId};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 
+use super::relay::system_time;
 use super::{LookupError, Reads};
 use crate::census_reads::{self, word};
 use crate::writer::COLLECT_METHOD;
-use crate::{Error, ch_error};
+use crate::{Error, Store, ch_error};
 
 pub(super) const HOUR_MS: i64 = 3_600_000;
 pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
@@ -367,6 +370,62 @@ pub(super) async fn facts(
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// The `limited` rounds of 24 h of a set of relays, and the relays that had them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimitedCount {
+    pub rounds: u64,
+    pub relays: u64,
+}
+
+/// The relays whose rounds `limited_rounds` judges at once.
+const JUDGED_AT_ONCE: usize = 8;
+
+/// The `limited` rounds in the 24 h before `now_ms` of the relays `of`: for each relay the count that its document has
+/// (`judge`). Only the relays with a failed connection in the 24 h, and with a socket that delivered in them or a 503
+/// while a socket to the host was open, are judged: no other relay has such a round.
+pub async fn limited_rounds(
+    store: &Store,
+    of: &HashSet<RelayId>,
+    now_ms: i64,
+) -> Result<LimitedCount, LookupError> {
+    let reads = Reads::of(store).await?;
+    let day = now_ms - DAY_MS;
+    let relays: Vec<(u32, u32)> = reads
+        .query(
+            "SELECT relay, host FROM checks \
+             WHERE type IN ('open', 'read', 'live') AND at >= fromUnixTimestamp64Milli(?) \
+             GROUP BY relay, host \
+             HAVING countIf(type != 'live' AND status = 'fail') > 0 \
+                AND countIf(type = 'live' OR (type = 'open' AND http_status = 503 AND host_sockets > 0)) > 0 \
+             ORDER BY relay",
+        )
+        .bind(day - LIVE_BUCKET_MS)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the relays with a failed connection"))?;
+    // From the last answered round that the 503 rule reads on.
+    let from = day - LIMITED_503_MS;
+    let rounds = store.rounds(system_time(from), system_time(now_ms)).await?;
+    let (reads, rounds) = (&reads, &rounds);
+    stream::iter(
+        relays
+            .into_iter()
+            .filter(|(relay, _)| of.contains(&RelayId(*relay))),
+    )
+    .map(|key| async move {
+        let lines = lines(reads, key, from, now_ms).await?;
+        Ok(judge(rounds, &lines, now_ms)?.limited.count)
+    })
+    .buffer_unordered(JUDGED_AT_ONCE)
+    .try_fold(LimitedCount::default(), |sum, n| async move {
+        Ok(LimitedCount {
+            rounds: sum.rounds + n,
+            relays: sum.relays + u64::from(n > 0),
+        })
+    })
+    .await
 }
 
 /// One connection to the relay: its `open` row, the `read` row of its writer that follows it, and the attempt that

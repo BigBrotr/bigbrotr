@@ -10,12 +10,14 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::relay_state::ChangeReason;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
+use crate::lookup::registry::STATE_REASON;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::candidate::{self, Status as Candidate};
 use crate::pg::rows::job;
@@ -188,6 +190,10 @@ pub struct StoredRound {
 pub struct CensusStatus {
     /// One item per pair of state and health that has relays, in the order of the stored words.
     pub relays: Vec<RelayCount>,
+    /// The health and the `refused_since` of each `active` relay in a run of refused rounds.
+    pub refused: Vec<(Health, SystemTime)>,
+    /// The `dormant` relays whose state has the reason `refused-30d`.
+    pub dormant_refused: u64,
     pub candidates_waiting: u64,
     pub candidates_expired: u64,
     /// `None` when no session holds the census lock exclusively: no census runs.
@@ -313,13 +319,14 @@ impl Store {
             })
             .await
         };
-        let ((relays, waiting, expired, holder), (newest_round, record)) =
-            tokio::try_join!(registry, self.census_record())?;
+        let (registry, (newest_round, record)) = tokio::try_join!(registry, self.census_record())?;
         Ok(CensusStatus {
-            relays,
-            candidates_waiting: waiting,
-            candidates_expired: expired,
-            holder,
+            relays: registry.relays,
+            refused: registry.refused,
+            dormant_refused: registry.dormant_refused,
+            candidates_waiting: registry.waiting,
+            candidates_expired: registry.expired,
+            holder: registry.holder,
             newest_round,
             rounds_unknown: record.rounds_unknown,
             checks_rows: record.checks_rows,
@@ -363,8 +370,17 @@ impl Store {
     }
 }
 
-/// The PostgreSQL part of `census_status`: relays by state and health, candidates waiting and expired, the holder.
-async fn registry(c: &mut Client) -> Result<(Vec<RelayCount>, u64, u64, Option<Holder>), Error> {
+/// The PostgreSQL part of `CensusStatus`.
+struct Registry {
+    relays: Vec<RelayCount>,
+    refused: Vec<(Health, SystemTime)>,
+    dormant_refused: u64,
+    waiting: u64,
+    expired: u64,
+    holder: Option<Holder>,
+}
+
+async fn registry(c: &mut Client) -> Result<Registry, Error> {
     let at = "read the census registry";
     let tx = c
         .build_transaction()
@@ -389,6 +405,27 @@ async fn registry(c: &mut Client) -> Result<(Vec<RelayCount>, u64, u64, Option<H
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
+    let refused = tx
+        .query(
+            "SELECT r.health, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
+             WHERE r.state = 'active' AND s.refused_since IS NOT NULL ORDER BY r.id",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| Ok((get::<Word<Health>>(r, 0, at)?.0, get(r, 1, at)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let dormant_refused = tx
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM relay r WHERE r.state = 'dormant' AND ({STATE_REASON}) = $1"
+            ),
+            &[&ChangeReason::Refused30d.as_str()],
+        )
+        .await
+        .map_err(pg_error(at))
+        .and_then(|r| count(&r, 0, at))?;
     let (mut waiting, mut expired) = (0, 0);
     for r in tx
         .query(
@@ -419,7 +456,14 @@ async fn registry(c: &mut Client) -> Result<(Vec<RelayCount>, u64, u64, Option<H
         .transpose()?;
     // It wrote nothing: the commit only frees the snapshot.
     tx.commit().await.map_err(pg_error(at))?;
-    Ok((relays, waiting, expired, holder))
+    Ok(Registry {
+        relays,
+        refused,
+        dormant_refused,
+        waiting,
+        expired,
+        holder,
+    })
 }
 
 fn get<'a, T: FromSql<'a>>(row: &'a Row, i: usize, at: &str) -> Result<T, Error> {

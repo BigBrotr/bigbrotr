@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_census::canary::Canary;
+use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::{CensusCmd, cycle, status};
@@ -19,6 +19,7 @@ use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::{Error, Store, engine_hosts};
 use tokio::sync::oneshot;
 
@@ -34,7 +35,7 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
     if cmd.is_role() {
         role(global, out)
     } else {
-        status_command(out)
+        status_command(global, out)
     }
 }
 
@@ -47,15 +48,7 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 /// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
 fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
-    // `config check` refuses a file with no seed list, and its lines are canonical: a file that passed has them all.
-    let list: Vec<RelayUrl> = match &seeds {
-        Some(Ok(list)) => list
-            .lines
-            .iter()
-            .filter_map(|l| canonical(&l.url).ok())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let list = urls(seeds.as_ref());
     let (config, derived) =
         match crate::checked_file(global, seeds, out, "the census does not start") {
             Ok(file) => file,
@@ -160,6 +153,19 @@ fn role(global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// The URLs of the seed list. `config check` refuses a file with no seed list, and its lines are canonical: with a file
+/// that passed, they are all of them.
+fn urls(seeds: Option<&Result<Seeds, String>>) -> Vec<RelayUrl> {
+    match seeds {
+        Some(Ok(list)) => list
+            .lines
+            .iter()
+            .filter_map(|l| canonical(&l.url).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The dialer of the role: the dial guard that refuses the addresses `engines` of the engines on every port (step 8 of
 /// docs/spec/census.md#dial-guard), and the one table of the process, paced at the census gap `gap`.
 pub(crate) fn net<R: Resolve>(
@@ -206,9 +212,15 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     }
 }
 
-/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The addresses beside the counts are
-/// one more read, of `checks` (`status::addresses`).
-fn status_command(out: &Out) -> u8 {
+/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The file gives the canary pool: its
+/// `[census] canary`, or else the seed list. Exit 2 with a file that `config check` refuses.
+fn status_command(global: &Global, out: &Out) -> u8 {
+    let seeds = Seeds::load();
+    let list = urls(seeds.as_ref());
+    let config = match crate::checked_file(global, seeds, out, "census status does not run") {
+        Ok((config, _)) => config,
+        Err(code) => return code,
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -216,14 +228,16 @@ fn status_command(out: &Out) -> u8 {
     let read = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
         let s = store.census_status().await?;
-        Ok::<_, Error>((s, status::addresses(&store).await?))
+        let (mut pools, as_of) = (Pools::new(&config.canary, &list), now_ms());
+        let beside = status::beside(&store, &s, &mut pools, as_of).await?;
+        Ok::<_, LookupError>(status::document(&s, &beside, as_of))
     });
     match read {
-        Ok((s, addresses)) => {
-            let doc = status::document(&s, &addresses, now_ms());
-            out.document(&doc, |style| crate::render::census::status(&doc, style))
+        Ok(doc) => out.document(&doc, |style| crate::render::census::status(&doc, style)),
+        Err(LookupError::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => {
+            Failure::internal("census status has no document".into(), e.to_string()).print(out)
         }
-        Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
     }
 }
 

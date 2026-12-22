@@ -47,6 +47,25 @@ fn env(db: &TempDb) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// `env` with the ClickHouse admin of the test in place of `census`, as a user of the host runs a command.
+fn admin_env(db: &TempDb) -> Vec<(&'static str, String)> {
+    let mut env = env(db);
+    for (key, v) in &mut env {
+        if *key == "BIGBROTR_CLICKHOUSE_URL" {
+            *v = clickhouse_admin_url(db);
+        }
+    }
+    env
+}
+
+/// The document that `bigbrotr <args> --json` prints.
+fn document(args: &[&str], env: &[(&str, String)]) -> serde_json::Value {
+    let out = bigbrotr(&[args, &["--json"]].concat(), env);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {stderr}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 /// The file `name` with `text`, in the target folder of the tests.
 fn file(name: &str, text: &str) -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("census");
@@ -455,8 +474,13 @@ mod role_status {
 }
 
 mod status {
-    use bigbrotr_census::cycle;
+    use std::time::UNIX_EPOCH;
 
+    use bigbrotr_census::canary::Pools;
+    use bigbrotr_census::cycle;
+    use bigbrotr_core::url::canonical;
+
+    use super::record::{self, Chk, DAY, HOUR, MIN, R, SLICE};
     use super::*;
 
     // Property: `census status --json` is `bigbrotr.census.status/1` with the counts by state and health of the
@@ -469,20 +493,8 @@ mod status {
     async fn counts_equal_registry() {
         let db = TempDb::new().await;
         let counts = seed(&db).await;
-        let admin = vec![
-            ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
-            ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
-        ];
-        let read = |env: &[(&str, String)]| {
-            let out = bigbrotr(&["census", "status", "--json"], env);
-            assert_eq!(
-                out.status.code(),
-                Some(0),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
-        };
+        let admin = admin_env(&db);
+        let read = |env: &[(&str, String)]| document(&["census", "status"], env);
         let doc = read(&admin);
         assert_eq!(doc["format"], "bigbrotr.census.status/1");
         assert_eq!(doc["ok"], false);
@@ -563,6 +575,228 @@ mod status {
             )),
             "{text}"
         );
+    }
+
+    /// Writes the change to `dormant` of `relay` at `at` for `reason`, after a change to `active` 20 days before it.
+    async fn dormant(db: &TempDb, relay: u32, at: i64, reason: &str) {
+        let log = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) VALUES \
+             ($1, $2, NULL, 'active', 'unknown', 'validated'), ($1, $3, 'active', 'dormant', 'down', $4)";
+        let time = |ms: i64| UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs());
+        db.postgres()
+            .execute(
+                log,
+                &[
+                    &relay.cast_signed(),
+                    &time(at - 20 * DAY),
+                    &time(at),
+                    &reason,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn count(db: &TempDb, sql: &str) -> u64 {
+        let n: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        n.unsigned_abs()
+    }
+
+    // Property: `refusing` and `paused` are the `active` relays by the words that `relay show` has for them, in each of
+    // its four words; the `limited` rounds of 24 h and their relays are those of `relay show` (a refused or failed check
+    // while a socket delivers; a 503 with no `Retry-After` while a socket to the host is open), without those of 25 h
+    // ago, of a relay with failed checks alone, of an alias and of a `dormant` relay; `dormant.refused` counts the
+    // relays whose newest change of state has the reason `refused-30d`; the canary fields are those of the pool of the
+    // census for the same rows. Source of truth: docs/spec/census.md#refusals, #health-evidence, #reading and #canary;
+    // the SQL of this test, and the documents of `relay show`.
+    #[tokio::test]
+    async fn v03_counts() {
+        let db = record::database().await;
+        let now = record::now_ms();
+        let url = |id: u32| format!("wss://s{id}.example");
+        let relay = |id, state, health| R {
+            state,
+            ..R::active(id, &url(id), id, health)
+        };
+        let relays = [
+            relay(1, "active", "up"),
+            relay(2, "active", "up"),
+            relay(3, "active", "flaky"),
+            relay(4, "active", "down"),
+            relay(5, "active", "up"),
+            relay(6, "active", "up"),
+            relay(7, "active", "flaky"),
+            relay(8, "dormant", "down"),
+            relay(9, "dormant", "down"),
+            relay(10, "dormant", "down"),
+            relay(11, "alias", "unknown"),
+        ];
+        record::registry(&db, &relays, now).await;
+        record::rounds(&db, now - 16 * DAY, now).await;
+        // One minute into the slice that ended `ago` before the newest one, and the `live` row of a socket in it.
+        let at = |ago: i64| now - now.rem_euclid(SLICE) - SLICE - ago + MIN;
+        let live = |id, ago| Chk::live(id, id, at(ago) - 30_000, at(ago) + 2 * MIN);
+        let mut rows = Vec::new();
+        // The runs: 2 days of 429; 8 days of 429, of 403, and of 403 from the bot protection of a CDN.
+        for (id, days, http) in [(1, 2, 429), (2, 8, 429), (3, 8, 403), (4, 8, 403)] {
+            for ago in [days * DAY, HOUR] {
+                let mut round = record::refused_round(id, id, at(ago), http);
+                round[0].cf_mitigated = (id == 4).then_some("challenge");
+                rows.extend(round);
+            }
+            record::status(&db, id, ("refused", now), Some(at(days * DAY)), None).await;
+        }
+        for (id, ago) in [
+            (5, 2 * HOUR),
+            (5, 23 * HOUR),
+            (5, 25 * HOUR),
+            (8, HOUR),
+            (11, HOUR),
+        ] {
+            rows.push(live(id, ago));
+            rows.extend(record::refused_round(id, id, at(ago), 429));
+        }
+        // 5 answered twice and 6 once in the 7 days before this UTC day; the 503 of 6 is within 7 days of its answer.
+        rows.extend(record::answered(5, 5, at(3 * DAY)));
+        rows.extend(record::answered(5, 5, at(4 * DAY)));
+        rows.extend(record::answered(6, 6, at(4 * DAY)));
+        for (id, sockets) in [(6, 1), (7, 0)] {
+            let mut round = record::refused_round(id, id, at(3 * HOUR), 503);
+            round[0].host_sockets = sockets;
+            rows.extend(round);
+        }
+        record::checks(&db, &rows).await;
+        dormant(&db, 8, now - 2 * DAY, "down-7d").await;
+        dormant(&db, 9, now - 3 * DAY, "refused-30d").await;
+        // Once dormant by refusals, then back, then dormant by failures.
+        dormant(&db, 10, now - 25 * DAY, "refused-30d").await;
+        dormant(&db, 10, now - 2 * DAY, "down-7d").await;
+
+        let env = admin_env(&db);
+        let doc = document(&["census", "status"], &env);
+        let as_of = doc["as_of_ms"].as_i64().unwrap();
+        let of = |words: &str| {
+            format!(
+                "SELECT count(*) FROM relay r JOIN relay_status s ON s.relay = r.id WHERE r.state = 'active' \
+                   AND s.refused_since {words} to_timestamp({}::float8 / 1000)",
+                as_of - 7 * DAY
+            )
+        };
+        let (rounds, of_relays): (u64, u64) = db
+            .clickhouse()
+            .query(
+                "SELECT count(), uniqExact(relay) FROM checks \
+                 WHERE type = 'open' AND status = 'fail' AND toUnixTimestamp64Milli(at) >= ? AND relay <= 7 \
+                   AND ((relay, toStartOfFiveMinutes(at)) IN \
+                          (SELECT relay, toStartOfFiveMinutes(at) FROM checks WHERE type = 'live') \
+                        OR (http_status = 503 AND host_sockets > 0))",
+            )
+            .bind(as_of - DAY)
+            .fetch_one()
+            .await
+            .unwrap();
+        let (refusing, paused) = (count(&db, &of("<=")).await, count(&db, &of(">")).await);
+        assert_eq!(
+            (refusing, paused, rounds, of_relays),
+            (3, 1, 3, 2),
+            "the rows of this test"
+        );
+        let active = &doc["active"];
+        let field = |key: &str| active[key].as_u64().unwrap();
+        assert_eq!(
+            (
+                field("refusing"),
+                field("paused"),
+                field("limited_rounds_24h"),
+                field("limited_relays_24h")
+            ),
+            (refusing, paused, rounds, of_relays)
+        );
+        assert_eq!(doc["dormant"]["refused"], 1);
+
+        // The same relays, as `relay show` has them.
+        let shown: Vec<(Option<String>, u64)> = (1..=7)
+            .map(|id| {
+                let relay = document(&["relay", "show", &url(id)], &env);
+                let words = relay["refused"]["words"].as_str().map(str::to_owned);
+                (words, relay["limited"]["count"].as_u64().unwrap())
+            })
+            .collect();
+        let words: Vec<Option<&str>> = shown.iter().map(|s| s.0.as_deref()).collect();
+        assert_eq!(
+            words,
+            [
+                Some("paused"),
+                Some("refuses"),
+                Some("refuses_daily"),
+                Some("bot_protection"),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(shown.iter().map(|s| s.1).sum::<u64>(), rounds);
+        assert_eq!(
+            u64::try_from(shown.iter().filter(|s| s.1 > 0).count()).unwrap(),
+            of_relays
+        );
+
+        // The pool of 5, 6 and the seed of the file, and the one whose turn it was.
+        let store = db.store_as("census").await;
+        let seeds = [canonical("wss://seed1.example.net").unwrap()];
+        let ended = doc["round"]["finished_ms"].as_i64().unwrap();
+        let registry = store.census_relays().await.unwrap().relays;
+        let of = Installation::read(&store).await.unwrap();
+        let pool = Pools::new(&[], &seeds)
+            .at(&store, &registry, of, ended)
+            .await
+            .unwrap();
+        let mut urls: Vec<String> = pool.turn().iter().map(|u| u.as_str().to_owned()).collect();
+        let first = urls[0].clone();
+        urls.sort();
+        assert_eq!(urls, [url(5), url(6), seeds[0].as_str().to_owned()]);
+        assert_eq!(doc["checks"]["canary_pool"], 3);
+        assert_eq!(doc["checks"]["canary_now"], serde_json::json!([first]));
+    }
+
+    // Property: one `dormant` relay with the reason `refused-30d` and one `active` relay whose run of refused rounds is
+    // 8 days read apart from the relays that are down: the document has 1 in `dormant.refused` and in
+    // `active.refusing`, and no `active` relay by health; the text prints "down 0 · refused 1" and "refuses this
+    // installation 1". Source of truth: docs/spec/census.md#reading and #refusals ("in place of the health word").
+    #[tokio::test]
+    async fn refusals_apart() {
+        let db = record::database().await;
+        let now = record::now_ms();
+        let relays = [
+            R::active(1, "wss://refuses.example", 1, "up"),
+            R {
+                state: "dormant",
+                ..R::active(2, "wss://refused.example", 2, "down")
+            },
+        ];
+        record::registry(&db, &relays, now).await;
+        record::status(&db, 1, ("refused", now), Some(now - 8 * DAY), None).await;
+        dormant(&db, 2, now - DAY, "refused-30d").await;
+
+        let env = admin_env(&db);
+        let doc = document(&["census", "status"], &env);
+        assert_eq!(
+            (&doc["dormant"]["refused"], &doc["active"]["refusing"]),
+            (&serde_json::json!(1), &serde_json::json!(1))
+        );
+        assert_eq!(
+            doc["relays"],
+            serde_json::json!([{"state": "dormant", "health": "down", "relays": 1}])
+        );
+        let out = bigbrotr(&["census", "status"], &env);
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8(out.stdout).unwrap();
+        for line in [
+            "active\t1 relays on 0 addresses and 0 CDN addresses\n",
+            "-\tup 0\tflaky 0\tdown 0\tunknown 0\trefuses this installation 1\n",
+            "-\tdown 0\trefused 1\n",
+        ] {
+            assert!(text.contains(line), "{line:?}: {text}");
+        }
     }
 }
 
@@ -771,18 +1005,8 @@ mod census_status {
             })
             .collect();
         record::checks(&db, &rows).await;
-        let env = vec![
-            ("BIGBROTR_CLICKHOUSE_URL", clickhouse_admin_url(&db)),
-            ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
-        ];
-        let out = bigbrotr(&["census", "status", "--json"], &env);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let env = admin_env(&db);
+        let doc = document(&["census", "status"], &env);
         assert_eq!(
             (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
             (&serde_json::json!(2), &serde_json::json!(1)),

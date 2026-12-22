@@ -1217,6 +1217,7 @@ async fn pause_rounds() {
 }
 
 mod cycle {
+    use bigbrotr_census::canary::Pools;
     use bigbrotr_census::status;
 
     use super::*;
@@ -1271,9 +1272,10 @@ mod cycle {
             .unwrap();
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
 
-        let addresses = status::addresses(&store).await.unwrap();
         let read = store.census_status().await.unwrap();
-        let doc = status::document(&read, &addresses, T0);
+        let mut pools = Pools::new(&[], &[]);
+        let beside = status::beside(&store, &read, &mut pools, T0).await.unwrap();
+        let doc = status::document(&read, &beside, T0);
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));
         assert_eq!((doc.dormant.addresses, doc.dormant.addresses_cdn), (0, 0));

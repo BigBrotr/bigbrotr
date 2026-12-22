@@ -13,7 +13,7 @@ mod event;
 mod evidence;
 mod page;
 mod pages;
-mod registry;
+pub(crate) mod registry;
 mod relay;
 mod relays;
 
@@ -36,6 +36,7 @@ use crate::{Error, Store, ch_error};
 pub use addresses::{AddressCount, address_counts};
 pub use candidates::{Candidate, Candidates};
 pub use event::{Found, Plan};
+pub use evidence::{LimitedCount, limited_rounds};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays};
