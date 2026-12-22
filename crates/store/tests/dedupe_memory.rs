@@ -4,9 +4,10 @@
 //! test allocates beside it, and no memory that an earlier measure freed is used again unseen.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::dedupe::Map;
 use bigbrotr_store::testkit::TempDb;
 
@@ -46,20 +47,37 @@ fn measuring() -> Option<u64> {
     Some(std::env::var(MEASURE).ok()?.parse().unwrap())
 }
 
-/// Runs `test` of this binary alone in a new process with `ids`, and returns the peak it wrote.
-fn measure(test: &str, ids: u64) -> u64 {
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args([test, "--exact", "--nocapture", "--test-threads=1"])
-        .env(MEASURE, ids.to_string())
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{test} with {ids} ids: {err}");
-    err.lines()
-        .find_map(|l| l.strip_prefix("peak="))
-        .unwrap_or_else(|| panic!("{test} with {ids} ids wrote no peak: {err}"))
-        .parse()
-        .unwrap()
+/// Runs `test` of this binary alone in a new process for each of `counts`, all at once, and returns each count with the
+/// peak that its process wrote.
+fn measure(test: &str, counts: &[u64]) -> Vec<(u64, u64)> {
+    let runs: Vec<_> = counts
+        .iter()
+        .map(|ids| {
+            Command::new(std::env::current_exe().unwrap())
+                .args([test, "--exact", "--nocapture", "--test-threads=1"])
+                .env(MEASURE, ids.to_string())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    // Every process has ended before the first failure is told.
+    let outs: Vec<_> = runs
+        .into_iter()
+        .map(|run| run.wait_with_output().unwrap())
+        .collect();
+    let peak = |ids: u64, out: Output| {
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{test} with {ids} ids: {err}");
+        err.lines()
+            .find_map(|l| l.strip_prefix("peak="))
+            .unwrap_or_else(|| panic!("{test} with {ids} ids wrote no peak: {err}"))
+            .parse()
+            .unwrap()
+    };
+    let peaks = counts.iter().zip(outs);
+    peaks.map(|(ids, out)| (*ids, peak(*ids, out))).collect()
 }
 
 /// The peak of the start load of `ids` ids, two sightings each, as the SQL user `collect`.
@@ -83,47 +101,42 @@ async fn start_load(ids: u64) -> u64 {
     peak
 }
 
-/// 7/8 of 2^20: the most ids that a power-of-two table of 2^20 slots holds, the one count where such a table has no
-/// slot of rounding beyond its load factor.
-const IDS: u64 = 917_504;
-/// The bound of the peak per id at that count, from before the map had a table of its own: 72 B.
-const PEAK_PER_ID: u64 = 72;
+/// The most ids that a power-of-two table of 2^20 slots holds at a load factor of 7/8, the one count where such a table
+/// has no slot of rounding beyond its load factor; and the bound of the peak per id at that count, from before the map
+/// had a table of its own.
+const FULL: (u64, u64) = (917_504, 72);
 
-// Property: the start load costs the entries of the map alone: its peak resident set over the start is at most
-// `PEAK_PER_ID` B per id, with two sightings per id. Source of truth: the kernel's peak resident set of the process,
-// against the per-entry size of docs/spec/collect.md#dedupe-map.
-#[tokio::test]
-async fn start_load_costs_the_entries_alone() {
-    if let Some(ids) = measuring() {
-        eprintln!("peak={}", start_load(ids).await);
-        return;
-    }
-    let peak = measure("start_load_costs_the_entries_alone", IDS);
-    assert!(
-        peak <= PEAK_PER_ID * IDS,
-        "peak {peak} B over the load: {} B per id",
-        peak / IDS
+/// Judges the peak of `ids` ids against `bound`.
+fn at_most(t: &mut Cases, ids: u64, peak: u64, bound: u64) {
+    t.case(format!("{ids} ids, at most {bound} B"));
+    t.ok(
+        peak <= bound,
+        format!("peak {peak} B, {} B per id", peak / ids),
     );
 }
 
-// Property: the map costs at most 64 B per id plus a fixed bound at any id count: at two counts just above a power of
-// two, where a power-of-two table doubles its slots. The table of `dev` before #1403 (std's HashMap of 57 B slots)
-// costs 114 B per id at 2^20 + 1 ids, above the bound at both counts. At 2^21 + 1 ids `FIXED` hides at most 4 B per id
-// above 64. Source of truth: the kernel's peak resident set of a process that does the start load alone, against
-// docs/spec/collect.md#dedupe-map.
+// Property: the start load costs the entries of the map alone, at most 64 B per id plus a fixed bound at any id count,
+// with two sightings per id: at two counts just above a power of two, where a power-of-two table doubles its slots, and
+// at the count `FULL`, where one is full, at most 72 B per id. The table of `dev` before #1403 (std's HashMap of 57 B
+// slots) costs 114 B per id at 2^20 + 1 ids, above the bound at the first two counts. At 2^21 + 1 ids `FIXED` hides at
+// most 4 B per id above 64. Source of truth: the kernel's peak resident set of a process that does the start load
+// alone, against docs/spec/collect.md#dedupe-map.
 #[tokio::test]
 async fn map_costs_64_bytes_per_id_at_any_count() {
     if let Some(ids) = measuring() {
         eprintln!("peak={}", start_load(ids).await);
         return;
     }
-    for ids in [(1 << 20) + 1, (1 << 21) + 1] {
-        let peak = measure("map_costs_64_bytes_per_id_at_any_count", ids);
-        assert!(
-            peak <= MAP_PER_ID * ids + FIXED,
-            "{ids} ids: peak {peak} B, {} B per id",
-            peak / ids
-        );
+    let counts = [FULL.0, (1 << 20) + 1, (1 << 21) + 1];
+    let mut t = Cases::default();
+    for (ids, peak) in measure("map_costs_64_bytes_per_id_at_any_count", &counts) {
+        // At `FULL` its own bound is the lower one.
+        let full = if ids == FULL.0 {
+            FULL.1 * ids
+        } else {
+            u64::MAX
+        };
+        at_most(&mut t, ids, peak, full.min(MAP_PER_ID * ids + FIXED));
     }
 }
 
@@ -160,12 +173,9 @@ async fn a_flood_of_ids_costs_64_bytes_per_id() {
         eprintln!("peak={peak}");
         return;
     }
-    for ids in [(1 << 20) + 1, 3 << 20] {
-        let peak = measure("a_flood_of_ids_costs_64_bytes_per_id", ids);
-        assert!(
-            peak <= MAP_PER_ID * ids + FIXED,
-            "{ids} ids: peak {peak} B, {} B per id",
-            peak / ids
-        );
+    let counts = [(1 << 20) + 1, 3 << 20];
+    let mut t = Cases::default();
+    for (ids, peak) in measure("a_flood_of_ids_costs_64_bytes_per_id", &counts) {
+        at_most(&mut t, ids, peak, MAP_PER_ID * ids + FIXED);
     }
 }

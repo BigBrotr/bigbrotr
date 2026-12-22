@@ -12,7 +12,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Kind, PubKey};
 
 use super::form::{
-    DASH, DOT, count, day, labelled, milli, minute, second, secs_ms, span, table, word,
+    DASH, DOT, Listing, count, day, labelled, milli, minute, second, secs_ms, span, table, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use crate::cli::Style;
@@ -176,7 +176,7 @@ fn legend(s: &mut String, p: &Presence, created_at: u64) {
 }
 
 /// `event --absence`: each relay of the page with its word, the time its absence holds from, and its proof.
-pub(crate) fn absence(page: &SightingsDoc, style: &Style) -> String {
+pub(crate) fn absence(page: &SightingsDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if page.provenance == Provenance::Off {
         let _ = writeln!(s, "provenance not recorded in this period");
@@ -222,7 +222,8 @@ pub(crate) fn absence(page: &SightingsDoc, style: &Style) -> String {
         })
         .collect();
     let header = ["RELAY", "PRESENCE", "AS OF (UTC)", "PROOF"];
-    table(&mut s, style, "", &header, &[], &rows);
+    listing.rows(&mut s, style, &header, &[], &rows);
+    listing.next(&mut s, style, page.next.as_ref());
     s
 }
 

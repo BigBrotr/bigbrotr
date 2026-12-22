@@ -8,7 +8,7 @@
 
 mod addresses;
 mod candidates;
-mod cursor;
+pub(crate) mod cursor;
 mod event;
 mod evidence;
 mod page;
@@ -286,12 +286,13 @@ struct Body {
     content: Option<String>,
     sig: Option<String>,
     level: String,
-    ins: u16,
+    /// Days since 1970-01-01.
+    insert_day: u16,
 }
 
 /// The columns of `Body`, as every view of a body names them.
 const BODY: &str =
-    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
+    "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, insert_day";
 
 /// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
 const LIST_BYTES: usize = 196_608;

@@ -182,7 +182,7 @@ fn s(text: &str) -> String {
 // from") and the rows read here with SQL.
 #[tokio::test]
 async fn relay_state_apply_is_atomic() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (_, relays) = host(&db, "state.example.com", 1).await;
     let r = relays[0];
@@ -397,7 +397,7 @@ async fn repeat_rows(pg: &tokio_postgres::Client) -> Vec<(String, i32, i64, Opti
 // partition is compacted") and the rows read here with SQL.
 #[tokio::test]
 async fn repeats_in_epoch_transaction() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let mut own = second(&db).await;
 
@@ -485,7 +485,7 @@ async fn repeats_in_epoch_transaction() {
 // samples columns) and the rows read here with SQL.
 #[tokio::test]
 async fn epoch_journal_second_writer() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let other = second(&db).await;
     let entries = [entry(3, 0)];
@@ -521,7 +521,7 @@ async fn epoch_journal_second_writer() {
 // rows read here with SQL.
 #[tokio::test]
 async fn announce_is_one_row() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let rows = || async {
         pg.query("SELECT id, version, at FROM migration_announce", &[])
@@ -654,7 +654,7 @@ fn attempt_cols(r: &CandRow) -> (i16, Option<SystemTime>, Option<String>, String
 // failure), the DDL of docs/spec/data.md#postgresql, and the rows read here with SQL.
 #[tokio::test]
 async fn candidate_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     const A: &str = "wss://a.example.com";
     let a = cand(A, DAY_START + 100);
@@ -874,7 +874,7 @@ async fn candidate_rows() {
 // random_doc_norm also with no document") and the rows read here with SQL.
 #[tokio::test]
 async fn endpoint_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (h, _) = host(&db, "path.example.com", 0).await;
     let rows = || async {
@@ -988,7 +988,7 @@ async fn endpoint_rows() {
 // rows read here with SQL.
 #[tokio::test]
 async fn checkpoint_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
 
     // derived
@@ -1019,7 +1019,7 @@ async fn checkpoint_rows() {
 
     // level_raise
     let raise = LevelRaise {
-        tbl: level_raise::Table::Current,
+        tbl: level_raise::Table::Deletion,
         kind: 30_023,
         raised: t(DAY_START),
         state: level_raise::State::Waiting,
@@ -1040,7 +1040,7 @@ async fn checkpoint_rows() {
     .unwrap();
     assert_eq!(
         dump(pg, "level_raise").await,
-        ["(current,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
+        ["(deletion,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
     );
 
     // invariant_day
@@ -1282,7 +1282,7 @@ async fn alert_values(pg: &tokio_postgres::Client) -> Vec<(String, Option<String
 // test holds.
 #[tokio::test]
 async fn alert_rows_of_one_tick() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let writer = Coordination::connect(&db.postgres_url()).await.unwrap();
     let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -1343,7 +1343,7 @@ async fn alert_rows_of_one_tick() {
 // 65,535 import runs", "never reused") and u16::MAX.
 #[tokio::test]
 async fn import_id_bounds() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let next = |pg| async move {
         let row = tokio_postgres::Client::query_one(pg, "SELECT nextval('import_id')", &[]).await?;
         Ok::<i64, tokio_postgres::Error>(row.get(0))

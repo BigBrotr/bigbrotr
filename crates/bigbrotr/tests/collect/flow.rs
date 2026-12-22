@@ -587,7 +587,7 @@ async fn history_pool_returns_to_zero() {
                 let s = statuses(&db, r).await;
                 let done = s.iter().any(|s| s == "ok");
                 ok += usize::from(done);
-                // On slow engines the credit can be 0 at first: then a session that ended `budget` comes before it.
+                // On slow engines the credit can be 0 at first: then a session that ended `no_credit` comes before it.
                 waiting += usize::from(!done && s.last().is_some_and(|s| s == "open"));
             }
             let failed_fetch: u64 = db

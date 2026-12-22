@@ -4,20 +4,23 @@
 //! moves. The checks are SQL and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/clock.rs"]
+mod clock;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::catch_all::Tester;
 use bigbrotr_census::checks::{self as census_checks, Checked, Checks, Net, OPEN_READ_MS};
 use bigbrotr_census::cycle::Held;
+use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -25,7 +28,9 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Rate, Refusal, Server};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{CheckKind, CheckRow, Family, Round, RoundRow, Tcp};
+use bigbrotr_store::writer::{CheckKind, CheckRow, Family, RoundRow, Tcp};
+use clock::Virtual;
+use tokio::sync::{mpsc, watch};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -45,40 +50,10 @@ impl Resolve for Fixed {
     }
 }
 
-/// The clock of the table of the process: the time of the census clock plus each wait of the table and of the
-/// checks, which ends at once. So the waits of a round (the opens of an address in a second, the gap between two
-/// starts on a host) pass with no sleep, and the hourly counts of the table follow the census clock.
-struct Virtual {
-    census: Manual,
-    waited_ms: AtomicU64,
-}
-
-impl Clock for Virtual {
-    fn now(&self) -> Duration {
-        let ms =
-            u64::try_from(self.census.now() - T0).unwrap() + self.waited_ms.load(Ordering::SeqCst);
-        Duration::from_millis(ms)
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.census.now() + i64::try_from(self.waited_ms.load(Ordering::SeqCst)).unwrap()
-    }
-
-    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
-        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
-        Box::pin(async {})
-    }
-}
-
 /// The dialer of the checks of a census on `db` at the clock `census`, with `hosts` as the resolver and `cdn` as the
 /// CDN ranges.
 async fn dialer(db: &TempDb, census: &Manual, hosts: Fixed, cdn: CdnRanges) -> Net<Fixed> {
-    let clock = Arc::new(Virtual {
-        census: census.clone(),
-        waited_ms: AtomicU64::new(0),
-    });
-    net_on(db, clock, hosts, cdn).await
+    net_on(db, Arc::new(Virtual::new(census)), hosts, cdn).await
 }
 
 /// The dialer of a census on `db` whose table and waits run on `clock`, with `hosts` as the resolver and `cdn` as the
@@ -163,7 +138,7 @@ fn at(ms: i64) -> SystemTime {
 }
 
 /// Writes `checked` as round `number`, `[started, finished)`, through the census writer: the epoch of the loop of
-/// rounds (`Held::epoch`, the copies read on the session of the census lock), then its `rounds` row.
+/// rounds (`Epochs`, the copies read on the session of the census lock) with its `rounds` row.
 async fn commit(
     db: &TempDb,
     held: &Held,
@@ -172,24 +147,24 @@ async fn commit(
     started: i64,
     finished: i64,
 ) {
-    let round = Round::open(number, bigbrotr_census::cycle::MONITOR);
-    let (mut e, subjects) = held.epoch(&round, checked.rows).await.unwrap();
-    e.push_round(
-        round,
-        RoundRow {
-            started_ms: started,
-            finished_ms: finished,
-            canary_ok: true,
-            unknown: false,
-            subjects,
-            families: None,
-            vantage: String::new(),
-            vantage_asn: None,
-        },
-    );
+    let (rows, mut sent) = mpsc::channel(1);
+    let mut epochs = Epochs::new(rows, watch::channel(None).1, number);
+    let mut round = epochs.open().await.unwrap();
+    round.checks(held.lock(), checked.rows).await.unwrap();
+    let row = RoundRow {
+        started_ms: started,
+        finished_ms: finished,
+        canary_ok: true,
+        unknown: false,
+        subjects: round.subjects(),
+        families: None,
+        vantage: String::new(),
+        vantage_asn: None,
+    };
+    round.send(row, |_| Health::Unknown).await.unwrap();
     db.census_writer()
         .await
-        .commit_census(&mut e)
+        .commit_census(&mut sent.try_recv().unwrap())
         .await
         .unwrap();
 }
