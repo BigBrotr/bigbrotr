@@ -1076,7 +1076,7 @@ fn v04_tree() {
     );
     for line in [
         "coverage --relay https://relay.example.com",
-        "stats relay relay.example.com",
+        "stats relay https://relay.example.com",
         "stats overlap --relay ws://127.0.0.1",
         "stats overlap --relay-a wss://a.example.com --relay-b https://b.example.com",
     ] {
