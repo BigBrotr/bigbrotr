@@ -180,10 +180,11 @@ parked  = an issue for the phase harden: its title starts with "Hardening", "Clo
           merges: work that runs ends. An open issue that waits for a parked one stays blocked, "<- #N parked", and
           is on the lint line (4).
 READY   = dependencies closed, lanes free, locks free, and a place up to the stage T: no start stage holds an issue.
-          The order of READY is as above, so the earlier stage takes a free place of a lane first.
+          The order of READY: correctness first as above, then the longest chain of open issues that starts at the
+          issue (it frees the most work in sequence), then the order above: the earlier place, critical, blocks N.
 held    = "<- after T": a place after the stage T (v1.0); RED and correctness issues are never held so. Else as above.
-bundle  = the issues of one stage (the place of its first issue) in the lanes of the first issue, at any stage up to
-          T; BUNDLE, BOXES and every other rule of a bundle as above.
+bundle  = the issues in the lanes of the first issue, of any stage up to T: first one linked to the bundle, then the
+          earlier stage; BUNDLE, BOXES and every other rule of a bundle as above.
 start   = every free worker takes the next READY item of that order; no worker slot is kept. A replan line has an
           issue of any stage up to T, needs no free worker and says no "claim". No study line: a study is parked.
 close   = none, also for a milestone with only its Close issue open; no record line. A stage of the build needs no
@@ -405,6 +406,11 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             if w not in seen:
                 seen.add(w); blocks(w, seen)
         return len(seen)
+    def chain_of(n, path=()):  # the issues on the longest chain that starts at n, n included; a Depends on cycle ends it
+        if n not in depth:
+            depth[n] = 1 + max((chain_of(w, path + (n,)) for w in waiters.get(n, ()) if w not in path and w != n and w not in off), default=0)
+        return depth[n]
+    depth = {}
     stage_of = {}  # milestone title -> its open issues with no label later: a Close issue waits for each other one
     for i in issues:
         if i.get("milestone") and "later" not in labels(i):
@@ -527,7 +533,9 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
             i["measured"] = study(i) and kind == "READY" and bool(measured and measured(i["number"]))
     rank = lambda r: {"RED": 0, "OWNER": 1}.get(r[0], 2 if "correctness" in labels(r[1]) else 3)
     # the oldest defect first: the next free place of its lane is its own, before any other issue of the lane
+    # the phase build: the longest chain first (the owner, 2026-12-22), then the order of every phase
     key = lambda r: (GROUP[r[0]], rank(r), r[1].get("createdAt") or "" if rank(r) == 2 else "",
+                     -chain_of(r[1]["number"]) if last else 0,
                      r[1]["place"][0] if r[1]["place"] and r[1].get("milestone") else (-1, 0),
                      "critical" not in labels(r[1]), r[3], r[1]["number"])
     # READY issues fill a lane up to its cap (a defect: has_room), a lock up to one; the next waits. A bundle (BUNDLE, BOXES) holds one place:
@@ -559,13 +567,12 @@ def plan(issues, closed, milestone, prs=(), now=None, closed_at=None, trusted=No
         while joins(i) and not alone and len(team) < BUNDLE:
             nums, room = {t["number"] for t in team}, BOXES - sum(boxes(t) for t in team)
             fits = lambda o: (o["number"] not in taken | nums and joins(o) and set(lanes_of(o)) <= set(lanes_of(i)) and boxes(o) <= room
-                              and (not last or o["place"] == i["place"])  # the phase build: the issues of one stage
                               and all(name in load.get(k, []) or not full(k, load) for k in keys(o)))
             chain = lambda r: (r[0] == "blocked" and r[1].get("open") and set(r[1]["open"]) <= nums and not r[1].get("replaced")
                                and not labels(r[1]) & {"blocked", *WAITS} and all(d in known for d in needs(r[1])))
             near = lambda o: not (links(o) & nums or {o["number"]} & {d for t in team for d in links(t)}
                                   or set(field(o.get("body"), "locks")) & {l for t in team for l in field(t.get("body"), "locks")})
-            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: (r[1]["place"][0], near(r[1])), default=None)
+            pick = min((r for r in rows if (r[0] == "READY" or chain(r)) and fits(r[1])), key=lambda r: (near(r[1]), r[1]["place"][0]) if last else (r[1]["place"][0], near(r[1])), default=None)
             if not pick:
                 break
             team.append(pick[1]); taken.add(pick[1]["number"]); pick[1]["head"] = i["number"]
@@ -1779,20 +1786,28 @@ def self_test():
     got = seen(built(busy, prs=[{"number": 800, "body": "Refs #724"}, pull(801, 725)]))
     assert got == {720: ("FLIGHT", "<- assigned"), 721: ("held", "<- lane a: #720"), 722: ("parked", "<- phase build"), 723: ("READY", ""),
                    724: ("FLIGHT", "<- PR #800"), 725: ("FLIGHT", "<- PR #801")}, got
-    print("--- the phase build: a bundle holds the issues of one stage and lane, at any stage up to the stage through")
+    print("--- the phase build: a bundle holds the issues of its lanes, of any stage up to the stage through; the longest chain starts first")
     v09, v010 = {"title": "v0.9"}, {"title": "v0.10"}
     far = [lane(n, "Lane: app", milestone=v09) for n in (740, 741, 742)] + [lane(745, "Lane: app", milestone=v010), lane(746, "Lane: app", milestone=v010),
            lane(747, "Lane: io", milestone=v09), box(748, 20, title="Hardening v0.9: app", milestone=v09),  # 20 boxes moved into it
            lane(749, "Lane: app", milestone={"title": "v1.0"})]
     rows = built(far, "v0.9", cap={"default": 2})
-    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[740, 741, 742], [747], [745, 746]], \
-        "v0.9 and v0.10: one bundle each; the parked Hardening issue is no member, and its boxes take no room\n%s" % seen(rows)
+    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[740, 741, 742, 745, 746], [747]], \
+        "v0.9 and v0.10 of one lane: one bundle; the parked Hardening issue is no member, and its boxes take no room\n%s" % seen(rows)
     assert seen(rows)[749] == ("held", "<- after v0.10") and seen(rows)[748][0] == "parked", seen(rows)
     assert [r[1]["team"] for r in plan(far, set(), "v0.9", [], now, cap={"default": 2}, stages=long) if r[1].get("team")] == [
         [740, 741, 742, 745, 746], [747]], "no phase build: the start stage and the next one in one bundle"
     rows = built(far + [lane(739, "Lane: app", milestone=M2)], "v0.2", cap={"default": 2})
-    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[739], [740, 741, 742], [747]] and seen(rows)[745] == ("held", "<- queue lane app: #739 #740"), \
-        "the earlier stage takes a place of the lane first; v0.10 waits behind the lane cap\n%s" % seen(rows)
+    assert [r[1]["team"] for r in rows if r[1].get("team")] == [[739, 740, 741, 742, 745, 746], [747]], \
+        "chains of one length: the earlier stage is the head, and the later ones join it\n%s" % seen(rows)
+    linked = [lane(750, "Lane: app", milestone=M2), lane(751, "Lane: app", milestone=v09), lane(752, "Lane: io\nDepends on: #751", milestone=v09),
+              lane(753, "Lane: io\nDepends on: #752", milestone=v010), lane(754, "Lane: io\nDepends on: #751", milestone=v010),
+              lane(755, "Lane: app\nDepends on: #751", milestone=v010), box(756, 16, body="Lane: app", milestone=M2, labels=[{"name": "critical"}])]
+    rows = built(linked, "v0.2", cap={"default": 1})
+    assert [r[1]["number"] for r in rows if r[1].get("team")] == [751] and rows[0][1]["team"] == [751, 755, 750], \
+        "the head of the longest chain before an earlier stage and before critical; the issue that waits for it joins first\n%s" % seen(rows)
+    assert [r[1]["number"] for r in plan(linked, set(), "v0.2", [], now, cap={"default": 1}, stages=long) if r[1].get("team")][0] == 756, \
+        "no phase build: the earlier stage and critical first, as today"
     print("--- the phase build: no close, record or study line; the ci and soak lines stay; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
     end = one(730, "Close v0.1", "v0.1", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z")
     swept = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]

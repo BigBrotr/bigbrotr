@@ -37,13 +37,18 @@ only after you formed your findings.
      defect in the diff is a must-fix here, never a new issue.
    - Acceptance: each box of each issue, "met", "not met" or "cannot tell",
      with the reason. Two new leftover issues of one lane in the PR body: a
-     must-fix (one per lane and PR).
+     must-fix (one per lane and PR). A small finding never becomes an issue
+     of its own: this PR repairs it, or it is a line on the open issue that
+     collects the gaps of its lane.
    - Simpler: at most one line, not blocking: a shorter way to the same
      result, or "none".
    - Comments: one line, not blocking, for the comments against the rule
      of `AGENTS.md` (the simplify sweep cuts them); one that states
      something false is a must-fix.
    - Not checked: what you did not run or read.
+   A PR of `design/` alone: a must-fix is only what makes an implementer build
+   the wrong thing (a wrong rule, route, field or state). Sample figures or
+   names that disagree, and wording, are one comment and no round.
    A change to `tools/`, `.github/` or `.claude/agents/`: also, can it merge
    a PR, write a status, write a core file (`PROTECTED` in `tools/profile`),
    change a model or the worker count, or run code from outside the
