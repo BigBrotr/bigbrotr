@@ -425,7 +425,7 @@ impl Inputs<'_> {
                 &handles.store,
                 summary,
             )
-            .run(of_governor, Until(governor::Every::new(), flow_stopped)),
+            .run(of_governor, Until(ticks(Instant::now()), flow_stopped)),
         );
         let runner = history::Runner::new(
             history::Parts {
@@ -643,10 +643,47 @@ async fn gone_after_free<F>(store: impl Fn() -> F)
 where
     F: Future<Output = Result<Store, Error>>,
 {
-    let mut ticks = governor::Every::new();
-    // The first tick of an `Every` comes at once.
-    governor::Clock::tick(&mut ticks).await;
-    gone(store, ticks).await;
+    gone(store, ticks(Instant::now() + tick())).await;
+}
+
+/// The ticks of the governor of the role and of a paused role, the first at `first`.
+fn ticks(first: Instant) -> Ticks {
+    let mut every = tokio::time::interval_at(first, tick());
+    // A late tick does not cause a burst of ticks after it.
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    Ticks(every)
+}
+
+struct Ticks(tokio::time::Interval);
+
+impl governor::Clock for Ticks {
+    async fn tick(&mut self) -> Option<SystemTime> {
+        self.0.tick().await;
+        Some(SystemTime::now())
+    }
+}
+
+/// `governor::TICK`, or the `BB_TEST_TICK` of a test build.
+fn tick() -> Duration {
+    tick_of(test_build(), std::env::var("BB_TEST_TICK").ok().as_deref())
+}
+
+/// `seconds` in a test build, so a process test does not wait 10 s for each tick; in every other build, and with no
+/// whole number above 0, `governor::TICK`. A short tick is also a short wait after the free of the collect lock
+/// (`gone_after_free`): a test that sets it ends a pause only once `pg_locks` shows that lock free.
+fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
+    seconds
+        .filter(|_| test_build)
+        .and_then(|s| s.parse().ok())
+        .filter(|s| *s > 0)
+        .map_or(governor::TICK, Duration::from_secs)
+}
+
+/// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).
+fn test_build() -> bool {
+    Guard::default()
+        .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
+        .is_ok()
 }
 
 /// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
@@ -735,8 +772,8 @@ fn governed_flow(
     }
 }
 
-/// The clock of the governor of the role: every 10 s, until the stop.
-struct Until(governor::Every, oneshot::Receiver<()>);
+/// The clock of the governor of the role: its ticks until the stop.
+struct Until(Ticks, oneshot::Receiver<()>);
 
 impl governor::Clock for Until {
     async fn tick(&mut self) -> Option<std::time::SystemTime> {
@@ -1108,10 +1145,10 @@ impl Ids for StoreIds {
     }
 }
 
-/// The resolver of the role: the host's. A test build of `net` (feature `test-dial`: its guard dials loopback,
-/// docs/spec/code.md#replay) also answers the names of `BB_TEST_HOSTS`, `name=ip,…` (a name given twice has both
-/// answers), for the relays and for the engine hosts: the process tests reach their replay relays by names that the
-/// URL rules accept, while the URL rules refuse a loopback address in every build.
+/// The resolver of the role: the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
+/// `name=ip,…` (a name given twice has both answers), for the relays and for the engine hosts: the process tests reach
+/// their replay relays by names that the URL rules accept, while the URL rules refuse a loopback address in every
+/// build.
 pub(crate) struct Resolver {
     host: HostResolver,
     fixed: HashMap<String, Vec<IpAddr>>,
@@ -1119,12 +1156,9 @@ pub(crate) struct Resolver {
 
 impl Resolver {
     pub(crate) fn new() -> std::io::Result<Resolver> {
-        let test_build = Guard::default()
-            .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
-            .is_ok();
         Ok(Resolver {
             host: HostResolver::from_host()?,
-            fixed: fixed(test_build, std::env::var("BB_TEST_HOSTS").ok().as_deref()),
+            fixed: fixed(test_build(), std::env::var("BB_TEST_HOSTS").ok().as_deref()),
         })
     }
 
@@ -1645,5 +1679,42 @@ mod tests {
         let table = fixed(true, Some(list));
         assert_eq!(table.len(), 1);
         assert_eq!(table["engine.test"], [ip("127.0.0.3"), ip("::1")]);
+    }
+
+    // Property: `BB_TEST_TICK` sets the tick only in a test build, and a text that is no whole number of seconds above
+    // 0 sets none. Source of truth: docs/spec/flow.md#governor (every 10 s) and docs/spec/code.md#replay (the release
+    // binary has no switch).
+    #[test]
+    fn test_tick_only_in_a_test_build() {
+        let ten = Duration::from_secs(10);
+        assert_eq!(tick_of(false, Some("2")), ten);
+        assert_eq!(tick_of(true, Some("2")), Duration::from_secs(2));
+        for text in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("-2"),
+            Some("0.5"),
+            Some("2 s"),
+        ] {
+            assert_eq!(tick_of(true, text), ten, "{text:?}");
+        }
+    }
+
+    // Property: a paused role that freed the collect lock reads the announcement and `prune_pause` first one tick of
+    // 10 s later, twice the 5 s that a take waits for a backend of its own, and again at each tick while a read fails.
+    // Hostile: an engine that is lost for the whole wait. Source of truth: docs/spec/collect.md#start-stop-crash ("An
+    // upgrade") and #prune-pause (step 4); the paused tokio clock.
+    #[tokio::test(start_paused = true)]
+    async fn first_read_one_tick_after_the_free() {
+        let freed = Instant::now();
+        let reads = std::sync::Mutex::new(Vec::new());
+        let lost = || {
+            reads.lock().unwrap().push(freed.elapsed().as_secs());
+            async { Err(Error::CollectLocked) }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(35), gone_after_free(lost)).await;
+        assert!(waited.is_err(), "the wait ended with no read");
+        assert_eq!(*reads.lock().unwrap(), [10, 20, 30]);
     }
 }
