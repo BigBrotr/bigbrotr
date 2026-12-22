@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_query::ReadError;
 
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
@@ -21,18 +21,11 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(
-        name: &'static str,
-        title: &str,
-        status: StatusCode,
-        detail: &str,
-        fix: &[&str],
-    ) -> Problem {
+    fn new(kind: ProblemType, title: &str, detail: &str, fix: &[&str]) -> Problem {
         Problem {
             doc: Box::new(ProblemDoc::new(
-                name,
+                kind,
                 title.to_owned(),
-                status.as_u16(),
                 detail.to_owned(),
                 fix.iter().map(|f| (*f).to_owned()).collect(),
             )),
@@ -41,16 +34,28 @@ impl Problem {
     }
 
     /// `404 not-found`: `detail` says what is absent, never the bytes that were asked for.
-    pub fn not_found(detail: &str) -> Problem {
-        Problem::new("not-found", "Not found", StatusCode::NOT_FOUND, detail, &[])
+    pub fn not_found(what: Sought, detail: &str) -> Problem {
+        Problem {
+            doc: Box::new(ProblemDoc::not_found(
+                what,
+                "Not found".to_owned(),
+                detail.to_owned(),
+                Vec::new(),
+            )),
+            retry_after_s: None,
+        }
+    }
+
+    /// A path that names nothing: no route has it, or a part of it is not in the form that its route takes.
+    pub(crate) fn no_route(detail: &str) -> Problem {
+        Problem::not_found(Sought::Route, detail)
     }
 
     /// `401 token-required`.
     pub fn token_required() -> Problem {
         Problem::new(
-            "token-required",
+            ProblemType::TokenRequired,
             "A token is required",
-            StatusCode::UNAUTHORIZED,
             "this request has no valid token, and this resource needs one",
             &["send Authorization: Bearer <token>", "log in at /login"],
         )
@@ -59,9 +64,8 @@ impl Problem {
     /// `413 body-too-large`: a body over `params::MAX_BODY`.
     pub(super) fn body_too_large() -> Problem {
         Problem::new(
-            "body-too-large",
+            ProblemType::BodyTooLarge,
             "The body is too large",
-            StatusCode::PAYLOAD_TOO_LARGE,
             "the body of a request is at most 64 KiB",
             &["split the filter"],
         )
@@ -72,9 +76,8 @@ impl Problem {
         Problem {
             retry_after_s: Some(retry_after_s),
             ..Problem::new(
-                "rate-limited",
+                ProblemType::RateLimited,
                 "The quota is used",
-                StatusCode::TOO_MANY_REQUESTS,
                 "the quota of rows or of requests of this caller is used",
                 &["wait for Retry-After"],
             )
@@ -86,9 +89,8 @@ impl Problem {
         Problem {
             retry_after_s: Some(retry_after_s),
             ..Problem::new(
-                "busy",
+                ProblemType::Busy,
                 "Too many requests at once",
-                StatusCode::SERVICE_UNAVAILABLE,
                 "the query queue of this class of caller is full",
                 &["wait for Retry-After"],
             )
@@ -98,9 +100,8 @@ impl Problem {
     /// `500 internal`: a fault of this process.
     pub(super) fn internal() -> Problem {
         Problem::new(
-            "internal",
+            ProblemType::Internal,
             "An internal fault",
-            StatusCode::INTERNAL_SERVER_ERROR,
             "this process could not write its answer",
             &["read the logs of serve for this request id"],
         )
@@ -110,13 +111,13 @@ impl Problem {
     /// that says no more than the status.
     pub(super) fn http(status: StatusCode, detail: &str) -> Problem {
         let mut problem = Problem::new(
-            "",
+            ProblemType::Internal,
             status.canonical_reason().unwrap_or_default(),
-            status,
             detail,
             &[],
         );
         "about:blank".clone_into(&mut problem.doc.kind);
+        problem.doc.status = status.as_u16();
         problem
     }
 
@@ -126,7 +127,7 @@ impl Problem {
     pub(super) fn of_status(status: StatusCode) -> Problem {
         match status {
             StatusCode::BAD_REQUEST => {
-                Problem::not_found("a part of the path is not in the form that this route takes")
+                Problem::no_route("a part of the path is not in the form that this route takes")
             }
             status if status.is_server_error() => Problem::internal(),
             status => Problem::http(status, "the request was refused"),

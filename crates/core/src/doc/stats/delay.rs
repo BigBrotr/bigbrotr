@@ -6,7 +6,8 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Answer, Page, RuleError};
+use super::NoParams;
+use crate::doc::{Citation, Complete, Missing, RuleError, StatsPage};
 
 format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
 
@@ -14,11 +15,18 @@ format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsDelayDoc {
     pub format: StatsDelayFormat,
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    /// The question has no read parameter: `{}`.
+    pub params: NoParams,
     pub items: Vec<DelayBucket>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// The events of one bucket as given; `DelayBucket::try_from` checks the bounds.

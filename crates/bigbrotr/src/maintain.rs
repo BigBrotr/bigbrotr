@@ -63,8 +63,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     // `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
-    let instance = env("BIGBROTR_INSTANCE")
-        .filter(|s| !s.trim().is_empty())
+    let instance = config
+        .identity
+        .name
+        .clone()
+        .or_else(|| env("BIGBROTR_INSTANCE").filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "bigbrotr".to_owned());
     let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN) {
         Ok(c) => c,

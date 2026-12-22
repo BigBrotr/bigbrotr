@@ -121,7 +121,8 @@ pub(crate) struct NotifyDoc {
     pub(crate) severity: String,
     /// The verdict of the tick that found the change.
     pub(crate) verdict: VerdictState,
-    /// `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host name of the container.
+    /// `[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host
+    /// name of the container.
     pub(crate) instance: String,
     /// The version of the binary.
     pub(crate) bigbrotr: String,

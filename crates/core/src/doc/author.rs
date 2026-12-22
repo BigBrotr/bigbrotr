@@ -29,6 +29,8 @@ pub struct AuthorDoc {
     pub follows: Option<u64>,
     /// Every stored event of the key is a kind 1059 gift wrap: no author, and in no author statistic.
     pub gift_wrap_key: bool,
+    /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.
+    pub last: String,
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
@@ -85,13 +87,15 @@ pub struct MonthEvents {
 /// A relay where the author's events are found.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FoundOn {
-    pub url: String,
+    pub relay: String,
     pub events: u64,
     /// The current `relay_list` holds the relay.
     pub declared: bool,
     /// The share of the relay's (event, relay) pairs that come from authors who list it (`relay_declared`); null
     /// when the relay has no such pair.
     pub declared_share: Option<f64>,
+    /// The first insert day, `YYYY-MM-DD`, on which this installation saw an event of the author on the relay.
+    pub first_insert_day: String,
 }
 
 /// The rank of the author with the run it comes from: an opinion of the seeds of that run.
@@ -129,15 +133,15 @@ pub struct AuthorRankRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RankState {
     /// `[rank] seeds` is empty.
-    #[serde(rename = "no seeds")]
+    #[serde(rename = "no_seeds")]
     NoSeeds,
-    #[serde(rename = "no converged run")]
+    #[serde(rename = "no_converged_run")]
     NoConvergedRun,
     /// The graph needs more than `memory` / 16, so the job does not run.
-    #[serde(rename = "over the memory bound")]
+    #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
     /// The key follows no one and no one follows it.
-    #[serde(rename = "not in the graph")]
+    #[serde(rename = "not_in_graph")]
     NotInTheGraph,
 }
 
@@ -152,7 +156,9 @@ pub struct AuthorCounts {
     pub muted_by: Option<u64>,
     pub reports_recd: Option<u64>,
     pub reports_sent: Option<u64>,
-    pub posts: Option<u64>,
+    /// Every kind 1 event.
+    pub notes: Option<u64>,
+    /// The part of `notes` that answers another event.
     pub replies: Option<u64>,
     pub reactions_recd: Option<u64>,
     /// Null as well when the key has no stored event.
@@ -180,7 +186,7 @@ pub enum Marker {
     Write,
 }
 
-/// Why `share_90d` is null, in the order of the outbox check: the first that holds.
+/// Why `share` is null, in the order of the outbox check: the first that holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutboxReason {
@@ -200,15 +206,18 @@ pub enum OutboxReason {
 /// reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeclaredRelayFields {
-    pub url: String,
+    pub relay: String,
     pub marker: Marker,
-    /// The events of `expected_90d` with a sighting on the relay before the cut.
-    pub seen_90d: Option<u64>,
+    /// The events of `expected` with a sighting on the relay before the cut.
+    pub seen: Option<u64>,
     /// The author's events of the last 90 days that the relay was expected to hold.
-    pub expected_90d: Option<u64>,
-    /// `seen_90d / expected_90d`; null with a `reason`.
-    pub share_90d: Option<f64>,
+    pub expected: Option<u64>,
+    /// `seen / expected`; null with a `reason`.
+    pub share: Option<f64>,
     pub reason: Option<OutboxReason>,
+    /// The `created_at` of the first stored list version, of the current run of versions, that names the relay
+    /// (`write_relay_span`); null for a relay of the `read` marker, which that table does not hold.
+    pub declared_since: Option<u64>,
 }
 
 /// One relay of the current `relay_list` whose counts are never a bare 0 or a bare null: a null count, a count of 0
@@ -237,7 +246,7 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
     fn try_from(f: DeclaredRelayFields) -> Result<DeclaredRelay, OutboxError> {
         let bad = |why: &'static str| {
             Err(OutboxError {
-                url: f.url.clone(),
+                relay: f.relay.clone(),
                 reason: f.reason,
                 why,
             })
@@ -250,24 +259,22 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
         }
         match f.reason {
             Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected) => {
-                if f.seen_90d.is_some() || f.expected_90d.is_some() || f.share_90d.is_some() {
+                if f.seen.is_some() || f.expected.is_some() || f.share.is_some() {
                     return bad("the counts and the share are null");
                 }
             }
             Some(
                 OutboxReason::NoEvents | OutboxReason::NotCovered | OutboxReason::BelowRetention,
             ) => {
-                if f.seen_90d != Some(0) || f.expected_90d != Some(0) || f.share_90d.is_some() {
+                if f.seen != Some(0) || f.expected != Some(0) || f.share.is_some() {
                     return bad("the counts are 0 and the share is null");
                 }
             }
-            None => match (f.seen_90d, f.expected_90d, f.share_90d) {
+            None => match (f.seen, f.expected, f.share) {
                 (Some(seen), Some(expected), Some(share))
                     if expected > 0 && seen <= expected && (0.0..=1.0).contains(&share) => {}
                 _ => {
-                    return bad(
-                        "expected_90d is above 0, seen_90d at most it, and the share from 0 to 1",
-                    );
+                    return bad("expected is above 0, seen at most it, and the share from 0 to 1");
                 }
             },
         }
@@ -278,7 +285,7 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
 /// An outbox check whose counts do not fit its reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutboxError {
-    pub url: String,
+    pub relay: String,
     pub reason: Option<OutboxReason>,
     pub why: &'static str,
 }
@@ -293,7 +300,7 @@ impl fmt::Display for OutboxError {
             Some(OutboxReason::NotCovered) => "not_covered",
             Some(OutboxReason::BelowRetention) => "below_retention",
         };
-        write!(f, "{}: with the reason {reason}, {}", self.url, self.why)
+        write!(f, "{}: with the reason {reason}, {}", self.relay, self.why)
     }
 }
 

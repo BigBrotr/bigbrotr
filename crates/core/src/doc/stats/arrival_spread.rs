@@ -9,7 +9,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem};
-use crate::doc::{Answer, Page};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ArrivalSpreadFormat, "bigbrotr.stats.arrival_spread/1");
 
@@ -23,14 +23,17 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ArrivalSpreadDoc {
     pub format: ArrivalSpreadFormat,
-    pub items: Items<ArrivalSpreadItem>,
     pub meaning: ArrivalSpreadMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub items: Items<ArrivalSpreadItem>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// One item: the spread of a month, kind and band, or a month that is not recorded.
@@ -80,7 +83,7 @@ impl TryFrom<ArrivalSpreadFields> for ArrivalSpread {
     type Error = AnalyticsError;
 
     fn try_from(f: ArrivalSpreadFields) -> Result<ArrivalSpread, AnalyticsError> {
-        if f.p50_ms.from > f.p95_ms.from || f.p95_ms.from > f.max_ms.from {
+        if f.p50_ms.from_ms > f.p95_ms.from_ms || f.p95_ms.from_ms > f.max_ms.from_ms {
             return Err(AnalyticsError {
                 row: format!("{} kind {} k_band {}", f.month, f.kind, u8::from(f.k_band)),
                 rule: "the buckets are in order: p50_ms, p95_ms, max_ms",
@@ -174,17 +177,17 @@ impl JsonSchema for KBand {
     }
 }
 
-/// The bounds of a bucket of the spread in milliseconds, `from ≤ spread < to`, as given; `SpreadBucket::try_from`
+/// The bounds of a bucket of the spread in milliseconds, `from_ms ≤ spread < to_ms`, as given; `SpreadBucket::try_from`
 /// checks that they are those of a bucket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpreadBounds {
-    pub from: u64,
-    pub to: u64,
+    pub from_ms: u64,
+    pub to_ms: u64,
 }
 
 /// A bucket of the spread, the column `b` of `arrival_spread`: `b` 0 is `[0, 1)` (under 1 ms), `b` i is
 /// `[2^(i-1), 2^i)`. The largest is `b` 52, `[2^51, 2^52)`: every integer of a document is below 2^53
-/// (docs/spec/api.md#conventions), and the `to` of `b` 53 is 2^53. A spread within the horizon of 7 days is in
+/// (docs/spec/api.md#conventions), and the `to_ms` of `b` 53 is 2^53. A spread within the horizon of 7 days is in
 /// `b` 30 or below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "SpreadBounds", into = "SpreadBounds")]
@@ -196,10 +199,16 @@ impl SpreadBucket {
     /// The bucket of the column `b`; `None` for a `b` below 0 or above 52.
     pub fn from_b(b: i8) -> Option<SpreadBucket> {
         match b {
-            0 => Some(SpreadBucket(SpreadBounds { from: 0, to: 1 })),
+            0 => Some(SpreadBucket(SpreadBounds {
+                from_ms: 0,
+                to_ms: 1,
+            })),
             1..=MAX_B => {
-                let to = 1u64 << b;
-                Some(SpreadBucket(SpreadBounds { from: to / 2, to }))
+                let to_ms = 1u64 << b;
+                Some(SpreadBucket(SpreadBounds {
+                    from_ms: to_ms / 2,
+                    to_ms,
+                }))
             }
             _ => None,
         }
@@ -228,7 +237,7 @@ impl TryFrom<SpreadBounds> for SpreadBucket {
             .filter_map(SpreadBucket::from_b)
             .find(|bucket| bucket.0 == bounds)
             .ok_or_else(|| AnalyticsError {
-                row: format!("[{}, {})", bounds.from, bounds.to),
+                row: format!("[{}, {})", bounds.from_ms, bounds.to_ms),
                 rule: "a bucket of the spread is [0, 1) or [2^(b-1), 2^b)",
             })
     }
