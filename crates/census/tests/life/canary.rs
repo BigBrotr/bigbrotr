@@ -402,8 +402,9 @@ async fn a_relay_at_its_ceiling_is_left_out() {
     assert_eq!(of, ["ok", "unknown", "ok"]);
 }
 
-// Property: a list whose URLs are all on one host gives each round a verdict when one of them stopped: the others of
-// the host are asked. No probe opens a connection to a host while it holds another one there. Source of truth:
+// Property: a list whose URLs are all on one host gives each round a verdict when one of them stopped and another one
+// is silent: the others of the host are asked. No probe opens a connection to a host while it holds another one there:
+// the silent relay takes the `REQ` and holds its connection for the 10 s of the read. Source of truth:
 // docs/spec/census.md#canary ("Canary relays"), #pace (rule 2: at most 2 connections of the census to one host, with
 // the one of a validation pass); `host_sockets` of the `open` rows, docs/spec/data.md#census-tables, read with SQL.
 #[tokio::test]
@@ -419,6 +420,8 @@ async fn relays_of_one_host() {
     let hosts = w.hosts.clone();
     w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
     w.start().await;
+    // The first relay of the second probe.
+    net.set_hostile(2, Some(Hostile::NoEose)).unwrap();
     for k in 1..=4 {
         w.judge(T0 + k * SLICE_MS).await;
     }
