@@ -878,9 +878,20 @@ async fn replace_refused_stops_the_start() {
     assert_eq!(sightings_final(&db).await, want);
 }
 
-/// The fallback reads that ClickHouse ran in this database: the read of the `events` key
-/// (docs/spec/collect.md#dedupe-map).
-async fn fallback_reads(db: &TempDb) -> u64 {
+/// Now on the clock of ClickHouse, in Unix microseconds: the clock of `query_log`.
+async fn server_now_us(db: &TempDb) -> i64 {
+    db.clickhouse()
+        .query("SELECT toUnixTimestamp64Micro(now64(6))")
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The fallback reads that ClickHouse ran in this database and that started at `since_us` (`server_now_us`) or later:
+/// the read of the `events` key (docs/spec/collect.md#dedupe-map). A read of a process that ended before `since_us`
+/// started before it, also when the server ends it and logs it later (#2164: a count taken once before the second
+/// start counted such a read in the difference).
+async fn fallback_reads(db: &TempDb, since_us: i64) -> u64 {
     db.clickhouse()
         .query("SYSTEM FLUSH LOGS")
         .execute()
@@ -889,9 +900,11 @@ async fn fallback_reads(db: &TempDb) -> u64 {
     db.clickhouse()
         .query(
             "SELECT count() FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
+             AND query_kind = 'Select' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)') \
+             AND toUnixTimestamp64Micro(query_start_time_microseconds) >= ?",
         )
         .bind(db.name())
+        .bind(since_us)
         .fetch_one()
         .await
         .unwrap()
@@ -948,7 +961,8 @@ async fn map_loaded_before_dial() {
             .execute()
             .await
             .unwrap();
-        let reads_before = fallback_reads(&db).await;
+        // After the first process ended: every read of it started before this instant.
+        let second_from = server_now_us(&db).await;
 
         let mut env = env(&db, &urls(&net));
         for (k, v) in &mut env {
@@ -966,13 +980,13 @@ async fn map_loaded_before_dial() {
         wait_until(
             "the fallback read of the old copy has run",
             &second,
-            || async { fallback_reads(&db).await > reads_before },
+            || async { fallback_reads(&db, second_from).await > 0 },
         )
         .await;
         let (status, log) = second.term().await;
         assert_eq!(status.code(), Some(0), "{provenance}; log:\n{log}");
         assert_eq!(
-            fallback_reads(&db).await - reads_before,
+            fallback_reads(&db, second_from).await,
             1,
             "{provenance}: one read, for the copy from before the 48 h"
         );
