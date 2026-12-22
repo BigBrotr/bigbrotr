@@ -111,7 +111,8 @@ async fn relay_span_local_times() {
 // Property: an event of a month that `prune --before` removed and that comes again adds one to `readded` of its kind and
 // of its relay, and nothing to `n` or `bytes`; a new event of a month that is there is not touched. When only the
 // sightings of a month were removed, the new sighting of a stored event counts so for the relay, and the event not at
-// all. Source of truth: docs/spec/statistics.md#rules (rule 10), the counts written here.
+// all. `relay_kind_month` and `relay_span` take nothing from such rows, also from an event of the removed month that is
+// older than every one before it. Source of truth: docs/spec/statistics.md#rules (rule 10), the counts written here.
 #[tokio::test]
 async fn readded_counts_apart() {
     let rig = Rig::new().await;
@@ -140,16 +141,21 @@ async fn readded_counts_apart() {
         .await;
     rig.write(&[
         e(october, 1, D + 1),
+        e(october - 1, 5, D + 1),
         e(T - 20 * DAY, 3, D).unseen().seen(1, "req", T, D + 1),
         e(T - 6 * DAY, 4, D + 1),
     ])
     .await;
     rig.run(D + 1).await;
-    let expected = ["202610 2 1 1", "202611 1 1 0", "202612 1 1 0"];
+    let expected = ["202610 2 1 2", "202611 1 1 0", "202612 1 1 0"];
     assert_eq!(rig.read(kinds).await, expected);
     assert_eq!(
         rig.read(relays).await,
-        ["202610 2 1", "202611 1 1", "202612 1 0"]
+        ["202610 2 2", "202611 1 1", "202612 1 0"]
     );
+    let months = "SELECT month, sum(n) FROM relay_kind_month FINAL GROUP BY month ORDER BY month";
+    assert_eq!(rig.read(months).await, ["202610 2", "202611 1", "202612 1"]);
+    let first = rig.read("SELECT min(first_ca) FROM relay_span").await;
+    assert_eq!(first, [october.to_string()]);
     assert_eq!(rig.read(bytes).await, before);
 }

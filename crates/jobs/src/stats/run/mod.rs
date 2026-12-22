@@ -44,17 +44,25 @@ pub struct Job<'s> {
 /// (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
 pub type Params<'a> = &'a [(&'a str, Value)];
 
-/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, then sends `sql`, an
-/// `INSERT … SELECT`, and returns when the engine has ended it. `kind` names the statement in its query id: the name of
-/// its SQL file. A block that fails wrote whole parts or nothing, into a `<table>_next` that the next run makes new.
+/// Runs one block of a job: waits until the governor gives bulk work the go-ahead, proves that `session` still holds the
+/// job lock of the table that it fills, then sends `sql`, an `INSERT … SELECT`, and returns when the engine has ended it.
+/// `kind` names the statement in its query id: the name of its SQL file. A block that fails wrote whole parts or
+/// nothing, into a `<table>_next` that the next run makes new.
+///
+/// The proof is the last thing before the send, because the wait can take hours: a run that lost its session, and with
+/// it the lock, sends nothing into the table of the run that has the lock now. A block that the engine works on when the
+/// session ends is not waited for and not killed: its rows follow the table that it opened, and the other run drops
+/// that table before its own first block (docs/spec/statistics.md#working-new, #in-place).
 pub async fn statement(
     job: Job<'_>,
+    session: &Session,
     sql: &str,
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
     let query = open(job.store, sql, params, kind)?;
     may_start(job).await;
+    session.prove().await?;
     query.execute().await.map_err(failed(kind))
 }
 

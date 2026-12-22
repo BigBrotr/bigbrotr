@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_jobs::stats::run::{self, Counts, Job, Slice, place};
+use bigbrotr_jobs::stats::run::{self, Counts, Job, Session, Slice, place};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk, Live};
 use bigbrotr_store::pg::rows::governor as row;
@@ -38,7 +38,7 @@ async fn exec(db: &TempDb, sql: &str) {
 fn job(db: &TempDb) -> Job<'_> {
     Job {
         store: db.store(),
-        // No test here takes a job lock.
+        // One test opens a session, with the URL of its database.
         postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
     }
@@ -169,10 +169,16 @@ async fn asks_go_ahead_before_each_block() {
     )
     .await;
     let pg = collect(&db).await;
-    let job = job(&db);
+    let url = db.postgres_url();
+    let job = Job {
+        postgres_url: &url,
+        ..job(&db)
+    };
+    let session = &Session::open(job).await.unwrap();
     let block = |n: u64| async move {
         run::statement(
             job,
+            session,
             "INSERT INTO blocks SELECT {n:UInt64}",
             &[("n", n.into())],
             "block",
@@ -518,9 +524,10 @@ async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
 
 // Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` of two parts, and an
 // attach from an empty one changes nothing; `replace_partition` leaves no row of the old month, drops the month with no
-// new row and leaves the other months; `exchange` swaps the two tables; a `<table>_next` left with other columns than
-// the table, or with rows, is dropped and made again, and the attach succeeds. Source of truth: the rows that the test
-// writes, read by its own client, `system.parts`, and `system.query_log`: the statements that changed each table.
+// new row and leaves the other months; `exchange` puts the new table in place and drops the old one; a `<table>_next`
+// left with other columns than the table, or with rows, is dropped and made again, and the attach succeeds. Source of
+// truth: the rows that the test writes, read by its own client, `system.parts`, and `system.query_log`: the statements
+// that changed each table.
 #[tokio::test]
 async fn place_is_one_statement() {
     let db = TempDb::unmigrated().await;
@@ -594,7 +601,9 @@ async fn place_is_one_statement() {
     exec(&db, "INSERT INTO day_next VALUES (202603, 'c', 9, 3)").await;
     place::exchange(store, next).await.unwrap();
     assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
-    assert_eq!(months(&db, "day_next").await, day);
+    let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'day_next'";
+    let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
+    assert_eq!(left, 0);
     assert_eq!(
         changes(&db, "EXCHANGE TABLES ", 1).await,
         ["day_next AND day"]

@@ -86,14 +86,23 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
     if !session.try_lock(LOCK).await? {
         return Ok(None);
     }
-    level_raise::mark(job, &session).await?;
+    let report = days(job, &session, now, k).await?;
+    // The end of the session frees the lock too, but some moments after the return: a run right after this one would
+    // still meet it.
+    session.unlock(LOCK).await?;
+    Ok(Some(report))
+}
+
+/// The work of `run`, under the job lock of the working tables.
+async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Result<Report, Error> {
+    level_raise::mark(job, session).await?;
     let mut report = Report {
-        closed: last_closed(job.store, &session, now).await?,
+        closed: last_closed(job.store, session, now).await?,
         ..Report::default()
     };
-    let mut tables = Tables::read(&session).await?;
+    let mut tables = Tables::read(session).await?;
     let Some(last) = report.closed else {
-        return Ok(Some(report));
+        return Ok(report);
     };
     while let Some(day) = tables.next_day(last) {
         let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
@@ -104,7 +113,7 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
         };
         if tables.needs_pass(day) {
             let start = Instant::now();
-            pass(job, (ins, ins), k).await?;
+            pass(job, session, (ins, ins), k).await?;
             done.pass = Some(start.elapsed());
         }
         for step in STEPS {
@@ -119,7 +128,7 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, &session, step, ins, holds).await {
+            match step::run(job, session, step, ins, holds).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);
@@ -137,7 +146,7 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
         }
         report.days.push(done);
     }
-    Ok(Some(report))
+    Ok(report)
 }
 
 /// Where a table stands in this run.

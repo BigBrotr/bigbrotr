@@ -156,7 +156,7 @@ async fn in_place(
     done: i32,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
-    fill(job, step.fill, (day, day)).await?;
+    fill(job, session, step.fill, (day, day)).await?;
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
         Place::Attach => {
@@ -182,33 +182,43 @@ async fn in_place(
         .await
 }
 
-async fn fill(job: Job<'_>, fill: Fill, (d1, d2): (u16, u16)) -> Result<(), Error> {
+async fn fill(
+    job: Job<'_>,
+    session: &Session,
+    fill: Fill,
+    (d1, d2): (u16, u16),
+) -> Result<(), Error> {
     let days = [("d1", d1.into()), ("d2", d2.into())];
     match fill {
-        Fill::File(file) => send(job, file, &days).await,
+        Fill::File(file) => send(job, session, file, &days).await,
         Fill::Periods(file) => {
             for period in ["day", "week", "month"] {
                 let params = [&days[..], &[("period", period.into())]].concat();
-                send(job, file, &params).await?;
+                send(job, session, file, &params).await?;
             }
             Ok(())
         }
         Fill::Chunks { kind, file } => {
             for c in first_bytes(job, kind).await? {
-                send(job, file, &[("c", c.into())]).await?;
+                send(job, session, file, &[("c", c.into())]).await?;
             }
             Ok(())
         }
-        Fill::RelayList => relay_list(job).await,
+        Fill::RelayList => relay_list(job, session).await,
         Fill::Deletion => {
-            send(job, "deletion", &days).await?;
-            vanish(job).await
+            send(job, session, "deletion", &days).await?;
+            vanish(job, session).await
         }
     }
 }
 
-async fn send(job: Job<'_>, file: &'static str, params: Params<'_>) -> Result<(), Error> {
-    run::statement(job, sql::load(file)?, params, file).await
+async fn send(
+    job: Job<'_>,
+    session: &Session,
+    file: &'static str,
+    params: Params<'_>,
+) -> Result<(), Error> {
+    run::statement(job, session, sql::load(file)?, params, file).await
 }
 
 /// The first bytes of the authors with a current version of `kind`: the chunks of a whole table, at most 256
@@ -228,7 +238,7 @@ struct Listed {
 
 /// The rows of `relay_list`: each listed URL in canonical form, without the URLs that the rules reject and without the
 /// duplicates (docs/spec/statistics.md#relay-list).
-async fn relay_list(job: Job<'_>) -> Result<(), Error> {
+async fn relay_list(job: Job<'_>, session: &Session) -> Result<(), Error> {
     const FILE: &str = "relay_list";
     for c in first_bytes(job, 10_002).await? {
         let listed: Vec<Listed> =
@@ -242,7 +252,7 @@ async fn relay_list(job: Job<'_>) -> Result<(), Error> {
             .collect();
         rows.sort_unstable();
         rows.dedup();
-        insert(job, "relay_list_rows", &rows).await?;
+        insert(job, session, "relay_list_rows", &rows).await?;
     }
     Ok(())
 }
@@ -259,7 +269,7 @@ struct Vanish {
 
 /// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
 /// (docs/spec/statistics.md#deletion).
-async fn vanish(job: Job<'_>) -> Result<(), Error> {
+async fn vanish(job: Job<'_>, session: &Session) -> Result<(), Error> {
     const FILE: &str = "deletion_vanish";
     let mut rows: Vec<Vanish> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
     for row in &mut rows {
@@ -271,12 +281,17 @@ async fn vanish(job: Job<'_>) -> Result<(), Error> {
         row.urls.sort_unstable();
         row.urls.dedup();
     }
-    insert(job, "deletion_vanish_rows", &rows).await
+    insert(job, session, "deletion_vanish_rows", &rows).await
 }
 
 /// Sends `rows` inline to `file`, an `INSERT … SELECT … FROM input(…)`. Such a statement takes no parameter: with one,
 /// the client sends the text as a form field, which the engine cuts at 128 KiB (`http_max_field_value_size`).
-async fn insert<T: Serialize>(job: Job<'_>, file: &'static str, rows: &[T]) -> Result<(), Error> {
+async fn insert<T: Serialize>(
+    job: Job<'_>,
+    session: &Session,
+    file: &'static str,
+    rows: &[T],
+) -> Result<(), Error> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -285,7 +300,7 @@ async fn insert<T: Serialize>(job: Job<'_>, file: &'static str, rows: &[T]) -> R
         text += &serde_json::to_string(row).map_err(Error::Json)?;
         text.push('\n');
     }
-    run::statement(job, &text, &[], file).await
+    run::statement(job, session, &text, &[], file).await
 }
 
 #[cfg(test)]

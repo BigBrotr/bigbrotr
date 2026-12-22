@@ -1,6 +1,8 @@
 //! The job itself: when a day is worked on, the slices of the pass, the order of the steps, the checkpoints, and what a
 //! failure leaves.
 
+use std::future::Future;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -9,6 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
@@ -318,14 +321,17 @@ async fn slices_equal_one_pass() {
     rig.write(&events).await;
 
     let day = u16::try_from(D).unwrap();
-    day::pass(rig.job(), (day, day), ONE).await.unwrap();
+    let session = Session::open(rig.job()).await.unwrap();
+    day::pass(rig.job(), &session, (day, day), ONE)
+        .await
+        .unwrap();
     let one = working(&rig).await;
     let slices = "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, query FROM system.query_log \
                   WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('day_pairs', 'day_events', 'day_new') \
                   ORDER BY query_start_time_microseconds";
     let logged: Vec<(String, String)> = rig.db.query_log(slices, 3).await;
     assert_eq!(logged.len(), 3);
-    day::pass(rig.job(), (day, day), K).await.unwrap();
+    day::pass(rig.job(), &session, (day, day), K).await.unwrap();
     assert_eq!(working(&rig).await, one);
 
     let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \
@@ -544,6 +550,77 @@ async fn locks_keep_a_second_run_out() {
     let rest = vec!["author_day", "active_authors", "deletion", "author_relay"];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));
+}
+
+/// Polls `run` until its pass has filled 50 rows of a `day_new` that is not the table `not`, and returns that table; then
+/// nobody polls it, so the run stands still between two of its statements until the test goes on with it.
+async fn hold<T>(rig: &Rig, mut run: Pin<&mut impl Future<Output = T>>, not: &str) -> String {
+    let filled = async {
+        loop {
+            let table = "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'day_new' \
+                         AND (SELECT count() >= 50 FROM day_new)";
+            match rig.read(table).await.first() {
+                Some(table) if table != not => return table.clone(),
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        _ = run.as_mut() => panic!("the run ended before the test held it"),
+        table = filled => table,
+    }
+}
+
+// Property (race): a run whose PostgreSQL session ends inside its day pass writes no row into the working tables of the
+// run that takes the lock after it: with the second run held inside its own pass, the first one goes on, sends no
+// slice and ends with the error of the lock, and the second one then gives each table its rows of the day once. Source
+// of truth: the 200 events and 200 sightings written here, 10 of each per hour, so a slice of 20 rows is one hour.
+#[tokio::test]
+async fn a_lost_session_sends_no_more() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString(char(number % 7 + 1), 32), {T} + 3600 * intDiv(number, 10), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} FROM numbers(200)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, toDateTime64({T}, 3, 'UTC'), {D}, 1 FROM events"
+    ))
+    .await;
+    let mut first = pin!(day::run(rig.job(), after(D), 20));
+    let of_first = hold(&rig, first.as_mut(), "").await;
+    let ended = rig
+        .db
+        .postgres()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND objid::bigint = hashtext('day_pass')::bigint & 4294967295",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+
+    let mut second = pin!(async {
+        loop {
+            // The lock is free only when the server has ended the first session.
+            if let Some(report) = day::run(rig.job(), after(D), 20).await.unwrap() {
+                return report;
+            }
+        }
+    });
+    hold(&rig, second.as_mut(), &of_first).await;
+    let error = first.await.unwrap_err().to_string();
+    assert!(error.contains("prove the job lock"), "{error}");
+    let report = second.await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    let sums = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay), \
+                       (SELECT count() FROM day_pairs), (SELECT count() FROM day_events), (SELECT count() FROM day_new)";
+    assert_eq!(rig.read(sums).await, ["200 200 200 200 200"]);
 }
 
 // Property (restricted): the user `collect`, which can insert and makes no table, cannot run the job: the run is an

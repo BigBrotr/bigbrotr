@@ -146,7 +146,7 @@ async fn locked(
             ("m", month.into()),
             ("d", d.into()),
         ];
-        run::statement(job, table.sql, &params, table.name).await?;
+        run::statement(job, session, table.sql, &params, table.name).await?;
     }
     // A prune writes its row before it removes the first one. So with no row here, no slice missed a removed row.
     if let Some(prune) = source_removed(job, month).await? {

@@ -61,21 +61,20 @@ pub async fn replace_partition(store: &Store, next: Next, month: u32) -> Result<
     run(store, &sql, table, "replace").await
 }
 
-/// The step of a whole table: `<table>_next` becomes the table, and the old table `<table>_next`, which the next step
-/// drops.
+/// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped.
 pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     let table = next.table;
     let swap = format!("EXCHANGE TABLES {table}_next AND {table}");
-    run(store, &swap, table, "exchange").await
+    run(store, &swap, table, "exchange").await?;
+    let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_old").await
 }
 
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
-    exchange(store, next(store, table).await?).await?;
-    let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
-    run(store, &drop, table, "drop_old").await
+    exchange(store, next(store, table).await?).await
 }
 
 async fn run(store: &Store, sql: &str, table: &str, what: &str) -> Result<(), Error> {
