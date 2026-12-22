@@ -1,6 +1,7 @@
 {
   "format": "bigbrotr.relay/1",
   "url": "wss://relay.example.com",
+  "relay_id": 204,
   "network": "clearnet",
   "state": "active",
   "state_reason": "validated",

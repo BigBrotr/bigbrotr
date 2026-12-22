@@ -178,7 +178,7 @@ Every time parameter of the API, and every time flag of a read command of the CL
 - **The axis is that of the resource:** `created_at`, in seconds, on the event list, the count and the coverage; the axis of the question on a statistic (`created_at` for most, the insert day or the census day where the statistics index says so, [The statistics index](#res-stats-index)); this installation's clock, in milliseconds, on the checks and the sessions of a relay, on `at`, on `arrived_since` and on `arrived_until`. On an axis in milliseconds a second, a day and a month as an end include their last millisecond (`.999`).
 - **A statistics or coverage resource takes a day or a month only:** its axis has no finer grain, and another form there is `400 invalid-filter`. A period after `cut.as_of` is not in `items`; the period that holds the cut is there with the days that are complete ([Citing a number](#cut)).
 - **In a JSON filter** (`POST /v1/events/query`, `bigbrotr query '<filter>'`) a time is a JSON number (seconds, as in NIP-01) or a string in one of the forms.
-- **The other commands** keep the forms of [cli.md#grammar](cli.md#grammar), which are no times of a read: `--since all` and `--since none` of `init`, the range `from..to` of `--window`, and `--before`. A read command refuses them.
+- **The other commands** keep the forms of [cli.md#grammar](cli.md#grammar), which are no times of a read: `--since all` and `--since none` of `init`, and `--before`. A read command refuses them.
 
 One parser reads the forms for the API and for the read commands (`core::time`), so the two cannot differ. Test `time_values_one_grammar`: each form, on each parameter that takes it, as a CLI flag and in a filter, gives the same instant; `until=2026-11-30` includes an event of the last second of that day and not one of the next second, and a check at `23:59:59.999` of that day; a statistic takes the day and the month and refuses each other form; an integer after the year 3000 (a value in milliseconds) in `at`, `arrived_since` and `arrived_until`, and in `since` and `until` of the checks and the sessions of a relay, is refused with the hint "an integer is seconds"; in `since` and `until` of the event list every integer is taken, because an author can sign any number.
 
@@ -816,7 +816,8 @@ Release: v0.3 (CLI `relay list`: state, health, collection, `collected`, `last_c
 $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 {
   "format": "bigbrotr.relay/1",
-  "url": "wss://relay.example.com", "network": "clearnet", "state": "active", "state_reason": "validated", "health": "up",
+  "url": "wss://relay.example.com", "relay_id": 204, "network": "clearnet", "state": "active", "state_reason": "validated",
+  "health": "up",
   "collected": true, "class": "nip77", "aliases": ["wss://relay.example.com/inbox", "wss://relay.example.com/nostr"],
   "twin": "ws://relay.example.com", "alias_of": null,
   "discovered": { "at_ms": 1710144171000, "source": "event" },
@@ -867,6 +868,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
 ```
 
 - One resource, not a page: no `items`, no cursor, always `as_of_ms`.
+- `relay_id` is the number of the relay in the registry, which logs and notifications print in place of the URL and which a relay argument of the CLI takes ([cli.md#grammar](cli.md#grammar)).
 - The check fields (`latest`, `tested_nips`, `latency`, `open_success`) are defined in [census.md](census.md#reading); this file adds `collection`, `refused`, `limited`, `pace`, `live`, `copies`, `alerts`, `aliases`, `twin` and `alias_of`. The text of `relay show` prints these fields and nothing else ([One document per object](#documents)). `latest` has one entry per check type; `net` and `geo` are `null` when no database was given: the client tells "not measured" from "no value". Check status and reason words are those of [census.md](census.md) (`ok`, `fail`, `skip`, `unknown` with a reason from a closed list). A phase not reached is `null`, never `0 ms`. Host-level checks (DNS, TLS, address, location) are shared by every relay of the host.
 - `refused` counts the times the relay refused this installation in 7 days (HTTP 429 or 403 on the upgrade, 503 with a `Retry-After` header, `CLOSED rate-limited:`, a rate `NOTICE`; [census.md#refused](census.md#refused)), the pause in force, and `since_ms`, the first refused round of the current run (`null` when the last round was not refused). `words` is the one rule of [census.md#refusals](census.md#refusals): `paused` (run shorter than 7 days: "paused (rate limit)"), `refuses` (7 days or more: "refuses this installation"), `bot_protection` (7 days of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection"), `null` with no run. `answer` is the last refused answer with its kept headers (`{"http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": null, "via": null}`). A refusal never changes `health` ([census.md#life-cycle](census.md#life-cycle)); the surfaces print the refusal line of [census.md#reading](census.md#reading).
 - `state_reason` is the reason of the latest state change; a `dormant` relay has `down-7d` or `refused-30d`, and the surfaces print "dormant (refused since <date>)" for the second.
@@ -1047,7 +1049,8 @@ cov AS (    -- inside a covered window of the relay (any access, method), not a 
   INNER JOIN (SELECT relay, spans, holes FROM bigbrotr.coverage_span FINAL
               WHERE relay IN (SELECT relay FROM lst)) AS c ON c.relay = d.relay
   WHERE NOT has(c.holes, d.created_at)
-    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2 AND has(sp.3, d.kind) = sp.4, c.spans)),
+    AND arrayExists(sp -> sp.1 <= d.created_at AND d.created_at < sp.2
+                          AND NOT arrayExists(r -> d.kind BETWEEN r.1 AND r.2, sp.3), c.spans)),
 low AS (    -- below a retention horizon of the relay that an audit wrote before the cut
   SELECT DISTINCT d.created_at AS created_at, d.id AS id, d.relay AS relay
   FROM dec AS d

@@ -37,7 +37,7 @@ pub enum Live {
 }
 
 /// What the probe of the actor gives: the result of step 5, and each request of steps 1 to 4 that went out, in the
-/// order it went out, with its answer and its time. `bigbrotr relay probe` prints a line per step from it
+/// order it went out, with its answer and its time. `bigbrotr relay check` prints a line per step from it
 /// (docs/spec/collect.md#class). A step that did not go out (step 4 after a step 3 that was not empty, a send that
 /// failed) has no entry.
 #[derive(Clone, Debug, PartialEq, Eq)]

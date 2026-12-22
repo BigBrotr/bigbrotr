@@ -2032,20 +2032,25 @@ async fn check_memory(db: &TempDb, n: usize) -> Vec<(String, u64, String)> {
     .await
 }
 
-// Property (hostile input, #2027): 10 M sightings of 5 M keys, all on open days with no stored check, as on a v0.2
-// installation where no role stores a day: at the ClickHouse share of `"9GB"` doctor answers `doctor/1` with both
-// record invariants, and each read of the checks stays under its limit min(8 GB, share / 2) = 2.12 GB: the checks
-// read the keys in parts, at least 5 of `sightings_without_event` (10 M rows, 2.12 M rows a part) and 3 of
-// `events_without_sighting`. One read of all 5 M keys needs more (2.48 GiB at 6 M keys, measured), so the old one
-// read failed here. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`, `Settings`), the one fault
-// of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the share of
-// docs/spec/config.md#shares.
+// Property (hostile input, #2027): two sightings of each key, all on open days with no stored check, as on a v0.2
+// installation where no role stores a day: doctor answers `doctor/1` with both record invariants, and each read of the
+// checks stays under its limit min(8 GB, share / 2): the checks read the keys in parts, at least 5 of
+// `sightings_without_event` and 3 of `events_without_sighting`. One read of all the keys needs more, so the old one
+// read failed here. The case is 10 M sightings of 5 M keys at the share of `"9GB"` (a limit of 2.12 GB, 2.12 M rows a
+// part), rows and share divided by `SCALE`. Source of truth: ClickHouse's own `system.query_log` (`memory_usage`,
+// `Settings`), the one fault of each check seeded here with SQL, the rule of docs/spec/data.md#write-chain and the
+// share of docs/spec/config.md#shares.
 #[tokio::test]
 async fn open_days_read_in_parts() {
+    /// A power of two: the hash tables of the engine double at powers of two of the keys, so a part of 2.12 M / 16 rows
+    /// is as far above one as a part of 2.12 M rows, and takes the same share of its limit (measured: 55 % and 53 %;
+    /// 38 % at a tenth).
+    const SCALE: u64 = 16;
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &synthetic(1)).await;
-    keyed(&db, 5_000_000, &relays, (0, ""), "open").await;
-    let doc = doctor_at_share(db.store(), SHARE_9GB).await.unwrap();
+    let share = SHARE_9GB / SCALE;
+    keyed(&db, 5_000_000 / SCALE, &relays, (0, ""), "open").await;
+    let doc = doctor_at_share(db.store(), share).await.unwrap();
     let text = json(&OpsReport::Doctor(Box::new(doc.clone())));
     assert!(
         text.starts_with("{\"format\":\"bigbrotr.doctor/1\","),
@@ -2053,8 +2058,8 @@ async fn open_days_read_in_parts() {
     );
     assert_eq!(record_checks(&doc), (1, 1));
 
-    let limit = SHARE_9GB / 2;
-    assert_eq!(limit, 2_124_280_069);
+    assert_eq!(SHARE_9GB / 2, 2_124_280_069);
+    let limit = share / 2;
     // The count of each check, its parts, and the second read of the part of each fault.
     let reads = check_memory(&db, 2 + 5 + 3 + 2).await;
     for (kind, memory, setting) in &reads {

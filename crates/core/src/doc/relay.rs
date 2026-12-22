@@ -234,6 +234,8 @@ pub struct SelfLink {
 pub struct RelayDoc {
     pub format: RelayFormat,
     pub url: String,
+    /// The number of the relay in the registry, which logs and notifications print; never used again for another URL.
+    pub relay_id: u32,
     pub network: Network,
     pub state: RelayState,
     pub state_reason: String,

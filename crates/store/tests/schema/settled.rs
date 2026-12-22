@@ -11,6 +11,7 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
+use crate::cases::Cases;
 use crate::statistics::{STATISTICS, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
@@ -263,13 +264,18 @@ fn compare_maps(
 }
 
 /// Every difference between the tables and dictionaries of the migrated `db` and their DDL in `md`, one line each,
-/// naming the table and the column. The DDL of `md` is built in a database of its own, so the engine reads both texts
-/// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
-/// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
-/// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
-/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With `changed_from`,
-/// only the objects whose text differs between it and `md` are built and compared.
-async fn differences(db: &TempDb, md: &str, changed_from: Option<&str>) -> Vec<String> {
+/// naming the table and the column. The DDL of `md` is built in the empty pair `spec_db`, so the engine reads both
+/// texts the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition
+/// expression, the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per
+/// column the type (with the enum values), the default and the codec; a dictionary by its whole definition. A column of
+/// `md` with a `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet. With
+/// `changed_from`, only the objects whose text differs between it and `md` are built and compared.
+async fn differences(
+    db: &TempDb,
+    spec_db: &TempDb,
+    md: &str,
+    changed_from: Option<&str>,
+) -> Vec<String> {
     let mut migrated = tables(db.clickhouse(), db.name()).await;
     let mut migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;
     let ddl = data_md_objects(md);
@@ -277,7 +283,6 @@ async fn differences(db: &TempDb, md: &str, changed_from: Option<&str>) -> Vec<S
         migrated.retain(|name, _| ddl.get(name) != from.get(name));
         migrated_dictionaries.retain(|name, _| ddl.get(name) != from.get(name));
     }
-    let spec_db = TempDb::unmigrated().await;
     let mut out = Vec::new();
     for name in migrated.keys().chain(migrated_dictionaries.keys()) {
         match ddl.get(name) {
@@ -410,18 +415,23 @@ const V05: [&str; 7] = [
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
 // dictionary whole; and every object of v0.3, v0.4 and v0.5 is there. The PostgreSQL tables and sequences equal the
-// PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every
-// check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples
-// columns of epoch_journal, the sequence import_id of v0.4 and the two tables of own events of v0.5 are there. Source of truth: the
-// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
-// PostgreSQL block, each built by its engine in a database of its own and read from the catalog. A copy of the spec
-// with one type, codec, partition, setting, key, check, default, null rule, sequence or dictionary source changed is
-// found by that item.
+// PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, their
+// order, every check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns,
+// the samples columns of epoch_journal, the sequence import_id of v0.4 and the two tables of own events of v0.5 are
+// there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of
+// docs/spec/data.md and statistics.md, and the PostgreSQL block, built by their engines in a pair of their own and
+// read from the catalog. A copy of the spec with a type, codec, partition, setting, key, check, default, null rule,
+// column order, sequence and dictionary source changed gives exactly the lines of those items: a case is one change,
+// all of them in the one copy.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
     let md = spec_md();
-    assert_eq!(differences(&db, &md, None).await, Vec::<String>::new());
+    let same = TempDb::unmigrated().await;
+    let mut t = Cases::default();
+    t.case("ClickHouse, the spec as it is");
+    let none = Vec::<String>::new();
+    t.eq(differences(&db, &same, &md, None).await, none.clone());
 
     let objects: Vec<String> = db
         .clickhouse()
@@ -434,10 +444,13 @@ async fn tables_match_data_md() {
         .unwrap();
     let built = [&V03[..], &V04, &V05, &STATISTICS, &WORKING].concat();
     for name in built {
-        assert!(objects.iter().any(|o| o == name), "{name} is not migrated");
+        t.ok(
+            objects.iter().any(|o| o == name),
+            format!("{name} is not migrated"),
+        );
     }
 
-    for (from, to, found) in [
+    let planted = [
         (
             "  src        UInt16          CODEC(ZSTD(1)),",
             "  src        UInt32          CODEC(ZSTD(1)),",
@@ -567,14 +580,15 @@ async fn tables_match_data_md() {
                  relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in data.md",
             ],
         ),
-    ] {
-        assert_eq!(md.matches(from).count(), 1, "{from}");
-        let changed = md.replacen(from, to, 1);
-        assert_eq!(differences(&db, &changed, Some(&md)).await, found);
-    }
+    ];
+    let changed = TempDb::unmigrated().await;
+    let copy = plant(&md, &planted);
+    let found = differences(&db, &changed, &copy, Some(&md)).await;
+    judge(&mut t, &planted, found);
 
     // PostgreSQL: the same, from the catalog of both databases.
-    assert_eq!(pg_differences(&db, &md).await, Vec::<String>::new());
+    t.case("PostgreSQL, the spec as it is");
+    t.eq(pg_differences(&db, &same, &md).await, none);
     let migrated = pg_tables(db.postgres()).await;
     for name in V03_PG
         .into_iter()
@@ -586,9 +600,9 @@ async fn tables_match_data_md() {
                 .is_some_and(|t| t.columns.contains_key(column)),
             None => migrated.contains_key(name),
         };
-        assert!(found, "{name} is not migrated in PostgreSQL");
+        t.ok(found, format!("{name} is not migrated in PostgreSQL"));
     }
-    for (from, to, found) in [
+    let planted = [
         (
             "  rows  bigint NOT NULL DEFAULT 0,       -- rows known",
             "  rows  integer NOT NULL DEFAULT 0,       -- rows known",
@@ -674,10 +688,46 @@ async fn tables_match_data_md() {
                 "role_status: constraint CHECK ((jsonb_typeof(fields) = 'object'::text)) in the migrated table only",
             ],
         ),
-    ] {
+        (
+            "  ins      integer NOT NULL,             -- insert day of the epoch's sightings and samples\n  \
+             n        integer NOT NULL,             -- sightings in rows",
+            "  n        integer NOT NULL,\n  ins      integer NOT NULL,",
+            &[
+                "epoch_journal: columns epoch, ins, n, rows, m, samples in the migrated table only",
+                "epoch_journal: columns epoch, n, ins, rows, m, samples in data.md only",
+            ],
+        ),
+    ];
+    let copy = plant(&md, &planted);
+    let found = pg_differences(&db, &changed, &copy).await;
+    judge(&mut t, &planted, found);
+    t.end();
+}
+
+/// A change planted in the spec: its text, the text in its place, and the lines of the differences that it makes.
+type Planted<'a> = (&'a str, &'a str, &'a [&'a str]);
+
+/// `md` with every change of `planted`.
+fn plant(md: &str, planted: &[Planted]) -> String {
+    planted.iter().fold(md.to_owned(), |md, (from, to, _)| {
         assert_eq!(md.matches(from).count(), 1, "{from}");
-        assert_eq!(pg_differences(&db, &md.replacen(from, to, 1)).await, found);
+        md.replacen(from, to, 1)
+    })
+}
+
+/// Judges each change of `planted` by its lines in `found`, the differences of the copy with all of them; a line that
+/// no change makes is wrong too.
+fn judge(t: &mut Cases, planted: &[Planted], mut found: Vec<String>) {
+    for (_, to, lines) in planted {
+        t.case(to);
+        for line in *lines {
+            let at = found.iter().position(|f| f == line);
+            t.ok(at.is_some(), format!("not found: {line}"));
+            at.map(|at| found.remove(at));
+        }
     }
+    t.case("no other line");
+    t.eq(found, Vec::<String>::new());
 }
 
 /// The PostgreSQL tables of v0.3, the two `relay_status` columns that v0.3 reads and the samples columns of
@@ -710,7 +760,8 @@ const V03_PG: [&str; 20] = [
 struct PgTable {
     /// Column name to `<type>[ NOT NULL][ DEFAULT <expression>][ IDENTITY <kind>]`.
     columns: BTreeMap<String, String>,
-    /// Every constraint (check, not null, key, foreign key) and every index, by its definition.
+    /// The order of the columns, and every constraint (check, not null, key, foreign key) and every index by its
+    /// definition.
     rules: BTreeSet<String>,
 }
 
@@ -732,6 +783,10 @@ async fn pg_tables(pg: &tokio_postgres::Client) -> BTreeMap<String, PgTable> {
             .insert(r.get(1), r.get(2));
     }
     let rules = [
+        "SELECT c.relname::text, 'columns ' || string_agg(a.attname, ', ' ORDER BY a.attnum) \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+         WHERE n.nspname = 'public' AND c.relname <> 'schema_migrations' AND c.relkind = 'r' GROUP BY c.relname",
         "SELECT c.relname::text, 'constraint ' || pg_get_constraintdef(k.oid) \
          FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = 'public' AND c.relname <> 'schema_migrations'",
@@ -760,12 +815,11 @@ fn pg_block(md: &str) -> &str {
 }
 
 /// Every difference between the PostgreSQL tables and sequences of the migrated `db` and their DDL in `md`, one line
-/// each, naming the table and the column or rule. The PostgreSQL block of `md` is built in a database of its own, so
-/// the catalog reads both the same way: per column its type, default, null rule and identity kind; per table every
-/// constraint and index by its definition; per sequence its parameters. A table or sequence of `md` that is not
-/// migrated is one of a later stage.
-async fn pg_differences(db: &TempDb, md: &str) -> Vec<String> {
-    let spec_db = TempDb::unmigrated().await;
+/// each, naming the table and the column or rule. The PostgreSQL block of `md` is built in the empty pair `spec_db`, so
+/// the catalog reads both the same way: per column its type, default, null rule and identity kind; per table the order
+/// of its columns and every constraint and index by its definition; per sequence its parameters. A table or sequence of
+/// `md` that is not migrated is one of a later stage.
+async fn pg_differences(db: &TempDb, spec_db: &TempDb, md: &str) -> Vec<String> {
     let mut out = Vec::new();
     if let Err(e) = spec_db.postgres().batch_execute(pg_block(md)).await {
         out.push(format!("the PostgreSQL DDL of data.md does not run: {e}"));
@@ -961,19 +1015,6 @@ async fn physical_differs(db: &TempDb) -> Option<String> {
     })
 }
 
-// Property: the logical items that the migrations build hash to the value pinned at the v0.2 close, and the physical
-// items to the value of the v0.3 close once it is pinned. Source of truth: the pinned constants, taken from the
-// migrated engine when each set was settled.
-#[tokio::test]
-async fn frozen_ddl_hash() {
-    let db = TempDb::new().await;
-    let failures: Vec<String> = [logical_differs(&db).await, physical_differs(&db).await]
-        .into_iter()
-        .flatten()
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
 // Property: the physical text moves on each physical item, made in a scratch migration through migrate: the codec of
 // sightings.first_seen, the partition of samples, fsync_part_directory of relay_canon, the order of the settled
 // columns of samples, the codec of sessions.missing_known (a column with a DEFAULT that exists at the close); it stays
@@ -1066,14 +1107,20 @@ async fn physical_hash_moves_on_physical_items_only() {
     }
 }
 
-// Property: the logical hash moves on a retyped key column, and stays on additive and physical changes: a column with
-// a default, an enum value at the end, a new table, another codec. Source of truth: the additive rule of
-// docs/spec/data.md#migrations, applied by hand to a migrated database.
+// Property: the logical items that the migrations build hash to the value pinned at the v0.2 close, and the physical
+// items to the value of the v0.3 close once it is pinned. The logical hash stays on additive and physical changes (a
+// column with a default, an enum value at the end, a new table, another codec), and moves on a retyped key column.
+// Source of truth: the pinned constants, taken from the migrated engine when each set was settled, and the additive
+// rule of docs/spec/data.md#migrations, applied by hand to a migrated database.
 #[tokio::test]
-async fn logical_hash_moves_on_settled_items_only() {
+async fn frozen_ddl_hash() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    assert_eq!(logical_differs(&db).await, None);
+    let failures: Vec<String> = [logical_differs(&db).await, physical_differs(&db).await]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     let status: String = ch
         .query("SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'sessions' AND name = 'status'")

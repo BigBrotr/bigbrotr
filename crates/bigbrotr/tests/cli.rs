@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -168,7 +169,88 @@ async fn schema_docs_prints_schema_md() {
     );
 }
 
-/// Property: on empty engines the text of `migrate --plan` in a pipe names the first migration of each engine as
+// Property: with one pending migration, that of ClickHouse, `migrate --dry-run` prints the schema of each engine now
+// and after, the migration with its type and estimate, the backup and what a start does, and exits 0; `--json` has it
+// as `pending` and nothing as `applied`. The ledgers of both engines, their tables and the announcement stay as they
+// were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2, and so does `--dry-run`
+// beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file of
+// migrations/clickhouse/, the ledgers and the tables read by SQL.
+#[tokio::test]
+async fn migrate_dry_run_applies_nothing() {
+    let db = TempDb::unmigrated().await;
+    let postgres_alone = Options {
+        files: Files {
+            clickhouse: &[],
+            ..Files::BINARY
+        },
+        ..Options::new()
+    };
+    bigbrotr_store::migrations::run(db.store(), &postgres_alone)
+        .await
+        .unwrap();
+    let state = async || {
+        let tables: Vec<String> = db
+            .clickhouse()
+            .query(
+                "SELECT concat(name, ' ', toString(ifNull(total_rows, 0))) FROM system.tables \
+                 WHERE database = currentDatabase()",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        let ledger = db
+            .postgres()
+            .query(
+                "SELECT version || ' ' || applied || ' ' || (SELECT count(*) FROM migration_announce) \
+                   || ' ' || (SELECT count(*) FROM pg_class) FROM schema_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .unwrap();
+        let ledger: Vec<String> = ledger.iter().map(|r| r.get(0)).collect();
+        (tables, ledger)
+    };
+    let before = state().await;
+    let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
+    ];
+    let out = bigbrotr(&["migrate", "--dry-run"], &env);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "schema  clickhouse 0000 → 0001 · postgres 0001\n\
+             \x20 ch 0001_record  online  < 1 s\n\
+             backup  pre-{} not checked: no backup target is set\n\
+             at start: online migrations\n",
+            env!("CARGO_PKG_VERSION").split('-').next().unwrap()
+        )
+    );
+    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["pending"][0]["name"], "0001_record", "{doc}");
+    assert_eq!(doc["applied"], serde_json::json!([]), "{doc}");
+    assert_eq!(state().await, before);
+    for refused in [
+        &["migrate", "--plan"][..],
+        &["migrate", "--dry-run", "--confirm=0014_tags_codec"],
+    ] {
+        let out = bigbrotr(refused, &env);
+        assert_eq!(out.status.code(), Some(2), "{refused:?}");
+        assert_eq!(state().await, before, "{refused:?}");
+    }
+    let out = bigbrotr(&["migrate", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["applied"].as_array().unwrap().len(), 1, "{doc}");
+    assert_ne!(state().await, before);
+}
+
+/// Property: on empty engines the text of `migrate --dry-run` in a pipe names the first migration of each engine as
 /// pending, with its type, and applies nothing, so `migrate` then applies every migration of this binary and exits 0;
 /// a second run applies nothing and says so; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the
 /// files of migrations/ and their first lines (the type), read here, and the line of a pending migration of
@@ -183,7 +265,7 @@ async fn migrate_applies_once() {
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
-    let plan = bigbrotr(&["migrate", "--plan"], &env);
+    let plan = bigbrotr(&["migrate", "--dry-run"], &env);
     assert_eq!(
         plan.status.code(),
         Some(0),
@@ -299,7 +381,26 @@ async fn as_user(db: &TempDb, user: &str, password: &str, sql: &str) -> Option<S
 /// The bytes of each refused secret file: no output may hold them.
 const MARKER: &str = "s3cret-marker";
 
-// Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
+// Property: `maintain` is a role and no group of commands: a word after it exits 2, and for a word that is a command of
+// its own the parser suggests that command; with `--json` the refusal is a usage problem. Source of truth:
+// docs/spec/cli.md#command-tree (`maintain`, `rebuild <table>`) and #exit-codes.
+#[test]
+fn maintain_takes_no_subcommand() {
+    let out = bigbrotr(&["maintain", "rebuild", "id_index"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("tip: a command of this name exists: 'bigbrotr rebuild'"),
+        "{said}"
+    );
+    let out = bigbrotr(&["maintain", "id_index"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(!said.contains("tip:"), "{said}");
+    refuses(&["maintain", "rebuild", "id_index"], "usage");
+}
+
+// Property: `migrate` runs the user step after its migrations, at every start but `--dry-run`, which writes nothing and
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
 // that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link to that file,
@@ -351,8 +452,8 @@ async fn migrate_sets_each_user_from_its_file() {
 
     let census = format!("{}/ch_census", secrets.dir());
     std::fs::remove_file(&census).unwrap();
-    // --plan writes nothing, so it runs no user step and reads no secret file.
-    let plan = bigbrotr(&["migrate", "--plan", "--json"], &env);
+    // --dry-run writes nothing, so it runs no user step and reads no secret file.
+    let plan = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
     assert_eq!(
         plan.status.code(),
         Some(0),
@@ -854,7 +955,13 @@ fn v03_tree() {
         ],
         &["relay", "add", "--file", &file],
         &["relay", "block", url, "--confirm=relay.example.com"],
-        &["relay", "unblock", url],
+        &[
+            "relay",
+            "block",
+            "relay.example.com:8080/inbox",
+            "--dry-run",
+        ],
+        &["relay", "unblock", "17"],
         &["relay", "normalize", url, "https://relay.example.com"],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
@@ -887,7 +994,8 @@ fn v03_tree() {
         &["upgrade"],
         &["upgrade", "0.5"],
         &["upgrade", "0.5.0", "--from", &file],
-        &["maintain", "rebuild"],
+        &["rebuild"],
+        &["maintain", "rebuild", "id_index"],
         &["completions", "tcsh"],
         &["census", "discover"],
         &["census", "--interval", "60"],
@@ -1476,10 +1584,11 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
     }
 }
 
-/// Property: `status`, `relay probe` and `relay sync` print the flags of their row of the command tree, and each
-/// accepted `--window` form parses while a malformed or reversed one is a usage error (exit 2). Source of truth: the
-/// rows of docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3) and the time
-/// arguments of docs/spec/cli.md#grammar.
+/// Property: `status`, `relay check` and `relay sync` print the arguments of their row of the command tree; `relay
+/// sync` takes one window, `--month` or `--since` with `--until`, and a part of one, both, a malformed or a reversed
+/// one is a usage error (exit 2), as is each earlier name, `--window` and `relay probe`. Source of truth: the rows of
+/// docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3), the time arguments of
+/// docs/spec/cli.md#grammar and docs/spec/cli.md#rules ("no name has a second, hidden one").
 #[test]
 fn v02_commands_print_their_flags() {
     for (args, words) in [
@@ -1487,13 +1596,13 @@ fn v02_commands_print_their_flags() {
             &["status", "--help"][..],
             &["--watch", "--stages", "--why", "credit", "disk", "relay"][..],
         ),
-        (&["status", "relay", "--help"][..], &["<URL>"][..]),
-        (&["relay", "probe", "--help"][..], &["<URL>"][..]),
+        (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
+        (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
         (
             &["relay", "sync", "--help"][..],
-            &["<URL>", "--window", "YYYY-MM", "from..to", "--dry-run"][..],
+            &["<RELAY>", "--month", "--since", "--until", "--dry-run"][..],
         ),
-        (&["relay", "--help"][..], &["probe", "sync"][..]),
+        (&["relay", "--help"][..], &["check", "sync"][..]),
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -1503,24 +1612,15 @@ fn v02_commands_print_their_flags() {
         }
     }
     let sync = |window: &str| {
-        bigbrotr(
-            &[
-                "relay",
-                "sync",
-                "wss://relay.example.com",
-                "--window",
-                window,
-                "--json",
-            ],
-            &[],
-        )
+        let mut args = vec!["relay", "sync", "relay.example.com", "--json"];
+        args.extend(window.split_whitespace());
+        bigbrotr(&args, &[])
     };
     for window in [
-        "2026-11",
-        "2026-11-03",
-        "2026-01..2026-03",
-        "2026-01-05..2026-02",
-        "2026-02-01..2026-02-01",
+        "--month 2026-11",
+        "--since 2026-11-03 --until 2026-11-03",
+        "--since 2026-01 --until 2026-03 --dry-run",
+        "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
         // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
@@ -1529,15 +1629,22 @@ fn v02_commands_print_their_flags() {
         assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
     }
     for window in [
-        "2026-13",
-        "11-2026",
-        "2026-03..2026-01",
-        "2026-1",
-        "all",
-        "2026-01..",
+        "",
+        "--month 2026-13",
+        "--month 2026-11-03",
+        "--month all",
+        "--since 2026-01",
+        "--until 2026-01",
+        "--since 2026-03 --until 2026-01",
+        "--since 24h --until 2026-01",
+        "--month 2026-11 --since 2026-11-01 --until 2026-11-30",
+        "--month 2026-11 --until 2026-11-30",
+        "--window 2026-11",
     ] {
         assert_eq!(sync(window).status.code(), Some(2), "{window}");
     }
+    let probe = bigbrotr(&["relay", "probe", "relay.example.com"], &[]);
+    assert_eq!(probe.status.code(), Some(2));
     assert_eq!(
         bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
         Some(2)
@@ -1555,12 +1662,13 @@ fn v02_commands_print_their_flags() {
     );
 }
 
-/// Property: `relay probe` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, an overlay relay (clearnet only before v0.5), a missing engine URL (the dial guard
-/// refuses the engine addresses, so it needs them); and no byte of the input reaches the output as a control byte.
-/// Source of truth: docs/spec/cli.md#exit-codes (2), docs/spec/census.md#url-rules and #dial-guard (step 8).
+/// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
+/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5),
+/// a missing engine URL (the dial guard refuses the engine addresses, so it needs them); and no byte of the input
+/// reaches the output as a control byte. Source of truth: docs/spec/cli.md#exit-codes (2),
+/// docs/spec/census.md#url-rules and #dial-guard (step 8).
 #[test]
-fn relay_probe_refuses_before_any_dial() {
+fn relay_check_refuses_before_any_dial() {
     let onion = format!("ws://{}.onion", "a".repeat(56));
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", CLICKHOUSE),
@@ -1572,8 +1680,9 @@ fn relay_probe_refuses_before_any_dial() {
         ("ws://rel\u{1b}[31may.example.com", &env[..], "relay-url"),
         (onion.as_str(), &env[..], "not-applicable"),
         ("wss://relay.example.com", &[][..], "engine-url"),
+        ("17", &[][..], "engine-url"),
     ] {
-        let out = bigbrotr(&["relay", "probe", url, "--json"], env);
+        let out = bigbrotr(&["relay", "check", url, "--json"], env);
         assert_eq!(out.status.code(), Some(2), "{url}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], format!("/docs/problems#{kind}"), "{url}");
@@ -1863,34 +1972,6 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
     (levels, sightings, log)
 }
 
-/// `bigbrotr prune` with `args` on the pseudo-terminal of util-linux `script`, which writes `input` to it: the plan,
-/// the question and the answer come back as one text, with the exit code of the binary (`-e`).
-fn on_a_terminal(args: &[&str], env: &[(&str, &str)], input: &str) -> (Option<i32>, String) {
-    // `script` runs the line with `sh -c`: each argument in single quotes, none of which holds one.
-    let line = std::iter::once(env!("CARGO_BIN_EXE_bigbrotr"))
-        .chain(args.iter().copied())
-        .inspect(|a| assert!(!a.contains('\''), "{a}"))
-        .map(|a| format!("'{a}'"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut script = Command::new("script");
-    script.args(["-qec", &line, "/dev/null"]);
-    only(&mut script, env);
-    let mut child = script
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    // The end of the pipe is the end of the input of the terminal.
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    )
-}
-
 /// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kind N` reads the level of kind N
 /// by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kind 4 --to lean --dry-run` print
 /// its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
@@ -2008,17 +2089,19 @@ async fn prune_reads_the_file() {
     assert_eq!(forms(&db).await, dropped);
 
     let kind = ["-c", lean.as_str(), "prune", "--kind", "4", "--to", "lean"];
-    let (code, text) = on_a_terminal(&kind, &env, "");
+    let terminal =
+        |args: &[&str], input| common::terminal::run(args, input, |script| only(script, &env));
+    let (code, text) = terminal(&kind, "");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(check), "{text}");
     assert!(text.contains("Type the kind to confirm: "), "{text}");
     assert!(text.contains("prune needs the kind to go on"), "{text}");
     assert_eq!(forms(&db).await, dropped);
-    let (code, text) = on_a_terminal(&kind, &env, "5\n");
+    let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("--confirm=5 is not the kind 4"), "{text}");
     assert_eq!(forms(&db).await, dropped);
-    let (code, text) = on_a_terminal(&kind, &env, "4\n");
+    let (code, text) = terminal(&kind, "4\n");
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(
         forms(&db).await,
@@ -2336,14 +2419,14 @@ mod host {
         Server::spawn_on(RELAYS_AT, config).await.unwrap()
     }
 
-    /// The exit code and the `--json` document of `bigbrotr relay probe <url>` on the pair of `db`, with PostgreSQL
+    /// The exit code and the `--json` document of `bigbrotr relay check <url>` on the pair of `db`, with PostgreSQL
     /// at `pg` and the name `relay.test` at `RELAYS_AT`. The process runs off the runtime that serves the relay.
     async fn probe(db: &TempDb, pg: &str, url: &str) -> (Option<i32>, Value) {
         let (ch, pg, url) = (urls(db).0, pg.to_owned(), url.to_owned());
         let hosts = format!("relay.test={RELAYS_AT}");
         let out = tokio::task::spawn_blocking(move || {
             bigbrotr(
-                &["relay", "probe", &url, "--json"],
+                &["relay", "check", &url, "--json"],
                 &[
                     ("BIGBROTR_CLICKHOUSE_URL", &ch),
                     ("BIGBROTR_POSTGRES_URL", &pg),
@@ -2364,7 +2447,7 @@ mod host {
         t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
     }
 
-    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
+    // Property: `relay check` against a replay relay counts its new connection in the `conns_hour` of the relay, not
     // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
     // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
     // either: no dial without its count. It writes no `checks` row. Its upgrade carries the `User-Agent` of net. Source
@@ -2474,4 +2557,41 @@ mod host {
             .unwrap();
         assert_eq!(checks, 0);
     }
+}
+
+// Property: `--all` reads every page, so a list refuses it beside `--cursor`, which asks for one page: exit 2, before
+// any engine is read. `relay show` and `event` print a list only with their list flags, so without one each page flag
+// exits 2; a page size out of 1 to 500 and an empty cursor exit 2 also with `--all` near. Source of truth:
+// docs/spec/cli.md#command-tree and #exit-codes, docs/spec/api.md#conventions (at most 500 rows).
+#[test]
+fn all_conflicts_with_cursor() {
+    let id = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
+    let lists = [
+        &["relay", "list"][..],
+        &["relay", "show", "nos.lol", "--sessions"],
+        &["relay", "show", "nos.lol", "--checks"],
+        &["event", id, "--absence"],
+        &["backup", "list"],
+    ];
+    let refused = |args: &[&str], with: &[&str], word: &str| {
+        let out = bigbrotr(&[args, with].concat(), &[]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(2), "{args:?} {with:?}: {said}");
+        assert!(said.contains(word), "{args:?} {with:?}: {said}");
+        assert!(out.stdout.is_empty(), "{args:?} {with:?}");
+    };
+    for list in lists {
+        refused(list, &["--all", "--cursor", "x"], "cannot be used with");
+        refused(list, &["--cursor", "x", "--all"], "cannot be used with");
+        refused(list, &["--all", "--limit", "0"], "1..=500");
+        refused(list, &["--all", "--limit", "501"], "1..=500");
+        refused(list, &["--cursor", ""], "a value is required");
+    }
+    for one in [&["relay", "show", "nos.lol"][..], &["event", id]] {
+        for flag in [&["--all"][..], &["--limit", "5"], &["--cursor", "x"]] {
+            refused(one, flag, "required arguments were not provided");
+        }
+    }
+    let both = ["--sessions", "--checks"];
+    refused(&["relay", "show", "nos.lol"], &both, "cannot be used with");
 }

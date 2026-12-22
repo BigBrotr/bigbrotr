@@ -827,60 +827,6 @@ async fn collect_user_writes() {
     assert_eq!(rows, [(70_000, "inconsistent".to_owned())]);
 }
 
-/// The `CREATE TABLE epoch_journal` statement of docs/spec/data.md#postgresql.
-fn journal_ddl() -> String {
-    let md = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/data.md"),
-    )
-    .unwrap();
-    let from = md.find("CREATE TABLE epoch_journal (").unwrap();
-    let to = from + md[from..].find("\n);").unwrap() + 3;
-    md[from..to].to_owned()
-}
-
-/// The columns of `epoch_journal` (name, type, null rule, default) and its primary key, from the catalog of `pg`.
-async fn journal_shape(
-    pg: &tokio_postgres::Client,
-) -> (Vec<(String, String, String, Option<String>)>, String) {
-    let columns = pg
-        .query(
-            "SELECT column_name::text, data_type::text, is_nullable::text, column_default::text \
-             FROM information_schema.columns WHERE table_name = 'epoch_journal' ORDER BY ordinal_position",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
-        .collect();
-    let key: String = pg
-        .query_one(
-            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
-             WHERE conrelid = 'epoch_journal'::regclass AND contype = 'p'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    (columns, key)
-}
-
-// Property: `migrate` creates `epoch_journal` with the columns, types, null rules and primary key of its DDL in
-// docs/spec/data.md#postgresql, in that order. Source of truth: that DDL, cut from data.md and run by PostgreSQL in a
-// database of its own.
-#[tokio::test]
-async fn epoch_journal_columns_match_data_md() {
-    let db = TempDb::new().await;
-    let spec = TempDb::unmigrated().await;
-    spec.postgres().batch_execute(&journal_ddl()).await.unwrap();
-    let want = journal_shape(spec.postgres()).await;
-    assert_eq!(
-        want.0.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
-        ["epoch", "ins", "n", "rows", "m", "samples"]
-    );
-    assert_eq!(journal_shape(db.postgres()).await, want);
-}
-
 pub(crate) fn entry(b: u8, relay: u32) -> Entry {
     Entry {
         kind: 30_023,

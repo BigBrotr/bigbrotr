@@ -429,7 +429,7 @@ impl Inputs<'_> {
                 &handles.store,
                 summary,
             )
-            .run(of_governor, Until(governor::Every::new(), flow_stopped)),
+            .run(of_governor, Until(ticks(Instant::now()), flow_stopped)),
         );
         let runner = history::Runner::new(
             history::Parts {
@@ -647,10 +647,47 @@ async fn gone_after_free<F>(store: impl Fn() -> F)
 where
     F: Future<Output = Result<Store, Error>>,
 {
-    let mut ticks = governor::Every::new();
-    // The first tick of an `Every` comes at once.
-    governor::Clock::tick(&mut ticks).await;
-    gone(store, ticks).await;
+    gone(store, ticks(Instant::now() + tick())).await;
+}
+
+/// The ticks of the governor of the role and of a paused role, the first at `first`.
+fn ticks(first: Instant) -> Ticks {
+    let mut every = tokio::time::interval_at(first, tick());
+    // A late tick does not cause a burst of ticks after it.
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    Ticks(every)
+}
+
+struct Ticks(tokio::time::Interval);
+
+impl governor::Clock for Ticks {
+    async fn tick(&mut self) -> Option<SystemTime> {
+        self.0.tick().await;
+        Some(SystemTime::now())
+    }
+}
+
+/// `governor::TICK`, or the `BB_TEST_TICK` of a test build.
+fn tick() -> Duration {
+    tick_of(test_build(), std::env::var("BB_TEST_TICK").ok().as_deref())
+}
+
+/// `seconds` in a test build, so a process test does not wait 10 s for each tick; in every other build, and with no
+/// whole number above 0, `governor::TICK`. A short tick is also a short wait after the free of the collect lock
+/// (`gone_after_free`): a test that sets it ends a pause only once `pg_locks` shows that lock free.
+fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
+    seconds
+        .filter(|_| test_build)
+        .and_then(|s| s.parse().ok())
+        .filter(|s| *s > 0)
+        .map_or(governor::TICK, Duration::from_secs)
+}
+
+/// A build of `net` with the feature `test-dial`: its guard dials loopback (docs/spec/code.md#replay).
+fn test_build() -> bool {
+    Guard::default()
+        .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
+        .is_ok()
 }
 
 /// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
@@ -739,8 +776,8 @@ fn governed_flow(
     }
 }
 
-/// The clock of the governor of the role: every 10 s, until the stop.
-struct Until(governor::Every, oneshot::Receiver<()>);
+/// The clock of the governor of the role: its ticks until the stop.
+struct Until(Ticks, oneshot::Receiver<()>);
 
 impl governor::Clock for Until {
     async fn tick(&mut self) -> Option<std::time::SystemTime> {
@@ -752,13 +789,13 @@ impl governor::Clock for Until {
 }
 
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
-/// takes the collect lock outside the pause of a prune (`collect_lock`), then the schema lock in shared mode
-/// (`schema`); step 3 is `repair`; step 4 loads the dedupe map; the actors dial at 4 opens per second per address in
-/// `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
-/// flag that keeps its live part closed. A resume after a pause runs the same steps, so its map is loaded after the
-/// prune. After step 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
-/// (docs/spec/data.md#small-record): only the holder of the collect lock writes one, so each row is the start of a
-/// period of the record.
+/// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
+/// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
+/// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
+/// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
+/// runs the same steps, so its map is loaded after the prune. After step 3 each start, a resume too, writes the
+/// `config_log` row of `logged` with its own time (docs/spec/data.md#small-record): only the holder of the collect lock
+/// writes one, so each row is the start of a period of the record.
 async fn start(
     ch: &str,
     pg: &str,
@@ -767,6 +804,7 @@ async fn start(
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
     let store = connect(ch, pg).await?;
+    migrated(&store).await?;
     let lock = collect_lock(&store, || connect(ch, pg)).await?;
     let schema = schema(&store).await?;
     let mut writer = store
@@ -965,6 +1003,31 @@ async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
     }
 }
 
+/// Start step 2 before the first take of the collect lock: the take writes `collect_fence` and `collect_stop`, which a
+/// database has only once `migrate` applied the files of this binary. So collect waits here on an older database and
+/// holds no lock between two reads. Each read is under the schema lock: in the middle of an apply a ledger can hold the
+/// mark of a file that this binary does not know, which is no database to build again. An announcement does not wait
+/// here but in `schema`, under the collect lock, so a second collect still ends at once.
+async fn migrated(store: &Store) -> Result<(), Error> {
+    let mut said = false;
+    loop {
+        let lock = SchemaLock::read(store, flow::ROLE).await?;
+        let pending = migrations::migrate(store, Mode::Check).await?;
+        lock.release().await?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if !said {
+            tracing::warn!(
+                why = "the schema is older than this binary",
+                "collect waits for migrate"
+            );
+            said = true;
+        }
+        tokio::time::sleep(SCHEMA_WAIT).await;
+    }
+}
+
 /// Start step 2 (docs/spec/deploy.md#upgrade, the start table): the schema lock in shared mode, kept when no migration
 /// is announced and both ledgers are those of this binary. The ledgers are read under the lock, so no `migrate` applies
 /// between the read and the run. An announcement or an older database: the lock goes and collect waits for `migrate`,
@@ -1112,10 +1175,10 @@ impl Ids for StoreIds {
     }
 }
 
-/// The resolver of the role: the host's. A test build of `net` (feature `test-dial`: its guard dials loopback,
-/// docs/spec/code.md#replay) also answers the names of `BB_TEST_HOSTS`, `name=ip,…` (a name given twice has both
-/// answers), for the relays and for the engine hosts: the process tests reach their replay relays by names that the
-/// URL rules accept, while the URL rules refuse a loopback address in every build.
+/// The resolver of the role: the host's. A test build (`test_build`) also answers the names of `BB_TEST_HOSTS`,
+/// `name=ip,…` (a name given twice has both answers), for the relays and for the engine hosts: the process tests reach
+/// their replay relays by names that the URL rules accept, while the URL rules refuse a loopback address in every
+/// build.
 pub(crate) struct Resolver {
     host: HostResolver,
     fixed: HashMap<String, Vec<IpAddr>>,
@@ -1123,12 +1186,9 @@ pub(crate) struct Resolver {
 
 impl Resolver {
     pub(crate) fn new() -> std::io::Result<Resolver> {
-        let test_build = Guard::default()
-            .check(SocketAddr::from((Ipv4Addr::LOCALHOST, 1)))
-            .is_ok();
         Ok(Resolver {
             host: HostResolver::from_host()?,
-            fixed: fixed(test_build, std::env::var("BB_TEST_HOSTS").ok().as_deref()),
+            fixed: fixed(test_build(), std::env::var("BB_TEST_HOSTS").ok().as_deref()),
         })
     }
 
@@ -1569,16 +1629,15 @@ mod tests {
             resolver: Arc::new(Resolver::new().unwrap()),
         };
         // The prune takes `prune_pause` after the start read it free: a start waits while it is held. The fact is the
-        // connection of the schema lock, which the start opens after that read; the poll has no wall-clock bound.
+        // `config_log` row of the start, which only the holder of the collect lock writes; a connection of the schema
+        // lock comes before that read too. The poll has no wall-clock bound.
         let prune = async {
-            let held = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                        AND application_name = 'bigbrotr collect'";
             while db
-                .postgres()
-                .query_one(held, &[])
+                .clickhouse()
+                .query("SELECT count() FROM config_log")
+                .fetch_one::<u64>()
                 .await
                 .unwrap()
-                .get::<_, i64>(0)
                 == 0
             {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1649,5 +1708,42 @@ mod tests {
         let table = fixed(true, Some(list));
         assert_eq!(table.len(), 1);
         assert_eq!(table["engine.test"], [ip("127.0.0.3"), ip("::1")]);
+    }
+
+    // Property: `BB_TEST_TICK` sets the tick only in a test build, and a text that is no whole number of seconds above
+    // 0 sets none. Source of truth: docs/spec/flow.md#governor (every 10 s) and docs/spec/code.md#replay (the release
+    // binary has no switch).
+    #[test]
+    fn test_tick_only_in_a_test_build() {
+        let ten = Duration::from_secs(10);
+        assert_eq!(tick_of(false, Some("2")), ten);
+        assert_eq!(tick_of(true, Some("2")), Duration::from_secs(2));
+        for text in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("-2"),
+            Some("0.5"),
+            Some("2 s"),
+        ] {
+            assert_eq!(tick_of(true, text), ten, "{text:?}");
+        }
+    }
+
+    // Property: a paused role that freed the collect lock reads the announcement and `prune_pause` first one tick of
+    // 10 s later, twice the 5 s that a take waits for a backend of its own, and again at each tick while a read fails.
+    // Hostile: an engine that is lost for the whole wait. Source of truth: docs/spec/collect.md#start-stop-crash ("An
+    // upgrade") and #prune-pause (step 4); the paused tokio clock.
+    #[tokio::test(start_paused = true)]
+    async fn first_read_one_tick_after_the_free() {
+        let freed = Instant::now();
+        let reads = std::sync::Mutex::new(Vec::new());
+        let lost = || {
+            reads.lock().unwrap().push(freed.elapsed().as_secs());
+            async { Err(Error::CollectLocked) }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(35), gone_after_free(lost)).await;
+        assert!(waited.is_err(), "the wait ended with no read");
+        assert_eq!(*reads.lock().unwrap(), [10, 20, 30]);
     }
 }

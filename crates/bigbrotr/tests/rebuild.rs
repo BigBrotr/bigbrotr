@@ -1,4 +1,4 @@
-//! `bigbrotr maintain rebuild <table>` through the binary on the engines of compose.yaml (docs/spec/cli.md#rebuild):
+//! `bigbrotr rebuild <table>` through the binary on the engines of compose.yaml (docs/spec/cli.md#rebuild):
 //! the refusal of a table that is no locator and of a run without a checked file, a locator built again from `events`,
 //! the guards of the file with collect stopped, and a second runner while the job lock is held. The record is written
 //! here with SQL, so the chain wrote no locator row for it.
@@ -200,7 +200,7 @@ async fn with_go_ahead(
     }
 }
 
-// Property: `maintain rebuild` of a record table (`events`, `sightings`, also with `--drop-removed`), of a name that
+// Property: `rebuild` of a record table (`events`, `sightings`, also with `--drop-removed`), of a name that
 // is no table, of a name with SQL in it or of a locator in upper case exits 2 with the reason of
 // `ops::rebuild::locator`, and the record, `id_index` and the `derived` rows stay as they were. Source of truth:
 // docs/spec/cli.md#rebuild ("A record table is refused with exit 2"), docs/spec/cli.md#exit-codes; the rows written
@@ -214,16 +214,16 @@ async fn refuses_what_is_no_locator() {
     assert!(before.1.contains(&planted));
     let file = config(&db, None);
     for args in [
-        &["maintain", "rebuild", "events"][..],
-        &["maintain", "rebuild", "sightings", "--drop-removed"],
-        &["maintain", "rebuild", "nothing"],
+        &["rebuild", "events"][..],
+        &["rebuild", "sightings", "--drop-removed"],
+        &["rebuild", "nothing"],
         // Hostile: SQL in the name, and a locator in another case, are no table name.
-        &["maintain", "rebuild", "id_index; TRUNCATE TABLE events"],
-        &["maintain", "rebuild", "ID_INDEX"],
+        &["rebuild", "id_index; TRUNCATE TABLE events"],
+        &["rebuild", "ID_INDEX"],
     ] {
         let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
-        let reason = bigbrotr_store::ops::rebuild::locator(args[2]).unwrap_err();
+        let reason = bigbrotr_store::ops::rebuild::locator(args[1]).unwrap_err();
         assert!(stderr(&out).contains(&reason), "{args:?}: {}", stderr(&out));
         assert_eq!(state(&db).await, before, "{args:?}");
     }
@@ -233,7 +233,7 @@ async fn refuses_what_is_no_locator() {
         "bigbrotr",
         db.name(),
         &missing,
-        &["maintain", "rebuild", "events", "--json"],
+        &["rebuild", "events", "--json"],
     )
     .env_remove("BIGBROTR_CLICKHOUSE_URL")
     .env_remove("BIGBROTR_POSTGRES_URL")
@@ -244,7 +244,7 @@ async fn refuses_what_is_no_locator() {
     assert_eq!(doc["type"], "/docs/problems#usage");
 }
 
-// Property (restricted): `maintain rebuild id_index` with a file that does not exist, and with a file whose
+// Property (restricted): `rebuild id_index` with a file that does not exist, and with a file whose
 // `disk_free_min` has no unit, exits 2 with the reason and the fix, before any engine: without the engine addresses the
 // answer is the same. No `job` row and no `governor` row is written, and the record, `id_index` and `derived` stay as
 // they were. Source of truth: docs/spec/cli.md#rebuild (the reason, word for word, and "before any engine is reached"),
@@ -258,7 +258,7 @@ async fn refused_without_a_checked_file() {
     let malformed = config(&db, Some("200"));
     for file in [malformed.with_extension("missing"), malformed] {
         for engines in [true, false] {
-            let args = ["maintain", "rebuild", "id_index", "--json"];
+            let args = ["rebuild", "id_index", "--json"];
             let mut run = command("bigbrotr", db.name(), &file, &args);
             if !engines {
                 run.env_remove("BIGBROTR_CLICKHOUSE_URL")
@@ -270,7 +270,7 @@ async fn refused_without_a_checked_file() {
             assert_eq!(doc["type"], "/docs/problems#config", "{doc}");
             assert_eq!(
                 doc["detail"],
-                "maintain rebuild needs disk_free_min of [resources], and the configuration file was not read or did \
+                "rebuild needs disk_free_min of [resources], and the configuration file was not read or did \
                  not pass its check",
                 "{doc}"
             );
@@ -291,7 +291,7 @@ async fn refused_without_a_checked_file() {
     assert_eq!(state(&db).await, before);
 }
 
-// Property: with no session on the collect lock, `maintain rebuild id_index` asks for the go-ahead with a governor tick
+// Property: with no session on the collect lock, `rebuild id_index` asks for the go-ahead with a governor tick
 // of its own under the `disk_free_min` of the file of `-c`: a value above the free space puts the tick under the
 // collection guard, so the process writes a `governor` row with that guard, `bulk = stop` and no `collect` key, and
 // rebuilds no month: the table is empty and the run has printed only its first line when the test ends the process. The
@@ -315,16 +315,11 @@ async fn alone_ticks_with_the_file_value() {
         &db,
         Some(&format!("{}GB", free.div_ceil(1_000_000_000).max(1))),
     );
-    let mut child = command(
-        "bigbrotr",
-        db.name(),
-        &file,
-        &["maintain", "rebuild", "id_index"],
-    )
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .unwrap();
+    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "id_index"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     // The row of the first tick, or nothing when the process ends without one.
     let row = tokio::time::timeout(DEADLINE, async {
         while child.try_wait().unwrap().is_none() {
@@ -350,13 +345,13 @@ async fn alone_ticks_with_the_file_value() {
     assert_eq!(state(&db).await.2, ["id_index/rebuilding"]);
 }
 
-// Property: `maintain rebuild id_index` on a record of three months and both overflow partitions, with a stray row in
+// Property: `rebuild id_index` on a record of three months and both overflow partitions, with a stray row in
 // `id_index` and none for the record, prints its first line, one line per month oldest first, then the last line with
 // the count of months; exits 0; and `id_index` then equals the build from `events` by this test's SQL. `--json` prints
 // one `bigbrotr.maintain.rebuild/1` with the same months. Source of truth: docs/spec/cli.md#rebuild,
 // docs/spec/statistics.md#rebuild ("Locators"), the rows of docs/spec/data.md#locators built here with SQL.
 #[tokio::test]
-async fn rebuilds_id_index() {
+async fn command_at_the_top_level() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     let months = record(&db).await;
@@ -365,7 +360,7 @@ async fn rebuilds_id_index() {
     assert_eq!(want.len(), 6);
     assert_eq!(id_index(&db).await, BTreeSet::from([planted]));
 
-    let out = with_go_ahead(&db, &collect, &["maintain", "rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(id_index(&db).await, want);
     let text = String::from_utf8(out.stdout).unwrap();
@@ -386,13 +381,7 @@ async fn rebuilds_id_index() {
     let out = with_go_ahead(
         &db,
         &collect,
-        &[
-            "maintain",
-            "rebuild",
-            "id_index",
-            "--json",
-            "--drop-removed",
-        ],
+        &["rebuild", "id_index", "--json", "--drop-removed"],
     )
     .await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -404,6 +393,7 @@ async fn rebuilds_id_index() {
     );
     let doc: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(doc["table"], "id_index");
+    assert_eq!(doc["statistics"], Value::Null);
     let named: Vec<&str> = doc["months"]
         .as_array()
         .unwrap()
@@ -419,7 +409,7 @@ async fn rebuilds_id_index() {
     assert_eq!(schema.status.code(), Some(0));
 }
 
-// Property (race): while another session holds the job lock `rebuild:id_index`, `maintain rebuild id_index` exits 1,
+// Property (race): while another session holds the job lock `rebuild:id_index`, `rebuild id_index` exits 1,
 // says that a rebuild of the table runs, and changes no row of the record, of `id_index` or of `derived`; once the
 // lock is free the same command runs. Source of truth: docs/spec/data.md#postgresql ("Job lock": a second runner
 // exits), docs/spec/cli.md#exit-codes (1: a retry later can succeed); the lock taken here with the SQL of the spec.
@@ -439,12 +429,7 @@ async fn second_runner_exits() {
         .unwrap();
     assert!(held.get::<_, bool>(0));
     let before = state(&db).await;
-    let out = with_go_ahead(
-        &db,
-        &collect,
-        &["maintain", "rebuild", "id_index", "--json"],
-    )
-    .await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).contains("a rebuild of id_index runs in another process"),
@@ -463,13 +448,13 @@ async fn second_runner_exits() {
         )
         .await
         .unwrap();
-    let out = with_go_ahead(&db, &collect, &["maintain", "rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(id_index(&db).await, expected(&db).await);
 }
 
-// Property (restricted): as the SQL user `census`, which may not write the locators or `derived_state`, `maintain
-// rebuild id_index` with a checked file exits 2 with the privilege problem (a retry without a change fails again), and
+// Property (restricted): as the SQL user `census`, which may not write the locators or `derived_state`, `rebuild
+// id_index` with a checked file exits 2 with the privilege problem (a retry without a change fails again), and
 // `id_index` and the `derived` rows stay as they were. Source of truth: the grants of the migrations (the store test
 // `rebuild_as_the_sql_users`), docs/spec/cli.md#exit-codes.
 #[tokio::test]
@@ -484,7 +469,7 @@ async fn restricted_user_changes_nothing() {
         &db.user("census"),
         db.name(),
         &config(&db, None),
-        &["maintain", "rebuild", "id_index", "--json"],
+        &["rebuild", "id_index", "--json"],
     )
     .output()
     .unwrap();
