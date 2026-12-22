@@ -47,7 +47,8 @@ pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
     let (question, asked) = cmd.asked();
     let command = format!("stats {}", question.word());
     if question == Question::Delay {
-        return Err(Failure::usage(
+        return Err(Failure::not_found(
+            Sought::Question,
             format!("bigbrotr {command} comes with v0.5"),
             "the table that it reads is not in this release; nothing was read".into(),
             vec!["bigbrotr stats --help".into()],

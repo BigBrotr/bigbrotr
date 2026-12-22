@@ -963,10 +963,11 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
 /// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for;
-/// `stats delay` exits 2 and names v0.5; the help lists the commands, those of `JobsCmd` among them. Source of truth:
-/// the rows of docs/spec/cli.md#command-tree marked v0.4, docs/spec/cli.md#author-coverage-query and #stats (the
-/// flags), docs/spec/api.md#res-stats (the columns of a question, `period` of each) and #time-values (the forms), and
-/// the nprofile of the test vectors of NIP-19.
+/// `stats delay`, a question of a later release, exits 4 with `not-found` and names v0.5; the help lists the commands,
+/// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
+/// question, `period` of each, a question of a later release) and #time-values (the forms), and the nprofile of the
+/// test vectors of NIP-19.
 #[test]
 fn v04_tree() {
     let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -1107,11 +1108,15 @@ fn v04_tree() {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "relay-url");
     }
 
-    let later = refuses(
-        &["stats", "delay", "--month", "2026-11", "--kinds", "1"],
-        "usage",
+    let later = "stats delay --month 2026-11 --kinds 1 --json";
+    let out = bigbrotr(&later.split_whitespace().collect::<Vec<_>>(), &[]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(problem["type"], "/docs/problems#not-found", "{problem}");
+    assert!(
+        problem["title"].as_str().unwrap().contains("v0.5"),
+        "{problem}"
     );
-    assert!(later.contains("v0.5"), "{later}");
 
     let help = listed(&["--help"]);
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
