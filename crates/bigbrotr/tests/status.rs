@@ -253,6 +253,20 @@ async fn works_without_clickhouse() {
     );
 }
 
+/// The exit code, the problem type and the document of `args` with `--json`.
+fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) {
+    let mut all = args.to_vec();
+    all.push("--json");
+    let out = bigbrotr(&all, env);
+    let doc: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+    (
+        out.status.code(),
+        doc["type"].as_str().unwrap_or("").to_owned(),
+        doc,
+    )
+}
+
 // Property: when the rows cannot answer, `status` prints a problem and no state: no governor row yet (exit 1), a part
 // of collect that no collect writes (exit 1, its cause named), a URL of no relay (exit 4), a relay of the registry
 // with no `relay_status` row yet (exit 1, by every spelling of its URL; exit 0 once collect writes the row), a URL
@@ -263,18 +277,6 @@ async fn problems_when_rows_cannot_answer() {
     let db = TempDb::new().await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
-    let problem = |args: &[&str], env: &[(&str, &str)]| {
-        let mut all = args.to_vec();
-        all.push("--json");
-        let out = bigbrotr(&all, env);
-        let doc: Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
-        (
-            out.status.code(),
-            doc["type"].as_str().unwrap_or("").to_owned(),
-            doc,
-        )
-    };
     let (code, kind, _) = problem(&["status"], &env);
     assert_eq!((code, kind.as_str()), (Some(1), "/docs/problems#no-status"));
 
@@ -342,10 +344,7 @@ async fn problems_when_rows_cannot_answer() {
         String::from_utf8_lossy(&out.stdout)
     );
     let (code, kind, _) = problem(&["status", "relay", "https://x\u{202e}.org"], &env);
-    assert_eq!(
-        (code, kind.as_str()),
-        (Some(2), "/docs/problems#invalid-url")
-    );
+    assert_eq!((code, kind.as_str()), (Some(2), "/docs/problems#relay-url"));
 
     db.allow_connections(false).await;
     let (code, kind, _) = problem(&["status"], &env);
@@ -359,6 +358,109 @@ async fn problems_when_rows_cannot_answer() {
         (code, kind.as_str()),
         (Some(2), "/docs/problems#engine-url")
     );
+}
+
+/// A PostgreSQL address that refuses each connection: a command that reads before its check ends with exit 1.
+fn closed_postgres() -> String {
+    format!(
+        "postgres://bigbrotr:bigbrotr@127.0.0.1:{}/bigbrotr",
+        closed_port()
+    )
+}
+
+// Property: a relay URL that breaks the URL rules is the failure `relay-url` of `status relay`, exit 2, before anything
+// is read (PostgreSQL is at a closed port); the text, which prints no type, is the title, the detail and the fix of the
+// same document. With no PostgreSQL address, that failure comes first. Source of truth: docs/spec/api.md#errors
+// (`relay-url`, `engine-url`: 400, exit 2).
+#[test]
+fn relay_url_type() {
+    let pg = closed_postgres();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    for url in ["https://x\u{202e}.org", "ws://abc.onion"] {
+        let args = ["status", "relay", url];
+        let (code, kind, doc) = problem(&args, &env);
+        assert_eq!(
+            (code, kind.as_str()),
+            (Some(2), "/docs/problems#relay-url"),
+            "{doc}"
+        );
+
+        let text = bigbrotr(&args, &env);
+        assert_eq!(text.status.code(), Some(2), "{doc}");
+        assert!(text.stdout.is_empty(), "{doc}");
+        let stderr = String::from_utf8(text.stderr).unwrap();
+        for part in [&doc["title"], &doc["detail"], &doc["fix"][0]] {
+            assert!(stderr.contains(part.as_str().unwrap()), "{part}: {stderr}");
+        }
+
+        let (code, kind, doc) = problem(&args, &[]);
+        assert_eq!(
+            (code, kind.as_str()),
+            (Some(2), "/docs/problems#engine-url"),
+            "{doc}"
+        );
+    }
+}
+
+// Property: `status relay`, `relay probe` and `relay show` give one document and exit code for the same bad relay URL;
+// the document names the rule, and neither it nor the text on stderr holds the input. Source of truth: the two `relay`
+// commands, and the rules of docs/spec/census.md#url-rules.
+#[test]
+fn relay_url_same_as_relay_commands() {
+    let pg = closed_postgres();
+    let ch = format!("http://bigbrotr:bigbrotr@127.0.0.1:{}", closed_port());
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+    ];
+    // Each URL holds `zzzz`, which no message has; beside it a word of its rule.
+    for (url, rule) in [
+        ("https://zzzz.example.org".to_owned(), "scheme"),
+        (format!("ws://{}.onion", "z".repeat(55)), "onion"),
+        (format!("wss://{}", "z".repeat(9_994)), "longer"),
+        (
+            "wss://zzzz\u{1b}[31m\u{202e}.example.org".to_owned(),
+            "host",
+        ),
+    ] {
+        let run = |command: [&str; 2]| {
+            let out = bigbrotr(&[command[0], command[1], &url, "--json"], &env);
+            for text in [&out.stdout, &out.stderr] {
+                let text = String::from_utf8_lossy(text);
+                assert!(!text.contains("zzzz"), "{command:?}: {text}");
+            }
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            (out.status.code(), doc)
+        };
+        let status = run(["status", "relay"]);
+        assert_eq!(status.0, Some(2), "{}", status.1);
+        assert!(
+            status.1["detail"].as_str().unwrap().contains(rule),
+            "{}",
+            status.1
+        );
+        assert_eq!(status, run(["relay", "probe"]));
+        assert_eq!(status, run(["relay", "show"]));
+    }
+}
+
+// Property: `status relay` of a valid URL exits 0 with its document for a relay of the registry, and 4 with `not-found`
+// for another. Source of truth: docs/spec/api.md#errors (`not-found` exits 4) and the registry written here.
+#[tokio::test]
+async fn relay_url_valid_unchanged() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let out = bigbrotr(
+        &["status", "relay", "wss://relay.example.org", "--json"],
+        &env,
+    );
+    let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(doc["url"], "wss://relay.example.org", "{doc}");
+    let (code, kind, _) = problem(&["status", "relay", "wss://other.example.org"], &env);
+    assert_eq!((code, kind.as_str()), (Some(4), "/docs/problems#not-found"));
 }
 
 /// A governor row at `at` that read nothing of the engine (`p`, `m` and `l` NULL) with a history cap of 0, and
