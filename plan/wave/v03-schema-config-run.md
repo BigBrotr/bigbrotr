@@ -11,7 +11,7 @@ Lane: store-schema, store
 **Design.** The table goes into `migrations/postgres/0001_record.sql`, edited in place (`docs/spec/data.md#fold`; no second file, no `ALTER TABLE`), with the DDL of `docs/spec/data.md#postgresql`. `crates/store/src/pg/rows/config_run.rs`: `put(c, role, at, hash, config)` (one upsert that replaces every column) and `all(c)` (every row, in role order). Doors: `Store::put_config_run` for the roles and `Coordination::config_runs` for `config check` and `status`. Hostile, race and restricted cases: a `config` that is not a JSON object is refused by the table; two starts of one role at once leave one whole row; a read as the user of the CLI with no row gives an empty list. Out of scope: who writes and who reads (#v03-app-config-running).
 
 **Acceptance**
-- [ ] `migrate` on an empty database makes the table, and `config_run::ddl_matches_spec` compares the table with the DDL of `docs/spec/data.md#postgresql`
+- [ ] `config_run` is in the list `V03_PG` of `crates/store/tests/schema/settled.rs`: `schema::tables_match_data_md` then finds the table that `migrate` makes on an empty database and holds it to the DDL of `docs/spec/data.md#postgresql`
 - [ ] `config_run::put_and_read` (real engines): two `put` of one role keep one row with the second values; `all` gives each role's row with its `config` equal to the JSON written (the test's own SQL)
 - [ ] `config_run::refused_values`: a role outside the four and a `config` that is not an object are refused, and `put` returns the error
 - [ ] `config_run::empty`: `Coordination::config_runs` on a database with no row gives an empty list, never an error

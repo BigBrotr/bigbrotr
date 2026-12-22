@@ -3,11 +3,11 @@ Type: Feature
 Labels: critical
 Milestone: v0.3
 Lane: app, collect
-Depends on: v03-schema-config-run, v03-app-config-readers
+Depends on: v03-schema-config-run, v03-app-config-readers, #2242
 
 **Goal.** `status` says whether the running roles run the file on disk, per role and per key.
 
-**Context.** `status` gives `config_hash` and `config_applied` as `null` (`crates/bigbrotr/src/status/mod.rs:273-275`). Spec: `docs/spec/config.md#config-check` (the hash), `#reload` (a row for every key; the Restart column names every role that reads the key; when the file is applied; the two `status` lines), `docs/spec/api.md#res-status`, `docs/spec/data.md#postgresql` (`config_run`). The rows: #v03-schema-config-run. `config::restarts` and the views of the roles: #v03-app-config-readers. The lines of `config check`: #v03-app-config-check-running.
+**Context.** `status` gives `config_hash` and `config_applied` as `null` (`crates/bigbrotr/src/status/mod.rs:273-275`). Spec: `docs/spec/config.md#config-check` (the hash), `#reload` (a row for every key; the Restart column names every role that reads the key; when the file is applied; the two `status` lines), `docs/spec/api.md#res-status`, `docs/spec/data.md#postgresql` (`config_run`). The rows: #v03-schema-config-run. `config::restarts` and the views of the roles: #v03-app-config-readers. The lines of `config check`: #v03-app-config-check-running. The `role_status` row of a running census, which box 4 needs: #2242.
 
 **Design.** `config::normalized(&Config) -> serde_json::Value` (each key at its value or default, sorted keys) and `config::hash`. Each role puts its row after the checks of its start, with `at` the time it read the file: collect once it holds the collect lock, census and maintain at start. `config::differs(file, rows)` gives, per running role, the keys that `config::restarts` names for that role whose value in the row's `config` is not the file's: none for every role is `config_applied` true. Hostile, race, restricted: a row whose `config` the build cannot read (applied only at the file's hash); a role that starts while `status` reads (one read); a file that `status` cannot read (both keys `null`).
 
