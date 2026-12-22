@@ -6,7 +6,7 @@
 //! Source of truth: the replay server's counts of requests, closes and skipped events, with the time of each request;
 //! the times at which the test itself stalls, holds and frees the reads on the paused clock; the generated corpus;
 //! the kernel's queue of the actor's socket in `/proc/net/tcp`; and the rule of the token bucket, written here as
-//! arithmetic on its start values.
+//! arithmetic on its start values, or on a tenth of them (`tenth_bucket`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -194,6 +194,23 @@ mod live {
         assert!(net.counters(0).skipped > 0, "the relay dropped nothing");
         let release_ms = run.clock.unix_ms();
         drop(stall);
+        // Every event that the relay sent is read with the clock held. The full receive buffer can drop a segment, which
+        // the kernel sends again by a timer of the wall clock, up to seconds later: a paused clock that runs on would
+        // pass the restart and the recovery in that time.
+        let c = net.counters(0);
+        let pushed = net.pushed().iter().filter(|p| p.at > c.requests[0]).count();
+        let sent = pushed - usize::try_from(c.skipped).unwrap();
+        let mut read = seen
+            .iter()
+            .filter(|s| matches!(s, Seen::Copy { .. }))
+            .count();
+        while read < sent {
+            turn().await;
+            while let Ok(r) = run.reports.try_recv() {
+                seen.push(self::seen(r));
+                read += usize::from(matches!(seen.last(), Some(Seen::Copy { .. })));
+            }
+        }
         drain_to(
             &mut run,
             &mut seen,
@@ -1028,8 +1045,8 @@ mod live {
     /// the bucket first held the reads: the burst of 500 lasts 500 / (500 − 50) s; no time after it is covered.
     /// The full channel is a wait on this side: it passes the limit once. When the reader takes again, the passes of
     /// the bucket in the restart wait close the subscription within 40 s: one `CLOSE`, one socket, and the kernel
-    /// queue of the actor's socket stays within its receive buffer. Source of truth: the bucket rule as arithmetic on its start
-    /// values, the replay relay's counts and `/proc/net/tcp`.
+    /// queue of the actor's socket stays within its receive buffer. Source of truth: the bucket rule as arithmetic on a
+    /// tenth of its start values, the replay relay's counts and `/proc/net/tcp`.
     #[tokio::test(start_paused = true)]
     async fn hostile_rate_slow_reader() {
         let mut cfg = config(
