@@ -365,8 +365,8 @@ mod tests {
     }
 
     // Property: the missing known ids of a stretch are the known ids in it, outside its saturated seconds, of an asked
-    // kind outside the restricted set and the skipped kinds and of a known kind, created at least 1 h before the session started, that the
-    // walk did not return; all of them when there are 20 or fewer, else 20 of them.
+    // kind outside the restricted set and the skipped kinds and of a known kind, created at least 1 h before the
+    // session started, that the walk did not return; all of them when there are 20 or fewer, else 20 of them.
     // Source of truth: docs/spec/collect.md#spot-checks (the row "REQ walk", "at most 20, random; all if fewer", "Only
     // settled ids"),
     // #req-walk (a saturated second claims nothing), #restricted (rule 1); the cases written out here.
@@ -463,11 +463,11 @@ mod tests {
     }
 
     // Property: of the ids that other relays gave, a session claims the absence of those in its window, of a kind it
-    // asked and does not skip, outside its saturated seconds, created at least 1 h before it started, and named by it nowhere: not
-    // returned by its walk, and not announced, before or after it asked, by its NIP-77 relay. A window whose settled part
-    // is empty claims nothing, also one whose session started in the first hour of 1970. Source of truth:
-    // docs/spec/collect.md#spot-checks (the rows "absence of ids held elsewhere" and the rule "Only settled ids"); the
-    // cases written out here.
+    // asked and does not skip, outside its saturated seconds, created at least 1 h before it started, and named by it
+    // nowhere: not returned by its walk, and not announced, before or after it asked, by its NIP-77 relay. A window
+    // whose settled part is empty claims nothing, also one whose session started in the first hour of 1970. Source of
+    // truth: docs/spec/collect.md#spot-checks (the rows "absence of ids held elsewhere" and the rule "Only settled
+    // ids"); the cases written out here.
     #[test]
     fn absent_case_table() {
         let events: Vec<Event> = (100_u64..)
