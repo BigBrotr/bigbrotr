@@ -979,9 +979,12 @@ async fn late_not_failed() {
 // With 5 its start line logs the census gap of 800 ms; with `relays = "discovered"` the seed list of its release
 // enters as candidates and the census validates them: the two replay relays that answer `EOSE` become `active` relays
 // with a `validated` log row, and the one that answers HTTP 502 stays a candidate with one attempt and its reason.
-// Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms), docs/spec/config.md#resources (the key
-// from 1 to 1,000), docs/spec/census.md#url-rules (no userinfo), #sources and #validation, and docs/EXIT.md#v0.3 row 1
-// (the registry of the run built through validation); the rows and the replay counters read here.
+// The validation dials each seed once; each further dial is a check of a relay, counted in the shared budget.
+// Source of truth: docs/spec/census.md#pace, rule 6 (⌈4,000 / 5⌉ = 800 ms) and rule 2 (every census connection counts
+// in the budget), docs/spec/config.md#resources (the key from 1 to 1,000), docs/spec/census.md#url-rules (no
+// userinfo), #sources, #validation and #life-cycle (the first round of an `unknown` relay: "as soon as possible"), and
+// docs/EXIT.md#v0.3 row 1 (the registry of the run built through validation); the rows and the replay counters read
+// here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_paced_and_seeded() {
     use bigbrotr_replay::{Config, Hostile, Rate, Refusal, Server};
@@ -1099,13 +1102,31 @@ async fn role_paced_and_seeded() {
         state().await.len() == 2 && tried == 1
     })
     .await;
-    assert_eq!(upgrades(), 3, "one dial of each seed");
     let canonical = |i: usize| {
         bigbrotr_core::url::canonical(&seeds[i])
             .unwrap()
             .as_str()
             .to_owned()
     };
+    // The first round reads the registry beside the validation pass, so it can check a seed that has just become a
+    // relay. The budget counts a check before its dial: the dials are read first, so no count is missing.
+    let dials: Vec<usize> = (0..3).map(|i| net.counters(i).upgrades.len()).collect();
+    for (i, dials) in dials.into_iter().enumerate() {
+        let checks: i64 = db
+            .postgres()
+            .query_one(
+                "SELECT coalesce(sum(s.conns_day), 0)::bigint FROM relay_status s JOIN relay r ON r.id = s.relay \
+                 WHERE r.url = $1",
+                &[&canonical(i)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(
+            (1..=1 + usize::try_from(checks).unwrap()).contains(&dials),
+            "seed {i}: {dials} dials, one of its validation and {checks} counted checks"
+        );
+    }
     assert_eq!(
         state().await,
         [
