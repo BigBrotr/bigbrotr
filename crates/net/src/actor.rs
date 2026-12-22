@@ -26,7 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -52,7 +52,7 @@ use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::live::Kinds;
 use crate::msg::{Filter, RelayMsg};
-use crate::probe::Probed;
+use crate::probe::{self, Probed};
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
 use crate::walk::Gap;
@@ -200,16 +200,17 @@ pub enum Report {
     /// content (docs/spec/collect.md#dedupe-map, fill rule 4), so a NIP-77 session does not fetch it again.
     Skipped(Skipped),
     /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
-    /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
-    /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send, credit
-    /// 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut.
-    /// `refused`: a refusal or a host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed
-    /// nothing (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an
-    /// answered id is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
-    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
-    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
-    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
-    /// requests after it `unsent`. No `Fetched` after `stop`.
+    /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
+    /// refusal, silence, a lost socket): one failed attempt each. `unsent`: the ids of a request that never went out (a
+    /// host pause, a failed dial or send, credit 0), that the relay refused (docs/spec/collect.md#backoff), or that did
+    /// not come in an answer that credit 0 cut. `refused`: a refusal or a host pause stopped the fetch. `budget`:
+    /// credit 0 stopped it, and the relay failed nothing (docs/spec/collect.md#scheduler, "Budget"); never with
+    /// `refused`. An id is in one list at most; an answered id is in none. `rejected`: the copies of the fetch that it
+    /// did not keep, by reason, with the keys of `SessionEnd::rejected` (`out_of_filter` for an id not asked,
+    /// `skipped`); a fetch has no row of its own, so this is the one report of these counts
+    /// (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1% rule ended the fetch, over all its
+    /// copies; the ids of that request that did not come are `missed`, those of the requests after it `unsent`. No
+    /// `Fetched` after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -283,7 +284,8 @@ pub struct Skipped {
 /// the first 20 of each list, the most that the reservation of the session covers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Samples {
-    /// Need ids whose body is known, asked up to 3 times: one never served ends the session `violation`.
+    /// Need ids whose body is known, asked until 3 answers served none of those left: one never served ends the
+    /// session `violation`.
     pub need: Vec<EventId>,
     /// Have ids, asked once: one served ends the session `inconsistent`.
     pub have: Vec<EventId>,
@@ -575,9 +577,10 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
-    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts
-    /// of the copies that it did not keep.
+    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. The ids
+    /// that a cut answer left are asked again (docs/spec/collect.md#class, "Limits from measurement"). Its copies come
+    /// as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts of the copies that it
+    /// did not keep.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
@@ -725,6 +728,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         sink,
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::new(AtomicBool::new(false)),
+        page: Arc::new(AtomicU32::new(probe::PAGE_START)),
         kinds,
         history_kinds,
         skips_stored,
@@ -776,6 +780,9 @@ struct Ctx<R> {
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
+    /// The relay's page (docs/spec/collect.md#class), the `limit` of each page of a walk and of the live recovery: the
+    /// history part lowers it to the cut that a walk measured, and a probe sets it back.
+    page: Arc<AtomicU32>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -798,6 +805,7 @@ impl<R> Clone for Ctx<R> {
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
+            page: Arc::clone(&self.page),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,

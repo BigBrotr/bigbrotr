@@ -13,8 +13,9 @@
 mod probe;
 mod sync;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -91,8 +92,6 @@ pub(super) struct History<R> {
     /// (`Sub`): a relay can still send an `EVENT` of a subscription after its `EOSE`, or a `CLOSED` in answer to its
     /// `CLOSE`, and such a frame must not count for the next request.
     subs: u64,
-    /// The relay's page (docs/spec/collect.md#class): each walk starts with the cut that the walk before measured.
-    page: usize,
     /// The largest negentropy frame of the client, in bytes before hex (docs/spec/collect.md#class): halved, down to
     /// `neg::FRAME_MIN`, by a close or a `NOTICE` that refuses nothing right after one of our NIP-77 frames.
     frame_limit: usize,
@@ -202,7 +201,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             control,
             socket: None,
             subs: 0,
-            page: usize::try_from(crate::probe::PAGE_START).unwrap_or(usize::MAX),
             frame_limit: FRAME_START,
             local: None,
             delivered: Arc::default(),
@@ -355,7 +353,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self
             .open_window(w, session, retries, Method::Req, kinds.clone())
             .await;
-        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), self.page);
+        let page = usize::try_from(self.ctx.page.load(Ordering::Relaxed)).unwrap_or(usize::MAX);
+        let mut walk = Walk::new(w, kinds.map(|k| k.to_vec()), page);
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -449,7 +448,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.credit(&None);
         self.unsubscribe(&sub).await;
         if let Some(page) = outcome.page {
-            self.page = page;
+            let page = u32::try_from(page).unwrap_or(u32::MAX);
+            self.ctx.page.store(page, Ordering::Relaxed);
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
@@ -564,7 +564,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription, each id once. The
+    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription. The ids that an answer
+    /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
+    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The
     /// copies are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the
     /// sweep has none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`.
     /// The fetch ends with that report: the ids that did not come, those of a request that went out apart from the
@@ -583,13 +585,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut sub = self.sub();
         let (mut missed, mut unsent) = (Vec::new(), Vec::new());
         let (mut refused, mut budget, mut violation) = (false, false, false);
-        let mut chunks = ids.chunks(IDS_PER_FILTER);
-        for chunk in chunks.by_ref() {
+        // The requests that did not go out yet.
+        let mut requests: VecDeque<Vec<EventId>> =
+            ids.chunks(IDS_PER_FILTER).map(<[_]>::to_vec).collect();
+        while let Some(chunk) = requests.pop_front() {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
                 // and the socket is not dialled.
                 refused = true;
-                unsent.extend_from_slice(chunk);
+                unsent.extend(chunk);
                 break;
             }
             let mut reserve = match self
@@ -599,14 +603,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Ok(permit) => Some(permit),
                 Err(Answer::NoPermit) => {
                     budget = true;
-                    unsent.extend_from_slice(chunk);
+                    unsent.extend(chunk);
                     break;
                 }
                 // `stop`.
                 Err(_) => return,
             };
-            let ids = chunk.to_vec();
-            let mut answered = vec![false; chunk.len()];
+            let ids = chunk.clone();
+            // What came for each id: nothing, a copy (`true`), or an event of a kind at `skip` (`false`).
+            let mut came: Vec<Option<bool>> = vec![None; chunk.len()];
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
@@ -614,27 +619,42 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     &mut s,
                     &mut reserve,
                     |copy| {
-                        let Ok(copy) = copy else {
+                        let id = match copy {
+                            Ok(copy) => copy.event().id,
+                            Err(Reject::Skipped { id, .. }) => id,
+                            // A body that fails verification answers nothing.
+                            Err(_) => return Fate::Out,
+                        };
+                        // Nor does an id not asked.
+                        let Some(i) = chunk.iter().position(|asked| *asked == id) else {
                             return Fate::Out;
                         };
-                        // An id not asked, or a body that fails verification, answers nothing.
-                        match chunk.iter().position(|id| *id == copy.event().id) {
-                            Some(i) => {
-                                answered[i] = true;
-                                Fate::New
-                            }
-                            None => Fate::Out,
+                        if copy.is_ok() {
+                            came[i] = Some(true);
+                            Fate::New
+                        } else {
+                            // Its id was not verified, so it takes no copy back.
+                            came[i].get_or_insert(false);
+                            Fate::Out
                         }
                     },
                 )
                 .await;
-            let rest = chunk
-                .iter()
-                .zip(&answered)
-                .filter(|(_, a)| !**a)
-                .map(|(id, _)| *id);
+            let with = |keep: fn(Option<bool>) -> bool| -> Vec<EventId> {
+                let ids = chunk.iter().zip(&came);
+                ids.filter(|(_, came)| keep(**came))
+                    .map(|(id, _)| *id)
+                    .collect()
+            };
+            let left = with(|came| came.is_none());
+            let rest = with(|came| came != Some(true));
             match answer {
-                // The relay answered the request: the next one goes on the same socket.
+                // Some of its ids and not all: the relay can have cut the answer at its own limit. Each such answer
+                // leaves fewer ids, so the requests end.
+                Answer::Eose if (1..chunk.len()).contains(&left.len()) => {
+                    missed.extend(with(|came| came == Some(false)));
+                    requests.push_front(left);
+                }
                 Answer::Eose | Answer::Closed(_) => missed.extend(rest),
                 Answer::Lost => {
                     missed.extend(rest);
@@ -662,9 +682,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             }
         }
-        for chunk in chunks {
-            unsent.extend_from_slice(chunk);
-        }
+        unsent.extend(requests.into_iter().flatten());
         // After `stop` the fetch reports nothing: also a stop that comes during the `CLOSE`.
         self.unsubscribe(&sub).await;
         if self.stopping() {

@@ -2255,6 +2255,7 @@ mod actor {
         };
         let by_id = Filter {
             ids: Some(vec![fetched]),
+            limit: Some(1),
             ..Filter::default()
         };
         assert_eq!(
@@ -3250,7 +3251,7 @@ mod actor {
     fn gap_req(req: &str) -> (String, u64, u64) {
         let (sub, span) = req
             .strip_prefix(r#"["REQ",""#)
-            .and_then(|r| r.strip_suffix("}]"))
+            .and_then(|r| r.strip_suffix(r#","limit":500}]"#))
             .and_then(|r| r.split_once(r#"",{"since":"#))
             .filter(|(sub, _)| {
                 *sub == "gap"

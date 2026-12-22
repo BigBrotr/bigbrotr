@@ -2,7 +2,9 @@
 //! come: in `missed` when its request went out and no admitted copy answered it, in `unsent` when its request never
 //! went out, the relay refused it, or credit 0 cut its answer, never in both; `refused` when a refusal or a host pause
 //! stopped the fetch, not a failed dial; `budget` when credit 0 stopped it (docs/spec/collect.md#nip77, "Wanted rows
-//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). The report counts each
+//! and the body fetch"; docs/spec/collect.md#backoff; docs/spec/collect.md#scheduler, "Budget"). An `EOSE` answer that
+//! gives some of the ids of its request and not all can be a cut of the relay: the ids left are asked again, alone,
+//! until an answer gives none of them (docs/spec/collect.md#class, "Limits from measurement"). The report counts each
 //! copy that the fetch did not keep, by reason, and says whether the 1% rule ended it
 //! (docs/spec/collect.md#verification). After `stop` there is no `Fetched`.
 //! Source of truth: the replay server, its own code and not the actor's: its served log, the requests it counts, the
@@ -17,21 +19,25 @@ mod common;
 // The tests sit in `mod fetch` so that their names are `fetch::<name>`, the names of the issue.
 mod fetch {
     use std::collections::{BTreeMap, HashSet};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
-    use bigbrotr_core::permit::PoolKind;
+    use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::policy::Selector;
     use bigbrotr_core::refusal::{Pause, Refusal as Refused};
-    use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, Method, RelayId, SessionId};
-    use bigbrotr_net::actor::{Limits, Report, Stop};
+    use bigbrotr_core::session::Status;
+    use bigbrotr_core::{
+        Class, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, SessionId, Window,
+    };
+    use bigbrotr_net::actor::{Limits, Report, Samples, Stop};
     use bigbrotr_replay::{Hostile, Refusal, ServedLog, fixtures};
 
     use crate::common::actor::{
-        BASE_MS, Run, config, limits, replay, spawn, spawn_admitting, spawn_at, spawn_limits, turn,
+        BASE_MS, Run, config, limits, replay, spawn, spawn_admitting, spawn_at, spawn_limits,
+        spawn_sampling, turn,
     };
-    use crate::common::tap::{Play, Tap, Up};
+    use crate::common::tap::{Play, Tap, Up, lower_limit};
 
     /// The ids of a fetch that did not come and the counts of the copies that it did not keep, as the actor reports
     /// them, and the ids of its copies of a kind at `skip` that it reported before its end (`Report::Skipped`).
@@ -364,13 +370,346 @@ mod fetch {
             got,
             Fetched {
                 missed,
-                unsent: Vec::new(),
-                refused: false,
-                budget: false,
                 ..Fetched::default()
             }
         );
-        assert_eq!(history_reqs(&net), [asked]);
+        // The answer that gave one of three can be a cut, so the two left are asked once more, alone.
+        assert_eq!(history_reqs(&net), [asked, got.missed]);
+    }
+
+    /// The window of `announced`: the generated events and the ids that `Hostile::Advertise` makes up lie in it.
+    const W: Window = Window {
+        t_from: fixtures::SYNTHETIC_BASE - 86_400,
+        t_to: fixtures::SYNTHETIC_BASE + 86_400,
+    };
+
+    /// A NIP-77 session of the relay on `W` against an empty local set, with `need` as its need sample: it ends `ok`.
+    /// The ids that the relay announced.
+    async fn announced(run: &mut Run, need: Vec<EventId>) -> Vec<EventId> {
+        run.actor.history(W, Class::Nip77, SESSION, None);
+        let mut listed = Vec::new();
+        loop {
+            match run.next().await {
+                Report::Need { ids, .. } => listed.extend(ids),
+                Report::Samples { reply, .. } => reply
+                    .send(Samples {
+                        need: need.clone(),
+                        ..Samples::default()
+                    })
+                    .unwrap(),
+                Report::SessionEnd(e) if e.session == SESSION => {
+                    assert_eq!((e.status, e.window), (Status::Ok, W));
+                    return listed;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sorted(mut ids: Vec<EventId>) -> Vec<EventId> {
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The `REQ`s by ids that the relay got: the number of ids and the `limit` of each.
+    fn limits_by_ids(net: &bigbrotr_replay::Handle) -> Vec<(usize, Option<usize>)> {
+        net.counters(0)
+            .reqs
+            .into_iter()
+            .flat_map(|r| r.filters)
+            .filter_map(|f| f.ids.map(|ids| (ids.len(), f.limit)))
+            .collect()
+    }
+
+    /// Property: a request by ids carries `limit` = its number of ids, so a relay that returns 100 events for a filter
+    /// with no `limit` and takes a `limit` up to 1,000 (NIP-11) serves the 400 bodies that it announced by NIP-77 in
+    /// one request, none missed. Source of truth: the corpus, and the filters
+    /// that the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn ids_request_has_limit() {
+        let corpus = fixtures::synthetic(400);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(100, 1_000)).await;
+        let mut run = spawn_sampling(tap.addr, limits());
+        let need = announced(&mut run, ids(&corpus[..20])).await;
+        assert_eq!(sorted(need.clone()), sorted(ids(&corpus)));
+        run.actor.fetch(need, SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(sorted(copies), sorted(ids(&corpus)));
+        assert_eq!(got, Fetched::default());
+        assert_eq!(limits_by_ids(&net), [(20, Some(20)), (400, Some(400))]);
+    }
+
+    /// Property: an answer that gives some of its ids and not all can be a cut, so the ids left go out again, all in
+    /// one request with no other id, until an answer gives none of them. Restricted: a relay whose `max_limit` is 200
+    /// announces 500 ids: 3 requests bring the 500 bodies, and no id is `missed`, so none has a failed attempt. A
+    /// relay that announces 500 ids and holds 1 of them gets 2 requests, and the 499 are `missed` once. Source of
+    /// truth: the corpus in the order of the relay's answers (newest first, then the lowest id; NIP-01), and the
+    /// filters that the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn cut_answer_is_no_attempt() {
+        let mut corpus = fixtures::synthetic(500);
+        corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(200, 200)).await;
+        let mut run = spawn_sampling(tap.addr, limits());
+        let need = announced(&mut run, ids(&corpus[..20])).await;
+        run.actor.fetch(need, SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&corpus), "each body once");
+        assert_eq!(got, Fetched::default());
+        let asked: Vec<Vec<EventId>> = history_reqs(&net).into_iter().map(sorted).collect();
+        let left = |n: usize| sorted(ids(&corpus[n..]));
+        assert_eq!(asked[1..], [left(0), left(200), left(400)]);
+
+        let made_up = Hostile::Advertise {
+            ids: 499,
+            serve: false,
+        };
+        let held = fixtures::synthetic(1);
+        let net = replay(config(held.clone(), 0, vec![made_up])).await;
+        let mut run = spawn_sampling(net.addr(0), limits());
+        let need = announced(&mut run, ids(&held)).await;
+        assert_eq!(need.len(), 500);
+        run.actor.fetch(need.clone(), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&held));
+        let absent: Vec<EventId> = need.into_iter().filter(|id| *id != held[0].id).collect();
+        assert_eq!(
+            got,
+            Fetched {
+                missed: absent.clone(),
+                ..Fetched::default()
+            }
+        );
+        assert_eq!(
+            limits_by_ids(&net)[1..],
+            [(500, Some(500)), (499, Some(499))]
+        );
+        assert_eq!(history_reqs(&net)[2], absent);
+    }
+
+    /// Property: ids that the relay does not hold are no cut. A relay announces 500 ids and holds 499: the first fetch
+    /// names the id left `missed`, and so does each of the two that collect sends after it, one request each: 3
+    /// attempts. The ids of the check of a walk are asked once, though the relay holds one of the two; and no request
+    /// by ids changes the page: each walk asks 500 on its first page. Source of truth: the corpus, and the filters
+    /// that the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn absent_ids_are_no_cut() {
+        let corpus = fixtures::synthetic(499);
+        let made_up = Hostile::Advertise {
+            ids: 1,
+            serve: false,
+        };
+        let net = replay(config(corpus.clone(), 0, vec![made_up])).await;
+        let mut run = spawn_sampling(net.addr(0), limits());
+        let mut need = announced(&mut run, ids(&corpus[..20])).await;
+        for attempt in 1..=3 {
+            run.actor.fetch(need, SESSION);
+            let (copies, got) = fetched(&mut run).await;
+            let came = if attempt == 1 { corpus.len() } else { 0 };
+            assert_eq!(copies.len(), came, "attempt {attempt}");
+            assert_eq!(got.missed.len(), 1, "attempt {attempt}");
+            need = got.missed;
+        }
+        let one = (1, Some(1));
+        assert_eq!(limits_by_ids(&net)[1..], [(500, Some(500)), one, one, one]);
+
+        let before = net.counters(0).reqs.len();
+        let absent = need[0];
+        for (n, check) in [(102, vec![corpus[0].id, absent]), (103, Vec::new())] {
+            run.actor.history(W, Class::Paged, SessionId(n), None);
+            loop {
+                match run.next().await {
+                    Report::Checkpoint { session, .. } => run.actor.check(session, check.clone()),
+                    Report::SessionEnd(e) if e.session == SessionId(n) => break,
+                    _ => {}
+                }
+            }
+        }
+        let asked: Vec<_> = net.counters(0).reqs[before..]
+            .iter()
+            .map(|r| (r.filters[0].ids.as_ref().map(Vec::len), r.filters[0].limit))
+            .collect();
+        // Of each walk: the page of all 499, their oldest second again, and the empty page below it.
+        let page = (None, Some(500));
+        let check = (Some(2), Some(2));
+        assert_eq!(asked, [page, page, page, check, page, page, page]);
+    }
+
+    /// Property: a relay that sends the event of an id, of a kind at `skip`, did not leave it out: the id is not asked
+    /// again with the ids that a cut answer left, and it is `missed` once, as no body of it is kept. The relay serves at
+    /// most 2 events per filter and holds 3, the newest of the skipped kind: its first answer is that event and one
+    /// body, and the second request asks the third id alone. Source of truth: the corpus, and the filters that the relay
+    /// got.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_kind_is_not_left() {
+        let mut corpus = fixtures::synthetic(2);
+        corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+        let skipped = fixtures::signed(
+            &fixtures::keys()[0],
+            corpus[0].created_at + 10,
+            Kind(4_242),
+            Vec::new(),
+            "skipped".into(),
+        );
+        corpus.insert(0, skipped.clone());
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(2, 2)).await;
+        let policy =
+            KindPolicy::new(&[(Selector::Kind(Kind(4_242)), Level::Skip)], Level::Full).unwrap();
+        let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&corpus[1..]));
+        assert_eq!(
+            got,
+            Fetched {
+                skipped: vec![skipped.id],
+                missed: vec![skipped.id],
+                rejected: BTreeMap::from([("skipped".into(), 1)]),
+                ..Fetched::default()
+            }
+        );
+        assert_eq!(history_reqs(&net), [ids(&corpus), ids(&corpus[2..])]);
+    }
+
+    /// Hostile: a relay that gives one body per answer cannot hold the fetch longer than it gives bodies. One new body
+    /// per answer: 20 ids take 20 requests, each for the ids left. The same body again: it is none of the ids left, so
+    /// the second answer is the last, and they are `missed`. Source of truth: the `REQ`s in the log of the tap.
+    #[tokio::test(start_paused = true)]
+    async fn one_id_per_answer_ends() {
+        let corpus = fixtures::synthetic(20);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let tap = Tap::play(net.addr(0), Play::stated(1, 1)).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(sorted(copies), sorted(ids(&corpus)));
+        assert_eq!(got, Fetched::default());
+        let asked: Vec<usize> = history_reqs(&net).iter().map(Vec::len).collect();
+        assert_eq!(asked, (1..=20).rev().collect::<Vec<_>>());
+
+        let body = String::from_utf8(corpus[0].to_json()).unwrap();
+        let play = Play {
+            up: Box::new(move |text| {
+                if !text.contains(r#""ids":"#) {
+                    return Up::Pass(text.to_owned());
+                }
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Later(vec![
+                    (Duration::ZERO, format!(r#"["EVENT","{sub}",{body}]"#)),
+                    (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+                ])
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(copies, [corpus[0].id]);
+        assert_eq!(got.missed, ids(&corpus[1..]));
+        assert_eq!(got.rejected, BTreeMap::from([("out_of_filter".into(), 1)]));
+        assert_eq!(requests(&tap), 2);
+    }
+
+    /// The history `REQ`s that the actor sent.
+    fn requests(tap: &Tap) -> usize {
+        let history = tap.history();
+        history
+            .iter()
+            .filter(|f| f.out && f.head().0 == "REQ")
+            .count()
+    }
+
+    /// Race: something stops the fetch between the cut answer and the end of the request of the ids left. The relay
+    /// serves 2 of 5 ids, then:
+    /// - it closes the socket on the second request: the ids left are `missed`, as those of any request with no answer;
+    /// - it refuses the second request for its rate: they are `unsent`, `refused`: no attempt;
+    /// - the credit falls to 0 with the end of the first answer: the second request does not go out, and they are
+    ///   `unsent`, `budget`;
+    /// - collect stops the actor while the second request is open: no `Fetched`, and no third request.
+    ///
+    /// Source of truth: the `REQ`s in the log of the tap, whose hooks play each case.
+    #[tokio::test(start_paused = true)]
+    async fn stopped_between_cut_answers() {
+        let mut corpus = fixtures::synthetic(5);
+        corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
+        let left = ids(&corpus[2..]);
+        let missed = Fetched {
+            missed: left.clone(),
+            ..Fetched::default()
+        };
+        let refused = Fetched {
+            unsent: left.clone(),
+            refused: true,
+            ..Fetched::default()
+        };
+        let budget = Fetched {
+            unsent: left,
+            budget: true,
+            ..Fetched::default()
+        };
+        let cases = [
+            ("closed", Some(missed), 2),
+            ("refused", Some(refused), 2),
+            ("credit 0", Some(budget), 1),
+            ("stop", None, 2),
+        ];
+        for (case, want, reqs) in cases {
+            let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+            let pool: Arc<OnceLock<Pool>> = Arc::default();
+            let credit = pool.clone();
+            let asked = AtomicUsize::new(0);
+            let play = Play {
+                up: Box::new(move |text| {
+                    if !text.contains(r#""ids":"#) {
+                        return Up::Pass(text.to_owned());
+                    }
+                    if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Up::Pass(lower_limit(text, 2));
+                    }
+                    let sub = text.split('"').nth(3).unwrap();
+                    match case {
+                        "closed" => Up::Close,
+                        "refused" => {
+                            Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#))
+                        }
+                        _ => Up::Later(Vec::new()),
+                    }
+                }),
+                down: Box::new(move |text| {
+                    if case == "credit 0" && text.starts_with(r#"["EOSE","h"#) {
+                        credit.get().unwrap().credit().set(0);
+                    }
+                    Some(text.to_owned())
+                }),
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_at(Some(tap.addr), None);
+            assert!(pool.set(run.pool.clone()).is_ok());
+            assert_eq!(run.open().await.method, Method::Live);
+            run.actor.fetch(ids(&corpus), SESSION);
+            if let Some(want) = want {
+                let (copies, got) = fetched(&mut run).await;
+                assert_eq!(copies, ids(&corpus[..2]), "{case}");
+                assert_eq!(got, want, "{case}");
+            } else {
+                while requests(&tap) < 2 {
+                    turn().await;
+                }
+                let rest = run.stop(Stop::Removed).await;
+                assert!(
+                    !rest.iter().any(|r| matches!(r, Report::Fetched { .. })),
+                    "{rest:?}"
+                );
+            }
+            assert_eq!(requests(&tap), reqs, "{case}");
+        }
     }
 
     /// One hostile case: the relay plays `hostile` (none: a normal relay), the actor runs with `limits`, and its live
@@ -577,7 +916,8 @@ mod fetch {
     }
 
     /// A copy of an id not asked, and a copy with a bad signature: the tap asks the relay for X in place of B, and
-    /// breaks the signature of C on its way back. The relay serves A, X and C; only A answers.
+    /// breaks the signature of C on its way back. The relay serves A, X and C; only A answers. B and C are asked again,
+    /// and that answer, X and C, gives none of them, so it is the last.
     async fn not_an_answer() {
         let corpus = fixtures::synthetic(4);
         let net = replay(config(corpus.clone(), 1, Vec::new())).await;
@@ -603,7 +943,7 @@ mod fetch {
         run.actor.fetch(asked.clone(), SESSION);
         let (copies, got) = fetched(&mut run).await;
         assert_eq!(copies, [asked[0]]);
-        // Each copy that answers nothing is counted in the report: X as `out_of_filter`, C as `bad_sig`.
+        // Each copy that answers nothing is counted in the report, twice: X as `out_of_filter`, C as `bad_sig`.
         assert_eq!(
             got,
             Fetched {
@@ -612,18 +952,18 @@ mod fetch {
                 unsent: Vec::new(),
                 refused: false,
                 budget: false,
-                rejected: BTreeMap::from([("bad_sig".into(), 1), ("out_of_filter".into(), 1)]),
+                rejected: BTreeMap::from([("bad_sig".into(), 2), ("out_of_filter".into(), 2)]),
                 violation: false,
             }
         );
-        // The relay sent X and C: it answered, with no answer to what was asked.
+        // The relay sent X and C, to both requests: it answered, with no answer to what was asked.
         let sent: Vec<String> = tap
             .history()
             .into_iter()
             .filter(|f| !f.out && f.head().0 == "EVENT")
             .map(|f| f.text)
             .collect();
-        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent.len(), 5, "{sent:?}");
         assert!(sent.iter().any(|t| t.contains(&hex_of(&corpus[3]))));
         assert!(!sent.iter().any(|t| t.contains(&b)));
     }
@@ -803,15 +1143,15 @@ mod fetch {
     }
 
     /// Property: the 1% rule counts over all the copies of one fetch, as over those of a session
-    /// (docs/spec/collect.md#verification): 10 bad signatures in 1,000 copies are 1%, not more, and the fetch ends
-    /// with no `violation`; 10 in 999 are more than 1%, and it reports `violation`. Each counts its 10 bad copies in
-    /// `rejected` and names their ids `missed`, as no admitted copy answered them. The fetch asks the ids newest first,
-    /// so its second filter gets the oldest, and the bad ones, the oldest 10, are the last copies of the fetch: the rule
-    /// holds at no copy before them. Source of truth: the order of the replay server's answer (newest first, then the
-    /// lowest id; NIP-01) and the bound of the rule, written here.
+    /// (docs/spec/collect.md#verification): 20 bad signatures in 2,000 copies are 1%, not more, and the fetch ends
+    /// with no `violation`; 20 in 1,999 are more than 1%, and it reports `violation`. Each counts its 20 bad copies in
+    /// `rejected` and names their 10 ids `missed`, as no admitted copy answered them. The fetch asks the ids newest
+    /// first, so its fourth filter gets the oldest, the oldest 10 are the bad ones, and that answer left them, so they
+    /// are asked and sent once more: the rule holds at no copy before the last. Source of truth: the order of the replay
+    /// server's answer (newest first, then the lowest id; NIP-01) and the bound of the rule, written here.
     #[tokio::test(start_paused = true)]
     async fn one_percent_rule() {
-        for (n, violation) in [(1_000, false), (999, true)] {
+        for (n, violation) in [(1_990, false), (1_989, true)] {
             let mut corpus = fixtures::synthetic(n);
             corpus.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
             let bad: Vec<EventId> = corpus[n - 10..]
@@ -826,18 +1166,18 @@ mod fetch {
             assert_eq!(run.open().await.method, Method::Live);
             run.actor.fetch(ids(&corpus), SESSION);
             let (copies, got) = fetched(&mut run).await;
-            assert_eq!(copies, ids(&corpus[..n - 10]), "{n} copies");
+            assert_eq!(copies, ids(&corpus[..n - 10]), "{n} ids");
             assert_eq!(
                 got,
                 Fetched {
                     missed: bad,
-                    rejected: BTreeMap::from([("bad_sig".into(), 10)]),
+                    rejected: BTreeMap::from([("bad_sig".into(), 20)]),
                     violation,
                     ..Fetched::default()
                 },
-                "{n} copies"
+                "{n} ids"
             );
-            assert_eq!(history_reqs(&net).len(), 2);
+            assert_eq!(history_reqs(&net).len(), 5);
         }
     }
 }
