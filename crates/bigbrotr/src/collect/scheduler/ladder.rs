@@ -142,10 +142,10 @@ mod tests {
         UnservedBelow,
         PartialLost,
         PartialRefused,
-        PartialBudget,
+        PartialNoCredit,
         /// Ends that add nothing and end nothing.
         Refused,
-        Budget,
+        NoCredit,
         RefusedAuth,
         RefusedSize,
         RefusedAge,
@@ -169,9 +169,9 @@ mod tests {
         Kind::UnservedBelow,
         Kind::PartialLost,
         Kind::PartialRefused,
-        Kind::PartialBudget,
+        Kind::PartialNoCredit,
         Kind::Refused,
-        Kind::Budget,
+        Kind::NoCredit,
         Kind::RefusedAuth,
         Kind::RefusedSize,
         Kind::RefusedAge,
@@ -192,9 +192,9 @@ mod tests {
             Kind::Saturated => (Status::Saturated, true, false),
             Kind::PartialLost => (Status::Interrupted, true, true),
             Kind::PartialRefused => (Status::Refused, true, false),
-            Kind::PartialBudget => (Status::NoCredit, true, false),
+            Kind::PartialNoCredit => (Status::NoCredit, true, false),
             Kind::Refused => (Status::Refused, false, false),
-            Kind::Budget => (Status::NoCredit, false, false),
+            Kind::NoCredit => (Status::NoCredit, false, false),
             Kind::RefusedAuth => (Status::RefusedAuth, false, false),
             Kind::RefusedSize => (Status::RefusedSize, false, false),
             Kind::RefusedAge => (Status::RefusedAge, false, false),
@@ -670,7 +670,7 @@ mod tests {
                                 | Kind::UnservedBelow
                                 | Kind::PartialLost
                                 | Kind::PartialRefused
-                                | Kind::PartialBudget
+                                | Kind::PartialNoCredit
                         )
                     })
                 })

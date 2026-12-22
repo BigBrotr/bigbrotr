@@ -110,8 +110,8 @@ enum After {
     Walk(u64),
     /// The end of the window: `ok`, or `saturated` with gaps.
     End,
-    /// `no_credit`: the credit stopped the next page (`on_budget`).
-    Budget,
+    /// `no_credit`: the credit stopped the next page (`on_no_credit`).
+    NoCredit,
 }
 
 /// The requests of one saturated second: one per kind present, then, with a kinds list, its other kinds together.
@@ -298,7 +298,7 @@ impl Walk {
                     match after {
                         After::Walk(until) => Mode::Walk { until },
                         After::End => Mode::End(self.finished()),
-                        After::Budget => Mode::End(Status::NoCredit),
+                        After::NoCredit => Mode::End(Status::NoCredit),
                     }
                 }
             };
@@ -324,7 +324,7 @@ impl Walk {
     /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the
     /// last spot check gets its check first, which goes out at credit 0 from the reservation of the last page
     /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
-    pub fn on_budget(&mut self) {
+    pub fn on_no_credit(&mut self) {
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
         // a split asks its second kind by kind.
         let walked = match &self.mode {
@@ -340,7 +340,7 @@ impl Walk {
                 t_from: walked,
                 t_to: self.checked,
             },
-            after: After::Budget,
+            after: After::NoCredit,
         };
     }
 

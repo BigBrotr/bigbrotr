@@ -1331,7 +1331,7 @@ impl Runner {
             e.status = match end {
                 fetch::End::Done => e.status,
                 fetch::End::Interrupted => Status::Interrupted,
-                fetch::End::Budget => Status::NoCredit,
+                fetch::End::NoCredit => Status::NoCredit,
                 fetch::End::Refused => Status::Refused,
                 fetch::End::Violation => Status::Violation,
             };
@@ -1571,7 +1571,7 @@ impl Runner {
         let missed = &missed[..];
         self.fetch.report(req.no, missed, unsent, refused);
         if budget && !unsent.is_empty() {
-            self.fetch.stop(req.session, fetch::End::Budget);
+            self.fetch.stop(req.session, fetch::End::NoCredit);
         }
         let not_come: HashSet<&EventId> = missed.iter().chain(unsent).chain(&skipped).collect();
         let at_ms = now_ms();

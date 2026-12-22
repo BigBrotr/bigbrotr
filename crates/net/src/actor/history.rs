@@ -369,7 +369,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         continue;
                     }
                     if self.ctx.pool.credit().get() == 0 {
-                        walk.on_budget();
+                        walk.on_no_credit();
                         continue;
                     }
                     drop(reserve.take());

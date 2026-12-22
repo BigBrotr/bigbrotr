@@ -57,7 +57,7 @@ pub(crate) enum End {
     /// A request did not go out, and no refusal stopped it (a failed dial).
     Interrupted,
     /// Credit 0 stopped a request (docs/spec/collect.md#scheduler, "Budget"): it did not go out, or its answer was cut.
-    Budget,
+    NoCredit,
     /// A refusal or the host pause stopped a request.
     Refused,
     /// A request to the session's own relay broke the 1% rule (docs/spec/collect.md#verification): the role stops
@@ -353,7 +353,7 @@ impl Fetch {
     }
 
     /// The session sends no new request and ends with `end` once its open requests are back. Its queued ids go to a
-    /// session that can still ask, or wait idle for its end. The role stops a session `no_credit` (`End::Budget`) and
+    /// session that can still ask, or wait idle for its end. The role stops a session `no_credit` (`End::NoCredit`) and
     /// `violation` (`End::Violation`).
     pub(crate) fn stop(&mut self, session: SessionId, end: End) {
         let Some(s) = self.sessions.get_mut(&session) else {

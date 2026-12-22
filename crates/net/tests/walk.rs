@@ -370,7 +370,8 @@ fn short_page_is_not_end() {
             .all(|e| run.ids.contains(&e.id))
     );
 
-    // The same with 300 events in that second, 250 of kind 1: asked kind by kind, no kind fills a page, so the second is complete.
+    // The same with 300 events in that second, 250 of kind 1: asked kind by kind, no kind fills a page, so the second
+    // is complete.
     let relay = FakeRelay::new(&events[100..], 300);
     let run = drive(
         Walk::new(w, Some(kinds.to_vec()), 500),
@@ -664,7 +665,7 @@ fn no_credit_checks_the_walked_stretch() {
             &relay,
             None,
             &events,
-            Some((at, Stop::Budget)),
+            Some((at, Stop::NoCredit)),
         );
         let walked = Window {
             t_from: stopped + 1,
@@ -673,7 +674,7 @@ fn no_credit_checks_the_walked_stretch() {
         assert_eq!(
             (run.outcome.status, run.outcome.window),
             (Status::NoCredit, walked),
-            "budget at {at}"
+            "no_credit at {at}"
         );
         assert_eq!(run.checks.last().unwrap().0.t_from, walked.t_from);
         assert_eq!(run.requests.len(), request, "no page after the credit drop");
@@ -691,7 +692,7 @@ fn no_credit_checks_the_walked_stretch() {
         &hidden,
         None,
         &events,
-        Some((50, Stop::Budget)),
+        Some((50, Stop::NoCredit)),
     );
     assert_eq!(
         (run.outcome.status, run.outcome.window),
@@ -710,7 +711,7 @@ fn no_credit_checks_the_walked_stretch() {
         &relay,
         None,
         &events,
-        Some((0, Stop::Budget)),
+        Some((0, Stop::NoCredit)),
     );
     assert!(run.checks.is_empty() && run.requests.is_empty());
     assert_eq!(
@@ -726,7 +727,7 @@ fn no_credit_checks_the_walked_stretch() {
 }
 
 /// The credit stops a walk inside a saturated second: that second is asked kind by kind and not read whole, so the
-/// budget check and the window start one second above it. Source of truth: the `since` of the first request of the
+/// `no_credit` check and the window start one second above it. Source of truth: the `since` of the first request of the
 /// split in the full run; the hidden ids of that second, which a check that included it would find served.
 #[test]
 fn no_credit_in_a_split_second() {
@@ -754,7 +755,7 @@ fn no_credit_in_a_split_second() {
         &relay,
         None,
         &events,
-        Some((first, Stop::Budget)),
+        Some((first, Stop::NoCredit)),
     );
     let walked = Window {
         t_from: s + 1,
@@ -1237,9 +1238,9 @@ fn covers_nothing_after_a_passed_check() {
 
 /// A walk of no kind asks no page: `kinds: []` gets every kind from some relays, which would all be out of the filter.
 /// Its end check tests the whole window, and the row of such a walk notes every kind skipped (`"kept":[]`), so it
-/// claims no absence (docs/spec/collect.md#levels: history asks only for the kept kinds that relays store, and with only
-/// ephemeral kinds kept that is none). A served id still makes it `inconsistent`; an empty window asks nothing. Source
-/// of truth: the window given.
+/// claims no absence (docs/spec/collect.md#levels: history asks only for the kept kinds that relays store, and with
+/// only ephemeral kinds kept that is none). A served id still makes it `inconsistent`; an empty window asks nothing.
+/// Source of truth: the window given.
 #[test]
 fn no_kind_asks_nothing() {
     let w = Window {
@@ -2362,7 +2363,7 @@ fn walked_of_ten() -> Window {
     }
 }
 
-/// Hostile: the credit stops the walk, and the relay answers its budget check with more than the rest of the
+/// Hostile: the credit stops the walk, and the relay answers its `no_credit` check with more than the rest of the
 /// reservation. The relay cannot hold the session open: the first message past the reservation ends the check
 /// unproved, and the walk ends `no_credit` with nothing covered (docs/spec/collect.md#scheduler, "Budget") at once,
 /// not after the 30 s silence limit. Source of truth: the frames that the tap sends in place of the relay, and the
@@ -2387,7 +2388,7 @@ async fn no_credit_check_flooded() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
-/// Hostile: the relay never answers the budget check. The answer is inside the reservation, so the 30 s silence
+/// Hostile: the relay never answers the `no_credit` check. The answer is inside the reservation, so the 30 s silence
 /// limit ends it, as any request: the walk ends `interrupted` with nothing covered, and the pool returns to 0.
 #[tokio::test(start_paused = true)]
 async fn no_credit_check_unanswered() {
@@ -2417,7 +2418,7 @@ async fn until_check_out(tap: &Tap) {
     panic!("no check went out");
 }
 
-/// Race: the credit comes back while the budget check is out, before its answer: the answer past the reservation
+/// Race: the credit comes back while the `no_credit` check is out, before its answer: the answer past the reservation
 /// takes top-ups, the check passes, and the walk ends `no_credit` with the stretch walked and checked. The yields hold
 /// the paused clock, so the answer comes after the credit. Source of truth: the corpus and the tap's flood.
 #[tokio::test(start_paused = true)]
@@ -2444,8 +2445,8 @@ async fn credit_back_during_check() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
-/// Race: `stop` while the budget check waits for its answer at credit 0. The walk ends with the actor, and once the
-/// copies drop, the history pool is at 0: the rest of the reservation went back. Source of truth: the pool's count.
+/// Race: `stop` while the `no_credit` check waits for its answer at credit 0. The walk ends with the actor, and once
+/// the copies drop, the history pool is at 0: the rest of the reservation went back. Source of truth: the pool's count.
 #[tokio::test(start_paused = true)]
 async fn stop_during_check_at_credit_zero() {
     let (_net, tap, mut run) = credit_drop_check(|_| Vec::new()).await;
@@ -2653,9 +2654,9 @@ async fn sync_after_page_cut() {
 /// The host ceiling and a refusal (docs/spec/collect.md#req-walk rule 6, #backoff rule 4). A replay relay that
 /// answers `CLOSED rate-limited:` past 18 requests in 60 s, counted over every client, behind a tap that cuts its
 /// pages at 50: a walk of 120 pages sends at most 18 a minute and so is never refused, until, past its first spot
-/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends `refused` at the point reached (the
-/// checked stretch), the rate of the host halves to 9, and after the pause a walk sends at most 9 a minute.
-/// Source of truth: the request times that the replay relay counts, and its refusal rule.
+/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends
+/// `refused` at the point reached (the checked stretch), the rate of the host halves to 9, and after the pause a walk
+/// sends at most 9 a minute. Source of truth: the request times that the replay relay counts, and its refusal rule.
 #[tokio::test(start_paused = true)]
 async fn host_ceiling() {
     use futures_util::SinkExt;

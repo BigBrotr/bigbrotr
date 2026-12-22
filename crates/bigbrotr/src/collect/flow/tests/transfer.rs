@@ -143,7 +143,7 @@ async fn day_quota_counts_socket_bytes() {
     assert_eq!(field(&t, "used"), live + history, "{t}");
     until(
         &mut role.saw,
-        "the history session ends budget",
+        "the history session ends no_credit",
         |s| s.method == Method::Req && s.status == Status::NoCredit,
         |s| s.status != Status::Open && (s.method == Method::Live || s.status != Status::NoCredit),
     )
