@@ -407,8 +407,8 @@ async fn collect_runs_doctor() {
 
 // Property: a governor tick as the user collect, which runs the governor in the collect container, reads every signal
 // and writes its row on a migrated database. Source of truth: the number of insert blocks into a table with merges
-// stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
-// The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
+// stopped (one part each), and the disk `default` in system.disks as the admin user (`TempDb::between_free_reads`).
+// A first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
 // the bytes of the record in `stages.store`, equal to the sum of the active parts of the `record` tables by SQL as the
 // admin user; without its grants the engine refuses system.parts, system.metrics and system.events with
 // ACCESS_DENIED (issue #1185).
@@ -464,28 +464,19 @@ async fn collect_runs_governor() {
     );
     let at = UNIX_EPOCH + Duration::from_secs(1_000);
 
-    g.tick(&collect, at).await.unwrap();
-
-    let r = row::read(db.postgres())
-        .await
-        .unwrap()
-        .expect("no governor row");
+    let r = db
+        .between_free_reads(async || {
+            g.tick(&collect, at).await.unwrap();
+            let r = row::read(db.postgres())
+                .await
+                .unwrap()
+                .expect("no governor row");
+            (u64::try_from(r.disk_free).unwrap(), r)
+        })
+        .await;
     assert_eq!(r.at, at);
     assert_eq!(r.p, Some(f32::from(BLOCKS)));
     assert!(r.m.is_some() && r.l == Some(0.0), "{:?} {:?}", r.m, r.l);
-    let free: u64 = ch
-        .query(
-            "SELECT min(free_space) FROM system.disks WHERE name IN \
-             (SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ('record', 'derived'))",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert!(
-        u64::try_from(r.disk_free).unwrap().abs_diff(free) < GB,
-        "{} against {free}",
-        r.disk_free
-    );
     // The bytes of the record, read as collect, are those of the active parts of the `record` tables as the admin user
     // reads them; `flood` is of the default policy.
     let bytes: u64 = ch

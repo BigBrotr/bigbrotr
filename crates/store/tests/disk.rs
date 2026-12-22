@@ -201,14 +201,12 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
 async fn guards_on_real_engine() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    let v = disk::volume(db.store()).await.unwrap();
-    let free: u64 = ch
-        .query("SELECT free_space FROM system.disks WHERE name = 'default'")
-        .fetch_one()
-        .await
-        .unwrap();
-    // Other tests write beside this one: within 1 GB.
-    assert!(v.free.abs_diff(free) < GB, "{v:?} against {free}");
+    let v = db
+        .between_free_reads(async || {
+            let v = disk::volume(db.store()).await.unwrap();
+            (v.free, v)
+        })
+        .await;
     assert!(v.total >= v.free && v.free > 10 * GB, "{v:?}");
 
     let history = v.free / 100 * 66;

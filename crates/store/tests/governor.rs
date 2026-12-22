@@ -928,7 +928,8 @@ async fn run(g: &mut Governor, db: &TempDb, at: &[u64]) {
 // `bb_store_parts_max{table}`; the next tick halves the credit, sets it on the history pool and the row names the
 // reason; the epoch stays 2 s on the writer's channel; `bb_store_days_marked` counts the marked insert days.
 // Source of truth: the number of insert blocks (one part each while merges stop), the credit law of
-// docs/spec/flow.md#governor, and the marks the test wrote.
+// docs/spec/flow.md#governor, the marks the test wrote, and for the free bytes of the row the disk `default` in
+// system.disks (`TempDb::between_free_reads`).
 #[tokio::test]
 async fn signals_from_engine() {
     let db = TempDb::new().await;
@@ -975,19 +976,6 @@ async fn signals_from_engine() {
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!(r.at, time(t));
     assert_eq!(r.l, Some(0.1));
-    // compose.yaml puts both policies `record` and `derived` on the disk `default`. Other tests write beside this
-    // one, so the free space read again is equal within 1 GB.
-    let free: u64 = ch
-        .query("SELECT free_space FROM system.disks WHERE name = 'default'")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert!(free > GB, "{free}");
-    assert!(
-        u64::try_from(r.disk_free).unwrap().abs_diff(free) < GB,
-        "{} against {free}",
-        r.disk_free
-    );
     assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
     assert_eq!(
         (r.cap, r.epoch_ms, r.p),
@@ -1036,6 +1024,13 @@ async fn signals_from_engine() {
     }
     assert!(text.contains("bb_store_epoch_seconds 2.0\n"), "{text}");
     assert!(text.contains("bb_store_days_marked 3\n"), "{text}");
+
+    db.between_free_reads(async || {
+        tick(&mut g, &db, t).await;
+        let r = row::read(db.postgres()).await.unwrap().unwrap();
+        (u64::try_from(r.disk_free).unwrap(), ())
+    })
+    .await;
 }
 
 // Property: a tick that cannot read ClickHouse halves the credit (no signal is no proof of calm), still writes the
