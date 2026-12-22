@@ -1,5 +1,6 @@
 Title: The archive relay says with NIP-67 whether an answer is complete, serves no protected event to an anonymous reader, and counts and syncs the set that REQ serves
 Type: Feature
+Labels: critical
 Milestone: v0.9
 Lane: serve
 Depends on: #854, #858, #864, v06-serve-protected-public
