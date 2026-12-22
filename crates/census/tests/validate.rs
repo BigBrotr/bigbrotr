@@ -1449,7 +1449,8 @@ async fn an_ended_round_waits_for_no_turn() {
 
 /// The clock of a table on which no dial may wait for the next hour: a sleep of 5 min or more is a `LongWait`. Each
 /// shorter one (the pace, the gap between two starts on a host, the minute of the requests) ends at once and moves the
-/// monotonic time only. The wall clock is the census clock, so the hour turns only when the test says.
+/// monotonic time only. The wall clock is the census clock, so the hour turns only when the test says: a test asks for
+/// a dial on a full host 5 min or more before the next hour, as a shorter wait for the hour would not end.
 struct Strict {
     census: Manual,
     waited_ms: AtomicU64,
@@ -1530,7 +1531,7 @@ const NOT_FOUND: validate::Outcome = validate::Outcome::Failed(bigbrotr_net::val
 // pass ends too: `ok` for the relay of `two.test`, and no row and no connection for the new relay of `one.test`. A dial
 // that waits for the next hour, with the turn of its host, fails the test on its clock (`Strict`). Source of truth:
 // docs/spec/census.md#pace, rule 2 (60 new connections per host per hour), and docs/spec/census.md#canary ("Round": a
-// round stores its rows when its checks have ended); the upgrades that the replay relays counted and the rows read
+// slice of 5 min, so no check of it waits for an hour); the upgrades that the replay relays counted and the rows read
 // with SQL.
 #[tokio::test]
 async fn a_full_host_stops_no_pass() {
@@ -1625,11 +1626,12 @@ impl Resolve for Turning {
 // the endpoint of `two.test` only; a validation attempt on `one.test` is late, and one on `two.test` passes; and
 // `one.test` gets no connection more. A late dial leaves no gap on its host: the attempt after it starts at the same
 // time of the table clock. A URL at its own ceiling, 12 in the hour, is late too, while another URL of its host
-// connects. The hour of a dial is that of its start: an attempt on the full host whose budget is read in the last ms of
-// the hour, and whose lookup ends in the next one, connects then. A dial that waits for the next hour fails the test on
-// its clock (`Strict`). Source of truth: docs/spec/census.md#pace, rule 2 (12 new connections per relay and 60 per host
-// per hour, in the UTC clock hour of docs/spec/collect.md#limits; the gap is between two connection starts); the
-// upgrades that the replay relays counted, the clock of the table and the rows read with SQL.
+// connects. The hour of a dial is that of its start: 6 min before the next hour an attempt on the full host is late,
+// and the same attempt connects when the hour turns between its budget and its dial, at its lookup. A dial that waits
+// for the next hour fails the test on its clock (`Strict`). Source of truth: docs/spec/census.md#pace, rule 2 (12 new
+// connections per relay and 60 per host per hour, in the UTC clock hour of docs/spec/collect.md#limits; the gap is
+// between two connection starts); the upgrades that the replay relays counted, the clock of the table and the rows
+// read with SQL.
 #[tokio::test]
 async fn no_dial_waits_for_the_next_hour() {
     let db = TempDb::new().await;
@@ -1698,9 +1700,10 @@ async fn no_dial_waits_for_the_next_hour() {
     assert_eq!(attempt("three.test", "/y", T0).await, NOT_FOUND);
     assert_eq!(refused(), 73);
 
-    let hour = T0 + 60 * MIN;
-    clock.set(hour - 1);
-    to_ms.store(hour, Ordering::SeqCst);
-    assert_eq!(attempt("one.test", "/c", hour - 1).await, NOT_FOUND);
-    assert_eq!((refused(), clock.now()), (74, hour));
+    let (full, next) = (T0 + 54 * MIN, T0 + 60 * MIN);
+    clock.set(full);
+    assert_eq!(attempt("one.test", "/c", full).await, late);
+    to_ms.store(next, Ordering::SeqCst);
+    assert_eq!(attempt("one.test", "/c", full).await, NOT_FOUND);
+    assert_eq!((refused(), clock.now()), (74, next));
 }
