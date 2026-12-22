@@ -153,7 +153,7 @@ Release: v0.1 (core, net, store, replay, bigbrotr); v0.3 (census); v0.4 (query, 
 <a id="dependency-rules"></a>
 ## Dependency rules
 
-Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the table after the list says; a part that has no check yet says which issue adds it. A rule that only a reviewer checks breaks sooner or later.
+Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the table after the list says, but for the part inside `jobs`, which the test of that crate checks. A rule that only a reviewer checks breaks sooner or later.
 
 1. Edges go only downward: binary → roles → read → I/O → types. A crate may skip layers downward, never go up.
 2. `net` and `store` never depend on each other. Only `bigbrotr::collect` joins them. A `net` test needs no database; a `store` test opens no socket.
@@ -170,11 +170,11 @@ Seven rules. The test `crates/bigbrotr/tests/layers.rs` checks each one as the t
 | 5 | no file under `crates/*/src` or `crates/*/sql`, other than `crates/store/src/writer.rs` or `crates/store/src/writer/`, holds `INSERT INTO events`, `INSERT INTO sightings` (with or without `bigbrotr.`, any spacing or case) or a `.insert(…("events"))` call of the `clickhouse` crate; the engine grants are the second check ([data.md](data.md)) | `only_the_writer_inserts_events_and_sightings` |
 | 3, fuzzed | each public parser of `core` (a `pub fn` with a `&str` or `&[u8]` parameter that returns a `Result` or an `Option`) has a row in the hand-written table `FUZZED`, each row names a parser that exists, and its target under `crates/core/fuzz/fuzz_targets/` calls it in a code line ([Fuzzing](#fuzz)) | `core_parsers_are_fuzzed` |
 | 7, engine part | only `store`, `query` and `jobs` depend on an engine client crate | `only_three_crates_know_the_engines` |
+| 7, analytics SQL | no code line under `crates/jobs/src` holds the words `GROUP BY`, which only an SQL string has; the tests of `jobs` compute their expected rows with SQL of their own | `no_inline_group_by_in_jobs` (`crates/jobs/tests/layers.rs`) |
 | 3 and 5, the scanners | a temporary tree with clean files passes, and the same tree with a planted `std::fs` in `core`, an `INSERT INTO sightings` in a `.sql` file, a `.insert::<Row>("bigbrotr.events")` call, a parser of `core` with no row in `FUZZED` and a target that names its parser only in a comment fails with exactly those findings | `scanners_find_planted_violations` |
 
-Parts with no machine check yet:
+A part with no machine check:
 
-- Rule 7, "analytics SQL lives in `crates/jobs/sql/`, never inline": the issue that creates `crates/jobs` (v0.4) adds a test that fails on a SQL `SELECT … GROUP BY` string literal in a `.rs` file of `jobs`.
 - Rule 7, "no Rust trait abstracts the engine": a design rule for review; no machine checks it.
 
 The tests read `cargo metadata` and the source files, and compare them with hand-written tables, the source of truth, not the manifests and sources they check. A new crate, edge or writer file changes the tables under the `plan` lock.
