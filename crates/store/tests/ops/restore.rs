@@ -21,6 +21,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::cases::Cases;
 use super::governor::with_go_ahead;
 use super::record;
 
@@ -489,8 +490,9 @@ async fn backup_verify_restores_counts() {
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
 // engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
 // 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
-// migrations runs again and passes. Source of truth: the rows and tables of B read before and after, and the
-// manifest rewritten here.
+// migrations runs again and passes. Restricted: the SQL user `collect` cannot restore into the empty B: its first DDL
+// is refused, nothing of the backup is written into B, and the error is no success. Source of truth: the rows and
+// tables of B read before and after, the manifest rewritten here, and the grants of migration 0001.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_non_empty() {
     let a = seeded().await;
@@ -505,7 +507,25 @@ async fn refuses_non_empty() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let mut t = Cases::default();
 
+    t.case("the SQL user collect restores");
+    let collect = b.store_as("collect").await;
+    let passed = restore::run(&collect, &target, &r).await.is_ok();
+    t.ok(!passed, "the restore passed");
+    let rows: u64 = b
+        .clickhouse()
+        .query(
+            "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
+             WHERE database = currentDatabase() AND name != 'schema_migrations'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    t.eq(rows, 0);
+    t.ok(!user.logs_in(&user.password).await, "the user step ran");
+
+    t.case("ClickHouse holds a row");
     b.clickhouse()
         .query(&format!("INSERT INTO events (created_at) VALUES ({DEC})"))
         .execute()
@@ -526,6 +546,7 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
+    t.case("PostgreSQL holds a row");
     b.postgres()
         .execute(
             "INSERT INTO host (name, network) VALUES ('x.example.com', 'clearnet')",
@@ -541,6 +562,7 @@ async fn refuses_non_empty() {
     );
     b.postgres().execute("DELETE FROM host", &[]).await.unwrap();
 
+    t.case("a backup of a newer schema");
     let mut newer = manifest(&target, &backup.id).await;
     let kept = newer.clone();
     // A newer build of the same files: one file more, after the files of this binary.
@@ -561,10 +583,12 @@ async fn refuses_non_empty() {
 
     // B holds the tables of every migration and the rows that migrate itself writes, as after a restore killed after
     // its migrations: it runs again and passes.
+    t.case("the engines hold what migrate wrote");
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));
     // Now B holds rows: a second run, as after a restore killed in the middle of its partitions, is refused.
+    t.case("a second restore");
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
@@ -576,6 +600,7 @@ async fn refuses_non_empty() {
         "{fix}"
     );
     clean(&target).await;
+    t.end();
 }
 
 // Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
@@ -748,46 +773,15 @@ async fn ids_above_stored() {
     clean(&target).await;
 }
 
-// Property (restricted): the SQL user `collect` cannot restore: its first DDL is refused, nothing of the backup is
-// written into B, and the error is no success. Source of truth: the grants of migration 0001 and the rows of B.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn role_user_cannot_restore() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::new().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let collect = b.store_as("collect").await;
-    assert!(restore::run(&collect, &target, &r).await.is_err());
-    let rows: u64 = b
-        .clickhouse()
-        .query(
-            "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations'",
-        )
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
-    assert!(
-        !user.logs_in(&user.password).await,
-        "the user step did not run"
-    );
-    clean(&target).await;
-}
-
 // Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
 // runs again. A folder that is not there and a folder without the write right for this user are exit 2, a full disk is
 // exit 1; each error names the file and its fix, and both engines have no table. With a folder that takes the file the
-// same restore passes and the file is the one of the backup. Source of truth: the tables of B read with SQL, the bytes
-// that the backup was given, and docs/spec/cli.md#exit-codes (1: a retry later can succeed; 2: it needs a change).
+// same restore passes and the file is the one of the backup. Restricted: before that, a secret file `ch_<user>` that
+// every user of the host may read stops the restore after the schema and before any row: exit 2, and the fix says all
+// that the file needs (one line, the owner, mode 0600), never a byte of the password; with that mode the same restore
+// passes and the user logs in. Source of truth: the tables and rows of B read with SQL, the bytes that the backup was
+// given, the file rules of docs/spec/security.md#secrets, the login, and docs/spec/cli.md#exit-codes (1: a retry later
+// can succeed; 2: it needs a change).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unwritable_config_stops_before_the_engines() {
     let a = seeded().await;
@@ -800,6 +794,7 @@ async fn unwritable_config_stops_before_the_engines() {
     );
     let user = User::new(&b, &secrets);
     let users = [user.name.as_str()];
+    let mut t = Cases::default();
     let locked = out.0.join("locked");
     std::fs::create_dir(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -809,6 +804,7 @@ async fn unwritable_config_stops_before_the_engines() {
         // A write to this device is the answer of a full disk (ENOSPC).
         (PathBuf::from("/dev/full"), 1, "free space"),
     ] {
+        t.case(format!("the file of the configuration is {toml:?}"));
         let r = plan_of(&backup.id, &secrets, &users, &toml);
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
@@ -821,9 +817,39 @@ async fn unwritable_config_stops_before_the_engines() {
     }
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
+
+    t.case("every user may read the secret file");
+    let file = secrets.0.join(format!("ch_{}", user.name));
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o644);
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    let Error::BackupRefused { reason, fix } = &e else {
+        panic!("{e}")
+    };
+    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
+    for word in [
+        "one line",
+        "owned by the user that runs bigbrotr",
+        "mode 0600",
+    ] {
+        assert!(fix.contains(word), "{fix}");
+    }
+    assert!(!format!("{reason}{fix}").contains(&user.password));
+    let rows: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    t.case("both files are right");
+    mode(0o600);
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
+    assert!(user.logs_in(&user.password).await);
     clean(&target).await;
 }
 
@@ -891,57 +917,6 @@ async fn lost_config_file_stops_no_restore() {
     target.put(&path, file).await.unwrap();
     let doc = proof().await;
     assert!(doc.ok && doc.config_missing.is_empty(), "{doc:?}");
-    clean(&target).await;
-}
-
-// Property (restricted): a secret file `ch_<user>` that every user of the host may read stops the restore after the
-// schema and before any row: exit 2, and the fix says all that the file needs (one line, the owner, mode 0600), never
-// a byte of the password. With that mode the same restore passes and the user logs in. Source of truth: the file rules
-// of docs/spec/security.md#secrets, the rows of B read with SQL, and the login.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refused_secret_file_names_its_mode_and_owner() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
-    let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let file = secrets.0.join(format!("ch_{}", user.name));
-    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
-
-    mode(0o644);
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert_eq!(e.exit_code(), 2, "{e}");
-    let Error::BackupRefused { reason, fix } = &e else {
-        panic!("{e}")
-    };
-    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
-    for word in [
-        "one line",
-        "owned by the user that runs bigbrotr",
-        "mode 0600",
-    ] {
-        assert!(fix.contains(word), "{fix}");
-    }
-    assert!(!format!("{reason}{fix}").contains(&user.password));
-    let rows: u64 = b
-        .clickhouse()
-        .query("SELECT count() FROM events")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
-
-    mode(0o600);
-    let doc = restore_into(&b, &target, &r).await;
-    assert!(doc.ok, "{doc:?}");
-    assert!(user.logs_in(&user.password).await);
     clean(&target).await;
 }
 

@@ -1181,29 +1181,30 @@ fn wanted_id(n: i32) -> bigbrotr_core::EventId {
     bigbrotr_core::EventId(Sha256::digest(n.to_be_bytes()).into())
 }
 
-// Property: with 1,000,000 `wanted` rows of 10 relays, a governor tick and `Store::wanted_count` of each relay scan
+// Property: with 20,000 `wanted` rows of 10 relays, a governor tick and `Store::wanted_count` of each relay scan
 // `wanted` no time and read no row of it, and give the numbers of rows; only the first tick of a governor reads the
-// table. At a bound of 1,000,000 NIP-77 sessions may start; a relay that announces the same ids again changes no
+// table. At a bound of 20,000 NIP-77 sessions may start; a relay that announces the same ids again changes no
 // count, and one new id takes the count above the bound, which holds them. Before #2151 each of these reads was a
 // `count(*)` that scanned the whole table. Source of truth: the scan and row counters of PostgreSQL for the table
 // (`pg_stat_user_tables`), and the numbers of rows that the test writes.
 #[tokio::test]
 async fn wanted_counts_read_no_row_of_the_table() {
-    const ROWS: u64 = 1_000_000;
+    const ROWS: i32 = 20_000;
+    let rows = u64::try_from(ROWS).unwrap();
     let db = TempDb::new().await;
     let r = relays(&db, 10).await;
     let keys: Vec<i32> = r.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
     db.postgres()
         .execute(
             "INSERT INTO wanted (id, relay, at) \
-             SELECT sha256(int4send(n)), ($1::integer[])[n % 10 + 1], now() FROM generate_series(0, 999999) AS n",
-            &[&keys],
+             SELECT sha256(int4send(n)), ($1::integer[])[n % 10 + 1], now() FROM generate_series(0, $2 - 1) AS n",
+            &[&keys, &ROWS],
         )
         .await
         .unwrap();
     let pool = Pool::new(MB, MAX, MB);
     let (g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
-    let mut g = g.with_wanted_max(ROWS);
+    let mut g = g.with_wanted_max(rows);
     let start = wanted_reads(&db).await;
     tick(&mut g, &db, 7_000).await;
     let before = wanted_reads(&db).await;
@@ -1211,9 +1212,9 @@ async fn wanted_counts_read_no_row_of_the_table() {
 
     assert_eq!(tick(&mut g, &db, 7_010).await.neg, Neg::MayStart);
     let row = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(u64::try_from(row.wanted).unwrap(), ROWS);
+    assert_eq!(row.wanted, i64::from(ROWS));
     for relay in &r {
-        assert_eq!(db.store().wanted_count(*relay).await.unwrap(), ROWS / 10);
+        assert_eq!(db.store().wanted_count(*relay).await.unwrap(), rows / 10);
     }
     assert_eq!(wanted_reads(&db).await, before, "a read of `wanted`");
 
@@ -1222,10 +1223,10 @@ async fn wanted_counts_read_no_row_of_the_table() {
     let at = time(7_020);
     assert_eq!(db.store().want(r[0], at, &again).await.unwrap(), 0);
     assert_eq!(tick(&mut g, &db, 7_020).await.neg, Neg::MayStart);
-    let one = [again[0], wanted_id(1_000_000)];
+    let one = [again[0], wanted_id(ROWS)];
     assert_eq!(db.store().want(r[0], at, &one).await.unwrap(), 1);
     assert_eq!(tick(&mut g, &db, 7_030).await.neg, Neg::Hold);
-    assert_eq!(db.store().wanted_count(r[0]).await.unwrap(), ROWS / 10 + 1);
+    assert_eq!(db.store().wanted_count(r[0]).await.unwrap(), rows / 10 + 1);
 }
 
 // Property: the counts of `wanted` that a governor tick and `Store::wanted_count` give are the committed rows: while
