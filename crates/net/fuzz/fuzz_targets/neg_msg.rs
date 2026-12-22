@@ -5,22 +5,53 @@
 //! The session reads at most 64 + (64 local ids + 1,000,000) / 16 relay frames, and `need` holds at most 1,000,000
 //! ids. Each line goes through the frame type and the whole codec of a NIP-77 session, `COUNT` included: no panic.
 //! A frame of another type ends the session as a malformed one does.
+//! The server side gets the payload of each `NEG-MSG` in one session, and the whole input as the first message of
+//! another. No panic; a message over 1 MiB (2 MiB in hex) or with no version byte from 0x60 to 0x6f is an error, every
+//! message after an error is one, and the ended session holds no place; an answer is a version 1 message (0x61) of at
+//! most 500,000 bytes.
 #![no_main]
 
 use std::collections::HashSet;
 
 use bigbrotr_core::{EventId, Window};
 use bigbrotr_net::msg::{ClientMsg, RelayMsg};
-use bigbrotr_net::neg::{Client, NegError, SET_MAX, Step};
+use bigbrotr_net::neg::{Caps, Client, NegError, SET_MAX, ServerSet, Session, Step};
 use libfuzzer_sys::fuzz_target;
 
 const SUB: &str = "neg-0-1000";
 const ROUNDS_MAX: usize = 64 + (64 + 1_000_000) / 16;
 
+/// One message to a server session, the only one of `server`; `ended`: a message before it was an error.
+fn ask(server: &ServerSet, session: &mut Session, ended: &mut bool, msg: &[u8]) {
+    match session.message(msg) {
+        Ok(answer) => {
+            assert!(!*ended, "an answer after the end");
+            assert!(msg.len() <= 1 << 20 && matches!(msg[0], 0x60..=0x6f));
+            assert!(answer.len() <= 500_000 && answer[0] == 0x61);
+        }
+        Err(e) => {
+            assert!(!*ended || e == NegError::Ended);
+            *ended = true;
+            assert!(server.open(0, []).is_ok(), "an ended session holds its place");
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
-    let local = (0u8..64)
+    let local: Vec<_> = (0u8..64)
         .map(|i| (u64::from(i) * 7, EventId([i; 32])))
         .collect();
+    let server = ServerSet::new(Caps {
+        records: local.len(),
+        per_connection: 1,
+        per_instance: 1,
+    });
+    let mut whole = server.open(0, local.clone()).expect("the only session");
+    ask(&server, &mut whole, &mut false, data);
+    drop(whole);
+    let mut session = server.open(0, local.clone()).expect("the only session");
+    let mut session_ended = false;
+
     let mut client = Client::new(
         Window {
             t_from: 0,
@@ -38,6 +69,9 @@ fuzz_target!(|data: &[u8]| {
         let Ok(msg) = RelayMsg::parse_neg(frame) else {
             continue;
         };
+        if let RelayMsg::NegMsg { payload, .. } = &msg {
+            ask(&server, &mut session, &mut session_ended, payload);
+        }
         let step = client.on_msg(&msg);
         if ended {
             assert_eq!(step, Step::Error(NegError::Ended));
