@@ -2,8 +2,7 @@
 
 Files of reach, zaps and the author's rank: stats-relay-reach.html (`/stats/relay-reach`), stats-relay-reach-list.html
 (a relay list in place of the registry), stats-relay-reach-census-off.html (the census is off), stats-zaps.html
-(`/stats/zaps`), stats-zaps-skip.html (kind 9735 not collected), relays-reach.html (the relay list with "reach 30 d"),
-relay-reach.html (the relay page with "Reach, 30 days"), author-rank.html (the author page with "Rank and counts" and
+(`/stats/zaps`), stats-zaps-skip.html (kind 9735 not collected), author-rank.html (the author page with "Rank and counts" and
 "Follows gained and lost"), author-rank-no-seeds.html (no `[rank] seeds`), author-rank-over-bound.html (the follow
 graph over the memory bound).
 """
@@ -211,68 +210,6 @@ def reach_census_off_page():
                       source=W.src(["bb.relay_reach(days)", "bb.relay"], json=REACH_JSON, sql=reach_sql())))
     return W.Page("stats-relay-reach-census-off.html", "/stats/relay-reach", "Relay reach", body, place="Statistics",
                   json=REACH_JSON, cli=REACH_CLI, state="the census is off")
-
-
-# ---------------------------------------------------------------- reach on the relay list
-def reach_cell(url):
-    """The cell "Reachable, 30 d" of the directory: the share, and under it the hours that it rests on; the hours with
-    no result are in the title."""
-    x = REACH_ROW.get(url)
-    if not x or not measured(x):
-        return W.unknown("not measured")
-    _, reach, unreach, unk, refused = x[:5]
-    tip = f"{hnum(unk)} h unknown" + (f", {hnum(refused)} h refused" if refused else "")
-    return f'<span title="{tip}">{W.pct(availability(x))}</span>' + RS.under(f"of {hours(reach + unreach)}")
-
-
-def relays_reach_page():
-    """The directory from v0.10: one column more, "Reachable, 30 d", and the list sorts by it."""
-    query = f"view=directory&{RS.BASE_Q}&sort=reachable_share"
-    order = lambda r: (-(availability(REACH_ROW[r["url"]]) if r["url"] in REACH_ROW else 0), r["url"])   # noqa: E731
-    last = max(S.RELAY_ROWS, key=order)
-    body, json = RS.directory_body(reach={r["url"]: reach_cell(r["url"]) for r in S.RELAY_ROWS}, sort="reachable_share",
-                                   sort_words="reachable, 30 d", query=query, order=order,
-                                   cursor=W.cursor([round(availability(REACH_ROW[last["url"]]), 4), last["url"]], "b07e"),
-                                   views=("bb.relay", "bb.relay_check_latest", "bb.relay_reach(days)"))
-    return W.Page("relays-reach.html", "/relays", "Relays", RS.head(json, f"{json}&format=csv") + body, place="Relays", json=json,
-                  operator=False, public=True, description=RS.DESCRIPTION,
-                  cli="bigbrotr relay list --network clearnet,tor --sort reachable_share",
-                  state="v0.10: the directory with the column Reachable, 30 d, sorted by it")
-
-
-# ---------------------------------------------------------------- reach on the relay page
-def reach_block(url=S.RELAY):
-    url_, reach, unreach, unk, refused, checks, open_ms, read_ms, values = REACH_ROW[url]
-    measured_h = reach + unreach
-    # the vocabulary of every meter (base.css, the coverage meter of the home page): solid for what was seen, an
-    # outline for "looked, nothing there" (unreachable), the hatch for the hours with no result (unknown, refused);
-    # the key is in words, and names the refused hours apart
-    parts = [(reach, "ok", "reachable"), (unreach, "none", "unreachable"), (unk, "unknown", "unknown"),
-             (refused, "unknown", "refused")]
-    label = ", ".join(f"{w} {hnum(v)} h" for v, _, w in parts)
-    meter = W.meter([(v, c, f"{w} {hnum(v)} h") for v, c, w in parts], f"The 720 hours of the 30 days: {label}", "reach")
-    body = (meter
-            + W.say(f"Solid: {hours(reach)} reachable. Outline: {hours(unreach)} unreachable. Hatched, no result: "
-                    f"{hours(unk)} unknown{SEP}{hours(refused)} refused. The parts add up to the 720 hours of the 30 days. "
-                    f"Open {latency(open_ms)} and read {latency(read_ms)} are the medians of {n(values)} latency values of "
-                    f"the same days; they compare only with other clearnet relays. {n(checks)} census checks; on "
-                    f"{W.day('2026-11-21')} the census did not run."))
-    return W.block("reach", "Reachable, 30 days", body,
-                   aside=f"{W.day(S.REACH_DAYS[0])} to {W.day(S.REACH_DAYS[1])}",
-                   source=W.src(["bb.relay_reach(days)"], json=f"/v1/stats/relay-reach?relay={url}",
-                                sql=f"SELECT reachable_s, unreachable_s, unknown_s, refused_s, reachable_share, checks,\n"
-                                    f"       open_p50_ms, read_p50_ms, latency_values\nFROM bb.relay_reach(days = 30)\n"
-                                    f"WHERE relay_url = '{url}';"))
-
-
-def relay_reach_page():
-    """The relay page from v0.10: the answer line and the first figure are the reachable share, the fact sheet has the
-    place among the relays of the network, and the Summary shows the 720 hours of the window."""
-    body = (RL.header(S.RELAY, RL.damus_facts(), RL.JSON, [RL.LIMITED], answer=RL.damus_answer(reach=True))
-            + RL.figures(reach=True) + RL.tabs("summary") + RL.summary_blocks(reach=True, extra=reach_block()))
-    return W.Page("relay-reach.html", RL.BASE, "Relay relay.damus.io", body, place="Relays", json=RL.JSON, operator=False, public=True,
-                  cli="bigbrotr relay show wss://relay.damus.io", state="v0.10: the relay page with Reachable, 30 d",
-                  share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=RL.DESCRIPTION_REACH)
 
 
 # ---------------------------------------------------------------- zaps
@@ -524,5 +461,5 @@ def index_page():
 
 
 def pages():
-    return [index_page(), reach_page(), reach_list_page(), reach_census_off_page(), relays_reach_page(), relay_reach_page(),
+    return [index_page(), reach_page(), reach_list_page(), reach_census_off_page(),
             zaps_page(), zaps_skip_page(), author_rank_page(), author_no_seeds_page(), author_over_bound_page()]

@@ -49,7 +49,7 @@ LIMIT 30;</pre></details></span></div>
 <section class="block c-12" id="operator" aria-labelledby="h-operator">
   <div class="head"><h2 id="h-operator">For the operator of this relay</h2></div>
   <ul class="oplines"><li>This installation reads the relay as <code>bigbrotr/0.6.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)</code></li><li>In the last 24 h: <span class="d">0</span> sockets&nbsp;· <span class="d">1</span> re-check: open, nip11, dns and ssl together&nbsp;· <span class="d">0</span> events received</li><li>What it asks, how often, and how to limit or block it: <a href="https://bigbrotr.com/operators">bigbrotr.com/operators</a></li><li>Contact of this installation: <a href="mailto:ops@example.org">ops@example.org</a></li></ul>
-  <div class="src"><span>bb.session</span><span>bb.relay_check_latest</span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/relays/wss/relay.nostrich.de">JSON</a><details><summary>SQL</summary><pre>SELECT method, status, count() AS sessions, sum(found) AS received
+  <div class="src"><span>bb.session</span><span>bb.relay_check_latest</span><span class="w"><code>[identity]</code> of <code>/v1/meta</code></span><span>as of <span class="d"><span class="nowrap">2026-12-09</span> 10:42</span><span class="unit utc">&nbsp;UTC</span></span><span class="twins"><a href="/v1/relays/wss/relay.nostrich.de">JSON</a><details><summary>SQL</summary><pre>SELECT method, status, count() AS sessions, sum(found) AS received
 FROM bb.session
 WHERE relay_url = &#x27;wss://relay.nostrich.de&#x27; AND started &gt;= now() - INTERVAL 24 HOUR
 GROUP BY method, status;</pre></details></span></div>

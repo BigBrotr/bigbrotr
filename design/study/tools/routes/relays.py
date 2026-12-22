@@ -4,11 +4,15 @@ there. Collection answers what this installation has from it. An anonymous reade
 holder on the collection. Two scopes: `collected`, the relays that collect reads now, and `known`, every relay of the
 registry.
 
-Files: relays.html (the directory, an anonymous reader), relays-collection.html (the collection, a token holder),
-relays-known.html (scope known), relays-census-off.html (the census is off: health and checks are not measured by this
-installation), relays-census-behind.html, relays-monitor-only.html (collect is off: scope collected is empty, the list
-opens on scope known). The directory with the column "Reachable, 30 d" arrives with relay reach (v0.10): routes/graph.py
-draws it from the parts of this module.
+The directory is sorted by the reachable share. The columns "access", "writes", "keeps" and "declared by" are fields
+provisional in the list item: they are drawn with mock values, and a column whose field is not in the document of the
+release is not drawn. relays-before-reach.html is the directory of a release before relay reach has data: the columns
+that the list item has today, sorted by the events seen in 30 days.
+
+Files: relays.html (the directory, an anonymous reader), relays-before-reach.html, relays-collection.html (the
+collection, a token holder), relays-known.html (scope known), relays-census-off.html (the census is off: health and
+checks are not measured by this installation), relays-census-behind.html, relays-monitor-only.html (collect is off:
+scope collected is empty, the list opens on scope known).
 """
 import re
 
@@ -18,13 +22,22 @@ from routes import coverage as COV
 from web import C, SEP, a, d, n, q
 
 BASE_Q = "scope=collected&network=clearnet,tor"
-DIR_QUERY = f"view=directory&{BASE_Q}&sort=declared_by"
+DIR_QUERY = f"view=directory&{BASE_Q}&sort=reachable_share"
+OLD_QUERY = f"view=directory&{BASE_Q}&sort=events_30d"
 QUERY = f"view=collection&{BASE_Q}&state=active&sort=events_30d"
 # the next page starts after the last row of this one: its sort key (events_30d, then URL) and the filter hash
 _LAST = min(S.RELAY_ROWS, key=lambda r: (r["events_30d"], [-ord(c) for c in r["url"]]))
 LAST_CURSOR = W.cursor([_LAST["events_30d"], _LAST["url"]], "a3e7")
-_LAST_DIR = min(S.RELAY_ROWS, key=lambda r: (S.DIRECTORY[r["url"]]["declared_by"], [-ord(c) for c in r["url"]]))
-DIR_CURSOR = W.cursor([S.DIRECTORY[_LAST_DIR["url"]]["declared_by"], _LAST_DIR["url"]], "5d1c")
+REACH_ROW = {r[0]: r for r in S.REACH + S.REACH_TOR}       # relay reach of the last 30 closed days (bb.relay_reach)
+
+
+def reach_share(url):
+    _, reach, unreach, *_ = REACH_ROW[url]
+    return reach / (reach + unreach)
+
+
+_LAST_DIR = min(S.RELAY_ROWS, key=lambda r: (reach_share(r["url"]), [-ord(c) for c in r["url"]]))
+DIR_CURSOR = W.cursor([round(reach_share(_LAST_DIR["url"]), 4), _LAST_DIR["url"]], "5d1c")
 # the census is off (web.md#states): the words of /v1/meta, and the commands that start the census again
 CENSUS_OFF = ('The census is off (<code>surfaces.census</code> is <code>"off"</code> in <code>/v1/meta</code>): the '
               "<code>census</code> role does not run, so no relay is checked from here.")
@@ -164,12 +177,21 @@ def relays_tabs(current="list"):
                    ("Compare", "/relays/compare", current == "compare", None)], label="Relays")
 
 
+def addresses(a_, cdn):
+    return f"on {n(a_)} addresses and {n(cdn)} CDN addresses"
+
+
 def totals(monitor=False):
-    """The line of totals: `counts` of the document. Candidates are not in the list."""
-    coll = (f"{n(S.KNOWN)} known, checked by the census" if monitor else
-            f'{a("/relays", f"{n(S.COLLECTED)} collected")}{SEP}{a("/relays?scope=known", f"{n(S.KNOWN)} known")}')
-    return W.inline([coll, f"{n(S.CANDIDATES)} candidates", a("/relays?scope=known&state=alias", f"{n(S.ALIASES)} aliases"),
-                     f"{n(S.PAUSED)} paused (rate limit)", f"{n(S.REFUSING)} refuse this installation"], "sub")
+    """The line of totals: `counts` of the document, each relay count with its distinct addresses and its CDN
+    addresses beside it. Candidates are not in the list. The second line: what is not a relay of the list, and the
+    refusals."""
+    known = f"{n(S.KNOWN)} known {addresses(S.KNOWN_ADDRESSES, S.KNOWN_ADDRESSES_CDN)}"
+    first = ([known + ", checked by the census"] if monitor else
+             [f'{a("/relays", f"{n(S.COLLECTED)} collected")} {addresses(S.ADDRESSES, S.ADDRESSES_CDN)}',
+              a("/relays?scope=known", f"{n(S.KNOWN)} known") + f" {addresses(S.KNOWN_ADDRESSES, S.KNOWN_ADDRESSES_CDN)}"])
+    second = [f"{n(S.CANDIDATES)} candidates", a("/relays?scope=known&state=alias", f"{n(S.ALIASES)} aliases"),
+              f"{n(S.PAUSED)} paused (rate limit)", f"{n(S.REFUSING)} refuse this installation"]
+    return W.inline(first, "sub") + W.inline(second, "sub2")
 
 
 def head(json, csv=None, current="list", monitor=False):
@@ -181,13 +203,13 @@ def head(json, csv=None, current="list", monitor=False):
 
 
 def presets(view="directory"):
+    """Each preset is a query that the API accepts. "Open, answered all week" is drawn when its filter exists."""
     base = f"/relays?view={view}&"
-    return W.presets([("Open, answered all week", base + "access=open&health=up"), ("Tor", base + "network=tor"),
-                      ("NIP-77 tested", base + "nip=77"), ("Search (NIP-50)", base + "nip=50"), ("Paid", base + "access=payment"),
-                      ("Largest", base + "sort=events_30d")])
+    return W.presets([("Tor", base + "network=tor"), ("NIP-77 tested", base + "nip=77"), ("Search (NIP-50)", base + "nip=50"),
+                      ("Paid", base + "requires=payment"), ("Largest", base + "sort=events_30d")])
 
 
-ORDER = ("view", "scope", "state", "network", "health", "access", "writes", "keeps", "nip", "sort")
+ORDER = ("view", "scope", "state", "network", "health", "requires", "software", "nip", "sort")
 
 
 def link(params):
@@ -198,7 +220,8 @@ def link(params):
 
 def filter_rows(view, scope, census=True, current=None, directory_fields=True):
     """Each link keeps the view, the scope, the other filters and the sort of the page, and changes one filter. The
-    filters `access`, `writes` and `keeps` stand with their fields (web.md#relay-list)."""
+    filters are those of the API: scope, state, health, network, nip, software, requires, and q. Filters for writes
+    and for "keeps" arrive with their fields (web.md#relay-list)."""
     cur = {"view": [view], "scope": [scope], **(current or {})}
 
     def change(name, values):
@@ -223,11 +246,9 @@ def filter_rows(view, scope, census=True, current=None, directory_fields=True):
         rows.append(("health", opts("health", ["up", "flaky", "down", "unknown"])))
     if view == "collection" or not census:
         rows.append(("state", opts("state", ["active", "dormant", "alias", "blocked"])))
-    if census and directory_fields:
-        rows.append(("access", opts("access", ["open", "auth", "payment"])))
-        rows.append(("writes", opts("writes", ["accepted"])))
-        rows.append(("keeps", opts("keeps", ["30d", "90d", "1y"], {"30d": "30 d", "90d": "90 d", "1y": "1 y"}, first="any")))
     if census:
+        rows.append(("requires", opts("requires", ["auth", "payment"])))
+        rows.append(("software", opts("software", ["strfry", "khatru", "nostr-rs-relay"])))
         rows.append(("NIP", opts("nip", ["77", "42", "50", "45"], {"77": "77 tested", "42": "42 tested", "50": "50 declared", "45": "45 declared"})))
     hidden = "".join(f'<input type="hidden" name="{k}" value="{",".join(v)}">' for k, v in cur.items() if v)
     find = (f'<dt><label for="f-q">host or name</label></dt><dd><form class="fq" action="/relays" role="search" aria-label="Find a relay in the list">{hidden}'
@@ -246,7 +267,21 @@ def th(words, tip):
 
 
 # ---------------------------------------------------------------- the directory
-def dir_cols(reach=False, sort="declared_by"):
+def reach_cell(url):
+    """The cell "Reachable, 30 d": the share, and under it the hours that it rests on; the hours with no result are
+    in the title."""
+    x = REACH_ROW.get(url)
+    if not x or x[5] < 5:
+        return W.unknown("not measured")
+    _, reach, unreach, unk, refused = x[:5]
+    tip = f"{unk:g} h unknown" + (f", {refused:g} h refused" if refused else "")
+    return f'<span title="{tip}">{W.pct(reach / (reach + unreach))}</span>' + under(f'of {q(f"{reach + unreach:g}", "h")}')
+
+
+def dir_cols(reach=True, offers=True, sort="reachable_share"):
+    """The columns of the directory. reach: "Reachable, 30 d" (with the data of relay reach). offers: the columns whose
+    fields are provisional in the list item (access, writes, keeps, declared by). Without them the list item of today:
+    health, the open median, the events seen, the software."""
     def sorted_head(key, words):
         mark = f' {W.signs.use("arrow-down", "ink")}' if sort == key else ""        # the line over the table says the sort in words
         return a(f"/relays?view=directory&{BASE_Q}&sort={key}", words) + mark
@@ -254,23 +289,28 @@ def dir_cols(reach=False, sort="declared_by"):
             C(th("Health", HEALTH_RULE), "words", k="health", r=True, cls="hc")]
     if reach:
         cols.append(C(sorted_head("reachable_share", "Reachable,<br>30 d"), "num", k="reachable, 30 d"))
-    cols += [C("Open,<br>median 24 h", "num", k="open, median 24 h"), C("Access", "val", k="access"),
-             C("Writes", "val", k="writes"), C("Keeps", "val", k="keeps"),
-             C(sorted_head("declared_by", "Declared by,<br>authors"), "num", k="declared by, authors"),
-             C(th("Software, NIPs", "the NIPs that the relay declares; in the strong weight: tested here"), "words", k="software, NIPs")]
+    cols.append(C("Open,<br>median 24 h", "num", k="open, median 24 h"))
+    if offers:
+        cols += [C("Access", "val", k="access"), C("Writes", "val", k="writes"), C("Keeps", "val", k="keeps"),
+                 C(sorted_head("declared_authors", "Declared by,<br>authors"), "num", k="declared by, authors")]
+    else:
+        cols.append(C(sorted_head("events_30d", "Events seen,<br>30 d"), "num", k="events seen, 30 d"))
+    cols.append(C(th("Software, NIPs", "the NIPs that the relay declares; in the strong weight: tested here"), "words", k="software, NIPs"))
     return cols
 
 
-def dir_row(r, reach_cell=None):
+def dir_row(r, reach=True, offers=True):
     """One relay of the directory. The first cell is its box to tick: the form of the list sends the ticked relays to
     the compare page."""
     host = r["url"].split("://")[1]
-    flag = S.DIRECTORY[r["url"]].get("flag")
+    flag = S.DIRECTORY[r["url"]].get("flag") if offers else None
     cells = [W.tick("r", r["url"], f"Compare {W.esc(host)}"),
              W.relay_short(r["url"]) + (f'<span class="flagline">{flag}</span>' if flag else ""), health_cell(r)]
-    if reach_cell is not None:
-        cells.append(reach_cell)
-    return cells + [open_cell(r), access_cell(r), writes_cell(r), keeps_cell(r), declared_cell(r), software_cell(r)]
+    if reach:
+        cells.append(reach_cell(r["url"]))
+    cells.append(open_cell(r))
+    cells += ([access_cell(r), writes_cell(r), keeps_cell(r), declared_cell(r)] if offers else [mega(r["events_30d"])])
+    return cells + [software_cell(r)]
 
 
 def dir_table(rows, cols, size="xl"):
@@ -279,12 +319,12 @@ def dir_table(rows, cols, size="xl"):
     return t.replace('<td class="lead tickc">', '<td class="tickc" data-k="compare">')
 
 
-def columns_count(reach=False, view="directory"):
+def columns_count(reach=True, offers=True, view="directory"):
     """"What the columns count": the definition of each column, in one closed disclosure under the table."""
+    seen = ("Events seen, 30 d", "The events of the last 30 days that were seen on the relay, by <code>created_at</code>. It "
+                                 "depends on what could be read there.")
     if view == "collection":
-        rows = [("Health", HEALTH_RULE + "."),
-                ("Events seen, 30 d", "The events of the last 30 days that were seen on the relay, by <code>created_at</code>. It "
-                                      "depends on what could be read there."),
+        rows = [("Health", HEALTH_RULE + "."), seen,
                 ("On no other relay", f"The share of the relay's events of {d(S.MONTH)} that were seen on no other collected relay, "
                                       f"restricted kinds left out. {n(S.RELAYS_COVERED)} relays covered that month: the base is the "
                                       "same for every row. An event on a relay that is not collected counts here."),
@@ -300,17 +340,20 @@ def columns_count(reach=False, view="directory"):
             rows.append(("Reachable, 30 d", "Reachable time over the time with a result, from the census, in the last 30 closed "
                                             "days; under it the hours that it rests on. The hours with no result are unknown, "
                                             "and are in neither part."))
-        rows += [("Open, median 24 h", "The median of the <code>open</code> checks of 24 h: TCP connect to the WebSocket "
-                                       "upgrade. A time is compared only inside one network; “edge” is the time to the edge of "
-                                       "a CDN, not to the relay."),
-                 ("Access", "<code>open</code>, <code>auth</code> or <code>payment</code>: what the NIP-11 document states, and "
-                            "what the checks saw."),
-                 ("Writes", "The write probe: an event from an unknown honest key was accepted; “kept” when it was read back "
-                            "later. “not tested”: the probe did not run for this relay."),
-                 ("Keeps", "The retention horizon: measured (no older event was returned to an audit), or declared in the "
-                           "NIP-11 document. “no limit seen”: the oldest event asked for was returned."),
-                 ("Declared by", "The authors whose stored relay list (kind 10002) names the relay as a write relay."),
-                 ("Software, NIPs", "As the relay declares them. A NIP in the strong weight was seen to work here.")]
+        rows.append(("Open, median 24 h", "The median of the <code>open</code> checks of 24 h: TCP connect to the WebSocket "
+                                          "upgrade. A time is compared only inside one network; “edge” is the time to the edge of "
+                                          "a CDN, not to the relay."))
+        if offers:
+            rows += [("Access", "<code>open</code>, <code>auth</code> or <code>payment</code>: what the NIP-11 document states, and "
+                                "what the checks saw."),
+                     ("Writes", "The write probe: an event from an unknown honest key was accepted; “kept” when it was read back "
+                                "later. “not tested”: the probe did not run for this relay."),
+                     ("Keeps", "The retention horizon: measured (no older event was returned to an audit), or declared in the "
+                               "NIP-11 document. “no limit seen”: the oldest event asked for was returned."),
+                     ("Declared by", "The authors whose stored relay list (kind 10002) names the relay as a write relay.")]
+        else:
+            rows.append(seen)
+        rows.append(("Software, NIPs", "As the relay declares them. A NIP in the strong weight was seen to work here."))
     return W.how(rows, title="What the columns count",
                  more=f'Whose view this is, and why another installation sees other numbers: {a("/about", "About")}.')
 
@@ -320,41 +363,54 @@ def phone_filters(words):
     return f'<p class="ponly">{a("#filters", "Filters")}: {words}</p>'
 
 
-def directory_body(reach=None, sort="declared_by", sort_words="declared by", query=DIR_QUERY, cursor=DIR_CURSOR, order=None,
-                   views=("bb.relay", "bb.relay_check_latest")):
-    """The directory view. reach: url -> the cell of "Reachable, 30 d" (from v0.10)."""
-    rows_in = sorted(S.RELAY_ROWS, key=order or (lambda r: (-S.DIRECTORY[r["url"]]["declared_by"], r["url"])))
-    rows = [dir_row(r, reach[r["url"]] if reach else None) for r in rows_in]
+def directory_body(reach=True, offers=True):
+    """The directory view. With reach it is sorted by the reachable share; before reach has data by the events seen
+    in 30 days."""
+    if reach:
+        order, sort, sort_words, query, cursor = (lambda r: (-reach_share(r["url"]), r["url"])), "reachable_share", "reachable, 30 d", DIR_QUERY, DIR_CURSOR
+    else:
+        order, sort, sort_words, query, cursor = (lambda r: (-r["events_30d"], r["url"])), "events_30d", "events seen, 30 d", OLD_QUERY, LAST_CURSOR
+    rows = [dir_row(r, reach, offers) for r in sorted(S.RELAY_ROWS, key=order)]
     json = f"/v1/relays?{query.replace('view=directory&', '')}"
-    src = W.src(list(views), json=json,
+    views = ["bb.relay", "bb.relay_check_latest"] + (["bb.relay_reach(days)"] if reach else []) + (
+        ["bb.retention_horizon", "bb.relay_declared"] if offers else [])
+    src = W.src(views, json=json,
                 sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.network IN ('clearnet', 'tor') AND r.url = r.canonical_url\nORDER BY r.url;")
     sizes = [(50, f"/relays?{query}", True), (100, f"/relays?{query}&limit=100", False), (500, f"/relays?{query}&limit=500", False)]
     listing = ('<form class="listform" action="/relays/compare" method="get">'
-               + dir_table(rows, dir_cols(reach=bool(reach), sort=sort))
+               + dir_table(rows, dir_cols(reach, offers, sort))
                + W.pager('<button class="btn">Compare the ticked relays</button>'
                          f'<span class="hint-i"> two to four</span>', f"/relays?{query}&cursor={cursor}", sizes=sizes)
                + "</form>")
-    return (W.provisional("q-113", "q-119", "q-144")
+    return ((W.provisional("access and writes in the list item", "q-113", "q-119", "q-144") if offers else "")
             + '<div class="listpage">' + presets()
             + phone_filters("Directory, collected, clearnet and tor")
             + filter_rows("directory", "collected", current={"network": ["clearnet", "tor"], "sort": [sort]})
             + W.block("list", "What each relay offers",
-                      match_line(MATCH, f"{json}&format=csv", sort_words) + listing + columns_count(reach=bool(reach)),
+                      match_line(MATCH, f"{json}&format=csv", sort_words) + listing + columns_count(reach, offers),
                       aside=f"1–{len(rows)} of {n(MATCH)}", source=src) + "</div>"), json
 
 
-DESCRIPTION = (f"{S.COLLECTED:,} relays: health, open time, access, writes, retention and software, as "
-               f"{S.IDENTITY_NAME} sees them. Data as of {S.AS_OF:%Y-%m-%d}.")
+DESCRIPTION = (f"{S.COLLECTED:,} collected relays on {S.ADDRESSES:,} addresses and {S.ADDRESSES_CDN} CDN addresses: health, reachable "
+               f"share, open time, access, retention and software. As of {S.AS_OF:%Y-%m-%d}.")
 
 
 def directory():
     body, json = directory_body()
     return W.Page("relays.html", "/relays", "Relays", head(json, f"{json}&format=csv") + body, place="Relays", json=json,
                   operator=False, public=True, description=DESCRIPTION,
-                  cli="bigbrotr relay list --network clearnet,tor --sort declared_by",
-                  state="an anonymous reader: the directory view, scope collected")
+                  cli="bigbrotr relay list --network clearnet,tor --sort reachable_share",
+                  state="an anonymous reader: the directory view, scope collected, sorted by the reachable share")
+
+
+def directory_before_reach():
+    body, json = directory_body(reach=False, offers=False)
+    return W.Page("relays-before-reach.html", "/relays", "Relays", head(json, f"{json}&format=csv") + body, place="Relays", json=json,
+                  operator=False, public=True, description=DESCRIPTION,
+                  cli="bigbrotr relay list --network clearnet,tor --sort events_30d",
+                  state="the directory before relay reach has data: the columns of the list item of today, sorted by events seen")
 
 
 # ---------------------------------------------------------------- the collection
@@ -564,4 +620,4 @@ def census_stopped():
 
 
 def pages():
-    return [directory(), collected(), known(), census_off(), census_stopped(), monitor_only()]
+    return [directory(), directory_before_reach(), collected(), known(), census_off(), census_stopped(), monitor_only()]

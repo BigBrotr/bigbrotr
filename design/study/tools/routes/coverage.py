@@ -157,6 +157,14 @@ CM = S.COVERAGE_MONTH
 STATUSES = [v for vs in names.LISTS["session_status"][1].values() for v in vs]     # the order of names.html
 
 
+def month_meter(m, cov, part, ref, pau, nas):
+    """The meter of five parts of one month, as the home draws it for the last complete month: the months read as
+    one picture."""
+    parts = [(cov, "ok", f"covered {cov:,}"), (part, "open", f"partly {part:,}"), (ref, "unknown", f"refused {ref:,}"),
+             (pau, "unknown", f"paused {pau:,}"), (nas, "unknown", f"not asked {nas:,}")]
+    return W.meter(parts, f"Coverage of {m}: covered, partly, refused, paused, not asked")
+
+
 def month_table():
     rows = []
     for m, part, ref, pau, nas in PARTS:
@@ -164,15 +172,25 @@ def month_table():
         assert cov + part + ref + pau + nas == col, m
         lw = W.pct(w, 1)
         low = ' <span class="words muted">low coverage</span>' if S.low_coverage(m) else ""
-        rows.append([a(f"/coverage?by=month&month={m}", d(m)) + low, n(col), n(cov), n(part), n(ref), n(pau), n(nas), lw,
-                     W.big(S.EVENTS_MONTH[m])])
-    cols = [C("Month", "key"), C("Collected", "num"), C("Covered", "num"), C("Partly", "num"), C("Refused", "num"),
-            C("Paused", "num"), C("Not asked", "num"), C("Weighted", "num"), C("Events", "num")]
-    return W.table(cols, rows, form="compare", dense=True) + W.cap(
-                   f"Months by <code>created_at</code>. Collected: the relays read at any time from the start of "
-                           "the month to the cut, so an older month has more. Each of them is counted once, in the first "
-                           "column that holds for it, so the five parts add up to collected. "
-                           "Weighted: the covered share weighted by events.")
+        rows.append([a(f"/coverage?by=month&month={m}", d(m)) + low, month_meter(m, cov, part, ref, pau, nas), n(col), n(cov), n(part),
+                     n(ref), n(pau), n(nas), lw, W.big(S.EVENTS_MONTH[m])])
+    cols = [C("Month", "key"), C('<span class="sr">The five parts</span>', "val", cls="meterc"), C("Collected", "num"), C("Covered", "num"),
+            C("Partly", "num"), C("Refused", "num"), C("Paused", "num"), C("Not asked", "num"), C("Weighted", "num"),
+            C("Events seen", "num")]
+    return (W.table(cols, rows, form="compare", dense=True)
+            + W.cap("Months by <code>created_at</code>. The meter: covered solid, partly half, then refused, paused and not asked "
+                    "hatched. The five parts add up to collected."))
+
+
+def month_how():
+    return W.how([("Collected", "The relays read at any time from the start of the month to the cut, so an older month has more."),
+                  ("Covered, partly, refused, paused, not asked", "Each collected relay is counted once, in the first column that "
+                   "holds for it: an <code>ok</code> session covers the month; a session covers a part of it; the relay refused; "
+                   "its host is paused; no session asked yet."),
+                  ("Weighted", "The covered share with each relay weighted by its events of the three months before."),
+                  ("Low coverage", "A month whose covered share or weighted share is under 0.8. A number that rests on it says "
+                                   "so, and no change is printed against it.")],
+                 more="These months are the denominators that the statistics pages print.")
 
 
 def relay_cell(url):
@@ -197,13 +215,16 @@ COLS = [C("Relay", "key"), C("Method", "val", r=True), C(axis_head(), "val", k="
 def normal():
     q = "network=clearnet,tor&state=active"
     body = (W.title("Coverage", json="/v1/coverage?by=month",
-                    sub=["how much of the past each collected relay gave, by method", f"complete to {W.day(S.COMPLETE_TO)}"])
+                    sub=["what part of the past each collected relay was asked for, and with which result",
+                         f"complete to {W.day(S.COMPLETE_TO)}"])
             + W.block("months", "By month",
                       month_table()
-                      + W.say(f"These months are the denominators of {a('/stats/replication', 'replication')}, "
-                              f"seen only here, {a('/stats/events', 'events')} and {a('/stats/active-authors', 'active authors')}. A month with low coverage says so beside each number that rests on it.")
-                      + W.more(a("/coverage?by=month&since=2025-12&until=2026-02", "The earlier months, from 2025-12")),
-                      aside=f"{d('2026-03')} to {d('2026-11')}{SEP}complete to {W.day(S.COMPLETE_TO)}",
+                      + W.say(f"These months are the denominators of {a('/stats/events', 'the events')}, "
+                              f"{a('/stats/authors', 'the keys that signed an event')}, {a('/stats/replication', 'replication')} "
+                              "and “on no other relay”.")
+                      + W.more(a("/coverage?by=month&since=2025-12&until=2026-02", "The earlier months, from 2025-12"))
+                      + month_how(),
+                      aside=f"{d('2026-03')} to {d('2026-11')}",
                       source=W.src(["bb.coverage_month"], json="/v1/coverage?by=month&since=2026-03&until=2026-11",
                                    sql="-- one row per relay, access and method; the five parts follow from these rows\n"
                                        "-- by the rule of the denominators (statistics, coverage)\n"
@@ -225,11 +246,13 @@ def normal():
                       source=W.src(["bb.coverage(relay_url, method, access)"], json=f"/v1/coverage?{q}",
                                    sql="SELECT t_from, t_to, sessions\nFROM bb.coverage('wss://relay.nostr.bg', 'req', 'anon')\nORDER BY t_from;")))
     return W.Page("coverage.html", "/coverage", "Coverage", body, place="Coverage", json="/v1/coverage?by=month",
-                  cli="bigbrotr coverage --by month", state="a token holder")
+                  operator=False, public=True,
+                  description=f"{S.COVERAGE_MONTH['relays_covered']:,} of {S.COVERAGE_MONTH['relays_collected']:,} collected relays covered {S.MONTH}. Data to {S.COMPLETE_TO}.",
+                  cli="bigbrotr coverage --by month", state="an anonymous reader: the months with their meter, then each relay and method")
 
 
 def monitor_only():
-    body = (W.title("Coverage", json="/v1/coverage?by=month", sub=["how much of the past each collected relay gave, by method"])
+    body = (W.title("Coverage", json="/v1/coverage?by=month", sub=["what part of the past each collected relay was asked for, and with which result"])
             + W.notice("note", "Not collected: this installation runs only the census",
                        "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: no relay is asked "
                        "for events, so there is no session and no coverage to show. The relay pages show checks and health. "

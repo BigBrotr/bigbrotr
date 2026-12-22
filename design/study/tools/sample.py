@@ -331,4 +331,21 @@ KIND_NAME.update({4: "encrypted direct message", 16: "generic repost", 78: "appl
 # group operator: status, configuration, about, login
 # end of group operator
 # group new: compare, kinds, the map tab, the error pages
+# the stored pairs of the overlap table for the six relays with the most events of MONTH (bb.overlap): the events of
+# each relay in the month, and the events seen on both relays of a pair. The overlap statistic and the compare page
+# read the same pairs.
+OVERLAP_TOP = ["relay.damus.io", "nos.lol", "relay.primal.net", "relay.nostr.band", "nostr.wine", "relay.snort.social"]
+OVERLAP_EVENTS = [31_204_118, 27_880_442, 24_510_906, 18_512_330, 6_204_330, 4_190_227]
+OVERLAP_SHARED = {(0, 1): 22_104_330, (0, 2): 19_880_204, (0, 3): 15_104_226, (0, 4): 4_902_117, (0, 5): 3_510_118,
+                  (1, 2): 18_702_441, (1, 3): 14_220_334, (1, 4): 4_410_982, (1, 5): 3_304_402,
+                  (2, 3): 12_804_117, (2, 4): 4_004_118, (2, 5): 3_002_330,
+                  (3, 4): 3_904_227, (3, 5): 2_904_118, (4, 5): 1_402_441}
+DRAWN.update({
+    "/relays/compare": "relays-compare.html",
+    "/kinds": "kinds.html",
+    "/kinds/30023": "kind.html",
+    "/kinds/4": "kind-withheld.html",
+    "/kinds/20001": "kind-skip.html",
+    "/kinds/39701": "kind-unnamed.html",
+})
 # end of group new

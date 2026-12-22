@@ -105,7 +105,7 @@ def tile_relays(monitor=False):
     return dict(label="Relays up, now", num=a("/relays?scope=known&health=up" if monitor else "/relays?health=up", n(S.HEALTH["up"])),
                 spark="home-spark-up",
                 lines=[f"of {n(S.COLLECTED)} active relays that the census checks" if monitor else
-                       f"of {n(S.COLLECTED)} collected{SEP}on {n(S.ADDRESSES)} addresses",
+                       f"of {n(S.COLLECTED)} collected on {n(S.ADDRESSES)} addresses and {n(S.ADDRESSES_CDN)} CDN addresses",
                        health_words("scope=known&" if monitor else "")])
 
 
@@ -131,17 +131,21 @@ def tiles(low=False, summary=True):
         dict(label=f"Relays seen holding a note, {m}",
              num=a("/stats/replication?month=2026-11&kinds=1", f'{d(3)}<span class="unit">&nbsp;to&nbsp;</span>{d(5)}'), flag=flag,
              lines=[f"median{SEP}{W.pct(0.306)} of notes on one relay only",
-                    f"{n(5)} relays hold half of all events{SEP}{n(41)} hold {W.pct(0.9, 0)}"]),
+                    f"{n(5)} relays were seen holding half of all events, {n(41)} holding {W.pct(0.9, 0)}"]),
         dict(label=f"First live arrival of a note, {m}",
              num=a("/stats/delay?month=2026-11&kinds=1", f'<span class="unit">under&nbsp;</span>{q(2, "s")}'),
-             lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(40, 's')}", f"of {W.big(14_200_000)} notes with a live arrival"]),
+             lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(40, 's')}", f"of {n(14_204_118)} notes with a live arrival"]),
         dict(label=f"Gone with no cause, {m}", num=a("/stats/removals?month=2026-11", W.pct(0.000011)),
              spark="home-spark-gone",
-             lines=[f"{n(3_410)} of {W.big(310_000_000)} ids asked again", f"on {n(1_204)} relays audited"]),
+             lines=[f"{n(3_410)} of {n(310_204_118)} ids asked again", f"on {n(1_204)} relays audited"]),
     ])
 
 
-def lines(cm=CM, low=False):
+# the tables and views of the statistics plan that the tiles read through the summary document
+SUMMARY_VIEWS = ("bb.headline_log", "bb.replication_summary", "bb.relay_cover", "bb.delay_summary", "bb.gone_month")
+
+
+def lines(cm=CM, low=False, summary=True):
     """One line for the last complete day and one for the coverage of the month, with its meter beside it and its
     key in one line (the words of the coverage resource)."""
     parts = [("relays_covered", "covered", "ok"), ("partial", "partly", "open"),
@@ -156,7 +160,8 @@ def lines(cm=CM, low=False):
             + W.say(f'{a("/coverage", "Coverage")} of {d(S.MONTH)}: {n(cm["relays_covered"])} of {n(cm["relays_collected"])} '
                     f"collected relays covered the month{flag}")
             + meter + "</div>" + W.cap(f"{key}{SEP}complete to {W.day(S.COMPLETE_TO)}")
-            + W.src(["bb.kind_day", "bb.relay", "bb.coverage_month"], json="/v1/coverage?by=month&month=2026-11", sql=COVERAGE_SQL)
+            + W.src(["bb.kind_day", "bb.relay", "bb.coverage_month"] + (list(SUMMARY_VIEWS) if summary else []),
+                    json="/v1/stats/summary" if summary else "/v1/coverage?by=month&month=2026-11", sql=COVERAGE_SQL)
             + "</div>")
 
 
@@ -207,7 +212,7 @@ def overview(snapshot=False, stale=False, low=False, summary=True):
     and no number links to a page that would answer 503 (web.md#states). snapshot: static files, so an address
     with a query is no link. summary False: a release before the summary document: the tiles, the lines and the
     chart that read documents that exist; no change, no series, no "What changed", no families."""
-    first = tiles(low, summary) + lines(CM_LOW if low else CM, low) + "\n" + (changed() + "\n" if summary else "")
+    first = tiles(low, summary) + lines(CM_LOW if low else CM, low, summary) + "\n" + (changed() + "\n" if summary else "")
     rest = ('<div class="home-more">' + entry_points()
             + W.grid(per_day(snapshot, stale, span=6 if summary else 12), families() if summary else "") + "</div>")
     body = first + rest
@@ -240,7 +245,8 @@ def first_start_list():
     return status.first_start_block(on_home=True)
 
 
-DESCRIPTION = (f"{CM['events'] / 1e6:.1f} M events and {S.ACTIVE_MONTH:,} keys in {S.MONTH}. {S.HEALTH['up']:,} relays up. "
+DESCRIPTION = (f"{CM['events'] / 1e6:.1f} M events seen and {S.ACTIVE_MONTH:,} keys that signed an event in {S.MONTH}. "
+               f"{S.HEALTH['up']:,} of {S.COLLECTED:,} collected relays up, on {S.ADDRESSES:,} addresses and {S.ADDRESSES_CDN} CDN addresses. "
                f"Data to {S.COMPLETE_TO}.")
 
 

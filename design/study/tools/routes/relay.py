@@ -4,11 +4,13 @@ operator of the relay asks: how does this installation see my relay, what does i
 it. The page answers first (one line of facts, one line of answer, four figures), then gives the detail in tabs by
 `?view=`: Summary, Checks, Collection, Sessions, Documents.
 
-Reachable, 30 d arrives with relay reach (v0.10): until then the answer line starts with the health word and the first
-figure is the open success of 7 days. routes/graph.py draws the v0.10 form from the parts of this module (reach=True).
+The headline for "is it reachable" is the reachable share of relay reach, with the hours it rests on. Before reach
+has data the answer line starts with the health word and the first figure is the open success of 7 days:
+relay-before-reach.html draws that form.
 
 Files: relay.html, relay-checks.html, relay-collection.html, relay-sessions.html, relay-docs.html; the states
-relay-refused.html (a relay that refuses this installation), relay-stale.html (the census is behind: health unknown),
+relay-before-reach.html, relay-refused.html (a relay that refuses this installation), relay-stale.html (the census is
+behind: health unknown),
 relay-not-collected.html (a known relay outside the `[collect] relays` list: not collected, not measured),
 relay-dormant.html (down for 7 days), relay-monitor-only.html (the census only: nothing collected), relay-alias.html
 (an alias: a registry URL counted under another relay).
@@ -181,15 +183,15 @@ def success_words(ok=SUCCESS7[0], attempted=SUCCESS7[1]):
     return f"{n(ok)} of {n(attempted)} open rounds answered in 7 days"
 
 
-def damus_answer(open_words=None, reach=False, health=None):
-    """The one line of answer. Before reach has data it starts with the health word and the open success of 7 days;
-    with reach (v0.10) it starts with the reachable share and the hours that it rests on. A part whose field has no
-    data is left out."""
+def damus_answer(open_words=None, reach=True, health=None):
+    """The one line of answer: the reachable share with its hours, the open median, the access, the events seen in
+    30 days, the authors that declare it. Before reach has data it starts with the health word and the open success
+    of 7 days. A part whose field has no data is left out."""
     share, measured, _, _ = reach_of(S.RELAY)
     first = (f"Reachable {W.pct(share)} of {hours(measured)} in 30 days" if reach else
              f"{health or W.lens('relay_health', 'up')}: {success_words()}")
     return (first + SEP + (open_words or f"open {q(88, 'ms')} (median, 24 h)") + f"{SEP}open to read and write{SEP}"
-            f"{W.big(DAMUS['events_30d'])} events seen in 30 days{SEP}declared by {n(DECLARED_BY)} authors")
+            f"{n(DAMUS['events_30d'])} events seen in 30 days{SEP}declared by {n(DECLARED_BY)} authors")
 
 
 def reach_fig(url):
@@ -209,7 +211,7 @@ def keeps_fig():
     return ("Keeps", q(KEEPS_D, "d"), f"measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}")
 
 
-def figures(open_sub=None, reach=False, success=None):
+def figures(open_sub=None, reach=True, success=None):
     """The four figures of a collected relay: is it reachable, how fast from here, what it gave, what it keeps."""
     return W.provisional("q-119") + W.figs([
         reach_fig(S.RELAY) if reach else (success or success_fig()),
@@ -222,7 +224,7 @@ def figures(open_sub=None, reach=False, success=None):
 WRITES = "writes accepted, stored and kept: the write probe read its event back after 24 h"
 
 
-def factsheet(census_only=False, reach=False, success=None):
+def factsheet(census_only=False, reach=True, success=None):
     """The fact sheet of relay.damus.io, in six groups. census_only: this installation runs only the census, so the
     groups of the record say "not collected". reach: the reachable share and the place among the relays of the
     network stand first (v0.10); before it, the open success of 7 days."""
@@ -241,9 +243,9 @@ def factsheet(census_only=False, reach=False, success=None):
         ("Keeps", [nc] if census_only else
                   [f"no event older than {q(KEEPS_D, 'd')} was returned (measured, kinds {d(1)} and {d(7)})",
                    f"declares {q(90, 'd')} for kinds {d(1)} and {d(7)}, {q(365, 'd')} for every other kind",
-                   f"gone with no cause in the record: {small_pct(unexpl / audited)} of {W.big(audited)} ids"]),
+                   f"gone with no cause in the record: {small_pct(unexpl / audited)} of {n(audited)} ids"]),
         ("Holds", [nc] if census_only else
-                  [f"{W.big(DAMUS['events_30d'])} events seen in 30 days",
+                  [f"{n(DAMUS['events_30d'])} events seen in 30 days",
                    f"on no other relay: {W.pct(soh_share)} of its events of {d(S.MONTH)}",
                    f"first to deliver {W.pct(0.121)} of new events"]),
         ("Who writes there", [nc] if census_only else
@@ -251,7 +253,8 @@ def factsheet(census_only=False, reach=False, success=None):
         ("Software", [f"strfry {d('1.0.4')}, as declared", f"declares NIPs {d('11 42 45 50 77')}",
                       f"tested here: {d('11 42' if census_only else '11 42 77')}", f"{d('US')}: the place of the address that answered"]),
     ]
-    views = ["bb.relay", "bb.relay_check_latest"] + (["bb.relay_reach(30)"] if reach else [])
+    views = ["bb.relay", "bb.relay_check_latest"] + (["bb.relay_reach(30)"] if reach else []) + (
+        [] if census_only else ["bb.retention_horizon", "bb.relay_declared", "bb.relay_first"])
     return W.provisional("q-117", "q-119", "q-121", "I7") + W.block("sheet", "Fact sheet", W.factsheet(groups), aside=f"as of {W.asof()}",
                    source=W.src(views, json=JSON,
                                 sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{S.RELAY}';"))
@@ -273,6 +276,7 @@ def operator_block(url=S.RELAY, json=JSON, last24=None, first=None, span=12):
     return W.block("operator", "For the operator of this relay", '<ul class="oplines">' + (f'<li class="first">{first}</li>' if first else "")
                    + "".join(f"<li>{r}</li>" for r in rows) + "</ul>",
                    span=span, source=W.src(["bb.session", "bb.relay_check_latest"], json=json,
+                                           words="<code>[identity]</code> of <code>/v1/meta</code>",
                                            sql=f"SELECT method, status, count() AS sessions, sum(found) AS received\nFROM bb.session\n"
                                                f"WHERE relay_url = '{url}' AND started >= now() - INTERVAL 24 HOUR\nGROUP BY method, status;"))
 
@@ -504,7 +508,7 @@ def sessions_block():
                                     "WHERE relay_url = 'wss://relay.damus.io' AND started >= now() - INTERVAL 7 DAY\nGROUP BY method, status;"))
 
 
-def summary_blocks(health="relay-health-damus", success=None, operator=None, reach=False, extra=""):
+def summary_blocks(health="relay-health-damus", success=None, operator=None, reach=True, extra=""):
     """The Summary of a collected relay: the fact sheet beside its health and its events, then what only this relay
     gave, and the block for the operator of the relay. extra: a block of a later release, after the health (the
     reach of 30 days, v0.10)."""
@@ -515,16 +519,23 @@ def summary_blocks(health="relay-health-damus", success=None, operator=None, rea
                   operator or operator_block())
 
 
-DESCRIPTION = "up · open 88 ms (median, 24 h) · 31.4 M events seen in 30 days. As of 2026-12-09."
-DESCRIPTION_REACH = "up · reachable 99.9 % of 30 days · 31.4 M events seen in 30 days. As of 2026-12-09."
+DESCRIPTION = "up · reachable 99.9 % of 696 h measured in 30 days · 31.4 M events seen in 30 days. As of 2026-12-09."
+DESCRIPTION_BEFORE = "up · open 88 ms (median, 24 h) · 31.4 M events seen in 30 days. As of 2026-12-09."
 
 
 def summary():
+    made = [JSON, "/v1/stats/relays/wss/relay.damus.io", "/v1/meta"]
     body = (header(S.RELAY, damus_facts(), JSON, [LIMITED], answer=damus_answer())
             + figures() + tabs("summary") + summary_blocks())
-    return [W.Page("relay.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON, operator=False, public=True,
+    before = (header(S.RELAY, damus_facts(), JSON, [LIMITED], answer=damus_answer(reach=False))
+              + figures(reach=False) + tabs("summary") + summary_blocks(reach=False))
+    return [W.Page("relay.html", BASE, "Relay relay.damus.io", body, place="Relays", json=made, operator=False, public=True,
                    cli="bigbrotr relay show wss://relay.damus.io", state="an anonymous reader, a healthy collected relay",
-                   share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=DESCRIPTION)]
+                   share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=DESCRIPTION),
+            W.Page("relay-before-reach.html", BASE, "Relay relay.damus.io", before, place="Relays", json=made, operator=False, public=True,
+                   cli="bigbrotr relay show wss://relay.damus.io",
+                   state="before relay reach has data: the answer starts with the health word, the first figure is the open success of 7 days",
+                   share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=DESCRIPTION_BEFORE)]
 
 
 # ---------------------------------------------------------------- sub-views
@@ -735,20 +746,21 @@ def refused():
     words = [f"Every new connection gets HTTP 429. A refusal never changes the health: the census gives no result for a relay "
              f"that refuses it. If every round stays refused until {W.day('2027-01-01')}, the relay becomes "
              "<code>dormant</code>."]
+    share, measured, unk, ref = reach_of(BG)
     soh_events, soh_share, _ = BG_ROW["soh"]
     unx, aud = BG_ROW["removals"]
-    answer = (f"No open round answered in 7 days: {n(26)} attempted, each refused{SEP}"
+    answer = (f"Reachable {W.pct(share)} of {hours(measured)} in 30 days, before it refused{SEP}no open check answered in 24 h{SEP}"
               f"{n(BG_ROW['events_30d'])} events seen in 30 days, all before {W.day('2026-12-02')}{SEP}"
               f"declared by {n(S.DIRECTORY[BG]['declared_by'])} authors")
     figs = W.provisional("q-119") + W.figs([
-        success_fig(0, 26, 0, 26, 0),
+        reach_fig(BG),
         ("Open, median 24 h", W.unknown("no ok open check"), f"the {n(4)} attempts of 24 h were refused: HTTP {d(429)}, no Retry-After"),
         ("Events seen, 30 d", n(BG_ROW["events_30d"]), f"all before {W.day('2026-12-02')}"),
         ("Keeps", W.unknown("no limit seen"), "measured: the oldest event asked for was returned; declares no retention"),
     ], "The relay in four numbers")
     sheet = W.provisional("q-119", "I7") + W.block("sheet", "Fact sheet", W.factsheet([
-        ("Reach", [f"{n(0)} of {n(26)} open rounds answered in 7 days; {n(26)} refused",
-                   f"open {q(118, 'ms')}{SEP}read {q(171, 'ms')} (medians of the 24 h before the refusals)",
+        ("Reach", [f"reachable {W.pct(share)} of {hours(measured)} measured{SEP}{hours(ref)} refused{SEP}{hours(unk)} unknown",
+                   f"open {q(118, 'ms')}{SEP}read {q(171, 'ms')} (medians of 30 days, before the refusals)",
                    f'measured from {VANTAGE} ({a("/about", "About")})']),
         ("Access", ["open: no AUTH and no payment, as declared", "writes not tested: the write probe opens no connection during the pause",
                     f"<code>max_limit</code> {d(500)}"]),
@@ -758,7 +770,7 @@ def refused():
         ("Who writes there", [f"declared by {n(S.DIRECTORY[BG]['declared_by'])} authors"]),
         ("Software", [f"strfry {d('0.9.6')}, as declared", f"declares NIPs {d('11 77')}", f"tested here: {d('11')}"]),
     ]), aside=f"as of {W.asof()}", span=5,
-        source=W.src(["bb.relay", "bb.relay_check_latest"], json=BG_JSON,
+        source=W.src(["bb.relay", "bb.relay_check_latest", "bb.relay_reach(30)"], json=BG_JSON,
                      sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{BG}';"))
     op = operator_block(BG, BG_JSON, span=12,
                         last24=f"{n(0)} sockets open{SEP}{n(4)} connection attempts, each refused{SEP}{n(0)} events received",
@@ -842,12 +854,10 @@ def stale():
                     "The live socket of collect still delivers.",
                     ways=["bigbrotr census status", "docker compose ps census"])
     body = (header(S.RELAY, facts, JSON, [LIMITED], notes=note,
-                   answer=(f"{W.unknown('health unknown')}: the last check ran at {d('08:38Z')}{SEP}"
-                           f"{n(328)} of {n(332)} open rounds answered in 7 days{SEP}open {q(88, 'ms')} (median, 24 h; last "
-                           f"measured {d('08:38Z')}){SEP}{W.big(DAMUS['events_30d'])} events seen in 30 days{SEP}"
-                           f"declared by {n(DECLARED_BY)} authors"))
-            + figures(open_sub=f"last measured {d('08:38Z')}", success=success_fig(328, 332, 2, 0, 2)) + tabs("summary")
-            + summary_blocks())
+                   answer=damus_answer(f"open {q(88, 'ms')} (median, 24 h; last measured {d('08:38Z')})"))
+            + figures(open_sub=f"last measured {d('08:38Z')}") + tabs("summary")
+            + summary_blocks(success=f"Open success, 7 days: {n(328)} of {n(332)} rounds attempted; {n(2)} limited, {n(0)} refused, "
+                                     f"{n(2)} unknown are left out."))
     return W.Page("relay-stale.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON, operator=False, public=True,
                   cli="bigbrotr relay show wss://relay.damus.io", state="the census is behind: health unknown")
 
@@ -873,7 +883,7 @@ def not_collected():
                     "or “down”.",
                     ways=[f'[collect] relays: add "{KNOWN}"', "bigbrotr config check", "docker compose restart collect census"])
     nums = W.figs([
-        ("Open success, 7 days", W.unknown(nm), "no census round checks it"),
+        ("Reachable, 30 d", W.unknown(nm), "no census round checks it"),
         ("Open, median 24 h", W.unknown(nm), "no census round checks it"),
         ("Events seen, 30 d", W.unknown(nc), "outside the list"),
         ("Keeps", W.unknown(nc), "outside the list"),
@@ -904,9 +914,10 @@ MONITOR = W.MONITOR
 def monitor_only():
     facts = [W.lens("relay_state", "active"), W.lens("relay_health", "up"), d("clearnet"),
              "<b>not collected</b>: this installation runs only the census", f'known since {W.day("2024-03-11")}']
+    share, measured, _, _ = reach_of(S.RELAY)
     nc = W.unknown("not collected")
     figs = W.figs([
-        success_fig(333, 336, 0, 0, 3),
+        reach_fig(S.RELAY),
         ("Open, median 24 h", q(88, "ms"), f"read {q(131, 'ms')}"),
         ("Events seen, 30 d", nc, "this installation runs only the census"),
         ("Keeps", nc, f"not measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}"),
@@ -915,13 +926,14 @@ def monitor_only():
                       "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: this installation "
                       "asks no relay for events, so it has no sightings, sessions or audits. The census checks every relay.",
                       ways=W.MONITOR_WAYS)
-    answer = (f"{W.lens('relay_health', 'up')}: {success_words(333, 336)}{SEP}open {q(88, 'ms')} (median, 24 h){SEP}"
+    answer = (f"Reachable {W.pct(share)} of {hours(measured)} in 30 days{SEP}open {q(88, 'ms')} (median, 24 h){SEP}"
               "open to read and write")
     op = operator_block(last24=f"{n(0)} sockets{SEP}{n(47)} checks{SEP}{n(0)} events received: the census asks for one event a round")
     body = (header(S.RELAY, facts, JSON, notes=record, answer=answer)
             + figs + tabs("summary")
-            + W.grid('<div class="stack c-5">' + factsheet(census_only=True, success=success_words(333, 336)) + "</div>",
-                     '<div class="stack c-7">' + health_block("relay-health-damus-census", success="") + "</div>", op))
+            + W.grid('<div class="stack c-5">' + factsheet(census_only=True) + "</div>",
+                     '<div class="stack c-7">' + health_block("relay-health-damus-census", success=f"Open success, 7 days: {n(333)} of "
+                     f"{n(336)} rounds attempted; {n(3)} unknown are left out.") + "</div>", op))
     return W.Page("relay-monitor-only.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON,
                   cli="bigbrotr relay show wss://relay.damus.io", state="monitor only: the census, no collection",
                   disabled=W.MONITOR_OFF)

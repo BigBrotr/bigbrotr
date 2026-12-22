@@ -995,4 +995,23 @@ form.listform { margin: 0; }
 /* group operator: status, configuration, about, login */
 /* end of group operator */
 /* group new: compare, kinds, the map tab, the error pages */
+/* the second line of totals under a title: what is not in the list */
+ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+/* the compare table: a fact and its cells share one hairline and start at one height */
+.tbl.cmp tbody tr:not(.grp) > th[scope="row"] { border-bottom: var(--hair) solid var(--line); }
+.tbl.cmp th[scope="row"], .tbl.cmp td { vertical-align: top; }
+/* the health of several relays on one time axis: a name, then its strip of 30 day cells */
+.strips { display: grid; row-gap: var(--s-2); margin-top: var(--s-2); }
+.strip { display: grid; grid-template-columns: minmax(120px, 240px) minmax(0, 1fr); column-gap: var(--s-4); align-items: center; }
+.strip-l { margin: 0; overflow-wrap: anywhere; }
+.strip-x { display: flex; justify-content: space-between; margin: 0; font-size: var(--text-xs); line-height: var(--lh-xs); color: var(--muted); }
+@media (max-width: 560px) { .strip { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); } }
+/* the sentences of a pair of relays keep the measure in two columns, as the lines of "What changed" */
+.block .changes { margin-top: var(--s-1); }
+/* the list of kinds: the small series of 13 months in its cell */
+@container (max-width: 1079px) { .tbl.rows.xl td.spark { width: auto; } }   /* in the list form the label stands before the line */
+.tbl.kinds td .chg { white-space: nowrap; }
+/* a month row of the coverage table starts with its meter of five parts */
+.tbl td.meterc { width: 18%; min-width: 120px; vertical-align: middle; }
+.tbl td.meterc > .meter { margin-top: 0; }
 /* end of group new */
