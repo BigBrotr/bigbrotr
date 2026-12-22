@@ -24,7 +24,12 @@ pub struct Limits {
 pub enum Limit {
     Rows,
     Time,
+    /// The memory of one query of the ClickHouse user.
+    Memory,
 }
+
+/// How the error of a query over its own `max_memory_usage` starts (measured on 26.8.59).
+const QUERY_MEMORY: &str = "Code: 241. DB::Exception: Query memory limit exceeded";
 
 impl Limit {
     /// The limit that `e` names; `None` for every other error.
@@ -34,6 +39,10 @@ impl Limit {
             // TOO_MANY_ROWS, TIMEOUT_EXCEEDED
             Engine::BadResponse(text) if text.starts_with("Code: 158.") => Some(Limit::Rows),
             Engine::BadResponse(text) if text.starts_with("Code: 159.") => Some(Limit::Time),
+            // MEMORY_LIMIT_EXCEEDED is one code for three limits. Over the memory of the user or of the server
+            // ("User memory limit exceeded", "(total) memory limit exceeded") the queries beside this one count too:
+            // the same read can pass later.
+            Engine::BadResponse(text) if text.starts_with(QUERY_MEMORY) => Some(Limit::Memory),
             _ => None,
         }
     }

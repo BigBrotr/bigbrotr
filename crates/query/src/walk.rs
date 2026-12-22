@@ -8,7 +8,7 @@
 //! read, and every read that follows a batch before one of them is made. The estimates that are counted, one for each
 //! slice and one for each read that follows a batch, add up to at most the budget; a request that needs more is refused
 //! with `422 query-too-broad`. ClickHouse holds the same limits on each statement (`max_rows_to_read`,
-//! `max_execution_time`, each with the overflow mode `throw`).
+//! `max_execution_time`, each with the overflow mode `throw`), and the memory of one query of its user.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1169,6 +1169,9 @@ impl<'q> Reads<'q> {
                 }
                 Some(Limit::Time) => {
                     self.too_broad(TooBroad::Time(Some(self.rows(self.spent))), fix(f))
+                }
+                Some(Limit::Memory) => {
+                    self.too_broad(TooBroad::Memory(Some(self.rows(self.spent))), fix(f))
                 }
                 None => ReadError::Store(bigbrotr_store::Error::ClickHouse {
                     at: format!("read the path {} ({step})", self.plan.as_str()),

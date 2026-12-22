@@ -127,6 +127,7 @@ pub(crate) fn refused(e: LookupError, budget: Option<Budget>, fix: Vec<String>) 
     let cause = match e.limit() {
         Some(Limit::Rows) => TooBroad::RowLimit(None),
         Some(Limit::Time) => TooBroad::Time(None),
+        Some(Limit::Memory) => TooBroad::Memory(None),
         None => return from_lookup(e),
     };
     ReadError::QueryTooBroad { budget, cause, fix }

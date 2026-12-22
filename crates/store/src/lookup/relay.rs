@@ -14,7 +14,7 @@ use bigbrotr_core::retry;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
-use super::evidence::{self, DAY_MS, Facts, Judged, WEEK_MS};
+use super::evidence::{self, DAY_MS, Facts, Judged, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
@@ -180,7 +180,9 @@ impl Measured {
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
-        let facts = evidence::facts(reads, Some(key), now_ms).await?.pop();
+        let facts = evidence::facts(reads, &Rows::Relay(r.id, r.host.0), now_ms)
+            .await?
+            .pop();
         let (open, read) = evidence::latest(reads, key).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
@@ -285,6 +287,12 @@ fn host_interval_s(host_active: u64) -> u32 {
     u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
 }
 
+/// The census runs at `now_ms`: its heartbeat, read with `r`, is at most 3 ticks old.
+fn census_runs(r: &Registered, now_ms: i64) -> bool {
+    r.census_at_ms
+        .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS)
+}
+
 /// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
 /// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
 /// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
@@ -298,33 +306,64 @@ pub(super) fn health(
     if r.state != RelayState::Active {
         return r.health;
     }
-    let census_runs = r
-        .census_at_ms
-        .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS);
-    let Some(f) = facts.filter(|_| census_runs) else {
+    let Some(f) = facts.filter(|_| census_runs(r, now_ms)) else {
         return Health::Unknown;
     };
-    let down = r.health == Health::Down;
-    // the census does not check a `down` relay that collect reads, so the connections of collect count for it alone
-    let (collect_ms, contact_ms) = if down {
-        (f.collect_ms, f.contact_ms)
+    if evidence_ms(r, f) >= Some(holds_from(r, f, host_active, now_ms)) {
+        r.health
     } else {
-        (None, None)
-    };
-    let evidence_ms = f.checked_ms.max(f.live_ms).max(collect_ms);
-    let contact_ms = f.last_ms.max(contact_ms);
+        Health::Unknown
+    }
+}
+
+/// From when on a message of a socket of collect can change the `health` of `r`, whose `facts` have no `live` row;
+/// `None` when none can: the word does not hang on evidence, or there is some inside 3 times the interval outside a
+/// pause, which a newer message leaves inside it.
+pub(super) fn live_from(
+    r: &Registered,
+    facts: Option<&Facts>,
+    host_active: u64,
+    now_ms: i64,
+) -> Option<i64> {
+    if r.state != RelayState::Active || r.health == Health::Unknown || !census_runs(r, now_ms) {
+        return None;
+    }
+    let no_row = Facts::default();
+    let f = facts.unwrap_or(&no_row);
+    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_active)) * 1_000;
+    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_active, now_ms))
+}
+
+/// The newest evidence of `r`. The census does not check a `down` relay that collect reads, so the connections of
+/// collect count for it alone.
+fn evidence_ms(r: &Registered, f: &Facts) -> Option<i64> {
+    let collect_ms = f.collect_ms.filter(|_| r.health == Health::Down);
+    f.checked_ms.max(f.live_ms).max(collect_ms)
+}
+
+/// The longest interval of `r` outside a pause of its host.
+fn interval_s(r: &Registered, host_active: u64) -> u32 {
+    let host = host_interval_s(host_active);
+    if r.health == Health::Down {
+        host.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
+    } else {
+        host
+    }
+}
+
+/// From when on evidence keeps the word of `r`: 3 times its longest interval before `now_ms`. The interval is at least
+/// 24 h while the end of a pause of its host, or a check that the pause skipped, is newer than its evidence and than
+/// its last contact.
+fn holds_from(r: &Registered, f: &Facts, host_active: u64, now_ms: i64) -> i64 {
     let paused_ms = r.refused_until_ms.max(f.paused_ms);
-    let mut longest_s = host_interval_s(host_active);
-    if paused_ms > evidence_ms.max(contact_ms) {
+    let contact_ms = f
+        .last_ms
+        .max(f.contact_ms.filter(|_| r.health == Health::Down));
+    let mut longest_s = interval_s(r, host_active);
+    if paused_ms > evidence_ms(r, f).max(contact_ms) {
         longest_s = longest_s.max(DAILY_S);
     }
-    if down {
-        longest_s = longest_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX));
-    }
-    match evidence_ms {
-        Some(at) if now_ms - at <= 3 * i64::from(longest_s) * 1_000 => r.health,
-        _ => Health::Unknown,
-    }
+    now_ms - 3 * i64::from(longest_s) * 1_000
 }
 
 /// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).

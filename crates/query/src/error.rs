@@ -32,6 +32,9 @@ pub enum TooBroad {
     RowLimit(Option<Estimate>),
     /// The time of the request ended, after reads of this estimate; `None` for a lookup, which has no estimate.
     Time(Option<Estimate>),
+    /// A read took more than the memory of one query of its ClickHouse user, after reads of this estimate; `None` for a
+    /// lookup.
+    Memory(Option<Estimate>),
 }
 
 impl TooBroad {
@@ -39,7 +42,7 @@ impl TooBroad {
         match *self {
             TooBroad::NoPath => None,
             TooBroad::OverBudget(e) | TooBroad::OverRest(e) => Some(e),
-            TooBroad::RowLimit(e) | TooBroad::Time(e) => e,
+            TooBroad::RowLimit(e) | TooBroad::Time(e) | TooBroad::Memory(e) => e,
         }
     }
 }
@@ -66,6 +69,9 @@ impl fmt::Display for TooBroad {
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
+            TooBroad::Memory(_) => f.write_str(
+                "one read took more memory than ClickHouse gives one query of this user",
+            ),
             TooBroad::Time(None) => f.write_str("the time of the request ended"),
             TooBroad::Time(Some(e)) => write!(
                 f,
@@ -136,7 +142,10 @@ impl ReadError {
             ),
             ReadError::QueryTooBroad { budget, cause, fix } => {
                 let limits = budget.map_or_else(
-                    || "a scan has the limits of SQL: 600 s in the profile bb_reader".to_owned(),
+                    || {
+                        "a scan has the limits of SQL: 600 s and the memory of one query in the profile bb_reader"
+                            .to_owned()
+                    },
                     |b| {
                         format!(
                             "the budget is {} rows or {} s",
@@ -404,6 +413,11 @@ mod tests {
                 TooBroad::Time(Some(e(3_000_000))),
                 Some(3_000_000),
                 "the time of the request ended in the plan by_author, with reads estimated at about 3000000 rows",
+            ),
+            (
+                TooBroad::Memory(Some(e(7))),
+                Some(7),
+                "one read took more memory than ClickHouse gives one query of this user",
             ),
         ] {
             let problem = ReadError::QueryTooBroad {

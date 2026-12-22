@@ -25,7 +25,7 @@ use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 
-use common::{A1, ANSWER, T0, bodies, budget, database, query, query_of, run, too_broad};
+use common::{A1, ANSWER, T0, bodies, budget, database, filter, query, query_of, run, too_broad};
 use world::{Chk, DAY, HOUR, MIN, R, Ses, url};
 
 /// An URL that no registry of these tests holds.
@@ -621,31 +621,46 @@ async fn doors_have_the_budget() {
     }
 }
 
-// Property: a scan that a limit of its ClickHouse user stops, by rows or by time, is `422 query-too-broad`, exit 2:
-// it names the limits of SQL, has no `budget`, and asks for a later `since`. Source of truth: docs/spec/api.md#budget
-// (the scan has no budget of a request); the limits are settings of this reader, set here.
+// Property: a read that a limit of its ClickHouse user stops, by rows, by time or by the memory of one query, is
+// `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
+// door with a budget, a lookup or a page of events, gives its budget. Over the memory of all the queries of the user
+// together the read is no broader than before: `503 store-unavailable`, exit 1. Source of truth: docs/spec/api.md#budget
+// and #errors; the limits are settings of this reader, set here.
 #[tokio::test]
-async fn scan_over_its_limit() {
+async fn read_over_a_limit_of_its_user() {
     let db = database().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
     bodies(&db, "", 20_000, ["1", &author, &at, "[]"]).await;
+    world::registry(&db, &[R::active(1, "wss://k.example.com", 1, "up")]).await;
     let q = query(&db).await;
     let reader = db.reader().await;
     let id = EventId([0xab; 32]);
-    for (limit, cause) in [
+    let limit = async |settings: &str| {
+        run(
+            &db,
+            &format!("ALTER USER {reader} MODIFY SETTINGS {settings}"),
+        )
+        .await;
+    };
+    let memory = "one read took more memory than ClickHouse gives one query of this user";
+    for (settings, cause) in [
         (
             "max_rows_to_read = 1000",
             "ClickHouse counted more rows for one read than its row limit",
         ),
         (
-            // at 2,000 rows a second the read of 20,000 rows takes 10 s
-            "max_rows_to_read = 0, max_execution_time = 1, max_execution_speed = 2000, \
-             timeout_before_checking_execution_speed = 0",
+            // the first statement of the read is over it, whatever the host
+            "max_rows_to_read = 0, max_execution_time = 0.000001",
             "the time of the request ended",
         ),
+        (
+            // so is it over this one, with no part of its memory left out of the count
+            "max_execution_time = 600, max_memory_usage = 100000, max_untracked_memory = 0",
+            memory,
+        ),
     ] {
-        run(&db, &format!("ALTER USER {reader} MODIFY SETTINGS {limit}")).await;
+        limit(settings).await;
         let e = q.event_scan(&id, T0).await.unwrap_err();
         let (rows, fix) = too_broad(&e);
         assert_eq!((rows, e.exit_code()), (None, 2));
@@ -653,7 +668,98 @@ async fn scan_over_its_limit() {
         assert!(e.problem().budget.is_none());
         assert_eq!(
             e.to_string(),
-            format!("{cause}; a scan has the limits of SQL: 600 s in the profile bb_reader")
+            format!(
+                "{cause}; a scan has the limits of SQL: 600 s and the memory of one query in the profile bb_reader"
+            )
         );
     }
+
+    // the memory of one query still holds
+    let relay = q.relay(&url("wss://k.example.com"), ANSWER).await;
+    let events = q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER).await;
+    for e in [relay.unwrap_err(), events.unwrap_err()] {
+        too_broad(&e);
+        assert!(e.problem().budget.is_some());
+        assert_eq!(
+            e.to_string(),
+            format!("{memory}; the budget is 200000000 rows or 3600 s")
+        );
+    }
+
+    limit("max_memory_usage = 0, max_memory_usage_for_user = 100000").await;
+    let e = q.event_scan(&id, T0).await.unwrap_err();
+    let (status, kind, _, exit) = refusal(&e);
+    assert_eq!(
+        (status, kind.as_str(), exit),
+        (503, "store-unavailable", 1),
+        "{e}"
+    );
+}
+
+/// `n` rows of `checks` of the type `kind` and the writer `method`, of relay `relay` on host `relay`, one a second back
+/// from `newest`.
+async fn many(db: &TempDb, kind: &str, relay: u32, newest: i64, n: u64, method: u8) {
+    run(
+        db,
+        &format!(
+            "INSERT INTO checks (type, host, relay, at, last_at, method, monitor, status) \
+             SELECT '{kind}', {relay}, {relay}, fromUnixTimestamp64Milli(toInt64({newest} - number * 1000)) AS t, \
+                    if('{kind}' = 'live', t, NULL), {method}, 1, 'ok' FROM numbers({n})"
+        ),
+    )
+    .await;
+}
+
+// Property: the relay list reads the checks of a window and not of the record: with 120,000 checks older than two
+// months and 60,000 `live` rows of today on a relay that the census checked an hour ago, a budget of 40,000 rows gives
+// the page. The relay whose last check is 3 h old and whose socket delivered 10 min ago is `up`, as its own document
+// says: its `live` rows are read, those of the other relay are not. Source of truth: docs/spec/api.md#budget and
+// #conventions (Relay words), against the rows written.
+#[tokio::test]
+async fn relay_list_reads_a_window() {
+    let db = database().await;
+    let now = now_ms();
+    let relays = [
+        R::active(1, "wss://checked.example.com", 1, "up"),
+        R::active(2, "wss://delivers.example.com", 2, "up"),
+    ];
+    world::registry(&db, &relays).await;
+    world::role(&db, "census", now + DAY, "running").await;
+    world::rounds(&db, now - DAY, now, &[]).await;
+    for relay in [1, 2] {
+        many(&db, "open", relay, now - 65 * DAY, 30_000, 1).await;
+        many(&db, "read", relay, now - 65 * DAY, 30_000, 1).await;
+    }
+    many(&db, "live", 1, now - HOUR, 60_000, 128).await;
+    world::checks(
+        &db,
+        &[
+            Chk::census("open", 1, 1, now - HOUR, "ok").ms(100),
+            Chk::census("open", 2, 2, now - 3 * HOUR, "ok").ms(100),
+            Chk::live(2, 2, now - 12 * MIN, now - 10 * MIN),
+        ],
+    )
+    .await;
+    let q = query(&db).await;
+    let list = q
+        .relays(&RelayFilter::default(), 500, None, budget(40_000))
+        .await
+        .unwrap();
+    let got: Vec<(Health, Option<i64>)> = list
+        .items
+        .iter()
+        .map(|i| (i.health, i.last_check_ms))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Health::Up, Some(now - HOUR)),
+            (Health::Up, Some(now - 3 * HOUR))
+        ]
+    );
+    let own = q
+        .relay(&url("wss://delivers.example.com"), ANSWER)
+        .await
+        .unwrap();
+    assert_eq!(own.health, Health::Up);
 }
