@@ -1,5 +1,6 @@
 Title: A public page names its installation, has one URL, carries its share text and its cache headers, and tells crawlers what to index
 Type: Feature
+Labels: critical
 Milestone: v0.6
 Lane: web
 Depends on: #805, #791, #801, #808, #809, #812, #814, #815

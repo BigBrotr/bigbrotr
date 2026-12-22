@@ -148,7 +148,7 @@ Rules:
 Tests:
 
 - `web::no_inline_style_or_script`: every HTML route, rendered on a fixture with charts, holds no `style` attribute, no `<style>` element and no `<script>` without `src`; everything that a page loads is on the same origin (every `src`, every `<link href>`, every `url()` of the stylesheet); an `<a href>` may lead to the documentation site (`https://bigbrotr.com/…`: the operators page, the page of an alert) and to no other host; the header holds `font-src 'self'` and `connect-src 'self'`.
-- `hostile_content_is_inert`: a fixture event with `<script>`, `"><img src=x onerror=…>`, `javascript:` links, a remote image URL, U+202E, a 1 MB content and a kind 0 with HTML in `name`; the rendered event, author and relay pages contain no unescaped tag, no attribute from the content, no external URL in `src` or `href`, and the CSP header.
+- `hostile_content_is_inert`: a fixture event with `<script>`, `"><img src=x onerror=…>`, `javascript:` links, a remote image URL, U+202E, a 1 MB content and a kind 0 with HTML in `name`; the rendered event, author and relay pages contain no unescaped tag, no attribute from the content, no external URL of the content in `src` or `href`, and the CSP header.
 - `csv_cells_are_not_formulas`: relay software `=HYPERLINK(…)` comes out with a leading `'`.
 - `terminal_output_is_inert`: `bigbrotr event` on the same fixture prints no control byte; U+202E comes out as a visible escape.
 - The demo snapshot is checked at each release with an HTML validator and the accessibility check ([web.md](web.md)).
