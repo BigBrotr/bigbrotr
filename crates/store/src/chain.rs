@@ -8,12 +8,12 @@ pub mod census;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId};
+use bigbrotr_core::{Access, RelayId, unix_ms};
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
@@ -76,11 +76,11 @@ pub struct Wall;
 
 impl Clock for Wall {
     fn now_ms(&self) -> i64 {
-        now_ms()
+        unix_ms(SystemTime::now())
     }
 
     fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        let wait = u64::try_from(at_ms - now_ms()).unwrap_or(0);
+        let wait = u64::try_from(at_ms - self.now_ms()).unwrap_or(0);
         Box::pin(tokio::time::sleep(Duration::from_millis(wait)))
     }
 }
@@ -270,10 +270,4 @@ async fn numbered_commit(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error
         w.take_number(epoch).await?;
     }
     w.commit(epoch).await
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

@@ -686,7 +686,14 @@ mod chain {
         });
         until_running(&db, &id, &insert).await;
         let finals = "SELECT count() FROM sessions WHERE status = 'ok'";
-        while ch_count(&db, finals).await == 0 {}
+        // A wait for a fact on either side: an insert that ended before its first row landed fails the test.
+        loop {
+            let ended = insert.is_finished();
+            if ch_count(&db, finals).await > 0 {
+                break;
+            }
+            assert!(!ended, "the insert ended before a final row landed");
+        }
         insert.abort();
         assert!(insert.await.unwrap_err().is_cancelled());
         assert_eq!(earlier_running(&db, &id).await, 1);
@@ -1078,7 +1085,7 @@ mod chain {
     /// row is logged before the answer, so a read that answered is never missing.
     async fn key_reads(db: &TempDb, n: usize) -> usize {
         db.query_log::<String>(
-            "SELECT query_id FROM system.query_log WHERE current_database = ? AND user = 'collect' \
+            "SELECT query_id FROM system.query_log WHERE current_database = ? AND endsWith(user, '_collect') \
              AND type = 'QueryStart' AND startsWith(query, 'SELECT kind, pubkey, created_at, id, min(ins)')",
             n,
         )
@@ -1244,11 +1251,15 @@ mod chain {
             second.push(copy(e, r, RECV0), Seen::Unsure);
         }
         testkit::seal(&mut second, SEAL_MS, W_MS);
-        let name = db.name();
-        admin(&db, &format!("REVOKE SELECT ON {name}.events FROM collect")).await;
+        let (name, collect) = (db.name(), db.user("collect"));
+        admin(
+            &db,
+            &format!("REVOKE SELECT ON {name}.events FROM {collect}"),
+        )
+        .await;
         assert!(w.commit(&second).await.is_err());
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
-        admin(&db, &format!("GRANT SELECT ON {name}.events TO collect")).await;
+        admin(&db, &format!("GRANT SELECT ON {name}.events TO {collect}")).await;
         // The insert of 2023-11 lands; the one of 2023-12 is refused.
         admin(
             &db,
@@ -1523,7 +1534,7 @@ mod chain {
         let ids: Vec<(String, String)> = ch
             .query(
                 "SELECT DISTINCT splitByChar('.', tables[1])[2], query_id FROM system.query_log \
-                 WHERE current_database = currentDatabase() AND user = 'collect' AND query_kind = 'Insert' \
+                 WHERE current_database = currentDatabase() AND endsWith(user, '_collect') AND query_kind = 'Insert' \
                  AND type = 'QueryStart'",
             )
             .fetch_all()
@@ -1751,7 +1762,7 @@ mod chain {
     /// by one id runs, as the admin user lists it (`ChainIds::unlisted` reads again every 2 ms until the id goes, up
     /// to 60 s; the admin's own read has another user). Each side is a fact, so the loop has no wall-clock bound.
     async fn waited<T>(db: &TempDb, task: &tokio::task::JoinHandle<T>) -> bool {
-        let sql = "SELECT count() FROM system.processes WHERE current_database = ? AND user = 'collect' \
+        let sql = "SELECT count() FROM system.processes WHERE current_database = ? AND endsWith(user, '_collect') \
                    AND position(query, 'FROM system.processes WHERE query_id') > 0";
         loop {
             let waits: u64 = db

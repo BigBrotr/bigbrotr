@@ -175,7 +175,7 @@ impl Store {
 }
 
 /// The `job` row of the run, `running`, and its checkpoint: a new row, the row that an earlier process left, or the row
-/// of a run that is `done`, with no checkpoint: its caller reads the source from the start (`import export --again`,
+/// of a run that is `done`, with no checkpoint: its caller reads the source from the start (`import --again`,
 /// docs/spec/cli.md#import).
 async fn start_job(pg: &Client, run: NonZeroU16) -> Result<(i64, Checkpoint), Error> {
     let at = format!("start the job row of import {run}");

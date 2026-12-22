@@ -1,0 +1,5 @@
+<figure class="chart"><div class="chart-w">{{ wide }}</div><div class="chart-n">{{ narrow }}</div><p class="chart-key meter-key">
+{%- for part in parts -%}
+<span class="kp"><span class="state {{ part.share.class() }} w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-{{ part.share.lens() }}"/></svg>{{ part.name }}</span> <span class="d">{{ part.count }}</span> <span class="unit">(</span>{{ part.ratio }}<span class="unit">)</span></span>
+{%- endfor -%}
+</p>{{ numbers }}{{ source }}</figure>

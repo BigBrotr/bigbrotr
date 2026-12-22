@@ -22,8 +22,8 @@ use bigbrotr_store::{Error, Store};
 use tokio::task::JoinHandle;
 
 use super::common::role::{
-    Collect, DEADLINE, clickhouse_admin_url, count, epochs, live_open, postgres_url, replay, urls,
-    wait_until,
+    CLEAN_STOP, Collect, DEADLINE, clickhouse_admin_url, count, epochs, live_open, postgres_url,
+    replay, urls, wait_until,
 };
 use super::{
     assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since, invariants,
@@ -1254,8 +1254,7 @@ async fn sigterm_closes_history_at_w() {
     // The rows of B before the stop. Its body requests go on until the process ends (#1974): the 18 requests of a
     // minute of its host can all go at once, so which rows are left at the stop is read from B's own log after it.
     let waits = wanted().await;
-    // `term` fails the test when the exit takes more than 30 s (`common::role::CLEAN_STOP`).
-    let (status, log) = c.term().await;
+    let (status, log) = c.term_within(CLEAN_STOP).await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
     assert_eq!(

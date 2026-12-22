@@ -1206,7 +1206,7 @@ impl Writer {
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
             timed(m, "journal", self.write_journal(epoch)),
-            maybe(w.found.is_none(), self.unsure_found(epoch))
+            maybe(w.found.is_none(), self.unsure_found(epoch, m))
         );
         self.copied.extend(&copies.relays);
         self.hosts.extend(&copies.hosts);
@@ -1484,9 +1484,18 @@ impl Writer {
     /// Step 1, beside the relay copies: the ids of the `Unsure` bodies of the epoch whose `events` key the store
     /// holds, by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was
     /// written before it: the body repeats that key. The chain runs one epoch at a time, so the epoch before has
-    /// written its bodies, also those of a copy that came first. No read for an epoch with no `Unsure` body.
-    async fn unsure_found(&self, epoch: &Epoch) -> Result<HashSet<[u8; 32]>, Error> {
-        let found = fallback::read(&self.ch, &epoch.unsure_keys()).await?;
+    /// written its bodies, also those of a copy that came first. No read, and no time in the step `unsure` of
+    /// `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
+    async fn unsure_found(
+        &self,
+        epoch: &Epoch,
+        m: &StoreMetrics,
+    ) -> Result<HashSet<[u8; 32]>, Error> {
+        let keys = epoch.unsure_keys();
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let found = timed(m, "unsure", fallback::read(&self.ch, &keys)).await?;
         Ok(found.into_iter().map(|f| f.key.id.0).collect())
     }
 

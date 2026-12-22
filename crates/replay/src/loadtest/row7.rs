@@ -13,13 +13,14 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bigbrotr_core::doc::thousands;
 use bigbrotr_core::{Event, Kind};
 use secp256k1::Keypair;
 use serde_json::{Value, json};
 
 use super::ch::Ch;
 use super::feed::{self, Copy, Skipped, Source};
-use super::report::{Measure, thousands};
+use super::report::Measure;
 use super::row0::Completeness;
 use super::stack::{GOVERNOR, RELAY_STATUS, Shape, Stack};
 use super::{
