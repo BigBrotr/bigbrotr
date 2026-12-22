@@ -449,7 +449,7 @@ Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<vers
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
-When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
+When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints the line `relays see  bigbrotr/<version> (+https://bigbrotr.com/operators), no operator contact` ([config check](#config-check)).
 
 Release: v0.3 (the `User-Agent`), v0.5 (the table)
 

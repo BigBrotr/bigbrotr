@@ -748,7 +748,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.2 | `doctor::journaled_cut_epoch_is_no_fault`, `doctor::waits_for_a_running_chain_insert`, `doctor::foreign_query_is_no_chain_insert`, `doctor::no_processes_read_is_an_error` | [cli.md#doctor](cli.md#doctor) |
 | v0.3 | `doctor::journal_keeps_day_open` | [statistics.md#day-job](statistics.md#day-job) |
 | v0.3 | `relays::live_budget_order`, `relays::no_rotation` | [collect.md#relays](collect.md#relays) |
-| v0.3 | `net::user_agent_on_every_request` | [collect.md#user-agent](collect.md#user-agent) |
+| v0.3 | `net::user_agent_on_every_request`, `net::user_agent_names_the_build`, `deploy::image_names_its_commit` | [collect.md#user-agent](collect.md#user-agent) |
 | v0.3 | `retry::pause_shared_by_roles` | [collect.md#backoff](collect.md#backoff) |
 | v0.3 | `addr::cdn_exempt`, `host::budget_enforced`, `host::refused_wins` | [collect.md#limits](collect.md#limits) |
 | v0.4 | `chain::by_arrival_never_skipped`, `arrival_walk_survives_locator_skip` | [flow.md#epoch](flow.md#epoch), [data.md#locators](data.md#locators) |
@@ -1199,7 +1199,7 @@ Each check runs once per commit, in the cheapest place that can run it. One exce
 
 | Name | What it is |
 |---|---|
-| `bigbrotr-linux-amd64` | the release binary |
+| `bigbrotr-linux-amd64` | the release binary, with the commit in its version ([collect.md#user-agent](collect.md#user-agent)): the bytes of the binary in the image below |
 | image `ghcr.io/bigbrotr/bigbrotr:dev-<sha>` | the release image, `<sha>` the full commit; for `linux/amd64`, and from v0.6 also `linux/arm64` in one manifest, as the release builds it; the OCI label `org.opencontainers.image.revision` holds the full commit |
 | `candidate` | `compose.yaml` (first line: the version; the image pinned by digest) and `SHA256SUMS`: the candidate build of `upgrade --from` ([cli.md#upgrade](cli.md#upgrade)) |
 | `candidate-test-dial` | the same two files for the image `dev-<sha>-test-dial`, built with the feature `test-dial` ([The replay server](#replay)), and the image `ghcr.io/bigbrotr/bigbrotr-replay:dev-<sha>` |

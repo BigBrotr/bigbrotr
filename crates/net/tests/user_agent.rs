@@ -8,6 +8,8 @@ mod common;
 
 // The tests sit in `mod net` so that their names are `net::<name>`, the names of the spec and the issue.
 mod net {
+    use std::path::Path;
+    use std::process::{Command, Output};
     use std::sync::Arc;
 
     use bigbrotr_core::EventId;
@@ -38,10 +40,13 @@ mod net {
     /// The contact of the second `User-Agent` line of the spec.
     const CONTACT: &str = "mailto:ops@example.org";
 
-    /// A spec line with the version of this build in place of its own.
+    /// A spec line with the version of this build in place of its own: a build that names its commit has `+` and the
+    /// first 7 digits of it after the version.
     fn this_build(line: &str) -> String {
         let (_, rest) = line.split_once(' ').unwrap();
-        format!("bigbrotr/{} {rest}", env!("CARGO_PKG_VERSION"))
+        let commit = option_env!("BIGBROTR_BUILD_COMMIT")
+            .map_or_else(String::new, |c| format!("+{}", &c[..7]));
+        format!("bigbrotr/{}{commit} {rest}", env!("CARGO_PKG_VERSION"))
     }
 
     /// Property: the header is the form of the spec with the version of this build: with no contact the first line
@@ -113,9 +118,9 @@ mod net {
 
     /// Property: every upgrade and every HTTP request that reaches a relay carries the `User-Agent` and no other
     /// header beyond the request's own: a dial of its own, a validation (the census and `relay add`), the NIP-11 GET,
-    /// and the live and the history socket of an actor (collect, `relay probe`, `relay sync`). The header is
-    /// `USER_AGENT`, and the form with the contact only from a guard with `[identity] contact`. Source of truth: the
-    /// request heads that the replay relay read.
+    /// and the live and the history socket of an actor (collect, `relay probe`, `relay sync`). The header is the
+    /// first line of the spec, and the second one, with the contact, only from a guard with `[identity] contact`.
+    /// Source of truth: the request heads that the replay relay read.
     #[tokio::test(start_paused = true)]
     async fn user_agent_on_every_request() {
         let corpus = fixtures::synthetic(2);
@@ -151,9 +156,11 @@ mod net {
         for (request, want) in counters
             .http
             .iter()
-            .map(|r| (r, USER_AGENT.to_owned()))
+            .map(|r| (r, this_build(&lines[0])))
             .chain(with_contact.iter().map(|r| (r, this_build(&lines[1]))))
         {
+            // Read by user_agent_names_the_build.
+            eprintln!("{READ}{}", request.header("user-agent").unwrap());
             assert_eq!(
                 request.header("user-agent"),
                 Some(want.as_str()),
@@ -170,5 +177,75 @@ mod net {
                 "{names:?}"
             );
         }
+    }
+
+    /// The start of the line that `user_agent_on_every_request` prints for each request that the relay read.
+    const READ: &str = "the relay read: ";
+
+    /// Builds this test target with `BIGBROTR_BUILD_COMMIT` set to `commit` and runs `tests` of it. The build is in
+    /// the target folder of this one and takes its dependencies from there. The debug level of `net`, which nothing
+    /// else sets, gives the artefacts of `net` other names, so no artefact of this build is replaced.
+    fn build_of(commit: &str, tests: &[&str]) -> Output {
+        Command::new(env!("CARGO"))
+            .args(["test", "--workspace", "--locked", "--offline"])
+            .args(["--test", "user_agent"])
+            .args(["--config", "profile.dev.package.bigbrotr-net.debug=0"])
+            .arg("--target-dir")
+            .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap())
+            .args(["--", "--exact", "--nocapture"])
+            .args(tests)
+            .env("BIGBROTR_BUILD_COMMIT", commit)
+            .output()
+            .unwrap()
+    }
+
+    /// Property: in a build with `BIGBROTR_BUILD_COMMIT` every upgrade and every HTTP request that a relay reads
+    /// names the version and the first 7 digits of the commit, and with a contact the same token before it. A value
+    /// that is not a commit as git prints it (cut, too long, in capitals, empty, a version, a line that would start
+    /// another header) gives no build. Sources of truth: the commit given here, and the request heads that the replay
+    /// relay of the other build read.
+    #[test]
+    fn user_agent_names_the_build() {
+        let commit = "8ecf9941e561488f8b8ace105184317f44249643";
+        for bad in [
+            &commit[..39],
+            &format!("{commit}0"),
+            &commit.to_uppercase(),
+            "",
+            env!("CARGO_PKG_VERSION"),
+            &format!("{}\r\nX-Installation: 7", &commit[..21]),
+        ] {
+            let out = build_of(bad, &[]);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{bad:?} built: {err}");
+            assert!(
+                err.contains("BIGBROTR_BUILD_COMMIT is Ok("),
+                "{bad:?} failed for another reason: {err}"
+            );
+        }
+
+        let out = build_of(
+            commit,
+            &[
+                "net::user_agent_is_fixed",
+                "net::user_agent_on_every_request",
+            ],
+        );
+        let (said, err) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{said}{err}");
+        assert!(said.contains("2 passed"), "{said}");
+        let token = concat!("bigbrotr/", env!("CARGO_PKG_VERSION"), "+8ecf994");
+        let mut want = vec![format!("{token} (+https://bigbrotr.com/operators)"); 5];
+        want.extend(vec![
+            format!(
+                "{token} (+https://bigbrotr.com/operators; {CONTACT})"
+            );
+            3
+        ]);
+        let read: Vec<&str> = err.lines().filter_map(|l| l.strip_prefix(READ)).collect();
+        assert_eq!(read, want);
     }
 }

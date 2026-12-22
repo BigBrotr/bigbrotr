@@ -312,8 +312,10 @@ impl Drop for Built {
 
 // Property: the image that the stack of an install folder builds (its compose.yaml, compose.override.yaml and .env as
 // install writes them) has the label org.opencontainers.image.revision equal to the installed commit, and a container
-// of it shows the label where the start of a run reads it (docker inspect, .Config.Labels). The build uses a one-line
-// Dockerfile in place of the folder's and a tag of the test's project in place of bigbrotr-staging/bigbrotr:<SHA>, so
+// of it shows the label where the start of a run reads it (docker inspect, .Config.Labels). The build argument that
+// the Dockerfile of the folder declares holds the same commit, so the binary names it (docs/spec/collect.md#user-agent;
+// image::image_names_its_commit reads the binary of a real build). The build uses a Dockerfile of the test, with that
+// ARG line, in place of the folder's and a tag of the test's project in place of bigbrotr-staging/bigbrotr:<SHA>, so
 // no image of the staging stack is built or tagged here. Source of truth: RUN_COMMIT of docs/spec/code.md#acceptance,
 // the label of the release image (ci.yml, docs/spec/code.md#artefacts), the commit that install was given (git
 // rev-parse), and the labels that Docker reports.
@@ -322,7 +324,19 @@ fn install_labels_the_image_with_its_commit() {
     let (_folder, dir, project) = staging("label");
     let sha = head(&root());
     let build = build_folder_of(&dir, &sha);
-    std::fs::write(build.join("Dockerfile"), "FROM busybox:1.37\n").unwrap();
+    let dockerfile = std::fs::read_to_string(build.join("Dockerfile")).unwrap();
+    let args: Vec<&str> = dockerfile
+        .lines()
+        .filter_map(|l| l.strip_prefix("ARG "))
+        .collect();
+    let [arg] = args[..] else {
+        panic!("one build argument, the commit: {args:?}")
+    };
+    std::fs::write(
+        build.join("Dockerfile"),
+        format!("FROM busybox:1.37\nARG {arg}\nLABEL test.argument=${arg}\n"),
+    )
+    .unwrap();
     let built = Built {
         container: format!("{project}-label"),
         image: format!("{project}/bigbrotr:label"),
@@ -350,21 +364,23 @@ fn install_labels_the_image_with_its_commit() {
         &["create", "--name", &built.container, &built.image, "true"],
     );
     assert!(create.status.success(), "{}", stderr(&create));
-    let label = docker(
-        &build,
-        &[
-            "inspect",
-            "-f",
-            "{{index .Config.Labels \"org.opencontainers.image.revision\"}}",
-            &built.container,
-        ],
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&label.stdout).trim(),
-        sha,
-        "{}",
-        stderr(&label)
-    );
+    for name in ["org.opencontainers.image.revision", "test.argument"] {
+        let label = docker(
+            &build,
+            &[
+                "inspect",
+                "-f",
+                &format!("{{{{index .Config.Labels \"{name}\"}}}}"),
+                &built.container,
+            ],
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&label.stdout).trim(),
+            sha,
+            "{name}: {}",
+            stderr(&label)
+        );
+    }
 }
 
 /// A build folder that install takes as done: its compose.yaml runs project `project` with `services`.

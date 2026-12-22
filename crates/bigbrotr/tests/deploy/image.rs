@@ -75,10 +75,63 @@ fn workspace_version() -> String {
         .to_owned()
 }
 
+/// The version that the binary of `image` prints: of the workspace, and after `+` the first 7 digits of the commit in
+/// the label of the image, as no build of the `release-build` job is a release (docs/spec/collect.md#user-agent).
+fn built_version(image: &str) -> String {
+    let label = r#"{{index .Config.Labels "org.opencontainers.image.revision"}}"#;
+    let out = docker(&["image", "inspect", "--format", label, image]);
+    let commit = String::from_utf8(out.stdout).unwrap();
+    let commit = commit.trim_end();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "the label of {image} is no commit: {commit:?}"
+    );
+    format!("{}+{}", workspace_version(), &commit[..7])
+}
+
+// Property: a build that is not a release names its commit: `bigbrotr --version` prints the version of the workspace,
+// `+` and the first 7 digits of the commit, and the line `relays see` of `config check` has the same token in the
+// header that relays read. Sources of truth: the commit in the label of the image, which the build does not read, the
+// version of the workspace Cargo.toml, and the lines of docs/spec/config.md#config-check and
+// docs/spec/collect.md#user-agent.
+#[test]
+#[ignore = "release build: ci.yml release-build"]
+fn image_names_its_commit() {
+    let image = var(IMAGE);
+    let version = built_version(&image);
+    let said = |args: &[&str]| String::from_utf8(docker(args).stdout).unwrap();
+    assert_eq!(
+        said(&["run", "--rm", &image, "--version"]),
+        format!("bigbrotr {version}\n")
+    );
+    let config = format!("{}:/config:ro", root().join("config").display());
+    let shown = said(&[
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--volume",
+        &config,
+        "--env",
+        "BIGBROTR_SEEDS=/config/tracer-seeds.txt",
+        &image,
+        "config",
+        "check",
+        "/config/example.toml",
+    ]);
+    let line = format!(
+        "relays see\tbigbrotr/{version} (+https://bigbrotr.com/operators), no operator contact"
+    );
+    assert!(
+        shown.lines().any(|l| l == line),
+        "no line {line:?}: {shown}"
+    );
+}
+
 // Property: the image prints the workspace version, names its binary as the entrypoint and runs as a numeric user
 // that is not root; it also runs as any other uid with a read-only root, no capability and no-new-privileges, as the
 // release Compose starts it (docs/spec/deploy.md#hardening). Source of truth: the version of the workspace Cargo.toml
-// and docker image inspect.
+// with the commit of the image, and docker image inspect.
 #[test]
 #[ignore = "release build: ci.yml release-build"]
 fn image_runs_as_non_root() {
@@ -86,7 +139,7 @@ fn image_runs_as_non_root() {
     let out = docker(&["run", "--rm", &image, "--version"]);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("bigbrotr {}\n", workspace_version())
+        format!("bigbrotr {}\n", built_version(&image))
     );
     let inspect = docker(&[
         "image",
@@ -120,7 +173,7 @@ fn image_runs_as_non_root() {
     ]);
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("bigbrotr {}\n", workspace_version())
+        format!("bigbrotr {}\n", built_version(&image))
     );
 }
 
@@ -250,7 +303,7 @@ fn static_binary() {
     let out = run(Command::new(&path).arg("--version").env_clear());
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        format!("bigbrotr {}\n", workspace_version())
+        format!("bigbrotr {}\n", built_version(&image))
     );
 }
 
