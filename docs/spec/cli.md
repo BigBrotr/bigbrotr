@@ -360,7 +360,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none             [all]
-  → about 1.4 G events: about 673 GB once, then 44 GB a month
+  → about 1.4 billion events: about 673 GB once, then 44 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
@@ -545,8 +545,8 @@ collect   ● running   1,642 of 1,812 relays live · 155 in backoff
 census    ● running   last check 12 min ago
                       up 1,641 · flaky 41 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-collected about 1.71 G events · 16.2 G sightings · from 1,688 relays
-          today 1.2 M events new · yesterday 3.0 M (UTC days)
+seen      about 1.71 billion events · 16.2 billion sightings
+          from 1,688 relays · today 1.2 M events new · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free on ./data · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
@@ -563,7 +563,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | collect | the state mark and the state (`running`, `paused`, `stopped`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag p95, from receipt to acknowledged write, with `!` above its target of 5 s |
 | census | the state; the age of the last check; the active relays by health |
 | maintain | the state; the next jobs; from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)); a job that waits, with what it waits for |
-| collected | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The writer counts them at each acknowledged epoch and keeps them in its status row, so the line holds with ClickHouse down. An import is not in it. `about` before a count of a million or more: a repeated body counts until a merge removes it |
+| seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in its status row, so the line holds with ClickHouse down. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
 | history | the relays whose history is done, of the collected ones, and about how many days are left with the host that sets the end; `stopped at the history guard since …` with `!` when the governor holds it ([flow.md#disk](flow.md#disk)) |
 | traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, and the day the cap is reached at the rate of the last 7 days ([flow.md#transfer](flow.md#transfer)) |
 | disk | the ClickHouse data, the free space of the data folder's file system, and the time left before the history guard at the growth of the last 7 days; `!` from the alert `DiskLow`, `✗` at the collection guard |
@@ -573,7 +573,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning |
 | more | the parts |
 
-The first hours have their own form: the verdict says `first start`, `collected` says since when, and a `try` block names three commands that answer at once. It is printed while the installation is younger than 24 hours.
+The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while the installation is younger than 24 hours.
 
 ```
 $ bigbrotr status
@@ -585,7 +585,7 @@ collect   ● running   412 of 1,812 relays live · 1,388 connecting
                       61.2 events/s new · live 1.4 s behind (p95)
 census    ● running   first round: 640 of 1,812 relays checked
 maintain  ● idle      next: compaction in 58 min
-collected 7,204 events · 31,880 sightings · from 398 relays
+seen      7,204 events · 31,880 sightings · from 398 relays
           since 2027-02-02 10:12 UTC
 history   starts when live is up · 0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free on ./data
@@ -619,7 +619,7 @@ governor  credit 0 % for 41 min
   Usual cause: an HDD under ClickHouse, or memory below the computed need.
 ```
 
-**The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on: the command words joined with dots). The first screen adds four things to the document that the binary prints today: `collected` (`events`, `sightings`, `relays`, `since_ms`, `events_today`, `events_yesterday`), `traffic` (`month_bytes`, `cap_bytes`, `cap_reached_ms`; `null` with no cap), `alerts_ended` (one item per alert that ended in the last 24 hours: `name`, `since_ms`, `ended_ms`), and the role state `paused` (collect at the collection guard: its sockets are closed, the process runs, [flow.md#disk](flow.md#disk)). [api.md#res-status](api.md#res-status) owns the shape.
+**The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document, a part of the family `status` (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on). The first screen adds four things to the document that the binary prints today: `seen` (`events`, `sightings`, `relays`, `since_ms`, `events_today`, `events_yesterday`), `traffic` (`month_bytes`, `cap_bytes`, `cap_reached_ms`; `null` with no cap), `alerts_ended` (one item per alert that ended in the last 24 hours: `name`, `since_ms`, `ended_ms`), and the role state `paused` (collect at the collection guard: its sockets are closed, the process runs, [flow.md#disk](flow.md#disk)). [api.md#res-status](api.md#res-status) owns the shape.
 
 **As the binary prints it today.** The text and the document below are what the render test reads until the first screen is built (`render::golden_texts::status_of_cli_md`); the pull request that builds the first screen replaces them with the screen above and its document, so this file then holds one example.
 
@@ -679,7 +679,7 @@ $ ./bigbrotr status --json
   "warnings": [] }
 ```
 
-Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`, `status relay <relay>`), v0.3 (the first screen: verdict, `setup`, every role, `collected`, `history`, `traffic`, disk, backup, alerts with those that ended, notify; `status relays`, `status census`, `status backup`), v0.6 (serve line)
+Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`, `status relay <relay>`), v0.3 (the first screen: verdict, `setup`, every role, `seen`, `history`, `traffic`, disk, backup, alerts with those that ended, notify; `status relays`, `status census`, `status backup`), v0.6 (serve line)
 
 <a id="relay"></a>
 ## relay
@@ -1542,7 +1542,7 @@ id_index · from events, one created_at month at a time
 id_index rebuilt · 43 months · 2 min 11 s
 ```
 
-A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.rebuild/1`: the table, each month with `took_s`, and `elapsed_s`.
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, each month with `took_s`, and `elapsed_s`.
 
 Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped)
 
@@ -1613,8 +1613,9 @@ collect   ○ paused    since 09:12 UTC · live subscriptions closed
 census    ● running   last check 4 min ago
                       up 1,640 · flaky 44 · down 125 · refuse 3
 maintain  ● idle      backup waits: needs 26 GB above the history guard
-collected about 4.90 G events · 46.1 G sightings · from 1,702 relays
-          today 0.4 M events new, none since 09:12 UTC ! · yesterday 1.1 M
+seen      about 4.90 billion events · 46.1 billion sightings
+          from 1,702 relays · yesterday 1.1 M events new
+          today 0.4 M events new, none since 09:12 UTC !
 history   stopped at the history guard since 2027-07-08 07:58 UTC !
 disk      412 GB used · 41 GB free of 466 GB on ./data ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
