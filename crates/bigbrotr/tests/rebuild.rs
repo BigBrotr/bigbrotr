@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read};
@@ -423,7 +425,7 @@ fn event(db: &TempDb, byte: u8) -> (Option<i32>, String) {
 // docs/spec/cli.md#output (`stop`), #exit-codes and #rebuild, the rows of the locator built here with SQL.
 #[tokio::test]
 async fn interrupted_then_again() {
-    let db = TempDb::new().await;
+    let db = record::database().await;
     let collect = db.store().collect_lock().await.unwrap();
     let months = record(&db).await;
     row::upsert(db.postgres(), &go_ahead()).await.unwrap();

@@ -1737,7 +1737,10 @@ async fn doctor_and_scrub_in_a_pipe() {
         "ok\t{}\t{}\t{}\n",
         scrub["checked"], scrub["bad_id"], scrub["bad_sig"]
     );
-    assert_eq!(run(&["scrub"]), line);
+    assert_eq!(
+        run(&["scrub"]),
+        format!("stop\tsafe\tit writes nothing\n{line}")
+    );
     assert_eq!(run(&["scrub", "-q"]), line);
 }
 
