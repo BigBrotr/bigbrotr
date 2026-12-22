@@ -689,6 +689,9 @@ struct Role {
     actors: Actors,
     board: Board,
     tap: mpsc::Sender<Report>,
+    /// The report channel of the stage behind the tap: while a test holds a place on it the stage does not tick
+    /// (`admit::stage`). Weak, so the channel closes at the stop.
+    stage_in: mpsc::WeakSender<Report>,
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
@@ -812,6 +815,7 @@ impl Role {
             stopping_rx,
         ));
         let actors: Actors = Arc::default();
+        let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
         let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let schema = SchemaLock::shared(db.store(), super::ROLE)
@@ -860,6 +864,7 @@ impl Role {
             actors,
             board,
             tap,
+            stage_in,
             saw,
             times,
             ticked,

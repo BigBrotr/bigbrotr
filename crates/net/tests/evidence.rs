@@ -14,20 +14,23 @@
 mod common;
 
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use bigbrotr_core::permit::PoolKind;
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::Pause;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, EventId, Method, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{Delivered, Dial, FirstAnswer, LocalSet, Report, Stop};
-use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind};
+use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Clock, Kind, Table};
 use bigbrotr_net::dial::{DialError, Dns, Family, Kept};
-use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Header, Hostile, Nip77, Refusal};
 use common::DAY;
 use common::actor::{
-    BASE_MS, Run, config, limits, most_within, replay, spawn_evidence, spawn_history_evidence, turn,
+    BASE_MS, POOL_BYTES, Run, config, limits, most_within, replay, spawn_evidence,
+    spawn_history_evidence, turn,
 };
 use common::tap::{Play, Tap, Up};
 use tokio::time::Instant;
@@ -607,14 +610,10 @@ async fn a_clock_step_moves_no_first_answer_delay() {
     }
 }
 
-/// Restricted (review of #1850, must-fix 1): on the history socket the count of a bucket that ended waits 20 s for
-/// room in the report channel (64 places, full of the copies of the answer), because collect reads nothing then.
-/// That wait is our own brake, not silence of the relay (docs/spec/collect.md#req-walk, rule 7): the last event,
-/// which the relay sends 25 s after the copies before it and 20 s past the 30 s silence limit, is read, and the body
-/// fetch misses no id. Source of truth: the waits that the tap plays and the test's own paused clock, which only
-/// `advance` moves past the blocked report.
-#[tokio::test(start_paused = true)]
-async fn a_blocked_count_is_no_silence() {
+/// The history part of an actor whose report channel (64 places) is full: the dial and 63 copies of a body fetch of 64
+/// ids, all at 25 s, while collect reads nothing; the bucket of the paused clock ends at 40 s. The relay sends an `OK`
+/// at 45 s, the last event at 70 s and the `EOSE` at 71 s. The last value is the text of that `OK`.
+async fn full_channel() -> (bigbrotr_replay::Handle, Tap, Run, String) {
     let corpus = synthetic(64);
     let net = replay(config(corpus.clone(), 1, Vec::new())).await;
     let events: Vec<String> = corpus
@@ -642,14 +641,11 @@ async fn a_blocked_count_is_no_silence() {
         ..Play::pass()
     };
     let tap = Tap::play(net.addr(0), play).await;
-    let mut run = spawn_history_evidence(tap.addr);
-    // The bucket of the paused clock ends 40 s after its start: the request goes out at 25 s, the `OK` at 45 s is in
-    // the next bucket.
-    assert_eq!((BASE_MS + 40_000).rem_euclid(BUCKET_MS), 0);
+    let run = spawn_history_evidence(tap.addr);
+    assert_eq!(FIRST_END_MS.rem_euclid(BUCKET_MS), 0);
     tokio::time::advance(Duration::from_secs(25)).await;
     run.actor
         .fetch(corpus.iter().map(|e| e.id).collect(), SessionId(100));
-    // The dial and 63 copies fill the 64 places.
     for _ in 0..10 * TURNS {
         if run.reports.len() == 64 {
             break;
@@ -657,9 +653,21 @@ async fn a_blocked_count_is_no_silence() {
         turn().await;
     }
     assert_eq!(run.reports.len(), 64);
+    (net, tap, run, ok_down)
+}
+
+/// Restricted: on the history socket the count of a bucket that ended waits 25 s for room in the report channel
+/// (`full_channel`), because collect reads nothing then, and it goes out once, though the `OK` of the next bucket
+/// comes while it waits. The part of that wait that stops the reads is our own brake, not silence of the relay
+/// (docs/spec/collect.md#req-walk, rule 7): the last event, which the relay sends 25 s after the `OK` before it and
+/// 15 s past the 30 s silence limit, is read, and the body fetch misses no id. Source of truth: the waits that the tap
+/// plays and the test's own paused clock, which only `advance` moves past the blocked report.
+#[tokio::test(start_paused = true)]
+async fn a_blocked_count_is_no_silence() {
+    let (_net, tap, mut run, ok) = full_channel().await;
     tokio::time::advance(Duration::from_secs(20)).await;
     for _ in 0..TURNS {
-        if tap.log().iter().any(|f| !f.out && f.text == ok_down) {
+        if tap.log().iter().any(|f| !f.out && f.text == ok) {
             break;
         }
         turn().await;
@@ -670,16 +678,45 @@ async fn a_blocked_count_is_no_silence() {
     }
     assert_eq!(run.reports.len(), 64);
     tokio::time::advance(Duration::from_secs(20)).await;
-    let mut copies = 0;
+    let (mut copies, mut delivered) = (0, Vec::new());
     let missed = loop {
         match run.next().await {
             Report::Copy { .. } => copies += 1,
+            Report::Delivered(d) => delivered.push(d),
             Report::Fetched { missed, .. } => break missed,
             _ => {}
         }
     };
     assert_eq!((missed, copies), (Vec::new(), 64));
     assert_eq!(run.actor.status().silence_closes, 0);
+    settle(&mut run, &mut delivered).await;
+    assert_eq!(delivered.len(), 2, "one for each bucket: {delivered:?}");
+    assert_eq!(summed(&delivered), received(&tap));
+}
+
+/// Race: a stop comes while the count of a bucket that ended waits for room in the full report channel
+/// (`full_channel`): the count still goes out, once, before the actor ends. Source of truth: the log of the tap.
+#[tokio::test(start_paused = true)]
+async fn a_stop_at_a_full_channel_loses_no_count() {
+    let (_net, tap, mut run, _) = full_channel().await;
+    tokio::time::advance(Duration::from_secs(15)).await;
+    for _ in 0..TURNS {
+        turn().await;
+    }
+    assert_eq!(run.clock.unix_ms(), FIRST_END_MS);
+    run.actor.stop(Stop::Removed);
+    for _ in 0..TURNS {
+        turn().await;
+    }
+    let mut delivered = Vec::new();
+    while let Some(r) = run.reports.recv().await {
+        if let Report::Delivered(d) = r {
+            delivered.push(d);
+        }
+    }
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(summed(&delivered), received(&tap));
+    assert_eq!(summed(&delivered), (63, 63));
 }
 
 /// Every `EVENT`, `EOSE`, `OK` and `NEG-MSG` that the live and the history socket received counts, at its receive
@@ -837,6 +874,234 @@ async fn pongs_count_and_each_bucket_comes_at_its_end() {
     }
     assert!(deaf.counters(0).pings >= 2);
     assert_eq!(messages, 1, "the EOSE alone");
+}
+
+/// The end of the first bucket on the paused clock.
+const FIRST_END_MS: i64 = BASE_MS + 40_000;
+
+/// The messages that the history socket of `tap` received and that count, and the `EVENT` messages among them.
+fn received(tap: &Tap) -> (u64, u64) {
+    let down: Vec<_> = tap.log().into_iter().filter(|f| !f.out).collect();
+    let of = |kinds: &[&str]| {
+        let n = down.iter().filter(|f| kinds.contains(&f.head().0)).count();
+        u64::try_from(n).unwrap()
+    };
+    (of(&["EVENT", "EOSE", "OK", "NEG-MSG"]), of(&["EVENT"]))
+}
+
+/// The messages and the `EVENT` messages of `delivered`, summed.
+fn summed(delivered: &[Delivered]) -> (u64, u64) {
+    let sum = |of: fn(&Delivered) -> u64| delivered.iter().map(of).sum();
+    (sum(|d| d.messages), sum(|d| d.events))
+}
+
+/// Runs every task that can run, with the paused clock held. The counts that came go to `delivered`, a spot check of a
+/// walk gets no ids; the sessions that ended.
+async fn settle(run: &mut Run, delivered: &mut Vec<Delivered>) -> usize {
+    let mut ended = 0;
+    for _ in 0..TURNS {
+        turn().await;
+        while let Ok(r) = run.reports.try_recv() {
+            match r {
+                Report::Delivered(d) => delivered.push(d),
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                Report::SessionEnd(_) => ended += 1,
+                _ => {}
+            }
+        }
+    }
+    ended
+}
+
+/// The window of the walks below: every event of `synthetic` and of `sized_at`.
+fn whole() -> Window {
+    Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + DAY,
+    }
+}
+
+/// What a walk waits for past the end of a bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// The credit of its next page: the governor lowered it to 1 B.
+    Credit,
+    /// The slot of its next page: other requests filled the ceiling of its host.
+    Slot,
+    /// The permit of a message that it read: the page holds more than its reservation of 500 × 2,500 B
+    /// (docs/spec/flow.md#permits, item 3), at a credit of 1 B.
+    Permit,
+}
+
+/// A walk that waits past the end of a bucket for credit, for a request slot or for the permit of a message reports the
+/// bucket at its end, not a millisecond before, with each message that its socket received in it. A bucket in which it
+/// waits and receives nothing gives no report. When the wait ends the walk goes on, and each message is in one report.
+/// Source of truth: docs/spec/collect.md#backoff (the row of a bucket is written when the bucket ends), the waits that
+/// the tap plays on the paused clock, and its log of the frames it sent.
+#[tokio::test(start_paused = true)]
+async fn a_walk_that_waits_reports_its_bucket_at_its_end() {
+    for held in [Held::Credit, Held::Slot, Held::Permit] {
+        let corpus = synthetic(3);
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let page = match held {
+            Held::Credit | Held::Slot => corpus,
+            Held::Permit => (1..=3)
+                .map(|s| sized_at(480_000, SYNTHETIC_BASE + s))
+                .collect(),
+        };
+        let limits: Arc<OnceLock<(Pool, Table, RelayUrl)>> = Arc::default();
+        let (hold, first) = (limits.clone(), AtomicBool::new(true));
+        let play = Play {
+            up: Box::new(move |text| {
+                if !text.starts_with(r#"["REQ""#) || !first.swap(false, Ordering::SeqCst) {
+                    return Up::Pass(text.to_owned());
+                }
+                // The first page has its permit and its slot; what the walk needs next is not there.
+                let (pool, table, url) = hold.get().unwrap();
+                match held {
+                    Held::Credit | Held::Permit => {
+                        pool.credit().set(1);
+                    }
+                    Held::Slot => while table.try_request(url).is_ok() {},
+                }
+                let sub = text.split('"').nth(3).unwrap();
+                let mut answer: Vec<(Duration, String)> = (0..)
+                    .map(Duration::from_secs)
+                    .zip(&page)
+                    .map(|(at, e)| {
+                        let e = String::from_utf8(e.to_json()).unwrap();
+                        (at, format!(r#"["EVENT","{sub}",{e}]"#))
+                    })
+                    .collect();
+                answer.push((Duration::from_secs(3), format!(r#"["EOSE","{sub}"]"#)));
+                Up::Later(answer)
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_history_evidence(tap.addr);
+        let of = (run.pool.clone(), run.table.clone(), run.url.clone());
+        assert!(limits.set(of).is_ok());
+
+        // The page comes at 25, 26 and 27 s, its `EOSE` at 28 s; the bucket ends at 40 s.
+        tokio::time::advance(Duration::from_secs(25)).await;
+        run.actor
+            .history(whole(), Class::Paged, SessionId(100), None);
+        let mut delivered = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(settle(&mut run, &mut delivered).await, 0, "{held:?}");
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        settle(&mut run, &mut delivered).await;
+        tokio::time::advance(Duration::from_millis(11_999)).await;
+        settle(&mut run, &mut delivered).await;
+        assert_eq!(run.clock.unix_ms(), FIRST_END_MS - 1);
+        assert_eq!(delivered, Vec::new(), "{held:?}: before the end");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(settle(&mut run, &mut delivered).await, 0, "{held:?}");
+        assert_eq!(run.clock.unix_ms(), FIRST_END_MS);
+        // The `EOSE` behind a message that waits for its permit is not read yet.
+        let (last, messages) = match held {
+            Held::Credit | Held::Slot => (28_000, 4),
+            Held::Permit => (27_000, 3),
+        };
+        let bucket = Delivered {
+            relay: RelayId(7),
+            bucket_ms: FIRST_END_MS - BUCKET_MS,
+            first_ms: BASE_MS + 25_000,
+            last_ms: BASE_MS + last,
+            events: 3,
+            messages,
+        };
+        assert_eq!(delivered, vec![bucket], "{held:?}: at the end");
+        let asked = tap.log().iter().filter(|f| f.head().0 == "REQ").count();
+        assert_eq!(asked, 1, "{held:?}: the walk waits");
+
+        if held == Held::Slot {
+            assert!(run.actor.status().host_wait);
+            tokio::time::advance(Duration::from_secs(60)).await;
+        } else {
+            // The whole next bucket passes with no message.
+            tokio::time::advance(Duration::from_secs(300)).await;
+            settle(&mut run, &mut delivered).await;
+            assert_eq!(delivered, vec![bucket], "{held:?}: an empty bucket");
+            run.pool.credit().set(POOL_BYTES);
+        }
+        assert_eq!(settle(&mut run, &mut delivered).await, 1, "{held:?}");
+        assert!(
+            delivered[1..].iter().all(|d| d.first_ms > FIRST_END_MS),
+            "{held:?}: {delivered:?}"
+        );
+        assert_eq!(summed(&delivered), received(&tap), "{held:?}");
+        assert_eq!(run.stop(Stop::Removed).await.len(), 0, "{held:?}");
+    }
+}
+
+/// A socket that the relay drops in the middle of a bucket loses none of its messages, and a walk that ends at the
+/// very end of a bucket counts none twice: its last message before the end is in the report of that bucket, those at
+/// the end in the next one. Source of truth: the waits of the tap on the paused clock, and its log.
+#[tokio::test(start_paused = true)]
+async fn a_lost_socket_and_an_end_at_the_bucket_end_count_once() {
+    let corpus = synthetic(2);
+    let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+    let asked = AtomicUsize::new(0);
+    let play = Play {
+        up: Box::new(move |text| {
+            if !text.starts_with(r#"["REQ""#) {
+                return Up::Pass(text.to_owned());
+            }
+            let sub = text.split('"').nth(3).unwrap();
+            let event = |i: usize| {
+                let e = String::from_utf8(corpus[i].to_json()).unwrap();
+                format!(r#"["EVENT","{sub}",{e}]"#)
+            };
+            match asked.fetch_add(1, Ordering::SeqCst) {
+                0 => Up::Later(vec![(Duration::ZERO, event(0))]),
+                1 => Up::Later(vec![
+                    (Duration::from_millis(9_999), event(1)),
+                    (Duration::from_secs(10), format!(r#"["EOSE","{sub}"]"#)),
+                ]),
+                _ => Up::Pass(text.to_owned()),
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_history_evidence(tap.addr);
+    let mut delivered = Vec::new();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    run.actor
+        .history(whole(), Class::Paged, SessionId(100), None);
+    assert_eq!(settle(&mut run, &mut delivered).await, 0);
+    tap.reset.notify_waiters();
+    assert_eq!(
+        settle(&mut run, &mut delivered).await,
+        1,
+        "the socket ended"
+    );
+    run.actor
+        .history(whole(), Class::Paged, SessionId(101), None);
+    assert_eq!(settle(&mut run, &mut delivered).await, 0);
+    tokio::time::advance(Duration::from_millis(9_999)).await;
+    assert_eq!(settle(&mut run, &mut delivered).await, 0);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(settle(&mut run, &mut delivered).await, 1, "the walk ended");
+    assert_eq!(run.clock.unix_ms(), FIRST_END_MS);
+
+    let times: Vec<_> = delivered
+        .iter()
+        .map(|d| (d.first_ms, d.last_ms, d.events.min(1)))
+        .collect();
+    assert_eq!(
+        times,
+        vec![
+            (BASE_MS + 30_000, BASE_MS + 30_000, 1),
+            (FIRST_END_MS - 1, FIRST_END_MS - 1, 1),
+            (FIRST_END_MS, FIRST_END_MS, 1),
+        ]
+    );
+    assert_eq!(summed(&delivered), received(&tap));
+    assert_eq!(run.stop(Stop::Removed).await.len(), 0);
 }
 
 /// The runtime turns that the test gives the actors at each step of the clock: every handshake in flight ends at the
