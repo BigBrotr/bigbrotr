@@ -550,7 +550,7 @@ census    ● running   last check 12 min ago
                       up 1,641 · flaky 41 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
 seen      about 1.71 billion events · 16.2 billion sightings
-          from 1,688 relays · today 1.2 M events new · yesterday 3.0 M
+          on 1,688 relays · today 1.2 M events new · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free on ./data · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
@@ -589,7 +589,7 @@ collect   ● running   412 of 1,812 relays live · 1,388 connecting
                       61.2 events/s new · live 1.4 s behind (p95)
 census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
-seen      7,204 events · 31,880 sightings · from 398 relays
+seen      7,204 events · 31,880 sightings · on 398 relays
           since 2027-02-02 10:12 UTC
 history   starts when live is up · 0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free on ./data
@@ -1657,7 +1657,7 @@ census    ● running   last check 4 min ago
                       up 1,640 · flaky 44 · down 125 · refuse 3
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 seen      about 4.90 billion events · 46.1 billion sightings
-          from 1,702 relays · yesterday 1.1 M events new
+          on 1,702 relays · yesterday 1.1 M events new
           today 0.4 M events new
 history   stopped at the history guard since 2027-07-08 07:58 UTC !
 disk      412 GB used · 41 GB free of 466 GB on ./data ✗
