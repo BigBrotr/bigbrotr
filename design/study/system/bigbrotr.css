@@ -1912,6 +1912,10 @@ form.listform { margin: 0; }
 
 /* ---------- the pages of the web design, by group: each group adds its rules between its two lines ---------- */
 /* group event: the event page and the event list */
+/* a day in the folded filter line stays whole: a long value (an npub) may wrap, a date never breaks at its hyphen */
+details.filters > summary .d.nowrap { white-space: nowrap; }
+/* what followed a deletion request: one line of three counts, in the size of the sentence over it */
+.block > ul.inline.since { margin: var(--s-2) 0; color: var(--ink); }
 /* end of group event */
 /* group author: the author page */
 /* end of group author */
