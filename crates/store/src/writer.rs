@@ -7,8 +7,10 @@
 mod census;
 mod chain_id;
 mod cold;
+mod import;
 mod level;
 mod samples;
+mod stopped;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -19,7 +21,7 @@ use bigbrotr_core::doc::{Network, Provenance};
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, EventId, Kind, Level, Method, PubKey, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, PubKey, RelayId, SessionId};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
@@ -31,8 +33,9 @@ pub use census::{
     Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
-pub(crate) use chain_id::{ChainIds, Form};
+pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
+pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
 pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
@@ -176,9 +179,9 @@ impl Epoch {
     /// `seen` but `Known`); 0 for a copy of a `skip` kind, which stores nothing. With provenance `off` no sighting: a
     /// copy that brings no new body row of this epoch adds 1 to `copies`.
     fn push_copy(&mut self, a: &Admitted, seen: Seen, stored: Option<u16>) -> u64 {
-        let Some(level) = level_value(a.level()) else {
+        if a.level() == Level::Skip {
             return 0;
-        };
+        }
         let e = a.event();
         let body = !matches!(seen, Seen::Known { .. });
         let unsure = seen == Seen::Unsure;
@@ -187,20 +190,20 @@ impl Epoch {
                 self.copies += 1;
             }
             return if body {
-                self.body(a, level, stored, unsure)
+                self.body(e, a.level(), content_len(e), stored, unsure)
             } else {
                 0
             };
         }
         let mut bytes = SIGHTING_BYTES;
         if body {
-            bytes += self.body(a, level, stored, unsure);
+            bytes += self.body(e, a.level(), content_len(e), stored, unsure);
         }
         self.sighting(SightingRow {
             created_at: e.created_at,
             id: e.id.0,
             relay: a.relay().0,
-            method: sighting_method(a.method()),
+            method: sighting_method(a.method(), Access::Anon),
             src: 0,
             first_seen: a.recv_ms(),
             ins: self.ins,
@@ -209,10 +212,20 @@ impl Epoch {
         bytes
     }
 
-    /// The body row of `a`, stripped to `level`; returns the bytes of the row.
-    fn body(&mut self, a: &Admitted, level: i8, stored: Option<u16>, unsure: bool) -> u64 {
-        let e = a.event();
-        let (sig, tags, content) = match a.level() {
+    /// The body row of `e`, stripped to `level`; `content_len` is the length of the content as received. Returns the
+    /// bytes of the row; 0 for `skip`, which stores nothing.
+    fn body(
+        &mut self,
+        e: &Event,
+        level: Level,
+        content_len: u32,
+        stored: Option<u16>,
+        unsure: bool,
+    ) -> u64 {
+        let Some(value) = level_value(level) else {
+            return 0;
+        };
+        let (sig, tags, content) = match level {
             Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
             Level::Lean => (e.sig, e.tags.clone(), String::new()),
             Level::Meta | Level::Skip => ([0; 64], Vec::new(), String::new()),
@@ -225,8 +238,8 @@ impl Epoch {
             sig,
             tags,
             content,
-            content_len: u32::try_from(e.content.len()).unwrap_or(u32::MAX),
-            level,
+            content_len,
+            level: value,
             ins: stored.unwrap_or(self.ins),
         };
         let bytes = u64::try_from(row_bytes(&row)).unwrap_or(u64::MAX);
@@ -292,10 +305,7 @@ impl Epoch {
             created_at: id.created_at(),
             id: id.id().0,
             relay: relay.0,
-            method: match access {
-                Access::Anon => NEG,
-                Access::Auth => NEG_AUTH,
-            },
+            method: sighting_method(Method::Neg, access),
             src: 0,
             first_seen: recv_ms,
             ins: self.ins,
@@ -494,12 +504,7 @@ impl Epoch {
         self.bodies
             .iter()
             .filter(|b| b.unsure)
-            .map(|b| Key {
-                kind: Kind(b.row.kind),
-                pubkey: PubKey(b.row.pubkey),
-                created_at: b.row.created_at,
-                id: EventId(b.row.id),
-            })
+            .map(|b| b.row.key())
             .collect()
     }
 
@@ -794,32 +799,16 @@ impl Writer {
         ch: clickhouse::Client,
         mut connection: pg::Connection,
     ) -> Result<Writer, Error> {
-        // Each insert is acknowledged after its part is on disk, never from a buffer (docs/spec/flow.md#epoch).
-        // ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no bound on its
-        // months: one relay can send valid events of every month in one epoch, and the chain would send it again for
-        // ever. The limit saves no part: one insert per partition makes the same parts. `sightings` and `events`
-        // have at most 242 partitions (docs/spec/data.md#partitions).
-        let ch = ch
-            .with_setting("async_insert", "0")
-            .with_setting("max_partitions_per_insert_block", "0");
-        let copied: Vec<u32> = ch
-            .query("SELECT DISTINCT id FROM relays")
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the relays copies"))?;
-        let hosts: Vec<u32> = ch
-            .query("SELECT DISTINCT id FROM hosts")
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the hosts copies"))?;
+        let ch = insert_client(ch);
+        let (copied, hosts) = copied_ids(&ch).await?;
         let pg = connection.client().await?;
         let chain = ChainIds::read(&ch, pg, Form::Collect).await?;
         let pinned: Vec<(RelayId, i64)> = pinned(pg).await?.into_iter().collect();
         Ok(Writer {
             ch,
             pg: Arc::new(Mutex::new(connection)),
-            copied: copied.into_iter().collect(),
-            hosts: hosts.into_iter().collect(),
+            copied,
+            hosts,
             written: None,
             sent: None,
             wanted_left: Vec::new(),
@@ -1039,13 +1028,14 @@ impl Writer {
         Ok(())
     }
 
-    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events (one
-    /// INSERT per month partition) -> sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions
-    /// -> samples, each step acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the
-    /// marks of the skipped locators and the delete of the journal row and of the open number in one PostgreSQL
-    /// transaction. A locator insert past its deadline, or into a table above its parts limit, is skipped, and its
-    /// insert day is marked. `Err` means nothing was acknowledged: the same epoch can be sent again under its number,
-    /// and a step that the engine acknowledged is not sent again.
+    /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> by_arrival ->
+    /// events (one INSERT per month partition) -> sightings, checks, id_index, tags, by_time and by_author in parallel
+    /// -> sessions -> samples, each step acknowledged before the next; then the `batch` row, the cursors, the repeated
+    /// rows, the marks of the skipped locators and the delete of the journal row and of the open number in one
+    /// PostgreSQL transaction. An insert of those four locators past its deadline, or into a table above its parts
+    /// limit, is skipped, and its insert day is marked; `by_arrival` is never skipped. `Err` means nothing was
+    /// acknowledged: the same epoch can be sent again under its number, and a step that the engine acknowledged is not
+    /// sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let span = tracing::info_span!("epoch", id = epoch.number);
         // On the heap: the steps hold the futures of every insert at once, and a caller holds this one in its own.
@@ -1192,8 +1182,8 @@ impl Writer {
 
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
     /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies, the journal row and the read of the `Unsure` keys
-    /// (`unsure_found`), once per epoch; `events`; `sightings`, `checks` and the four locators in parallel; `sessions`;
-    /// `samples`.
+    /// (`unsure_found`), once per epoch; `by_arrival`; `events`; `sightings`, `checks` and the four locators in
+    /// parallel; `sessions`; `samples`.
     async fn ch_steps(
         &mut self,
         epoch: &Epoch,
@@ -1231,6 +1221,13 @@ impl Writer {
         if let Some(found) = found {
             w.found = Some(found?);
         }
+        // Before any body, synced and waited for: a body with no `by_arrival` row would never be on the walk by arrival
+        // (docs/spec/data.md#locators).
+        let by_arrival = maybe(
+            !w.has("by_arrival"),
+            timed(m, "by_arrival", self.insert_by_arrival(epoch)),
+        );
+        w.step("by_arrival", by_arrival.await)?;
         let events = maybe(
             !w.has("events"),
             timed(m, "events", self.insert_events(epoch)),
@@ -1448,88 +1445,18 @@ impl Writer {
         hosts: HashMap<u32, u32>,
         copied: &mut Copies,
     ) -> Result<(), Error> {
-        let mut missing: Vec<u32> = relays.difference(&self.copied).copied().collect();
-        missing.sort_unstable();
-        let ids =
-            |v: &[u32]| -> Vec<i32> { v.iter().filter_map(|r| i32::try_from(*r).ok()).collect() };
-        let mut new_relays: Vec<RelayRow> = Vec::new();
-        if !missing.is_empty() {
-            let rows = self
-                .pg
-                .lock()
-                .await
-                .client()
-                .await?
-                .query(
-                    "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
-                     (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
-                     FROM relay r WHERE r.id = ANY($1) ORDER BY r.id",
-                    &[&ids(&missing)],
-                )
-                .await
-                .map_err(pg_error("read the registry rows of new relays"))?;
-            new_relays = rows
-                .iter()
-                .map(|r| RelayRow {
-                    id: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
-                    url: r.get(1),
-                    network: network_value(network(r.get(2))),
-                    host: u32::try_from(r.get::<_, i32>(3)).unwrap_or(0),
-                    norm_version: u8::try_from(r.get::<_, i16>(4)).unwrap_or(0),
-                    secret_path: u8::from(r.get::<_, bool>(5)),
-                    discovered_at: r.get(6),
-                    discovered_source: r.get(7),
-                })
-                .collect();
-            if let Some(&relay) = missing
-                .iter()
-                .find(|m| !new_relays.iter().any(|c| c.id == **m))
-            {
-                return Err(Error::NoRelay { relay });
-            }
+        if relays.is_subset(&self.copied) && hosts.keys().all(|h| self.hosts.contains(h)) {
+            return Ok(());
         }
-        // Each host to copy, with a relay that cites it; an import pseudo relay has no host.
-        let mut cited: BTreeMap<u32, u32> = hosts.into_iter().collect();
-        cited.extend(
-            new_relays
-                .iter()
-                .filter(|r| r.host != 0)
-                .map(|r| (r.host, r.id)),
-        );
-        cited.retain(|h, _| !self.hosts.contains(h));
-        if !cited.is_empty() {
-            let new_hosts: Vec<u32> = cited.keys().copied().collect();
-            let rows = self
-                .pg
-                .lock()
-                .await
-                .client()
-                .await?
-                .query(
-                    "SELECT id, name, network FROM host WHERE id = ANY($1) ORDER BY id",
-                    &[&ids(&new_hosts)],
-                )
-                .await
-                .map_err(pg_error("read the registry rows of new hosts"))?;
-            let copies: Vec<HostRecord> = rows
-                .iter()
-                .map(|r| HostRecord {
-                    id: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
-                    name: r.get(1),
-                    network: network_value(network(r.get(2))),
-                })
-                .collect();
-            if let Some((_, &relay)) = cited
-                .iter()
-                .find(|(h, _)| !copies.iter().any(|c| c.id == **h))
-            {
-                return Err(Error::NoRelay { relay });
-            }
-            self.insert_chain("hosts", copies.iter()).await?;
-            copied.hosts.extend(new_hosts);
-        }
+        let (new_hosts, new_relays) = {
+            let mut connection = self.pg.lock().await;
+            let pg = connection.client().await?;
+            registry_rows(pg, &relays, hosts, (&self.copied, &self.hosts)).await?
+        };
+        self.insert_chain("hosts", new_hosts.iter()).await?;
+        copied.hosts.extend(new_hosts.iter().map(|h| h.id));
         self.insert_chain("relays", new_relays.iter()).await?;
-        copied.relays.extend(missing);
+        copied.relays.extend(new_relays.iter().map(|r| r.id));
         Ok(())
     }
 
@@ -1563,16 +1490,15 @@ impl Writer {
         Ok(found.into_iter().map(|f| f.key.id.0).collect())
     }
 
-    /// Step 2: the bodies, one INSERT per month partition, so each insert makes one part.
+    /// Step 2, before the bodies: the `by_arrival` rows, one INSERT with no deadline and no skip.
+    async fn insert_by_arrival(&self, epoch: &Epoch) -> Result<u64, Error> {
+        self.insert_chain("by_arrival", by_arrival_rows(epoch).iter())
+            .await
+    }
+
+    /// Step 2, after `by_arrival`: the bodies, one INSERT per month partition, so each insert makes one part.
     async fn insert_events(&self, epoch: &Epoch) -> Result<u64, Error> {
-        let mut months: BTreeMap<u32, Vec<&EventRow>> = BTreeMap::new();
-        for b in &epoch.bodies {
-            months
-                .entry(partition(b.row.created_at))
-                .or_default()
-                .push(&b.row);
-        }
-        for (month, rows) in months {
+        for (month, rows) in event_months(epoch) {
             self.chain_send(
                 "events",
                 &format!("insert events of partition {month}"),
@@ -1782,6 +1708,123 @@ async fn send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
     insert.end().await
 }
 
+/// `ch` for the inserts of a writer of bodies. Each insert is acknowledged after its part is on disk, never from a buffer
+/// (docs/spec/flow.md#epoch). ClickHouse refuses an insert into more than 100 partitions by default, and an epoch has no
+/// bound on its months: one relay can send valid events of every month in one epoch, and the chain would send it again
+/// for ever. The limit saves no part: one insert per partition makes the same parts. `sightings` and `events` have at
+/// most 242 partitions (docs/spec/data.md#partitions).
+fn insert_client(ch: clickhouse::Client) -> clickhouse::Client {
+    ch.with_setting("async_insert", "0")
+        .with_setting("max_partitions_per_insert_block", "0")
+}
+
+/// The relays and the hosts that have a copy in ClickHouse.
+async fn copied_ids(ch: &clickhouse::Client) -> Result<(HashSet<u32>, HashSet<u32>), Error> {
+    let relays: Vec<u32> = ch
+        .query("SELECT DISTINCT id FROM relays")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the relays copies"))?;
+    let hosts: Vec<u32> = ch
+        .query("SELECT DISTINCT id FROM hosts")
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the hosts copies"))?;
+    Ok((relays.into_iter().collect(), hosts.into_iter().collect()))
+}
+
+/// The registry rows, for their copies, of the relays of `relays` and the hosts of `hosts` (each with a relay that
+/// cites it) that are not in `copied` (relays, hosts), with the hosts of those relays. A relay or host that the registry
+/// does not hold is `NoRelay` of that relay, or of a relay that cites the host.
+async fn registry_rows(
+    pg: &tokio_postgres::Client,
+    relays: &HashSet<u32>,
+    hosts: HashMap<u32, u32>,
+    copied: (&HashSet<u32>, &HashSet<u32>),
+) -> Result<(Vec<HostRecord>, Vec<RelayRow>), Error> {
+    let ids = |v: &[u32]| -> Vec<i32> { v.iter().filter_map(|r| i32::try_from(*r).ok()).collect() };
+    let mut missing: Vec<u32> = relays.difference(copied.0).copied().collect();
+    missing.sort_unstable();
+    let mut new_relays: Vec<RelayRow> = Vec::new();
+    if !missing.is_empty() {
+        let rows = pg
+            .query(
+                "SELECT r.id, r.url, r.network, coalesce(r.host, 0), r.norm_version, r.secret_path, \
+                 (extract(epoch FROM r.discovered_at) * 1000)::bigint, r.discovered_source \
+                 FROM relay r WHERE r.id = ANY($1) ORDER BY r.id",
+                &[&ids(&missing)],
+            )
+            .await
+            .map_err(pg_error("read the registry rows of new relays"))?;
+        new_relays = rows
+            .iter()
+            .map(|r| RelayRow {
+                id: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
+                url: r.get(1),
+                network: network_value(network(r.get(2))),
+                host: u32::try_from(r.get::<_, i32>(3)).unwrap_or(0),
+                norm_version: u8::try_from(r.get::<_, i16>(4)).unwrap_or(0),
+                secret_path: u8::from(r.get::<_, bool>(5)),
+                discovered_at: r.get(6),
+                discovered_source: r.get(7),
+            })
+            .collect();
+        if let Some(&relay) = missing
+            .iter()
+            .find(|m| !new_relays.iter().any(|c| c.id == **m))
+        {
+            return Err(Error::NoRelay { relay });
+        }
+    }
+    // Each host to copy, with a relay that cites it; an import pseudo relay has no host.
+    let mut cited: BTreeMap<u32, u32> = hosts.into_iter().collect();
+    cited.extend(
+        new_relays
+            .iter()
+            .filter(|r| r.host != 0)
+            .map(|r| (r.host, r.id)),
+    );
+    cited.retain(|h, _| !copied.1.contains(h));
+    if cited.is_empty() {
+        return Ok((Vec::new(), new_relays));
+    }
+    let wanted: Vec<u32> = cited.keys().copied().collect();
+    let rows = pg
+        .query(
+            "SELECT id, name, network FROM host WHERE id = ANY($1) ORDER BY id",
+            &[&ids(&wanted)],
+        )
+        .await
+        .map_err(pg_error("read the registry rows of new hosts"))?;
+    let new_hosts: Vec<HostRecord> = rows
+        .iter()
+        .map(|r| HostRecord {
+            id: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
+            name: r.get(1),
+            network: network_value(network(r.get(2))),
+        })
+        .collect();
+    if let Some((_, &relay)) = cited
+        .iter()
+        .find(|(h, _)| !new_hosts.iter().any(|c| c.id == **h))
+    {
+        return Err(Error::NoRelay { relay });
+    }
+    Ok((new_hosts, new_relays))
+}
+
+/// The body rows by month partition: one INSERT per partition makes one part.
+fn event_months(epoch: &Epoch) -> BTreeMap<u32, Vec<&EventRow>> {
+    let mut months: BTreeMap<u32, Vec<&EventRow>> = BTreeMap::new();
+    for b in &epoch.bodies {
+        months
+            .entry(partition(b.row.created_at))
+            .or_default()
+            .push(&b.row);
+    }
+    months
+}
+
 /// The `id_index` row of each body row (docs/spec/data.md#locators): every level.
 fn id_index_rows(epoch: &Epoch) -> Vec<IdIndexRow> {
     epoch
@@ -1793,6 +1836,21 @@ fn id_index_rows(epoch: &Epoch) -> Vec<IdIndexRow> {
             created_at: b.created_at,
             kind: b.kind,
             pk4: prefix(&b.pubkey),
+        })
+        .collect()
+}
+
+/// The `by_arrival` row of each body row, under the number of the epoch: every level (docs/spec/data.md#locators).
+fn by_arrival_rows(epoch: &Epoch) -> Vec<ByArrivalRow> {
+    epoch
+        .bodies
+        .iter()
+        .map(|b| ByArrivalRow {
+            epoch: epoch.number,
+            id8: prefix(&b.row.id),
+            kind: b.row.kind,
+            created_at: b.row.created_at,
+            pk4: prefix(&b.row.pubkey),
         })
         .collect()
 }
@@ -1931,6 +1989,17 @@ struct EventRow {
     ins: u16,
 }
 
+impl EventRow {
+    fn key(&self) -> Key {
+        Key {
+            kind: Kind(self.kind),
+            pubkey: PubKey(self.pubkey),
+            created_at: self.created_at,
+            id: EventId(self.id),
+        }
+    }
+}
+
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
 struct SightingRow {
     created_at: u64,
@@ -2027,6 +2096,15 @@ struct IdIndexRow {
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
+struct ByArrivalRow {
+    epoch: u64,
+    id8: [u8; 8],
+    kind: u16,
+    created_at: u64,
+    pk4: [u8; 4],
+}
+
+#[derive(Clone, Debug, clickhouse::Row, Serialize)]
 struct ByTimeRow {
     kind: u16,
     created_at: u64,
@@ -2085,18 +2163,21 @@ fn level_value(level: Level) -> Option<i8> {
 }
 
 /// The `method` of a sighting. Access `auth` of a copy (`live_auth`, `req_auth`) comes with AUTH (v0.5).
-fn sighting_method(m: Method) -> i8 {
-    match m {
-        Method::Live => 1,
-        Method::Req => 2,
-        Method::Neg => NEG,
-        Method::Import => 4,
+fn sighting_method(m: Method, access: Access) -> i8 {
+    match (m, access) {
+        (Method::Live, Access::Anon) => 1,
+        (Method::Req, Access::Anon) => 2,
+        (Method::Neg, Access::Anon) => 3,
+        (Method::Import, _) => 4,
+        (Method::Live, Access::Auth) => 5,
+        (Method::Req, Access::Auth) => 6,
+        (Method::Neg, Access::Auth) => 7,
     }
 }
 
-/// The `method` values of an announced id, by the access of its session (docs/spec/data.md#sightings).
-const NEG: i8 = 3;
-const NEG_AUTH: i8 = 7;
+fn content_len(e: &Event) -> u32 {
+    u32::try_from(e.content.len()).unwrap_or(u32::MAX)
+}
 
 /// The bytes of a body row that the epoch bound counts: the fixed columns, the content and the tag values.
 fn row_bytes(r: &EventRow) -> usize {

@@ -3,9 +3,11 @@
 //! deletes its row beside the new `batch` row, and a number with no acknowledgement is released only after its writer
 //! has stopped (docs/spec/data.md#writer-stopped).
 
+use std::error::Error as StdError;
 use std::fmt;
+use std::num::NonZeroU16;
 
-use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Client, GenericClient};
 
 use super::get;
@@ -17,8 +19,8 @@ use crate::{Error, pg_error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyWriter {
     Collect,
-    /// The run `imports.id`.
-    Import(u16),
+    /// The run `imports.id`, never 0: a sighting with `src` 0 is one of this installation.
+    Import(NonZeroU16),
 }
 
 impl BodyWriter {
@@ -42,10 +44,22 @@ impl fmt::Display for BodyWriter {
     }
 }
 
+/// A text that names no writer is an error, never a row that is left out: it holds the walk.
+impl<'a> FromSql<'a> for BodyWriter {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn StdError + Sync + Send>> {
+        let name = <&str>::from_sql(ty, raw)?;
+        BodyWriter::parse(name).ok_or_else(|| format!("{name} names no writer of bodies").into())
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&str as FromSql>::accepts(ty)
+    }
+}
+
 /// Takes the number of an epoch that `writer` sealed at `seal_ms`: `seal_ms`, or 1 above the highest number of
 /// `batch` and `open_epoch` when that is higher; never 0, as a writer starts at 1 with a clock at 1970. The lock
-/// `epoch_number` is held before the statement that computes the
-/// number starts, so that statement reads every take that ended before it.
+/// `epoch_number` is held before the statement that computes the number starts, so that statement reads every take that
+/// ended before it.
 ///
 /// `collect` first deletes its open rows: its chain has one epoch in flight, so a row that is left at a seal is that of
 /// a take whose answer was lost, and nothing was sent under it. So its take runs on the connection of the collect
@@ -83,8 +97,23 @@ pub async fn take(c: &Client, writer: BodyWriter, seal_ms: i64) -> Result<u64, E
     get::<i64>(&row, 0, at).map(|n| u64::try_from(n).unwrap_or(0))
 }
 
+/// The writers that hold an open number.
+pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
+    let at = "read the writers of the open epoch numbers";
+    c.query(
+        "SELECT DISTINCT writer FROM open_epoch ORDER BY writer",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| get(r, 0, at))
+    .collect()
+}
+
 /// Deletes the row of `epoch`, in the transaction that writes its `batch` row: the number is acknowledged.
-pub async fn acknowledged(c: &impl GenericClient, epoch: i64) -> Result<(), Error> {
+pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
+    let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
     c.execute("DELETE FROM open_epoch WHERE epoch = $1", &[&epoch])
         .await
         .map(drop)

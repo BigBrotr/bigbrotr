@@ -15,7 +15,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
-use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor};
+use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor, reconcile};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
@@ -684,11 +684,12 @@ async fn removes_events_without_sighting() {
     clean(&target).await;
 }
 
-// Property (test `restore::ids_above_stored`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
-// a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
-// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, and
-// `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
-// in the pause of the backup, and the sequences of B read with SQL.
+// Property (test `restore::ids_above_stored`): the PostgreSQL files are older than the ClickHouse pieces: a relay, a
+// session and an import written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences
+// never gave. After the restore the next relay id, the next block of session ids and the next import id are above every
+// id in ClickHouse, and `doctor` counts no cursor beyond acknowledged and no sequence behind the data. A sighting of a
+// later import with no `imports` row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it
+// above that `src` once. Source of truth: the ids planted here, and the sequences of B read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ids_above_stored() {
     let a = seeded().await;
@@ -698,6 +699,7 @@ async fn ids_above_stored() {
             "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
             "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
+            "INSERT INTO imports (id, source, format) VALUES (41, 'jsonl:late', 'jsonl')",
         ] {
             a.clickhouse().query(sql).execute().await.unwrap();
         }
@@ -733,18 +735,42 @@ async fn ids_above_stored() {
         .get(0);
     assert!(relay > 5000, "next relay id {relay}");
     assert!(block * 1_000 > 900_000, "next session block {block}");
-    let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
-    let inv = doctor.invariants.unwrap();
-    assert_eq!(
+    let import = async || -> i64 {
+        pg.query_one("SELECT nextval('import_id')", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(import().await, 42);
+    let behind = async || {
+        let args = doctor::Args::waiting(Duration::ZERO);
+        let inv = doctor::run_with(b.store(), args)
+            .await
+            .unwrap()
+            .invariants
+            .unwrap();
         (
             inv.cursors_beyond_acknowledged,
-            inv.identity_sequences_behind_data
-        ),
-        (0, 0),
-        "{inv:?}"
-    );
+            inv.identity_sequences_behind_data,
+        )
+    };
+    assert_eq!(behind().await, (0, 0));
+
+    b.clickhouse()
+        .query("INSERT INTO sightings (id, relay, method, src) VALUES (repeat('a', 32), 5000, 'import', 60)")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(behind().await, (0, 1));
+    let moved = reconcile::sequences(b.store()).await.unwrap();
+    let moved: Vec<(&str, i64, i64)> = moved
+        .iter()
+        .map(|m| (m.name.as_str(), m.from, m.to))
+        .collect();
+    assert_eq!(moved, [("import", 43, 61)]);
+    assert_eq!(import().await, 61);
+    assert_eq!(behind().await, (0, 0));
+    assert!(reconcile::sequences(b.store()).await.unwrap().is_empty());
     clean(&target).await;
 }
 

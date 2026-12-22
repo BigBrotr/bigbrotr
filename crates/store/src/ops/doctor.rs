@@ -135,7 +135,8 @@ pub struct Invariants {
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
-    /// `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`.
+    /// `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id` and
+    /// `sightings.src`.
     pub identity_sequences_behind_data: u64,
 }
 
@@ -843,8 +844,11 @@ async fn invariants(
         .fetch_all()
         .await
         .map_err(ch_error("read the sessions after W"))?;
-    let (relay_max, session_max): (u32, u64) = ch
-        .query("SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions))")
+    let (relay_max, session_max, import_max): (u32, u64, u16) = ch
+        .query(&format!(
+            "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions)), {}",
+            reconcile::HIGHEST_IMPORT
+        ))
         .fetch_one()
         .await
         .map_err(ch_error("read the largest ids"))?;
@@ -855,6 +859,7 @@ async fn invariants(
     let behind = [
         i128::from(progress.relay_next) <= i128::from(relay_max),
         i128::from(progress.session_next) * 1000 <= i128::from(session_max),
+        i128::from(progress.import_next) <= i128::from(import_max),
     ];
 
     let invariants = Invariants {
@@ -1087,6 +1092,7 @@ struct Progress {
     w: i64,
     relay_next: i64,
     session_next: i64,
+    import_next: i64,
     /// A cursor with no position claims nothing and is left out.
     cursors: Vec<reconcile::Cursor>,
 }
@@ -1101,6 +1107,7 @@ impl Progress {
                     "SELECT (SELECT {W_MS}), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
                      c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true"
                 ),
                 &[],
@@ -1113,11 +1120,12 @@ impl Progress {
             w: at(0),
             relay_next: at(1),
             session_next: at(2),
+            import_next: at(3),
             cursors: rows
                 .iter()
                 .filter_map(|r| {
-                    let pos: i64 = r.get::<_, Option<i64>>(5)?;
-                    reconcile::Cursor::of(r.get(3), r.get(4), pos)
+                    let pos: i64 = r.get::<_, Option<i64>>(6)?;
+                    reconcile::Cursor::of(r.get(4), r.get(5), pos)
                 })
                 .collect(),
         })

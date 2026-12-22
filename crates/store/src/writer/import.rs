@@ -1,0 +1,498 @@
+//! The writer of one import run (docs/spec/data.md#import): the one door by which the bodies and the sightings of
+//! another source enter the record, beside a running collect. Each block is an epoch of the writer `import:<run>`: its
+//! number, its `by_arrival` rows, its bodies, then its sightings and the rows of the other locators, and one PostgreSQL
+//! transaction. Every sighting has `src` = the run, so a run is counted apart and removed again.
+
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::verify::Admitted;
+use bigbrotr_core::{Access, Event, EventId, Kind, Method, RelayId};
+use serde_json::{Map, Value};
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
+use tokio_postgres::Client;
+
+use super::{
+    COMMIT_CEILING, Epoch, ImportIds, SightingRow, by_arrival_rows, by_author_rows, by_time_rows,
+    content_len, copied_ids, event_months, id_index_rows, insert_client, registry_rows, row_bytes,
+    send, sighting_method, tag_rows,
+};
+use crate::chain::{Clock, Wall};
+use crate::dedupe::fallback::{self, Key, Stored};
+use crate::ops::prune::Poorer;
+use crate::pg::lock::{self, JobLock};
+use crate::pg::rows::open_epoch::{self, BodyWriter};
+use crate::pg::rows::{batch, repeats};
+use crate::{Error, Store, count, pg_error};
+
+/// The longest wait for the job lock of a run. `maintain` holds it for milliseconds at a tick
+/// (`Store::free_stopped_writers`); a process that writes the run holds it to its end.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// The longest wait of a run that goes on for the inserts of its earlier process: the bound of a prune for the same
+/// wait (docs/spec/collect.md#prune-pause, step 3).
+const STOP_WAIT: Duration = Duration::from_secs(300);
+/// The time between two reads of a wait.
+const POLL: Duration = Duration::from_millis(200);
+
+/// The rows of one block of an import, at most 1,000,000 (docs/spec/flow.md#epoch, "Disk stall"). The caller gives a
+/// sighting only with the body of its id, or after it: no sighting comes before its body
+/// (docs/spec/data.md#write-chain).
+pub struct Block(Epoch);
+
+impl Default for Block {
+    fn default() -> Block {
+        Block(Epoch::new(0, Provenance::All))
+    }
+}
+
+/// A sighting that a source states: `relay` is the registry id of the address that the source names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportSighting {
+    pub id: EventId,
+    pub created_at: u64,
+    pub kind: Kind,
+    pub relay: RelayId,
+    pub method: Method,
+    pub access: Access,
+    pub first_seen_ms: i64,
+}
+
+impl Block {
+    /// A verified body, at its level.
+    pub fn push_body(&mut self, a: &Admitted) {
+        let e = a.event();
+        self.0.body(e, a.level(), content_len(e), None, false);
+    }
+
+    /// A body that the source holds at `level`: without its content nobody can verify it, so it enters as the source
+    /// states it. `content_len` is the length of the content that the source received.
+    pub fn push_stated(&mut self, e: &Event, level: Poorer, content_len: u32) {
+        self.0.body(e, level.level(), content_len, None, false);
+    }
+
+    pub fn push_sighting(&mut self, s: ImportSighting) {
+        self.0.sighting(SightingRow {
+            created_at: s.created_at,
+            id: s.id.0,
+            relay: s.relay.0,
+            method: sighting_method(s.method, s.access),
+            src: 0,
+            first_seen: s.first_seen_ms,
+            ins: 0,
+            kind: s.kind.0,
+        });
+    }
+}
+
+/// What an acknowledged block wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockAck {
+    /// The number of its `batch` row.
+    pub epoch: u64,
+    /// The bodies of ids that the record did not hold.
+    pub new: u64,
+    /// The bodies that replace a poorer row of a stored id.
+    pub richer: u64,
+    /// The bodies that the record held at their level or a richer one: not written again.
+    pub known: u64,
+    pub sightings: u64,
+}
+
+/// The progress of a run, as its caller names it. A block sets its keys and leaves the others, so blocks that run beside
+/// each other, each with a key of its own, never take back each other's progress.
+pub type Checkpoint = Map<String, Value>;
+
+/// The writer of the import run `run`, from `Store::import` to `finish`. Its blocks can run beside each other. The first
+/// error ends the run: the writer lets go of its session, so the job lock is free and no later insert goes out
+/// (docs/spec/data.md#writer-stopped); the job row stays `running`, and `Store::import` of the same run goes on from the
+/// last checkpoint.
+pub struct ImportWriter {
+    run: NonZeroU16,
+    job: i64,
+    checkpoint: Checkpoint,
+    ch: clickhouse::Client,
+    clock: Arc<dyn Clock>,
+    ids: ImportIds,
+    /// The session of the job lock: every PostgreSQL request of the run goes on it. `None` once the run has ended.
+    session: Mutex<Option<JobLock>>,
+    /// A block in flight holds it shared; the pause for a prune holds it alone, so it starts after those blocks.
+    gate: RwLock<()>,
+    /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it cites
+    /// a relay only once its copy is there.
+    copied: Mutex<Copied>,
+}
+
+struct Copied {
+    relays: HashSet<u32>,
+    hosts: HashSet<u32>,
+}
+
+impl Store {
+    /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
+    /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
+    /// insert of that process runs, and releases the epoch numbers that it left open (docs/spec/flow.md#epoch-number,
+    /// rule 3). An error, and nothing is written, while another process holds the lock, for a run that is `done`, and
+    /// when an earlier insert outlasts the wait.
+    pub async fn import(&self, run: NonZeroU16) -> Result<ImportWriter, Error> {
+        let ended = |reason| Error::Import { run, reason };
+        let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
+            .await?
+            .ok_or_else(|| ended("another process writes it"))?;
+        let (job, checkpoint) = start_job(&lock.pg, run)
+            .await?
+            .ok_or_else(|| ended("it is done"))?;
+        let ch = insert_client(self.clickhouse().clone());
+        let ids = ImportIds::read(&ch, &lock.pg, run).await?;
+        let called = tokio::time::Instant::now();
+        while ids.running(&ch).await? > 0 {
+            if called.elapsed() >= STOP_WAIT {
+                return Err(ended("an insert of its earlier process still runs"));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let freed = open_epoch::release(&lock.pg, BodyWriter::Import(run)).await?;
+        if freed > 0 {
+            tracing::info!(
+                run,
+                freed,
+                "open epoch numbers of the earlier process released"
+            );
+        }
+        let (relays, hosts) = copied_ids(&ch).await?;
+        Ok(ImportWriter {
+            run,
+            job,
+            checkpoint,
+            copied: Mutex::new(Copied { relays, hosts }),
+            ch,
+            clock: Arc::new(Wall),
+            ids,
+            session: Mutex::new(Some(lock)),
+            gate: RwLock::new(()),
+        })
+    }
+}
+
+/// The `job` row of the run, `running`, and its checkpoint: the row that an earlier process left, or a new one; `None`
+/// for a run that is `done`.
+async fn start_job(pg: &Client, run: NonZeroU16) -> Result<Option<(i64, Checkpoint)>, Error> {
+    let at = format!("start the job row of import {run}");
+    let name = BodyWriter::Import(run).to_string();
+    let row = pg
+        .query_opt(
+            "WITH old AS (UPDATE job SET state = 'running', ended = NULL WHERE name = $1 AND state <> 'done' \
+               RETURNING id, checkpoint), \
+             new AS (INSERT INTO job (name, state, started) SELECT $1, 'running', now() \
+               WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1) RETURNING id) \
+             SELECT id, coalesce(checkpoint, '{}')::text FROM old UNION ALL SELECT id, '{}' FROM new",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    // Only `acknowledge` writes the checkpoint: an object.
+    Ok(row.map(|r| {
+        let checkpoint = serde_json::from_str(r.get(1)).unwrap_or_default();
+        (r.get(0), checkpoint)
+    }))
+}
+
+impl Epoch {
+    /// Keeps the bodies of ids that are not in `stored`, and those that are richer than the stored row, which keep its
+    /// insert day. Returns how many are new and how many richer.
+    fn keep_richer(&mut self, stored: Vec<Stored>) -> (u64, u64) {
+        let stored: HashMap<[u8; 32], Stored> = stored.into_iter().map(|s| (s.id, s)).collect();
+        let mut richer = 0;
+        self.bodies.retain_mut(|b| match stored.get(&b.row.id) {
+            None => true,
+            Some(s) if b.row.level > s.level => {
+                b.stored = Some(s.ins);
+                richer += 1;
+                true
+            }
+            Some(_) => false,
+        });
+        let at = |(i, b): (usize, &super::Body)| (b.row.id, i);
+        self.body_at = self.bodies.iter().enumerate().map(at).collect();
+        self.body_bytes = self.bodies.iter().map(|b| row_bytes(&b.row)).sum();
+        (count(self.bodies.len()) - richer, richer)
+    }
+}
+
+/// The transaction of a block: its `batch` row, the rows that repeat a stored key (docs/spec/data.md#compaction), the
+/// delete of its open number, and the checkpoint of the run in its job row.
+async fn acknowledge(
+    pg: &mut Client,
+    writer: BodyWriter,
+    epoch: &Epoch,
+    chain_ms: u64,
+    job: i64,
+    checkpoint: &str,
+) -> Result<(), Error> {
+    let at = "acknowledge a block of an import";
+    let tx = pg.transaction().await.map_err(pg_error(at))?;
+    batch::add(
+        &tx,
+        writer,
+        epoch.number,
+        epoch.w_ms,
+        epoch.ins,
+        epoch.rows(),
+        chain_ms,
+    )
+    .await?;
+    for (part, rows) in epoch.stored_bodies(&HashSet::new()) {
+        let part = i32::try_from(part).unwrap_or(i32::MAX);
+        repeats::add(&tx, repeats::Table::Events, part, rows).await?;
+    }
+    open_epoch::acknowledged(&tx, epoch.number).await?;
+    tx.execute(
+        "UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || $1::text::jsonb WHERE id = $2",
+        &[&checkpoint, &job],
+    )
+    .await
+    .map_err(pg_error(at))?;
+    tx.commit().await.map_err(pg_error(at))
+}
+
+impl ImportWriter {
+    /// The writer with `clock` for the seal time of its blocks; without it the wall clock.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> ImportWriter {
+        self.clock = clock;
+        self
+    }
+
+    /// The id of the `job` row, for `imports.job`.
+    pub fn job(&self) -> i64 {
+        self.job
+    }
+
+    /// What the acknowledged blocks of an earlier process set: the run goes on after it. Empty for a new run.
+    pub fn checkpoint(&self) -> &Checkpoint {
+        &self.checkpoint
+    }
+
+    /// Writes one block and acknowledges it, with the keys of `checkpoint` in the checkpoint of the run. A body goes in when the record does not hold its id, or
+    /// holds it at a poorer level: then with the stored insert day (docs/spec/data.md#events, "`ins` of a stored id").
+    /// While a prune holds `prune_pause`, the block waits before its first row, with the job lock free
+    /// (docs/spec/collect.md#prune-pause, step 3). An error ends the run.
+    pub async fn block(&self, block: Block, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {
+        let written = async {
+            let _in_flight = self.pass_the_gate().await?;
+            self.write(block.0, checkpoint).await
+        }
+        .await;
+        if written.is_err() {
+            self.session.lock().await.take();
+        }
+        written
+    }
+
+    /// Sets the job row `done` and frees the job lock. Every block is on disk by then: the tables of the record sync each
+    /// insert.
+    pub async fn finish(self) -> Result<(), Error> {
+        let (job, key) = (self.job, lock::Key::import(self.run));
+        self.on_session("end the job row", async |pg| {
+            pg.batch_execute(&format!(
+                "UPDATE job SET state = 'done', ended = now() WHERE id = {job}; SELECT pg_advisory_unlock({})",
+                key.sql()
+            ))
+            .await
+            .map_err(pg_error("end the job row"))
+        })
+        .await
+    }
+
+    async fn write(&self, mut epoch: Epoch, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {
+        // Before the number is taken: while it is open, the walk by arrival ends below it.
+        self.copy_registry(&epoch).await?;
+        let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
+        let (new, richer) = epoch.keep_richer(fallback::stored(&self.ch, &keys).await?);
+
+        let start = Instant::now();
+        let sealed = self.clock.now_ms();
+        let writer = BodyWriter::Import(self.run);
+        epoch.number = self
+            .on_session("take an epoch number", async |pg| {
+                open_epoch::take(pg, writer, sealed).await
+            })
+            .await?;
+        epoch.seal(sealed, sealed);
+        for s in epoch.sightings.values_mut() {
+            s.src = self.run.get();
+        }
+        let epoch = &epoch;
+        self.insert("by_arrival", &by_arrival_rows(epoch)).await?;
+        for rows in event_months(epoch).into_values() {
+            self.insert_refs("events", &rows).await?;
+        }
+        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
+        let (id_index, tags) = (id_index_rows(epoch), tag_rows(epoch));
+        let (by_time, by_author) = (by_time_rows(epoch), by_author_rows(epoch));
+        tokio::try_join!(
+            self.insert_refs("sightings", &sightings),
+            self.insert("id_index", &id_index),
+            self.insert("tags", &tags),
+            self.insert("by_time", &by_time),
+            self.insert("by_author", &by_author),
+        )?;
+        let rows = epoch.rows();
+        // An object of JSON values always serializes.
+        let checkpoint = serde_json::to_string(checkpoint).unwrap_or_default();
+        let chain_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.on_session("acknowledge a block", async |pg| {
+            acknowledge(pg, writer, epoch, chain_ms, self.job, &checkpoint).await
+        })
+        .await?;
+        tracing::debug!(
+            run = self.run,
+            epoch = epoch.number,
+            rows,
+            chain_ms,
+            "import block acknowledged"
+        );
+        Ok(BlockAck {
+            epoch: epoch.number,
+            new,
+            richer,
+            known: count(keys.len()) - new - richer,
+            sightings: count(sightings.len()),
+        })
+    }
+
+    /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.
+    async fn pass_the_gate(&self) -> Result<RwLockReadGuard<'_, ()>, Error> {
+        let open = self.gate.read().await;
+        if !self.prune_pause().await? {
+            return Ok(open);
+        }
+        drop(open);
+        // Alone once the blocks in flight have ended.
+        let alone = self.gate.write().await;
+        while self.prune_pause().await? {
+            tracing::info!(
+                run = self.run,
+                "the import waits: a prune holds prune_pause"
+            );
+            self.on_lock("free the job lock", async |lock| {
+                lock.unlock("free the job lock for a prune").await
+            })
+            .await?;
+            while self.prune_pause().await? {
+                tokio::time::sleep(POLL).await;
+            }
+            let taken = self
+                .on_lock("take the job lock", async |lock| {
+                    lock.lock_within(LOCK_WAIT).await
+                })
+                .await?;
+            if !taken {
+                return Err(self.error("another process took it during the pause of a prune"));
+            }
+        }
+        Ok(alone.downgrade())
+    }
+
+    /// Whether a session holds `prune_pause`, read on the session of the job lock.
+    async fn prune_pause(&self) -> Result<bool, Error> {
+        self.on_session("read prune_pause", async |pg| {
+            lock::held(pg, &lock::Key::PRUNE_PAUSE).await
+        })
+        .await
+    }
+
+    /// The copies of the relays that the sightings cite, and of their hosts, before the first row that cites them.
+    async fn copy_registry(&self, epoch: &Epoch) -> Result<(), Error> {
+        let mut copied = self.copied.lock().await;
+        let relays = epoch.relays();
+        if relays.is_subset(&copied.relays) {
+            return Ok(());
+        }
+        let known = (&copied.relays, &copied.hosts);
+        let (hosts, relays) = self
+            .on_session("read the registry rows", async |pg| {
+                registry_rows(pg, &relays, HashMap::new(), known).await
+            })
+            .await?;
+        self.insert("hosts", &hosts).await?;
+        copied.hosts.extend(hosts.iter().map(|h| h.id));
+        self.insert("relays", &relays).await?;
+        copied.relays.extend(relays.iter().map(|r| r.id));
+        Ok(())
+    }
+
+    async fn insert<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+        &self,
+        table: &'static str,
+        rows: &[T],
+    ) -> Result<(), Error> {
+        self.insert_refs(table, &rows.iter().collect::<Vec<_>>())
+            .await
+    }
+
+    /// One INSERT of `rows` into `table` with an import id of its own, with no deadline; none when there is no row. It
+    /// goes out only after an answer on the session of the job lock: an import that lost that session sends nothing more
+    /// (docs/spec/data.md#writer-stopped).
+    async fn insert_refs<T: clickhouse::RowOwned + clickhouse::RowWrite>(
+        &self,
+        table: &'static str,
+        rows: &[&T],
+    ) -> Result<(), Error> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.on_lock("prove the job lock", async |lock| {
+            lock.prove("prove the job lock of the import").await
+        })
+        .await?;
+        send(&self.ch, table, rows, Some(self.ids.next()))
+            .await
+            .map_err(|e| {
+                self.ids
+                    .error(&format!("insert {table} of import {}", self.run), e)
+            })
+    }
+
+    /// `on_lock` with the client of the session.
+    async fn on_session<T>(
+        &self,
+        at: &str,
+        call: impl AsyncFnOnce(&mut Client) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.on_lock(at, async |lock| call(&mut lock.pg).await)
+            .await
+    }
+
+    /// Runs `call` on the session of the job lock, one call at a time. An error, no answer in `COMMIT_CEILING`, or a
+    /// caller that drops the call, ends the run: what the session holds is not known then, so nothing more goes out
+    /// after it.
+    async fn on_lock<T>(
+        &self,
+        at: &str,
+        call: impl AsyncFnOnce(&mut JobLock) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut session = self.session.lock().await;
+        let mut lock = session
+            .take()
+            .ok_or_else(|| self.error("it has ended: a request or a block failed"))?;
+        let answer = tokio::time::timeout(COMMIT_CEILING, call(&mut lock))
+            .await
+            .unwrap_or_else(|_| {
+                Err(Error::Timeout {
+                    at: format!("{at} of import {}", self.run),
+                    after_s: COMMIT_CEILING.as_secs(),
+                })
+            })?;
+        *session = Some(lock);
+        Ok(answer)
+    }
+
+    fn error(&self, reason: &'static str) -> Error {
+        Error::Import {
+            run: self.run,
+            reason,
+        }
+    }
+}

@@ -30,8 +30,9 @@ pub(crate) const SEAL_DAY: u16 = 20_796;
 pub(crate) const W_MS: i64 = SEAL_MS - 300_000;
 
 /// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
-pub(crate) const STEPS: [&str; 7] = [
+pub(crate) const STEPS: [&str; 8] = [
     "relays",
+    "by_arrival",
     "events",
     "sightings",
     "id_index",
@@ -82,6 +83,11 @@ pub(crate) async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
 /// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
 /// other content. The store tests have no signer, and the writer stores what `admit` passed.
 pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    known_copy_at(e, relay, recv_ms, Level::Full)
+}
+
+/// `known_copy` with every kind at `level`.
+pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Level) -> Admitted {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -93,7 +99,8 @@ pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let digest: [u8; 32] = Sha256::digest(e.sig).into();
-    admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
+    let policy = KindPolicy::all(level);
+    admit(&r, &policy, 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
 }
 
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
@@ -224,6 +231,7 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for (table, columns) in [
         ("relays", "* EXCEPT (discovered_at)"),
+        ("by_arrival", "*"),
         ("events", "*"),
         ("sightings", "*"),
         ("id_index", "*"),

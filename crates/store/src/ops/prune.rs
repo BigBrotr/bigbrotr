@@ -65,7 +65,7 @@ pub enum Poorer {
 }
 
 impl Poorer {
-    fn level(self) -> Level {
+    pub(crate) fn level(self) -> Level {
         match self {
             Poorer::Lean => Level::Lean,
             Poorer::Meta => Level::Meta,
@@ -972,7 +972,7 @@ async fn finish_locked(
 pub async fn pause_held(store: &Store) -> Result<bool, Error> {
     store
         .postgres_run(Again::Always, |pg| async move {
-            lock::held(pg, Key::PRUNE_PAUSE).await
+            lock::held(pg, &Key::PRUNE_PAUSE).await
         })
         .await
 }

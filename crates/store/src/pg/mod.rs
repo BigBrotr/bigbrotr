@@ -25,9 +25,10 @@ use crate::{Error, Store, pg_error, registry};
 use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
+use rows::open_epoch::BodyWriter;
 use rows::{
-    collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats, text_enum,
-    wanted,
+    batch, collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats,
+    text_enum, wanted,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -490,7 +491,7 @@ impl Store {
     /// collect could not take the lock then either.
     pub async fn collect_locked(&self) -> Result<bool, Error> {
         self.postgres_run(Again::Always, |pg| async move {
-            lock::held(pg, Key::COLLECT).await
+            lock::held(pg, &Key::COLLECT).await
         })
         .await
     }
@@ -1204,20 +1205,16 @@ pub(crate) async fn commit_epoch(
     ))
     .await
     .map_err(pg_error(at))?;
-    let number = i64::try_from(ack.epoch).unwrap_or(i64::MAX);
-    let ins = i32::from(epoch.ins());
-    let rows = i64::try_from(ack.rows).unwrap_or(i64::MAX);
-    let chain_ms = i32::try_from(ack.chain_ms).unwrap_or(i32::MAX);
-    let xid: String = pg
-        .query_one(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES ($1, 'collect', timestamptz 'epoch' + $2::bigint * interval '1 millisecond', $3, $4, $5) \
-             RETURNING pg_current_xact_id()::text",
-            &[&number, &ack.w_ms, &ins, &rows, &chain_ms],
-        )
-        .await
-        .map_err(pg_error(at))?
-        .get(0);
+    let xid = batch::add(
+        pg,
+        BodyWriter::Collect,
+        ack.epoch,
+        ack.w_ms,
+        epoch.ins(),
+        ack.rows,
+        u64::from(ack.chain_ms),
+    )
+    .await?;
     // Kept before COMMIT is sent: an answer lost after it must still find this transaction.
     let sent = sent.insert(Sent {
         epoch: ack.epoch,
@@ -1266,7 +1263,7 @@ pub(crate) async fn commit_epoch(
     }
     sent.deleted = deleted;
     for &table in skipped {
-        marked_day::mark(pg, table, ins, epoch.sealed_at()).await?;
+        marked_day::mark(pg, table, i32::from(epoch.ins()), epoch.sealed_at()).await?;
     }
     // In the transaction of W: the rows count once, with the epoch that wrote them (docs/spec/data.md#compaction).
     for &(tbl, part, rows) in repeated {
@@ -1274,7 +1271,7 @@ pub(crate) async fn commit_epoch(
     }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
-    open_epoch::acknowledged(pg, number).await?;
+    open_epoch::acknowledged(pg, ack.epoch).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(deleted)
 }
@@ -1367,7 +1364,8 @@ mod tests {
     async fn take_waits_only_for_its_last_backend() {
         let db = TempDb::new().await;
         let pg = db.postgres();
-        let key = Key::COLLECT.sql();
+        let key = Key::COLLECT;
+        let key = key.sql();
         pg.execute(&format!("SELECT pg_advisory_lock({key})"), &[])
             .await
             .unwrap();

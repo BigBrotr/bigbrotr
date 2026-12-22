@@ -978,7 +978,8 @@ mod chain {
         202_612, 202_611, 202_301, 202_302, 202_303, 202_304, 202_305,
     ];
     /// The steps that a random epoch can refuse.
-    const FAULTS: [&str; 6] = [
+    const FAULTS: [&str; 7] = [
+        "by_arrival",
         "events",
         "sightings",
         "id_index",

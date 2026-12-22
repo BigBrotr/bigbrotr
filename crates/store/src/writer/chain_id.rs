@@ -1,10 +1,12 @@
 //! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
-//! `chain:<database>:<table>:<token>`, and the census ids, `census:<database>:<table>:<token>`. The one code that builds
-//! them, stops the inserts that carry one, and counts those that run. The token is the PostgreSQL row `chain_token`,
+//! `chain:<database>:<table>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
+//! `import:<database>:<run>:<n>:<token>`. The one code that builds them, stops the inserts that carry one, and counts
+//! those that run. The token is the PostgreSQL row `chain_token`,
 //! which no ClickHouse user can read, so no other user can hold an id and stop a writer.
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{Error, ch_error, pg_error};
 
@@ -32,6 +34,7 @@ impl Form {
             Form::Collect => &[
                 "relays",
                 "hosts",
+                "by_arrival",
                 "events",
                 "sightings",
                 "checks",
@@ -66,6 +69,102 @@ struct Installation {
     token: String,
 }
 
+impl Installation {
+    /// The database of `ch`, with the token of the PostgreSQL database of `pg`.
+    async fn read(
+        ch: &clickhouse::Client,
+        pg: &tokio_postgres::Client,
+    ) -> Result<Installation, Error> {
+        let database: String = ch
+            .query("SELECT currentDatabase()")
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the database"))?;
+        let token: String = pg
+            .query_one("SELECT token::text FROM chain_token WHERE id = 1", &[])
+            .await
+            .map_err(pg_error("read the chain token"))?
+            .get(0);
+        Ok(Installation { database, token })
+    }
+
+    /// `:<token>`, the end of every id.
+    fn end(&self) -> String {
+        format!(":{}", self.token)
+    }
+
+    /// The queries of `system.processes` with an id of this installation that starts with `start`. Only the column
+    /// `query_id` is read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
+    async fn running(&self, ch: &clickhouse::Client, start: &str) -> Result<u64, Error> {
+        ch.query(
+            "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
+        )
+        .bind(start)
+        .bind(self.end())
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the inserts that run"))
+    }
+
+    /// The error `e` of a request with an id, at the step `at`, with the token replaced in the text of the engine: no
+    /// error carries it into a log.
+    fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
+        match e {
+            clickhouse::error::Error::BadResponse(text) if text.contains(&self.token) => {
+                ch_error(at)(clickhouse::error::Error::BadResponse(
+                    text.replace(&self.token, "<token>"),
+                ))
+            }
+            e => ch_error(at)(e),
+        }
+    }
+}
+
+/// The ids of the inserts of one import run. No `Debug`: the token enters no log (docs/spec/security.md#logs).
+pub(crate) struct ImportIds {
+    run: NonZeroU16,
+    installation: Installation,
+    /// The inserts of this process that have an id: each gets its own, so its parallel streams and its next insert never
+    /// meet an id that the server still lists (#1518).
+    given: AtomicU64,
+}
+
+impl ImportIds {
+    /// The ids of `run` in the database of `ch`, with the token of the PostgreSQL database of `pg`.
+    pub(crate) async fn read(
+        ch: &clickhouse::Client,
+        pg: &tokio_postgres::Client,
+        run: NonZeroU16,
+    ) -> Result<ImportIds, Error> {
+        Ok(ImportIds {
+            run,
+            installation: Installation::read(ch, pg).await?,
+            given: AtomicU64::new(0),
+        })
+    }
+
+    /// The id of the next insert of the run.
+    pub(crate) fn next(&self) -> String {
+        let n = self.given.fetch_add(1, Ordering::Relaxed);
+        format!("{}{n}{}", self.start(), self.installation.end())
+    }
+
+    /// `import:<database>:<run>:`, the start of every id of the run.
+    fn start(&self) -> String {
+        format!("import:{}:{}:", self.installation.database, self.run)
+    }
+
+    /// The inserts of the run that run now, of this process and of an earlier one.
+    pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
+        self.installation.running(ch, &self.start()).await
+    }
+
+    /// The error `e` of an insert with an id of the run, at the step `at`, with no token in it.
+    pub(crate) fn error(&self, at: &str, e: clickhouse::error::Error) -> Error {
+        self.installation.error(at, e)
+    }
+}
+
 /// The ids of one form of one installation. No `Debug`: the token enters no log (docs/spec/security.md#logs).
 pub(crate) struct ChainIds {
     form: Form,
@@ -84,20 +183,8 @@ impl ChainIds {
         pg: &tokio_postgres::Client,
         form: Form,
     ) -> Result<ChainIds, Error> {
-        let database: String = ch
-            .query("SELECT currentDatabase()")
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the database"))?;
-        let token: String = pg
-            .query_one("SELECT token::text FROM chain_token WHERE id = 1", &[])
-            .await
-            .map_err(pg_error("read the chain token"))?
-            .get(0);
-        Ok(ChainIds::new(
-            form,
-            Arc::new(Installation { database, token }),
-        ))
+        let installation = Arc::new(Installation::read(ch, pg).await?);
+        Ok(ChainIds::new(form, installation))
     }
 
     fn new(form: Form, installation: Arc<Installation>) -> ChainIds {
@@ -119,17 +206,12 @@ impl ChainIds {
 
     /// The id of the inserts into `table`, one of the tables of the form.
     pub(crate) fn id(&self, table: &str) -> String {
-        format!("{}{table}{}", self.start(), self.end())
+        format!("{}{table}{}", self.start(), self.installation.end())
     }
 
     /// `<word>:<database>:`, the start of every id of the form.
     fn start(&self) -> String {
         format!("{}:{}:", self.form.word(), self.installation.database)
-    }
-
-    /// `:<token>`, the end of every id.
-    fn end(&self) -> String {
-        format!(":{}", self.installation.token)
     }
 
     /// A request with the chain id of `table` is sent. Returns whether every earlier request of this writer with that
@@ -211,40 +293,26 @@ impl ChainIds {
         Ok(())
     }
 
-    /// The queries of `system.processes` with an id of the form of this installation. Only the column `query_id` is
-    /// read, the one that `collect` may read; a user without it gets the engine's `ACCESS_DENIED`.
+    /// The queries of `system.processes` with an id of the form of this installation.
     pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
-        ch.query(
-            "SELECT count() FROM system.processes WHERE startsWith(query_id, ?) AND endsWith(query_id, ?)",
-        )
-        .bind(self.start())
-        .bind(self.end())
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the chain inserts that run"))
+        self.installation.running(ch, &self.start()).await
     }
 
     /// The error `e` of a request with the id of `table`, at the step `at`. Code 216 holds the id, and so the token,
-    /// in its text: it becomes `Error::ChainHeld`, which names the table only. Any other engine text that holds the
-    /// token gets it replaced, so no error of a request with an id carries it into a log.
+    /// in its text: it becomes `Error::ChainHeld`, which names the table only. Any other engine text gets the token
+    /// replaced (`Installation::error`).
     pub(crate) fn error(
         &self,
         table: &'static str,
         at: &str,
         e: clickhouse::error::Error,
     ) -> Error {
-        let token = self.installation.token.as_str();
-        match e {
-            clickhouse::error::Error::BadResponse(text) if text.contains(HELD) => {
-                Error::ChainHeld {
-                    table,
-                    form: self.form.word(),
-                }
-            }
-            clickhouse::error::Error::BadResponse(text) if text.contains(token) => ch_error(at)(
-                clickhouse::error::Error::BadResponse(text.replace(token, "<token>")),
-            ),
-            e => ch_error(at)(e),
+        if ChainIds::held(&e) {
+            return Error::ChainHeld {
+                table,
+                form: self.form.word(),
+            };
         }
+        self.installation.error(at, e)
     }
 }

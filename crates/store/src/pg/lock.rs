@@ -2,68 +2,66 @@
 //! "a session holds it", and the job lock on a session of its own. The schema lock of `migrate` is in
 //! `migrations::lock`.
 
+use std::borrow::Cow;
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use tokio_postgres::{Client, GenericClient};
 
+use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, pg_error};
 
 /// An advisory lock key: the SQL of its one bigint, as `pg_advisory_lock(bigint)` takes it. `pg_locks` shows the
 /// bigint as two halves, `classid` the high one and `objid` the low one, with `objsubid` 1 (the PostgreSQL manual,
 /// "Advisory locks"). A job lock is named: its key is `hashtext(name)`, so other processes take it by its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
     /// The name in logs and errors.
-    pub(crate) name: &'static str,
-    sql: &'static str,
+    pub(crate) name: Cow<'static, str>,
+    sql: Cow<'static, str>,
 }
 
 impl Key {
     /// "bbcollec": the lock of the one collect of a database.
-    pub(crate) const COLLECT: Key = Key {
-        name: "collect",
-        sql: "x'6262636f6c6c6563'::bigint",
-    };
+    pub(crate) const COLLECT: Key = Key::new("collect", "x'6262636f6c6c6563'::bigint");
     /// "bbcensus": the lock of the one census of a database.
-    pub(crate) const CENSUS: Key = Key {
-        name: "census",
-        sql: "x'626263656e737573'::bigint",
-    };
+    pub(crate) const CENSUS: Key = Key::new("census", "x'626263656e737573'::bigint");
     /// "bbepochn": a take of an epoch number holds it to the end of its transaction (docs/spec/flow.md#epoch-number). No
     /// hash, as a job lock has: a job of the same hash would stop the chain of collect while it runs.
-    pub(crate) const EPOCH_NUMBER: Key = Key {
-        name: "epoch_number",
-        sql: "x'626265706f63686e'::bigint",
-    };
+    pub(crate) const EPOCH_NUMBER: Key = Key::new("epoch_number", "x'626265706f63686e'::bigint");
     /// One compaction at a time.
-    pub(crate) const COMPACT: Key = Key {
-        name: "compact",
-        sql: "hashtext('compact')::bigint",
-    };
+    pub(crate) const COMPACT: Key = Key::new("compact", "hashtext('compact')::bigint");
     /// One prune action at a time (docs/spec/data.md#prune-restart).
-    pub(crate) const PRUNE: Key = Key {
-        name: "prune",
-        sql: "hashtext('prune')::bigint",
-    };
+    pub(crate) const PRUNE: Key = Key::new("prune", "hashtext('prune')::bigint");
     /// Collect pauses while a session holds it (docs/spec/collect.md#prune-pause).
-    pub(crate) const PRUNE_PAUSE: Key = Key {
-        name: "prune_pause",
-        sql: "hashtext('prune_pause')::bigint",
-    };
+    pub(crate) const PRUNE_PAUSE: Key = Key::new("prune_pause", "hashtext('prune_pause')::bigint");
     /// One writer at the backup target (docs/spec/deploy.md#backup).
-    pub(crate) const BACKUP: Key = Key {
-        name: "backup",
-        sql: "hashtext('backup')::bigint",
-    };
+    pub(crate) const BACKUP: Key = Key::new("backup", "hashtext('backup')::bigint");
+
+    const fn new(name: &'static str, sql: &'static str) -> Key {
+        Key {
+            name: Cow::Borrowed(name),
+            sql: Cow::Borrowed(sql),
+        }
+    }
+
+    /// The lock of the one process that writes the import run `run`, by the name of its job (docs/spec/data.md#import).
+    pub(crate) fn import(run: NonZeroU16) -> Key {
+        let name = BodyWriter::Import(run).to_string();
+        Key {
+            sql: format!("hashtext('{name}')::bigint").into(),
+            name: name.into(),
+        }
+    }
 
     /// The SQL of the bigint.
-    pub(crate) fn sql(self) -> &'static str {
-        self.sql
+    pub(crate) fn sql(&self) -> &str {
+        &self.sql
     }
 
     /// The SQL condition that a session of this database holds this lock: any holder counts, also a shared one.
-    pub(crate) fn held_sql(self) -> String {
-        held_sql(self.sql)
+    pub(crate) fn held_sql(&self) -> String {
+        held_sql(&self.sql)
     }
 }
 
@@ -84,7 +82,7 @@ pub(crate) fn holders_sql(key: &str) -> String {
 }
 
 /// Whether a session of this database holds `key`.
-pub(crate) async fn held(c: &impl GenericClient, key: Key) -> Result<bool, Error> {
+pub(crate) async fn held(c: &impl GenericClient, key: &Key) -> Result<bool, Error> {
     c.query_one(&format!("SELECT {}", key.held_sql()), &[])
         .await
         .map(|r| r.get(0))
@@ -92,6 +90,20 @@ pub(crate) async fn held(c: &impl GenericClient, key: Key) -> Result<bool, Error
             "read the holder of the lock {}",
             key.name
         )))
+}
+
+/// Takes the lock `key` with no wait until the end of the transaction `tx`; false while another session holds it.
+pub(crate) async fn try_in_transaction(
+    tx: &tokio_postgres::Transaction<'_>,
+    key: &Key,
+) -> Result<bool, Error> {
+    tx.query_one(
+        &format!("SELECT pg_try_advisory_xact_lock({})", key.sql),
+        &[],
+    )
+    .await
+    .map(|r| r.get(0))
+    .map_err(pg_error(format!("take the lock {}", key.name)))
 }
 
 /// A job lock on a PostgreSQL session of its own: the lock ends with the session, so a crash frees it, and no other
@@ -105,7 +117,7 @@ pub(crate) struct JobLock {
 impl JobLock {
     /// The lock when it is free; `None` while another session holds it.
     pub(crate) async fn try_take(store: &Store, key: Key) -> Result<Option<JobLock>, Error> {
-        let pg = session(store, key).await?;
+        let pg = session(&store.pg_config, &key).await?;
         let got: bool = pg
             .query_one(&format!("SELECT pg_try_advisory_lock({})", key.sql), &[])
             .await
@@ -116,7 +128,7 @@ impl JobLock {
 
     /// The lock, waited for with no bound.
     pub(crate) async fn take(store: &Store, key: Key) -> Result<JobLock, Error> {
-        let pg = session(store, key).await?;
+        let pg = session(&store.pg_config, &key).await?;
         pg.execute(&format!("SELECT pg_advisory_lock({})", key.sql), &[])
             .await
             .map_err(pg_error(format!("take the job lock {}", key.name)))?;
@@ -129,26 +141,35 @@ impl JobLock {
         key: Key,
         wait: Duration,
     ) -> Result<Option<JobLock>, Error> {
-        let at = format!("take the job lock {}", key.name);
-        let pg = session(store, key).await?;
+        let pg = session(&store.pg_config, &key).await?;
+        let lock = JobLock { pg, key };
+        Ok(lock.lock_within(wait).await?.then_some(lock))
+    }
+
+    /// Takes the lock on this session after an `unlock`, waited for up to `wait`; false at the bound.
+    pub(crate) async fn lock_within(&self, wait: Duration) -> Result<bool, Error> {
+        let at = format!("take the job lock {}", self.key.name);
         let ms = wait.as_millis().max(1);
-        pg.batch_execute(&format!("SET lock_timeout = {ms}"))
+        self.pg
+            .batch_execute(&format!("SET lock_timeout = {ms}"))
             .await
             .map_err(pg_error(at.clone()))?;
-        match pg
-            .execute(&format!("SELECT pg_advisory_lock({})", key.sql), &[])
+        match self
+            .pg
+            .execute(&format!("SELECT pg_advisory_lock({})", self.key.sql), &[])
             .await
         {
             Ok(_) => {}
             Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE) => {
-                return Ok(None);
+                return Ok(false);
             }
             Err(e) => return Err(pg_error(at)(e)),
         }
-        pg.batch_execute("RESET lock_timeout")
+        self.pg
+            .batch_execute("RESET lock_timeout")
             .await
             .map_err(pg_error("reset the lock wait"))?;
-        Ok(Some(JobLock { pg, key }))
+        Ok(true)
     }
 
     /// Proves that the session still holds the lock. With no answer (a PostgreSQL restart, a terminated backend)
@@ -165,7 +186,12 @@ impl JobLock {
     /// session lock only at the unlock or at the end of the session. An unlock that finds no lock is an error of the
     /// statement, so it takes the path of a session that ended.
     pub(crate) async fn release(self, at: &str) -> Result<(), Error> {
-        let (key, name) = (self.key.sql, self.key.name);
+        self.unlock(at).await
+    }
+
+    /// `release` that keeps the session, which takes the lock again with `lock_within`.
+    pub(crate) async fn unlock(&self, at: &str) -> Result<(), Error> {
+        let Key { sql: key, name } = &self.key;
         self.pg
             .batch_execute(&format!(
                 "DO $$ BEGIN IF NOT pg_advisory_unlock({key}) THEN \
@@ -177,16 +203,15 @@ impl JobLock {
 }
 
 /// A new PostgreSQL session for the job lock `key`.
-async fn session(store: &Store, key: Key) -> Result<Client, Error> {
-    let (client, connection) = store
-        .pg_config
+async fn session(config: &tokio_postgres::Config, key: &Key) -> Result<Client, Error> {
+    let (client, connection) = config
         .connect(tokio_postgres::NoTls)
         .await
         .map_err(pg_error(format!("connect for the job lock {}", key.name)))?;
-    let name = key.name;
+    let name = key.name.clone();
     tokio::spawn(async move {
         if let Err(e) = connection.await {
-            tracing::warn!(error = %e, lock = name, "connection of a job lock ended");
+            tracing::warn!(error = %e, lock = &*name, "connection of a job lock ended");
         }
     });
     Ok(client)

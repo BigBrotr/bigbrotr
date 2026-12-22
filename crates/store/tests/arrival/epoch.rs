@@ -1,3 +1,5 @@
+use std::num::NonZeroU16;
+
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Hot;
@@ -8,7 +10,7 @@ use crate::chain_common::*;
 /// The key of the lock `epoch_number` as docs/spec/data.md#postgresql names it: "bbepochn".
 const EPOCH_NUMBER: i64 = 0x6262_6570_6f63_686e;
 
-async fn session(db: &TempDb) -> Client {
+pub(crate) async fn session(db: &TempDb) -> Client {
     let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -16,8 +18,12 @@ async fn session(db: &TempDb) -> Client {
     client
 }
 
+fn of_run(n: u16) -> BodyWriter {
+    BodyWriter::Import(NonZeroU16::new(n).unwrap())
+}
+
 /// The rows of `open_epoch`, by number.
-async fn open_rows(db: &TempDb) -> Vec<(i64, String)> {
+pub(crate) async fn open_rows(db: &TempDb) -> Vec<(i64, String)> {
     db.postgres()
         .query("SELECT epoch, writer FROM open_epoch ORDER BY epoch", &[])
         .await
@@ -57,7 +63,7 @@ async fn acknowledge(db: &TempDb, epoch: i64) {
 async fn numbers_rise_across_writers() {
     let db = TempDb::new().await;
     let (collect, import) = (session(&db).await, session(&db).await);
-    let run = BodyWriter::Import(7);
+    let run = of_run(7);
     assert_eq!(
         open_epoch::take(&collect, BodyWriter::Collect, 1_000)
             .await
@@ -213,9 +219,7 @@ async fn lost_take_leaves_no_open_row() {
     let second = run.epoch().await.epoch;
     assert_eq!(open_rows(&db).await, [(1, "import:4".to_owned())]);
     assert_eq!(
-        open_epoch::release(db.postgres(), BodyWriter::Import(4))
-            .await
-            .unwrap(),
+        open_epoch::release(db.postgres(), of_run(4)).await.unwrap(),
         1
     );
     assert_eq!(end().await, Some(second));
@@ -228,8 +232,8 @@ async fn lost_take_leaves_no_open_row() {
 fn writer_names() {
     for (writer, name) in [
         (BodyWriter::Collect, "collect"),
-        (BodyWriter::Import(1), "import:1"),
-        (BodyWriter::Import(u16::MAX), "import:65535"),
+        (of_run(1), "import:1"),
+        (of_run(u16::MAX), "import:65535"),
     ] {
         assert_eq!(writer.to_string(), name);
         assert_eq!(BodyWriter::parse(name), Some(writer));
@@ -240,6 +244,7 @@ fn writer_names() {
         "census",
         "import",
         "import:",
+        "import:0",
         "import:65536",
         "import:-1",
         "import:+1",

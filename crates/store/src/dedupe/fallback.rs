@@ -60,6 +60,14 @@ struct Row {
     ins: u16,
 }
 
+/// What `events` holds of an id: its richest level, as `events.level`, and its first insert day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
+pub(crate) struct Stored {
+    pub(crate) id: [u8; 32],
+    pub(crate) level: i8,
+    pub(crate) ins: u16,
+}
+
 /// The keys of `keys` that `events` holds. One read per `BATCH` keys; none for no key.
 pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
     read(store.clickhouse(), keys).await
@@ -67,6 +75,32 @@ pub async fn resolve(store: &Store, keys: &[Key]) -> Result<Vec<Found>, Error> {
 
 /// `resolve` with the client `ch`: the writer reads with its own user (`Writer::complete_journal`).
 pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Found>, Error> {
+    let rows: Vec<Row> = rows(ch, keys, "kind, pubkey, created_at, id, min(ins) AS ins").await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Found {
+            key: Key {
+                kind: Kind(r.kind),
+                pubkey: PubKey(r.pubkey),
+                created_at: r.created_at,
+                id: EventId(r.id),
+            },
+            ins: r.ins,
+        })
+        .collect())
+}
+
+/// `read` with the stored level of each key: an import writes a body again only at a richer level
+/// (docs/spec/data.md#import).
+pub(crate) async fn stored(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Stored>, Error> {
+    rows(ch, keys, "id, max(level) AS level, min(ins) AS ins").await
+}
+
+/// `columns` of each key of `keys` that `events` holds, one row a key.
+async fn rows<R>(ch: &clickhouse::Client, keys: &[Key], columns: &str) -> Result<Vec<R>, Error>
+where
+    R: clickhouse::RowOwned + clickhouse::RowRead,
+{
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
         let mut data = Vec::with_capacity(batch.len() * KEY_BYTES);
@@ -87,7 +121,7 @@ pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Fo
             .collect();
         // The offsets are those of `KEY_BYTES`, from 1.
         let sql = format!(
-            "SELECT kind, pubkey, created_at, id, min(ins) AS ins FROM events \
+            "SELECT {columns} FROM events \
              WHERE (kind, pubkey, created_at, id) IN (\
              WITH unhex(concat({})) AS bytes \
              SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
@@ -101,19 +135,11 @@ pub(crate) async fn read(ch: &clickhouse::Client, keys: &[Key]) -> Result<Vec<Fo
         for (n, field) in fields.into_iter().enumerate() {
             query = query.param(&format!("k{n}"), field);
         }
-        let rows = query
-            .fetch_all::<Row>()
+        let rows: Vec<R> = query
+            .fetch_all()
             .await
             .map_err(ch_error("fallback read of the events key"))?;
-        found.extend(rows.into_iter().map(|r| Found {
-            key: Key {
-                kind: Kind(r.kind),
-                pubkey: PubKey(r.pubkey),
-                created_at: r.created_at,
-                id: EventId(r.id),
-            },
-            ins: r.ins,
-        }));
+        found.extend(rows);
     }
     Ok(found)
 }

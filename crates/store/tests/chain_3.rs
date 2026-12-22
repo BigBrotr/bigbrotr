@@ -26,8 +26,8 @@ mod chain {
 
     use super::*;
 
-    // The v0.3 chain (#619): hosts and checks in step 1 and 3, by_time and by_author beside the other locators,
-    // samples beside the final rows, and the repeated rows of an epoch in its transaction.
+    // The whole chain: hosts and checks in step 1 and 3, by_arrival before the bodies, by_time and by_author beside the
+    // other locators, samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
@@ -36,10 +36,11 @@ mod chain {
         CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow,
     };
 
-    /// The steps of the v0.3 chain, by the table each one inserts into, in order; `batch` is the transaction.
-    const V03_STEPS: [&str; 12] = [
+    /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
+    const CHAIN_STEPS: [&str; 13] = [
         "hosts",
         "relays",
+        "by_arrival",
         "events",
         "sightings",
         "checks",
@@ -52,10 +53,11 @@ mod chain {
         "batch",
     ];
 
-    /// The tables of the v0.3 chain in ClickHouse.
-    const V03_TABLES: [&str; 11] = [
+    /// The tables of the chain in ClickHouse.
+    const CHAIN_TABLES: [&str; 12] = [
         "hosts",
         "relays",
+        "by_arrival",
         "events",
         "sightings",
         "checks",
@@ -188,16 +190,16 @@ mod chain {
                 .unwrap();
             out.push((table.to_owned(), text.to_vec()));
         }
-        for table in V03_TABLES {
+        for table in CHAIN_TABLES {
             let n = ch_count(db, &format!("SELECT count() FROM {table}")).await;
             out.push((format!("{table} rows"), n.to_string().into_bytes()));
         }
         out
     }
 
-    // Property: a commit stopped at any step of the v0.3 chain (the right to insert into the table of that step
-    // revoked for real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no
-    // cursor, no sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
+    // Property: a commit stopped at any step of the chain (the right to insert into the table of that step revoked for
+    // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no cursor, no
+    // sighting without its body, and no body of an epoch whose `by_arrival` rows were refused. After the grant, the same epoch leaves the record of a run with no fault,
     // `checks` row for row and every table with the rows of one insert: a step that the engine acknowledged is not
     // sent again. Source of truth: a database that ran the epoch with no fault, and the invariant queries of
     // docs/spec/data.md#write-chain.
@@ -217,7 +219,7 @@ mod chain {
             assert_eq!(ack.rows, 40 + 40 * 3 + 3 + 3 * 2 + 3 * 2);
             dump_v03(&db).await
         };
-        for step in V03_STEPS {
+        for step in CHAIN_STEPS {
             let db = TempDb::without_fsync().await;
             let relays = relays(&db, 3).await;
             let hosts = hosts_of(&db, &relays).await;
@@ -236,6 +238,10 @@ mod chain {
                 "{step}"
             );
             assert_eq!(sightings_without_event(&db).await, 0, "{step}");
+            if ["hosts", "relays", "by_arrival", "events"].contains(&step) {
+                let bodies = ch_count(&db, "SELECT count() FROM events").await;
+                assert_eq!(bodies, 0, "{step}");
+            }
             allow(&db, step).await;
             let ack = w.commit(&epoch).await.unwrap();
             assert_eq!((ack.epoch, ack.w_ms), (1, W_MS), "{step}");
@@ -738,7 +744,7 @@ mod chain {
         (
             prop::collection::vec(0..POOL, 1..12),
             0..6u8,
-            prop::option::weighted(0.3, 0..V03_STEPS.len()),
+            prop::option::weighted(0.3, 0..CHAIN_STEPS.len()),
             prop::option::weighted(0.05, 0..4usize),
         )
             .prop_map(|(events, day, fault, parts)| Cover {
@@ -772,6 +778,110 @@ mod chain {
         .execute()
         .await
         .unwrap();
+    }
+
+    // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
+    // and no other row, while each other locator skips its insert (above 300 parts in a partition) and `by_arrival` has
+    // as many parts itself; `marked_day` has the days of the four and nothing of `by_arrival`. The epochs: new bodies of
+    // two months; no body; richer rows of stored ids beside new ones, one that failed at `events` first and was sent
+    // again. Source of truth: the `batch` rows and the `events` rows read by SQL: each epoch seals on a day of its own,
+    // a new body here is lean with that day as `ins`, and a full row is a richer one of the third epoch.
+    #[tokio::test]
+    async fn by_arrival_never_skipped() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 1).await;
+        let mut events = synthetic(9);
+        for (e, at) in events.iter_mut().step_by(3).zip(1_702_000_000..) {
+            e.created_at = at;
+            e.id = e.computed_id();
+        }
+        let ch = db.clickhouse();
+        ch.query("SYSTEM STOP MERGES by_arrival")
+            .execute()
+            .await
+            .unwrap();
+        for epoch in 1..=301u32 {
+            ch.query(
+                "INSERT INTO by_arrival VALUES (0, toFixedString(toString(?), 8), 1, 1, 'zzzz')",
+            )
+            .bind(epoch)
+            .execute()
+            .await
+            .unwrap();
+        }
+        for table in LOCATORS {
+            above_300_parts(&db, table).await;
+        }
+        let mut w = db.writer().await;
+        for (number, new, richer) in [
+            (1, &events[..5], &events[..0]),
+            (2, &[], &[]),
+            (3, &events[5..], &events[..3]),
+        ] {
+            let mut epoch = testkit::epoch(number);
+            let sealed = seal_of(u8::try_from(number).unwrap());
+            for e in new {
+                epoch.push(known_copy_at(e, relays[0], 1, Level::Lean), Seen::New);
+            }
+            for e in richer {
+                let ins = u16::try_from(seal_of(1) / 86_400_000).unwrap();
+                epoch.push_stored(known_copy_at(e, relays[0], 1, Level::Full), ins);
+            }
+            testkit::seal(&mut epoch, sealed, sealed - 1_000);
+            if number == 3 {
+                refuse(&db, "events").await;
+                assert!(w.commit(&epoch).await.is_err());
+                allow(&db, "events").await;
+            }
+            w.commit(&epoch).await.unwrap();
+        }
+        let batch: Vec<(i64, i32)> = db
+            .postgres()
+            .query("SELECT epoch, ins FROM batch ORDER BY epoch", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(batch.len(), 3);
+        let columns = "hex(substring(id, 1, 8)), kind, created_at, hex(substring(pubkey, 1, 4))";
+        let mut want: Vec<(u64, String, u16, u64, String)> = Vec::new();
+        for (epoch, ins) in batch {
+            let rows: Vec<(String, u16, u64, String)> = ch
+                .query(&format!(
+                    "SELECT {columns} FROM events WHERE level = 'lean' AND ins = ? OR level = 'full' AND ? = 3"
+                ))
+                .bind(ins)
+                .bind(epoch)
+                .fetch_all()
+                .await
+                .unwrap();
+            let epoch = u64::try_from(epoch).unwrap();
+            want.extend(rows.into_iter().map(|(i, k, c, p)| (epoch, i, k, c, p)));
+        }
+        want.sort();
+        assert_eq!(want.len(), 9 + 3);
+        let mut found: Vec<(u64, String, u16, u64, String)> = ch
+            .query("SELECT epoch, hex(id8), kind, created_at, hex(pk4) FROM by_arrival WHERE epoch > 0")
+            .fetch_all()
+            .await
+            .unwrap();
+        found.sort();
+        assert_eq!(found, want);
+        let marked: BTreeSet<(String, i32)> = db
+            .postgres()
+            .query("SELECT tbl::text, ins FROM marked_day", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        let days = [1, 3].map(|d| i32::try_from(seal_of(d) / 86_400_000).unwrap());
+        let skipped = LOCATORS
+            .iter()
+            .flat_map(|t| days.map(|d| (t.as_str().to_owned(), d)))
+            .collect();
+        assert_eq!(marked, skipped);
     }
 
     // Property: over 200 random epochs (new bodies and richer rows of stored ids, on 6 insert days, a right revoked at
@@ -818,9 +928,9 @@ mod chain {
                 // A refused step with no row to send, or a locator skipped above 300 parts, does not fail.
                 let mut acked = false;
                 if let Some(f) = c.fault {
-                    refuse(&db, V03_STEPS[f]).await;
+                    refuse(&db, CHAIN_STEPS[f]).await;
                     acked = w.commit(&epoch).await.is_ok();
-                    allow(&db, V03_STEPS[f]).await;
+                    allow(&db, CHAIN_STEPS[f]).await;
                 }
                 if !acked {
                     w.commit(&epoch)
@@ -1283,9 +1393,9 @@ mod chain {
         e.to_string().contains(token) || format!("{e:?}").contains(token)
     }
 
-    // Property: an `events` INSERT with the chain id whose client died still runs on the server, and the start of the
-    // next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts`; when it returns, the admin
-    // user finds that insert in `system.processes` no more, and no row of it is in `events`. Not `chain_inserts_running`
+    // Property: an `events` or `by_arrival` INSERT with its chain id whose client died still runs on the server, and the
+    // start of the next process stops it: `chain_inserts_running` is 1 before `stop_earlier_inserts`; when it returns, the admin
+    // user finds that insert in `system.processes` no more, and no row of it is in its table. Not `chain_inserts_running`
     // after the stop: it also counts the stop's own `SELECT 1`, which the server lists until a moment after its answer
     // (`earlier_running`). Source of truth: the id built here from the token read by SQL, `system.processes` as the
     // admin user, and docs/spec/data.md#writer-stopped (the server goes on with an INSERT after its client dies). The
@@ -1294,33 +1404,44 @@ mod chain {
     #[tokio::test]
     async fn earlier_insert_cancelled_at_start() {
         let db = TempDb::without_fsync().await;
-        let id = chain_id(&db, "events", &token(&db).await);
-        let ch = db.clickhouse_as("collect");
-        let insert = tokio::spawn({
-            let id = id.clone();
-            async move {
-                ch.query(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                     SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
-                     toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(400000) \
-                     WHERE sleepEachRow(0.0001) = 0 SETTINGS max_block_size = 1000",
-                )
-                .with_setting("query_id", id)
-                .execute()
-                .await
-            }
-        });
-        until_running(&db, &id, &insert).await;
-        // The client dies: its connection closes, and the server goes on with the insert.
-        insert.abort();
-        assert!(insert.await.unwrap_err().is_cancelled());
-        let collect = db.store_as("collect").await;
-        assert_eq!(collect.chain_inserts_running().await.unwrap(), 1);
-        assert_eq!(earlier_running(&db, &id).await, 1);
+        for (table, rows) in [
+            (
+                "events",
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
+                 toFixedString('', 64), [], '', 0, 'meta', 20796",
+            ),
+            (
+                "by_arrival",
+                "INSERT INTO by_arrival SELECT 1, substring(SHA256(toString(number)), 1, 8), 1, number, 'zzzz'",
+            ),
+        ] {
+            let id = chain_id(&db, table, &token(&db).await);
+            let ch = db.clickhouse_as("collect");
+            let insert = tokio::spawn({
+                let id = id.clone();
+                async move {
+                    ch.query(&format!(
+                        "{rows} FROM numbers(400000) WHERE sleepEachRow(0.0001) = 0 SETTINGS max_block_size = 1000"
+                    ))
+                    .with_setting("query_id", id)
+                    .execute()
+                    .await
+                }
+            });
+            until_running(&db, &id, &insert).await;
+            // The client dies: its connection closes, and the server goes on with the insert.
+            insert.abort();
+            assert!(insert.await.unwrap_err().is_cancelled());
+            assert_eq!(earlier_running(&db, &id).await, 1, "{table}");
+            let running = db.store_as("collect").await.chain_inserts_running().await;
+            assert!(running.unwrap() >= 1, "{table}");
 
-        db.writer().await.stop_earlier_inserts().await.unwrap();
-        assert_eq!(earlier_running(&db, &id).await, 0);
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+            db.writer().await.stop_earlier_inserts().await.unwrap();
+            assert_eq!(earlier_running(&db, &id).await, 0, "{table}");
+            let rows = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
+            assert_eq!(rows, 0, "{table}");
+        }
     }
 
     // Property: two starts that stop the same earlier insert at once leave it running no more, and an error of either
@@ -1346,8 +1467,8 @@ mod chain {
 
     // Property: a locator insert has no chain id, so the `id_index` insert of epoch n, skipped at its deadline and
     // still running on the server, does not fail epoch n + 1: its first commit returns `Ok` while both `id_index`
-    // inserts run, and `marked_day` holds the day of n. The inserts of relays, events, sightings and sessions carry
-    // the chain id of their table; the locator inserts carry none. Source of truth: a materialized view of `id_index`
+    // inserts run, and `marked_day` holds the day of n. The inserts of relays, by_arrival, events, sightings and
+    // sessions carry the chain id of their table; the inserts of the four other locators carry none. Source of truth: a materialized view of `id_index`
     // into a PostgreSQL table that a second session of this test holds locked, so each `id_index` insert waits on
     // that lock until the test ends the session, never on a clock (an insert delay of the table runs out under load,
     // and KILL does not end it); `system.processes`, `system.query_log` and `pg_stat_activity` as the admin user, the
@@ -1412,6 +1533,7 @@ mod chain {
             if [
                 "hosts",
                 "relays",
+                "by_arrival",
                 "events",
                 "sightings",
                 "checks",
@@ -1429,6 +1551,7 @@ mod chain {
         assert_eq!(
             tables,
             BTreeSet::from([
+                "by_arrival",
                 "by_author",
                 "by_time",
                 "events",
