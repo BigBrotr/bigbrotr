@@ -687,7 +687,7 @@ async fn runner_alone(
 ) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
     let relays = super::relays(db, net).await;
     let map = admit::SharedMap::default();
-    let (hub, toward) = Hub::new();
+    let (hub, toward, _) = Hub::new();
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
         block: tokio::sync::Mutex::new(db.writer().await.session_ids()),
     });

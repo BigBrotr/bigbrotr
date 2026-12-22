@@ -6,6 +6,10 @@
 //! relay with no class, and runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one
 //! scan, which gives the local set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
 //!
+//! The spot checks of the walks (docs/spec/collect.md#spot-checks) are answered by `Checker`, on a task of its own: a
+//! walk that waits for its ids holds what is left of a page reservation, and a step of the plan can load a window for
+//! minutes (docs/spec/flow.md#idle-pools).
+//!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
 //! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
@@ -63,17 +67,17 @@ use bigbrotr_store::pg::{self, Probe};
 use bigbrotr_store::writer::{Change, CursorMove, Hot, Stream, WantedKeys};
 use prometheus_client::metrics::counter::Counter;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Body, Hub, SharedMap, Toward};
+use super::admit::{Body, Hub, SharedMap, SpotCheck, Toward};
 use super::flow::{Actors, read_actors};
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
-use super::spot::{self, Stretch};
+use super::spot;
 use super::stages;
 use crate::date::{now_ms, unix_ms, unix_s};
 
@@ -208,9 +212,6 @@ struct Run {
     own_close: bool,
     /// The registry or the stop of collect ended it.
     stopped: bool,
-    /// The top of the highest stretch of a walk whose known ids were not read for its spot check: the walk proves
-    /// nothing from there down.
-    unproved: Option<u64>,
     /// The delete of the void rows of a NEG session that failed a check: `ended` holds its end until the delete is
     /// done.
     delete: Option<JoinHandle<()>>,
@@ -288,10 +289,25 @@ impl Runner {
         }
     }
 
-    /// Runs until `stop` fires: then each session that waits on its wanted ids or on the delete of its void rows ends
-    /// `interrupted` at that instant, and the stage writes the end of every other session as its actor reports it
-    /// (`Hub::close`). The role stops the actors after.
-    pub(super) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+    /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then each session that waits on its wanted
+    /// ids or on the delete of its void rows ends `interrupted` at that instant, and the stage writes the end of every
+    /// other session as its actor reports it (`Hub::close`). The role stops the actors after.
+    pub(super) async fn run(
+        mut self,
+        mut stop: oneshot::Receiver<()>,
+        checks: mpsc::UnboundedReceiver<SpotCheck>,
+    ) {
+        let checker = Checker {
+            store: Arc::clone(&self.parts.store),
+            hub: self.parts.hub.clone(),
+            map: Arc::clone(&self.parts.map),
+            actors: Arc::clone(&self.parts.actors),
+            provenance: self.setup.provenance,
+            spread: RandomState::new(),
+        };
+        // A set aborts its task when it is dropped: the checker never outlives the runner.
+        let mut checking = JoinSet::new();
+        checking.spawn(checker.run(checks));
         let mut tick = tokio::time::interval(self.setup.every);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
@@ -303,6 +319,7 @@ impl Runner {
                 Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
             }
         }
+        checking.shutdown().await;
         let at = now_ms();
         let held: Vec<SessionId> = self
             .runs
@@ -839,7 +856,6 @@ impl Runner {
                 waits_ms: 0,
                 own_close: false,
                 stopped: false,
-                unproved: None,
                 delete: None,
             },
         );
@@ -851,27 +867,6 @@ impl Runner {
             Toward::Needed { session, wanted } => {
                 if let Some(run) = self.runs.get_mut(&session) {
                     run.wanted.extend(wanted);
-                }
-            }
-            Toward::Checkpoint { session, stretch } => {
-                let ids = match self.check_ids(session, &stretch).await {
-                    Ok(ids) => ids,
-                    Err(e) => {
-                        // Nothing tested proves nothing: the walk covers no part of this stretch or below it. The
-                        // walk goes on, as no answer fails the check but a served id.
-                        let top = stretch.window.t_to;
-                        if let Some(run) = self.runs.get_mut(&session) {
-                            run.unproved = Some(run.unproved.map_or(top, |t| t.max(top)));
-                        }
-                        let why = "known ids not read; the walk covers nothing from here down";
-                        tracing::warn!(error = %e, session = session.0, top, "{why}");
-                        Vec::new()
-                    }
-                };
-                if let Some(run) = self.runs.get(&session)
-                    && let Some(h) = read_actors(&self.parts.actors).get(&run.relay)
-                {
-                    h.check(session, ids);
                 }
             }
             Toward::Fetched {
@@ -898,32 +893,6 @@ impl Runner {
                 }
             }
         }
-    }
-
-    /// The ids of the spot check of `stretch` of the walk `session` (docs/spec/collect.md#spot-checks): a sample of its
-    /// missing known ids, from a read of the known ids of the stretch at the check (`relay_set`), so a walk holds none
-    /// of them between two checks. None with provenance `off`, which keeps no relay's ids.
-    async fn check_ids(
-        &self,
-        session: SessionId,
-        stretch: &Stretch,
-    ) -> Result<Vec<EventId>, bigbrotr_store::Error> {
-        let Some(run) = self.runs.get(&session) else {
-            return Ok(Vec::new());
-        };
-        if !self.setup.provenance {
-            return Ok(Vec::new());
-        }
-        let (store, map) = (&self.parts.store, &self.parts.map);
-        let known = relay_set(store, map, stretch.window, run.relay, true).await?;
-        let map = super::admit::read_map(map);
-        let seed = self.spread.hash_one((session.0, stretch.window.t_from));
-        Ok(spot::missing_known(
-            &known,
-            stretch,
-            |id| Some(map.known_id(id)?.kind()),
-            seed,
-        ))
     }
 
     /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them, and one that
@@ -1114,15 +1083,7 @@ impl Runner {
                 at_ms,
             })
             .collect();
-        if let Some(top) = run.unproved
-            && e.window.t_from < top
-        {
-            // A stretch from `top` down was not checked: the walk covers only what lies above it.
-            e.window.t_from = top.min(e.window.t_to);
-            if e.status == Status::Ok {
-                e.status = Status::Interrupted;
-            }
-        }
+        self.parts.hub.cut_unproved(&mut e);
         let covered = !e.window.is_empty();
         if matches!(
             e.status,
@@ -1445,6 +1406,61 @@ impl Runner {
     }
 }
 
+/// Answers the spot checks of the walks (docs/spec/collect.md#spot-checks), one at a time in the order they come, on a
+/// task beside the runner: a walk holds what is left of a page reservation until it has its answer, so the answer waits
+/// for no plan step and no end of a session (docs/spec/flow.md#idle-pools).
+struct Checker {
+    store: Arc<Store>,
+    hub: Hub,
+    map: SharedMap,
+    actors: Actors,
+    provenance: bool,
+    spread: RandomState,
+}
+
+impl Checker {
+    /// Runs until the last `Hub` is gone; the runner ends it before.
+    async fn run(self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
+        while let Some(check) = checks.recv().await {
+            let ids = match self.ids(&check).await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    // Nothing tested proves nothing: the walk covers no part of this stretch or below it. The walk
+                    // goes on, as no answer fails the check but a served id.
+                    let top = check.stretch.window.t_to;
+                    self.hub.unproved(check.session, top);
+                    let why = "known ids not read; the walk covers nothing from here down";
+                    tracing::warn!(error = %e, session = check.session.0, top, "{why}");
+                    Vec::new()
+                }
+            };
+            // No actor: its relay left the registry, and its stop ends the walk.
+            if let Some(h) = read_actors(&self.actors).get(&check.relay) {
+                h.check(check.session, ids);
+            }
+        }
+    }
+
+    /// The ids of a spot check: a sample of the missing known ids of its stretch, from a read of the known ids of the
+    /// stretch at the check (`relay_set`), so a walk holds none of them between two checks. None with provenance
+    /// `off`, which keeps no relay's ids.
+    async fn ids(&self, check: &SpotCheck) -> Result<Vec<EventId>, bigbrotr_store::Error> {
+        if !self.provenance {
+            return Ok(Vec::new());
+        }
+        let window = check.stretch.window;
+        let known = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+        let map = super::admit::read_map(&self.map);
+        let seed = self.spread.hash_one((check.session.0, window.t_from));
+        Ok(spot::missing_known(
+            &known,
+            &check.stretch,
+            |id| Some(map.known_id(id)?.kind()),
+            seed,
+        ))
+    }
+}
+
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
 /// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so a
 /// read holds the ids of one day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
@@ -1469,9 +1485,9 @@ fn read_spans(window: Window) -> impl Iterator<Item = Window> {
 
 /// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
 /// from one read of each span of `read_spans`, which closes at once. A read holds every id of its span, of any relay,
-/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time, as the runner is one task; the
-/// set holds 40 B per id of the relay. The ids enter the map, where the plan's window that covers them keeps them
-/// anyway. With provenance `off`: every id of the window.
+/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time: at most two run at once, one of
+/// the runner and one of its `Checker`. The set holds 40 B per id of the relay. The ids enter the map, where the
+/// plan's window that covers them keeps them anyway. With provenance `off`: every id of the window.
 async fn relay_set(
     store: &Store,
     map: &SharedMap,
