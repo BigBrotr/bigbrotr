@@ -155,10 +155,14 @@ impl Rig {
         report
     }
 
+    /// Writes `events` with their sightings, as one epoch: one insert per table.
     pub(crate) async fn write(&self, events: &[Ev]) {
-        for e in events {
-            self.ch(&e.event()).await;
-        }
+        let bodies: Vec<String> = events.iter().map(Ev::body).collect();
+        self.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) VALUES {}",
+            bodies.join(", ")
+        ))
+        .await;
         let sightings: Vec<String> = events.iter().flat_map(Ev::sightings).collect();
         if !sightings.is_empty() {
             self.ch(&format!(
@@ -267,7 +271,7 @@ impl Ev {
         self
     }
 
-    fn event(&self) -> String {
+    fn body(&self) -> String {
         let tags: Vec<String> = self
             .tags
             .iter()
@@ -277,8 +281,7 @@ impl Ev {
             })
             .collect();
         format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
-             VALUES ({}, unhex('{}'), {}, unhex('{}'), [{}], 1, '{}', {})",
+            "({}, unhex('{}'), {}, unhex('{}'), [{}], 1, '{}', {})",
             self.kind,
             self.author,
             self.at,
