@@ -32,7 +32,7 @@ pub enum NegError {
     /// A frame over `MESSAGE_MAX`, read no further.
     TooLarge,
     /// Not a `COUNT`, `NEG-MSG` or `NEG-ERR` frame of its shape, in strict JSON; or, for the reconciliation, a
-    /// frame of another type.
+    /// frame of another type; or, for the server side, a payload with a range that is not of the protocol's layout.
     Malformed,
     /// The `NEG-MSG` payload is not hex of whole bytes.
     BadHex,

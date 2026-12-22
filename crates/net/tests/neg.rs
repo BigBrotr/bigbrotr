@@ -916,75 +916,84 @@ fn server_names_its_version() {
 }
 
 /// A malformed message ends the session with an error in its one call: each later message gets `Ended`, and the place
-/// of the session is free. A message cut anywhere but between two ranges is malformed.
+/// of the session is free. A message cut anywhere but between two ranges is malformed. The size of the set changes
+/// nothing: each range also comes after one whose answer fills the frame, where the `negentropy` crate stops reading.
 #[test]
 fn server_ends_on_malformed() {
     let server = ServerSet::new(Caps {
         per_instance: 1,
         ..Caps::default()
     });
-    let set = records(&[(5, [0xaa; 32]), (7, [0xbb; 32])]);
-    let answer = |msg: &[u8]| {
-        let mut session = server.open(1, set.clone()).unwrap();
+    let answer = |set: &[(u64, EventId)], msg: &[u8]| {
+        let mut session = server.open(1, set.iter().copied()).unwrap();
         let answer = session.message(msg);
         if answer.is_err() {
             assert_eq!(session.message(&ALL), Err(NegError::Ended), "{msg:02x?}");
-            assert!(server.open(1, set.clone()).is_ok(), "{msg:02x?}");
+            assert!(server.open(1, []).is_ok(), "{msg:02x?}");
         }
         answer
     };
+    assert!(answer(&[], &[]).is_err(), "no version");
+    assert!(answer(&[], b"6100000200").is_err(), "the hex of a message");
 
-    // Second 200 (a varint of two bytes) with an id prefix of 2 bytes, a fingerprint; second 300, skipped; the open end
-    // with a list of one id.
-    let mut msg = vec![0x61];
-    let mut ends = vec![msg.len()];
-    msg.extend(varint(201));
-    msg.extend([2, 0xab, 0xcd, 1]);
-    msg.extend([0xf0; 16]);
-    ends.push(msg.len());
-    msg.extend(varint(101));
-    msg.extend([0, 0]);
-    ends.push(msg.len());
-    msg.extend([0, 0]);
-    msg.extend(id_list(&[[0xcc; 32]]));
-    ends.push(msg.len());
-    for len in 0..=msg.len() {
-        assert_eq!(
-            answer(&msg[..len]).is_ok(),
-            ends.contains(&len),
-            "{len} bytes"
-        );
-    }
+    // Second 200 (a varint of two bytes) with an id prefix of 2 bytes, a fingerprint; second 300 with a whole id as its
+    // prefix, skipped; the open end with a list of one id.
+    let mut ranges = Vec::new();
+    let mut ends = vec![0];
+    ranges.extend(varint(201));
+    ranges.extend([2, 0xab, 0xcd, 1]);
+    ranges.extend([0xf0; 16]);
+    ends.push(ranges.len());
+    ranges.extend(varint(101));
+    ranges.push(32);
+    ranges.extend([0xab; 32]);
+    ranges.push(0);
+    ends.push(ranges.len());
+    ranges.extend([0, 0]);
+    ranges.extend(id_list(&[[0xcc; 32]]));
+    ends.push(ranges.len());
 
-    let mut long_prefix = vec![0x61, 1, 33];
-    long_prefix.extend([0; 33]);
-    long_prefix.push(0);
-    let mut endless = vec![0x61];
-    endless.extend([0xff; 1_000]);
+    let mut long_prefix = vec![1, 33];
+    long_prefix.extend([0; 34]);
     let bad: &[(&str, &[u8])] = &[
-        ("a mode that is none of 0, 1, 2", &[0x61, 0, 0, 3]),
-        ("an id prefix over 32 bytes", &long_prefix),
-        ("a number that never ends", &endless),
+        ("mode 3", &[0, 0, 3]),
+        ("mode 99", &[0, 0, 99]),
+        ("an id prefix of 33 bytes", &long_prefix),
+        ("a number that never ends", &[0xff; 1_000]),
         (
             "a second of 2^64 or more",
             &[
-                0x61, 0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0, 0,
+                0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0, 0, 0,
             ],
         ),
         (
             "a list of 2^63 ids",
             &[
-                0x61, 0, 0, 2, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
+                0, 0, 2, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0,
             ],
         ),
-        (
-            "a length of 2^40",
-            &[0x61, 1, 0xa0, 0x80, 0x80, 0x80, 0x80, 0, 0],
-        ),
-        ("the hex of a message", b"6100000200"),
+        ("a length of 2^40", &[1, 0xa0, 0x80, 0x80, 0x80, 0x80, 0, 0]),
     ];
-    for (what, msg) in bad {
-        assert!(answer(msg).is_err(), "{what}");
+
+    // 15,700 ids of 32 bytes are more than a frame of 500,000 bytes holds.
+    let (few, filling) = (
+        many(2).collect::<Vec<_>>(),
+        many(15_700).collect::<Vec<_>>(),
+    );
+    assert!(answer(&filling, &ALL).unwrap().len() > 499_000);
+    for (set, head) in [(few, &ALL[..1]), (filling, &ALL[..])] {
+        let ask = |ranges: &[u8]| answer(&set, &[head, ranges].concat());
+        for len in 0..=ranges.len() {
+            assert_eq!(
+                ask(&ranges[..len]).is_ok(),
+                ends.contains(&len),
+                "{len} bytes, {} records",
+                set.len()
+            );
+        }
+        for (what, range) in bad {
+            assert!(ask(range).is_err(), "{what}, {} records", set.len());
+        }
     }
 }
 

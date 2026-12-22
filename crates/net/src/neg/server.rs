@@ -190,7 +190,7 @@ impl Session {
         let answer = if msg.len() > MESSAGE_MAX / 2 {
             Err(NegError::TooLarge)
         } else if !whole(msg) {
-            Err(NegError::Protocol(negentropy::Error::ParseEndsPrematurely))
+            Err(NegError::Malformed)
         } else {
             neg.reconcile(msg).map_err(NegError::Protocol)
         };
@@ -201,8 +201,9 @@ impl Session {
     }
 }
 
-/// No number of the message is cut by its end or above 64 bits. The crate takes such a number for a smaller one, so it
-/// would answer a cut message as if the client had nothing more to ask. It refuses every other malformed message.
+/// Every range of the message has the layout of the protocol. The crate does not see every fault: it takes a number that
+/// the end of the message cuts, or one above 64 bits, for a smaller one, and it reads no range after its answer fills
+/// the frame. The version byte is its own to judge: it reads it first, and the layout of another version is unknown.
 fn whole(msg: &[u8]) -> bool {
     let Some((version, mut rest)) = msg.split_first() else {
         return true;
@@ -219,15 +220,19 @@ fn whole(msg: &[u8]) -> bool {
 }
 
 /// Reads past one range: its upper bound (a time, then the length of an id prefix and the prefix), its mode, and the
-/// body of the mode. A mode that the protocol does not have is read as one with no body: the crate refuses it.
+/// body of the mode. `None`: it is cut, or no range.
 fn range(rest: &mut &[u8]) -> Option<()> {
     varint(rest)?;
     let prefix = usize::try_from(varint(rest)?).ok()?;
+    if prefix > ID_SIZE {
+        return None;
+    }
     *rest = rest.get(prefix..)?;
     let body = match varint(rest)? {
+        0 => 0,
         1 => FINGERPRINT_SIZE,
         2 => usize::try_from(varint(rest)?).ok()?.checked_mul(ID_SIZE)?,
-        _ => 0,
+        _ => return None,
     };
     *rest = rest.get(body..)?;
     Some(())
