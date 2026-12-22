@@ -24,7 +24,7 @@ use proptest::sample::Index;
 
 const STOPS: [Stop; 9] = [
     Stop::Silence,
-    Stop::Budget,
+    Stop::NoCredit,
     Stop::Refused,
     Stop::Closed("rate-limited: slow down"),
     Stop::Closed("auth-required: sign in"),

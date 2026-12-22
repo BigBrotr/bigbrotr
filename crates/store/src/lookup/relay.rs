@@ -31,8 +31,8 @@ const DAILY_S: u32 = 86_400;
 const HOST_CEILING_PER_H: u32 = 60;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
-/// `SoleSourceHigh` fires above this share (start value, docs/spec/flow.md#alerts).
-const SOLE_SOURCE_HIGH: f32 = 0.25;
+/// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
+const SEEN_ON_NO_OTHER_HIGH: f32 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
 const LISTED_DOWN_HOLD_MS: i64 = 300_000;
 
@@ -377,12 +377,12 @@ async fn alerts(
     now_ms: i64,
 ) -> Result<Vec<RelayAlert>, Error> {
     let mut out = Vec::new();
-    if let Some(share) = r.sole_source.filter(|s| *s > SOLE_SOURCE_HIGH) {
+    if let Some(share) = r.seen_on_no_other.filter(|s| *s > SEEN_ON_NO_OTHER_HIGH) {
         // the status row holds the share since its last write
         out.push(RelayAlert {
-            name: "SoleSourceHigh".to_owned(),
+            name: "SeenOnNoOtherHigh".to_owned(),
             since_ms: r.status_at_ms.unwrap_or_default(),
-            value: format!("sole source {:.1}%", share * 100.0),
+            value: format!("seen on no other {:.1}%", share * 100.0),
         });
     }
     let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
@@ -411,7 +411,7 @@ async fn alerts(
 /// The addresses that the relay map counts under `url`, in URL order.
 async fn aliases(reads: &Reads<'_>, url: &str) -> Result<Vec<String>, Error> {
     reads
-        .query("SELECT url FROM bb.relay WHERE canonical_url = ? AND url != canonical_url ORDER BY url")
+        .query("SELECT url FROM bb.relay WHERE relay = ? AND url != relay ORDER BY url")
         .bind(url)
         .fetch_all()
         .await
@@ -450,10 +450,8 @@ struct Sessions {
 impl Sessions {
     async fn read(reads: &Reads<'_>, relay: u32, now_ms: i64) -> Result<Sessions, Error> {
         let open = "status = 'open'";
-        let day = format!(
-            "status != 'open' AND ended >= fromUnixTimestamp64Milli({})",
-            now_ms - DAY_MS
-        );
+        // no time for an open session: `ended` is NULL
+        let day = format!("ended >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
         reads
             .query(&format!(
                 "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
@@ -464,7 +462,7 @@ impl Sessions {
                    sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
                    sumIf(found, {day} AND method = 'neg') AS announced_d1, \
                    sumIf(found, status != 'open' AND method = 'neg') AS announced_total \
-                 FROM bb.session WHERE relay = ?"
+                 FROM bb.session WHERE relay_id = ?"
             ))
             .bind(relay)
             .fetch_one()

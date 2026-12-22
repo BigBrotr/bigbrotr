@@ -241,7 +241,7 @@ async fn governor_upsert_keeps_one_row() {
         credit: 0,
         cap: 1,
         epoch_ms: 2500,
-        live: Live::SoleClosed,
+        live: Live::NoOtherClosed,
         bulk: Bulk::Stop,
         guard: Guard::Collection,
         p: None,
@@ -485,7 +485,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         wanted: Some(3634),
         invalid: Some(json!({"bad_sig": 1})),
         silence_closes: Some(1),
-        sole_source: Some(0.125),
+        seen_on_no_other: Some(0.125),
     }
 }
 

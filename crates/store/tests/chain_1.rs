@@ -1489,7 +1489,7 @@ mod writer {
             ("refused_age", false, false, false),
             ("refused", true, true, false),
             ("violation", false, false, false),
-            ("budget", true, true, false),
+            ("no_credit", true, true, false),
             ("inconsistent", false, false, false),
         ];
         let db = TempDb::without_fsync().await;
