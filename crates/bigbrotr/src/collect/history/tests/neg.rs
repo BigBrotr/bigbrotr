@@ -94,7 +94,10 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
         .unwrap()
 }
 
-fn wanted_rows(db: &TempDb, relay: RelayId) -> impl std::future::Future<Output = i64> + '_ {
+pub(super) fn wanted_rows(
+    db: &TempDb,
+    relay: RelayId,
+) -> impl std::future::Future<Output = i64> + '_ {
     pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay)
 }
 
@@ -1158,6 +1161,95 @@ async fn need_sample() {
                 .contains(&(n.0, "neg".to_owned()))
         );
     }
+}
+
+// neg::absent_ids_are_no_cut. Property: ids that a relay announces and does not hold get their 3 attempts,
+// though its first answer gave the others and can be a cut: that answer counts no attempt, and the ids left are asked
+// alone, in the same attempt, then in two more. A relay that holds 499 of the 500 ids it announces ends `ok` with
+// `missing` 1; one that holds 90 of 100 ends `violation`, as 10 unserved ids are more than 1% of its need ids. Each
+// relay has a record of its own, so no other relay announces its ids. Oracles: the request log of the relay and
+// `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#class ("Limits from measurement") and #nip77
+// ("Unserved ids").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn absent_ids_are_no_cut() {
+    for (held, absent, status) in [(499, 1, "ok"), (90, 10, "violation")] {
+        let db = TempDb::new().await;
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: synthetic(held),
+            relays: 0,
+            rate: Rate::off(),
+            hostile: vec![Hostile::Advertise {
+                ids: absent,
+                serve: false,
+            }],
+            classes: Vec::new(),
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let relays = relays(&db, &net).await;
+        let n = relays[0].0;
+        let mut role = Role::start(&db, &relays, NOV_1).await;
+        role.until("the final row of the session with need ids", || async {
+            missing_of(&db, n).await.is_some()
+        })
+        .await;
+        role.stop().await;
+
+        let row = missing_of(&db, n).await.unwrap();
+        assert_eq!(row, (status.to_owned(), u64::try_from(absent).unwrap()));
+        let asked: Vec<usize> = asked_by_id(&net, 0).iter().map(BTreeSet::len).collect();
+        assert_eq!(asked[..4], [held + absent, absent, absent, absent]);
+    }
+}
+
+// neg::bad_bodies_inside_the_rule. Property: a relay with 5 bad signatures in the 500 bodies of a window is inside the 1%
+// rule and inside the rule of unserved ids, so its session ends `ok` with `missing` 5, though the fetch asks the 5
+// again after the first answer, which can be a cut, and gets the same bodies. Oracles: the request log of the relay and
+// `sessions FINAL`, read with SQL of this test; the bounds (more than 1% and at least 10) of
+// docs/spec/collect.md#verification and #nip77 ("Unserved ids").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bad_bodies_inside_the_rule() {
+    let db = TempDb::new().await;
+    let mut corpus = synthetic(500);
+    for e in &mut corpus[..5] {
+        e.sig[0] ^= 1;
+    }
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let n = relays[0].0;
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("the final row of the session with need ids", || async {
+        missing_of(&db, n).await.is_some()
+    })
+    .await;
+    role.stop().await;
+
+    assert_eq!(missing_of(&db, n).await, Some(("ok".to_owned(), 5)));
+    let asked: Vec<usize> = asked_by_id(&net, 0).iter().map(BTreeSet::len).collect();
+    assert_eq!(asked[..4], [500, 5, 5, 5]);
+}
+
+/// The status and `missing` of the first closed `neg` session of the relay that has unserved ids.
+async fn missing_of(db: &TempDb, relay: RelayId) -> Option<(String, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), missing FROM sessions FINAL WHERE relay = ? AND method = 'neg' \
+             AND status != 'open' AND missing > 0 ORDER BY id LIMIT 1",
+        )
+        .bind(relay.0)
+        .fetch_optional()
+        .await
+        .unwrap()
 }
 
 // neg::have_sample. Property: a NEG session asks by id, once, a sample of 20 of its have ids, and no other id in that
