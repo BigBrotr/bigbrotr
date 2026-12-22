@@ -335,10 +335,10 @@ impl<R: Resolve + Sync> Canary<R> {
     /// The probe at the end of a round, from the time of `clock` on. It asks the next `first` relays of the pool
     /// together, then one more until the answers settle it (`Asked`). A dial that connects over IPv6 says nothing of
     /// IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
-    /// alone, and once a relay did not answer over it also the next relays of the pool. A relay with no connection left
-    /// in the hour, or that must not be dialled (`allowed`), is not asked, and the next one is. The connections are
-    /// checks of the relays of the registry, with their counts (`Checks::ended`) and their rows. `Err` when the
-    /// registry, the budget or the counts of the pool cannot be read.
+    /// alone (not in a pool below `TWICE`), and once a relay did not answer over it also the next relays of the pool.
+    /// A relay with no connection left in the hour, or that must not be dialled (`allowed`), is not asked, and the next
+    /// one is. The connections are checks of the relays of the registry, with their counts (`Checks::ended`) and their
+    /// rows. `Err` when the registry, the budget or the counts of the pool cannot be read.
     pub async fn probe(
         &mut self,
         checks: &Checks<'_, R>,
@@ -392,14 +392,14 @@ impl<R: Resolve + Sync> Canary<R> {
                     if so_far.settled() || (so_far.asked == 0 && pool < TWICE) {
                         break;
                     }
-                    while answers
-                        .get(next)
-                        .is_some_and(|a| !a.answered() || !a.untried(family))
-                    {
-                        next += 1;
-                    }
-                    let (url, found, from_ms) = if let Some(a) = answers.get(next) {
-                        next += 1;
+                    // In a pool below `TWICE` the hour of a relay has no room for it.
+                    let again = answers
+                        .iter()
+                        .enumerate()
+                        .skip(next)
+                        .find(|(_, a)| pool >= TWICE && a.answered() && a.untried(family));
+                    let (url, found, from_ms) = if let Some((i, a)) = again {
+                        next = i + 1;
                         let ips = a.found.ips.clone();
                         // Its rows have a time of their own: the time is in their key.
                         (a.url.clone(), Found { dns: None, ips }, a.at_ms + 1)

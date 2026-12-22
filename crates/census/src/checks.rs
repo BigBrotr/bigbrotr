@@ -221,7 +221,7 @@ pub struct Seen {
     pub dormant: Vec<(RelayId, i64)>,
     /// Each `active` `unknown` relay checked: its first round has come.
     pub first: Vec<RelayId>,
-    /// Each relay whose failure a failed probe took back (docs/spec/census.md#canary, "When").
+    /// Each relay whose failure a failed probe took back (docs/spec/census.md#canary, "Checks taken back").
     pub again: HashSet<RelayId>,
 }
 
@@ -468,12 +468,15 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// `rows` are the checks of the probe at the start of the next round, and rows of it: a relay with a result there
-    /// gets no second connection in that round. A failure that says nothing of the relay (`unknown`) is no result.
+    /// gets no second connection in that round. A failure that says nothing of the relay (`unknown`) is no result, nor
+    /// is the `open` `ok` before it: a relay that takes the `REQ` and never answers is still to be judged.
     pub fn probed(&mut self, rows: &[CheckRow]) {
         self.probed = rows
             .iter()
-            .filter(|r| {
-                r.kind == CheckKind::Open && matches!(r.status, CheckStatus::Ok | CheckStatus::Fail)
+            .filter(|r| match r.status {
+                CheckStatus::Fail => true,
+                CheckStatus::Ok => r.kind == CheckKind::Read,
+                CheckStatus::Unknown | CheckStatus::Skip => false,
             })
             .map(|r| RelayId(r.relay))
             .collect();
