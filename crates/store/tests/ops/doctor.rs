@@ -1212,6 +1212,51 @@ async fn unclean_stop_named() {
     assert_eq!(report.exit_code(), 0);
 }
 
+// Property: a collect that starts in the pause of a prune is no unclean stop. Collect stopped cleanly after a batch of
+// D - 1; a session holds `prune_pause`; a start of collect takes the collect lock, which clears the clean-stop mark,
+// and frees it to wait for the end of the pause: doctor on D gives no `collect-unclean-stop`, and exit 0. Restricted:
+// with the pause over and collect not back, the same state is the warning again. Source of truth:
+// docs/spec/collect.md#prune-pause (step 4), docs/spec/cli.md#doctor, the locks and the `batch` row of this test, and
+// the mark read with SQL.
+#[tokio::test]
+async fn no_unclean_stop_in_a_prune_pause() {
+    let db = TempDb::new().await;
+    let unclean = async || {
+        let (exit, doc) = doctor_on(&db, D, false).await;
+        assert_eq!(exit, 0, "{doc:?}");
+        unclean_warnings(&OpsReport::Doctor(Box::new(doc)))
+    };
+    batch_on(&mut db.writer().await, 1, D - 1).await;
+    super::clean_stop(&db).await;
+    assert_eq!(unclean().await, Vec::<String>::new());
+
+    let pause = pg_session(&db).await;
+    pause
+        .batch_execute("SELECT pg_advisory_lock(hashtext('prune_pause'))")
+        .await
+        .unwrap();
+    let collect = another_store(&db).await;
+    drop(collect.collect_lock().await.unwrap());
+    collect_gone(&db).await;
+    let clean: bool = db
+        .postgres()
+        .query_one("SELECT clean FROM collect_stop", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!clean, "the take of the lock clears the mark");
+    assert_eq!(unclean().await, Vec::<String>::new());
+
+    pause
+        .batch_execute("SELECT pg_advisory_unlock(hashtext('prune_pause'))")
+        .await
+        .unwrap();
+    assert_eq!(
+        unclean().await,
+        [unclean_text("2026-12-08", "2026-12-08 00:00:00")]
+    );
+}
+
 /// A PostgreSQL session of its own on the database of `db`; dropping it ends the session.
 async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
@@ -2207,19 +2252,25 @@ async fn doctor_as(db: &TempDb, user: &str) -> Result<OpsReport, bigbrotr_store:
         .map(|d| OpsReport::Doctor(Box::new(d)))
 }
 
-// Property: while collect is stopped, the bodies of a cut epoch that its `epoch_journal` row holds are no fault:
-// doctor as `collect` (the user of `docker compose run --rm collect doctor`), with the lock free, counts 0, gives one
-// `warning` per row that names the epoch and the k sightings, and exits 0; a second row gives a second warning. The
-// document validates against the committed schema with the severity `warning`. Doctor writes nothing: the journal
-// rows and the rows of `events` and `sightings` are the same after it. Source of truth: the epochs held here between
-// their two steps, `truth` (SQL over events, sightings and epoch_journal), and crates/store/schemas/doctor-1.json.
+// Property: while collect is stopped, the bodies of a cut epoch that its `epoch_journal` row holds are no fault. The
+// writer of collect, which took the collect lock and so cleared the clean-stop mark, stops between the two steps of an
+// epoch: doctor as `collect` (the user of `docker compose run --rm collect doctor`), with the lock free, counts 0,
+// gives one `warning` per row that names the epoch and the k sightings, one of the unclean stop, no problem, and exits
+// 0; a second row gives a second warning. The document validates against the committed schema with the severity
+// `warning`. Doctor writes nothing: the journal rows and the rows of `events` and `sightings` are the same after it.
+// Source of truth: the epochs held here between their two steps, `truth` (SQL over events, sightings and
+// epoch_journal), and crates/store/schemas/doctor-1.json.
 #[tokio::test]
 async fn journaled_cut_epoch_is_no_fault() {
     let events = synthetic(28);
     let db = TempDb::new().await;
     let (relays, _) = record(&db, &events[..20]).await;
-    let mut writer = db.writer().await;
+    let collect = another_store(&db).await;
+    let lock = collect.collect_lock().await.unwrap();
+    let mut writer = collect.collect_writer(lock).await.unwrap();
     half_written(&db, &mut writer, &events[20..25], relays[0]).await;
+    drop((writer, collect));
+    collect_gone(&db).await;
     release(&db).await;
     let (rows, data) = (journal_rows(&db).await, data_counts(&db).await);
     assert_eq!(rows.len(), 1);
@@ -2228,20 +2279,27 @@ async fn journaled_cut_epoch_is_no_fault() {
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
     assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
+    let unclean = [unclean_text("2026-12-09", "2026-12-09 23:54:59")];
+    assert_eq!(unclean_warnings(&report), unclean);
     assert_eq!(report.exit_code(), 0);
     let OpsReport::Doctor(doc) = &report else {
         unreachable!()
     };
     assert!(doc.ok);
-    assert_eq!((doc.summary.warn, doc.summary.fail), (1, 0));
-    assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
+    assert_eq!((doc.summary.warn, doc.summary.fail), (2, 0));
     let schema = committed_schema();
     let value: Value = serde_json::from_str(&json(&report)).unwrap();
     assert_eq!(
         schema_errors(&schema, &schema, &value, "doctor"),
         Vec::<String>::new()
     );
-    assert_eq!(value["findings"][0]["severity"], "warning");
+    let severities: Vec<&Value> = value["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["severity"])
+        .collect();
+    assert_eq!(severities, ["warning", "warning"]);
     assert_eq!(
         (journal_rows(&db).await, data_counts(&db).await),
         (rows, data)
@@ -2256,6 +2314,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let want = vec![cut_text(2, 5), cut_text(3, 3)];
     assert_eq!(truth(&db).await, (0, want.clone()));
     assert_eq!(cut_warnings(&report), want);
+    assert_eq!(unclean_warnings(&report), unclean);
     assert_eq!(report.exit_code(), 0);
 }
 

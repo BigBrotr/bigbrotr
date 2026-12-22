@@ -1,13 +1,14 @@
 //! `bigbrotr restore <id>` (docs/spec/deploy.md#restore, docs/spec/cli.md#backup): one backup written into empty
 //! engines, under the job lock `backup`. It never merges into a running record: engines that hold a row are refused
-//! with exit 2 and nothing changed. The order: the confirmation, the empty check, the schema check, the migrations up
-//! to the backup's schema (tables, users, grants, profiles and views that no backup holds), the user step (the
-//! passwords of the secret files), the PostgreSQL files, each partition from its piece and chain, `reconcile`, the
-//! sample check, the removal of the events without a restored sighting and the marks of their insert days, and
-//! `bigbrotr.toml.restored`. `restore --list` prints the complete backups as `backup list` does.
+//! with exit 2 and nothing changed. The order: the confirmation, the empty check, the schema check,
+//! `bigbrotr.toml.restored`, the migrations up to the backup's schema (tables, users, grants, profiles and views that
+//! no backup holds), the user step (the passwords of the secret files), the PostgreSQL files, each partition from its
+//! piece and chain, `reconcile`, the sample check, and the removal of the events without a restored sighting and the
+//! marks of their insert days. `restore --list` prints the complete backups as `backup list` does.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +18,7 @@ use serde::Serialize;
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
-use super::backup::{LOCK_WAIT, Lock, list, manifests};
+use super::backup::{LOCK_WAIT, Lock, list, manifests, named};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::{Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, thousands};
@@ -203,19 +204,7 @@ pub struct TableRestored {
 
 pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<RestoreDoc, Error> {
     let (all, _) = manifests(target).await?;
-    // An id names its backup; a tag the newest backup with it.
-    let m = all
-        .iter()
-        .find(|m| m.id == r.id)
-        .or_else(|| all.iter().rev().find(|m| m.tag.as_deref() == Some(r.id)))
-        .ok_or_else(|| Error::BackupFailed {
-            detail: format!(
-                "no complete backup {} at {}; nothing was changed",
-                r.id,
-                target.shown()
-            ),
-            fix: "bigbrotr restore --list names the complete backups".to_owned(),
-        })?;
+    let m = named(&all, r.id, target, "restore --list")?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
     m.same_schema_files()?;
@@ -238,6 +227,7 @@ async fn restore(
     lock: &Lock,
 ) -> Result<RestoreDoc, Error> {
     empty(store, m).await?;
+    let config = write_config(target, m, r.config_out).await?;
     let files = known(m);
     migrations::run(
         store,
@@ -252,7 +242,8 @@ async fn restore(
         .map_err(|e| match e {
             UserError::Secret { .. } => Error::BackupRefused {
                 reason: format!("{e}; the engines hold the schema of the backup and no data"),
-                fix: "write the secret file (one line, the password), then run restore again"
+                fix: "write the secret file (one line, the password; owned by the user that runs bigbrotr, mode \
+                      0600), then run restore again"
                     .to_owned(),
             },
             UserError::Engine(e) => e,
@@ -270,27 +261,6 @@ async fn restore(
         Some(cut) => orphans(store, cut).await?,
         None => (0, 0),
     };
-    let config = match m
-        .config
-        .iter()
-        .find(|c| c.as_str() == "config/bigbrotr.toml")
-    {
-        None => None,
-        Some(rel) => {
-            let bytes = target
-                .get(&format!("backups/{}/{rel}", m.id))
-                .await?
-                .ok_or_else(|| {
-                    failed(format!(
-                        "backups/{}/{rel} is named by the manifest and missing",
-                        m.id
-                    ))
-                })?;
-            std::fs::write(r.config_out, bytes)
-                .map_err(|e| failed(format!("write {}: {e}", r.config_out.display())))?;
-            Some(r.config_out.display().to_string())
-        }
-    };
     Ok(RestoreDoc {
         format: RestoreFormat::V1,
         ok: scrub.ok,
@@ -307,6 +277,42 @@ async fn restore(
         days_marked,
         config,
     })
+}
+
+/// Writes the `bigbrotr.toml` of the backup to `out` and returns its path; `None` when the backup holds none. It goes
+/// before the first write into the engines: a folder that does not take the file, or a target that lost it, stops the
+/// restore while they are empty, so the same command runs again. A restore that fails later leaves the file, and the
+/// next one writes it again.
+async fn write_config(target: &Target, m: &Manifest, out: &Path) -> Result<Option<String>, Error> {
+    let Some(rel) = m.config.iter().find(|c| *c == "config/bigbrotr.toml") else {
+        return Ok(None);
+    };
+    let bytes = target
+        .get(&format!("backups/{}/{rel}", m.id))
+        .await?
+        .ok_or_else(|| {
+            failed(format!(
+                "backups/{}/{rel} is named by the manifest and missing; nothing was restored",
+                m.id
+            ))
+        })?;
+    std::fs::write(out, bytes).map_err(|e| {
+        let reason = format!("{} cannot be written: {e}", out.display());
+        // Space can come back by itself: exit 1. A folder of another user cannot: exit 2 (docs/spec/cli.md#exit-codes).
+        if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) {
+            Error::BackupFailed {
+                detail: format!("{reason}; nothing was restored"),
+                fix: "free space in its folder, then run restore again".to_owned(),
+            }
+        } else {
+            Error::BackupRefused {
+                reason,
+                fix: "make its folder writable by the user that runs bigbrotr, then run restore again"
+                    .to_owned(),
+            }
+        }
+    })?;
+    Ok(Some(out.display().to_string()))
 }
 
 /// The confirmation of docs/spec/cli.md#backup: `--confirm` is the id of the backup, also when the command names it by

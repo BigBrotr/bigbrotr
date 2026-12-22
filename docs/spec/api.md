@@ -1255,6 +1255,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `backup-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `backup-failed` | 503 | 1 | a backup that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
+| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and the writer of collect did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names what still ran: its lock, or its inserts with the lock free |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |
 

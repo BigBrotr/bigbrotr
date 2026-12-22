@@ -782,6 +782,101 @@ async fn role_user_cannot_restore() {
     clean(&target).await;
 }
 
+// Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
+// runs again. A folder that is not there and a folder without the write right for this user are exit 2, a full disk is
+// exit 1; each error names the file and its fix, and both engines have no table. With a folder that takes the file the
+// same restore passes and the file is the one of the backup. Source of truth: the tables of B read with SQL, the bytes
+// that the backup was given, and docs/spec/cli.md#exit-codes (1: a retry later can succeed; 2: it needs a change).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unwritable_config_stops_before_the_engines() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let locked = out.0.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    for (toml, exit, says) in [
+        (out.0.join("none/bigbrotr.toml.restored"), 2, "writable"),
+        (locked.join("bigbrotr.toml.restored"), 2, "writable"),
+        // A write to this device is the answer of a full disk (ENOSPC).
+        (PathBuf::from("/dev/full"), 1, "free space"),
+    ] {
+        let r = plan_of(&backup.id, &secrets, &users, &toml);
+        let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+        assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
+        assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
+        let (Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+            panic!("{toml:?}: {e}")
+        };
+        assert!(fix.contains(says), "{toml:?}: {fix}");
+        assert_eq!(tables(&b).await, (0, 0), "{toml:?}: restore wrote into B");
+    }
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let doc = restore_into(&b, &target, &r).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
+    clean(&target).await;
+}
+
+// Property (restricted): a secret file `ch_<user>` that every user of the host may read stops the restore after the
+// schema and before any row: exit 2, and the fix says all that the file needs (one line, the owner, mode 0600), never
+// a byte of the password. With that mode the same restore passes and the user logs in. Source of truth: the file rules
+// of docs/spec/security.md#secrets, the rows of B read with SQL, and the login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_secret_file_names_its_mode_and_owner() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let file = secrets.0.join(format!("ch_{}", user.name));
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+
+    mode(0o644);
+    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    let Error::BackupRefused { reason, fix } = &e else {
+        panic!("{e}")
+    };
+    assert!(reason.contains(file.to_str().unwrap()), "{reason}");
+    for word in [
+        "one line",
+        "owned by the user that runs bigbrotr",
+        "mode 0600",
+    ] {
+        assert!(fix.contains(word), "{fix}");
+    }
+    assert!(!format!("{reason}{fix}").contains(&user.password));
+    let rows: u64 = b
+        .clickhouse()
+        .query("SELECT count() FROM events")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    mode(0o600);
+    let doc = restore_into(&b, &target, &r).await;
+    assert!(doc.ok, "{doc:?}");
+    assert!(user.logs_in(&user.password).await);
+    clean(&target).await;
+}
+
 /// The database commands as the binary parses them: `StoreCmd` is flattened into its tree.
 #[derive(Parser)]
 struct Cli {
@@ -824,7 +919,9 @@ async fn command(store: &Store, args: &[&str], facts: &Facts) -> Result<OpsRepor
         Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
-                Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. } => fix.clone(),
+                Error::BackupRefused { fix, .. }
+                | Error::BackupFailed { fix, .. }
+                | Error::BackupNotFound { fix, .. } => fix.clone(),
                 _ => String::new(),
             };
             Err((e.exit_code(), format!("{e} · {fix}")))
@@ -854,14 +951,15 @@ async fn tables(db: &TempDb) -> (u64, i64) {
 
 // Property (#1691, docs/spec/deploy.md#restore step 6, on a new host): through the command as the binary parses and
 // runs it, `restore --list --from URL` on empty engines prints the document of `backup list`; a restore without
-// `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes that
-// are no id or tag, with no target, with a `--from` that is no target or is `file://`, or with `--list` beside an id or
-// `--confirm`, fails and writes nothing into the engines, exit 2 and the flag `--confirm=<id>` where the confirmation is missing or
-// wrong (docs/spec/cli.md#backup: the id also when the command names the backup by its tag); then `restore <tag>
-// --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its schema, and a second restore by
-// BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the manifest at the target, `backup
-// list` of A, the tables and rows of B read with SQL after each command, and the schema of `bigbrotr schema json
-// restore` (`OpsCmd::DOCUMENTS`).
+// `--confirm`, with the tag or another id as the confirmation, with an id or a URL that names no backup, with bytes
+// that are no id or tag, with no target, with a `--from` that is no target or is `file://`, or with `--list` beside an
+// id or `--confirm`, fails and writes nothing into the engines: exit 4 and the command that lists the backups where the
+// id, the tag or the URL names no backup (docs/spec/cli.md#exit-codes), else exit 2, with the flag `--confirm=<id>`
+// where the confirmation is missing or wrong (docs/spec/cli.md#backup: the id also when the command names the backup by
+// its tag); then `restore <tag> --confirm=<id>` restores that backup, prints `bigbrotr.restore/1` with the keys of its
+// schema, and a second restore by BIGBROTR_BACKUP_URL into the filled engines is refused, exit 2. Source of truth: the
+// manifest at the target, `backup list` of A, the tables and rows of B read with SQL after each command, and the schema
+// of `bigbrotr schema json restore` (`OpsCmd::DOCUMENTS`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restore_command_on_a_new_host() {
     let a = seeded().await;
@@ -901,17 +999,19 @@ async fn restore_command_on_a_new_host() {
         "s3://{}",
         url.trim_start_matches("s3://").replacen('/', "/none_", 1)
     );
-    // (arguments, exit code, words of the text); the exit of an id or URL that names no backup is 4 by
-    // docs/spec/cli.md#exit-codes and needs a not-found error of the store (#678): here only "not 0".
-    let cases: [(Vec<&str>, Option<u8>, String); 14] = [
-        (
-            vec!["restore", id, "--from", &url],
-            Some(2),
-            confirm.clone(),
-        ),
+    // The error shows the target without the options of its URL.
+    let not_found = |id: &str, url: &str| {
+        format!(
+            "no complete backup {id} at {}; nothing was changed · bigbrotr restore --list names the complete backups",
+            url.split('?').next().unwrap()
+        )
+    };
+    // (arguments, exit code, words of the text)
+    let cases: [(Vec<&str>, u8, String); 15] = [
+        (vec!["restore", id, "--from", &url], 2, confirm.clone()),
         (
             vec!["restore", "pre-0.3.0", "--from", &url],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
@@ -922,12 +1022,12 @@ async fn restore_command_on_a_new_host() {
                 "--from",
                 &url,
             ],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
             vec!["restore", id, "--confirm=2020-01-01T0000Z", "--from", &url],
-            Some(2),
+            2,
             confirm.clone(),
         ),
         (
@@ -938,49 +1038,60 @@ async fn restore_command_on_a_new_host() {
                 "--from",
                 &url,
             ],
-            None,
-            "no complete backup pre-0.2.0".to_owned(),
+            4,
+            not_found("pre-0.2.0", &url),
+        ),
+        (
+            vec![
+                "restore",
+                "2020-01-01T0000Z",
+                "--confirm=2020-01-01T0000Z",
+                "--from",
+                &url,
+            ],
+            4,
+            not_found("2020-01-01T0000Z", &url),
         ),
         (
             vec!["restore", id, &confirm, "--from", &empty],
-            None,
-            format!("no complete backup {id}"),
+            4,
+            not_found(id, &empty),
         ),
         (
             vec!["restore", id, &confirm],
-            Some(2),
+            2,
             "BIGBROTR_BACKUP_URL is not set".to_owned(),
         ),
         (
             vec!["restore", id, &confirm, "--from", "s3://Bad_Bucket/x"],
-            Some(2),
+            2,
             "--from: the bucket name".to_owned(),
         ),
         // A file:// target is the folder that config env mounts from BIGBROTR_BACKUP_URL, never one of a flag.
         (
             vec!["restore", id, &confirm, "--from", "file:///mnt/elsewhere"],
-            Some(2),
+            2,
             "--from takes an s3:// target".to_owned(),
         ),
         (
             vec!["restore", "x\u{1b}[2J", "--from", &url],
-            Some(2),
+            2,
             "a backup id or tag is".to_owned(),
         ),
         (
             vec!["restore", id, "--confirm=../../x", "--from", &url],
-            Some(2),
+            2,
             "a backup id or tag is".to_owned(),
         ),
-        (vec!["restore"], Some(2), "<ID>".to_owned()),
+        (vec!["restore"], 2, "<ID>".to_owned()),
         (
             vec!["restore", "--list", id],
-            Some(2),
+            2,
             "cannot be used with".to_owned(),
         ),
         (
             vec!["restore", "--list", &confirm],
-            Some(2),
+            2,
             "cannot be used with".to_owned(),
         ),
     ];
@@ -988,10 +1099,7 @@ async fn restore_command_on_a_new_host() {
         let Err((got, text)) = command(s, &args, &no_url).await else {
             panic!("{args:?} passed")
         };
-        match code {
-            Some(code) => assert_eq!(got, code, "{args:?}: {text}"),
-            None => assert_ne!(got, 0, "{args:?}: {text}"),
-        }
+        assert_eq!(got, code, "{args:?}: {text}");
         assert!(text.contains(&says), "{args:?}: {text}");
         assert_eq!(tables(&b).await, (0, 0), "{args:?} wrote into B");
         assert!(!no_url.restored.exists(), "{args:?}");

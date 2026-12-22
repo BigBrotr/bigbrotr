@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, PostgresFile, TableEntry};
 use super::target::{Target, failed, safe_segment};
-use super::{Lock, manifests};
+use super::{Lock, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
@@ -211,19 +211,12 @@ async fn act(
 ) -> Result<Ended, Error> {
     let (all, _) = manifests(target).await?;
     let m = match id {
-        None => all.last(),
-        Some(id) => all
-            .iter()
-            .find(|m| m.id == id || m.tag.as_deref() == Some(id)),
-    }
-    .ok_or_else(|| Error::BackupFailed {
-        detail: match id {
-            None => "no complete backup at the target; nothing was restored".to_owned(),
-            Some(id) => format!("no complete backup {id} at the target; nothing was restored"),
-        },
-        fix: "bigbrotr backup list names the complete backups; bigbrotr backup run makes one"
-            .to_owned(),
-    })?;
+        Some(id) => named(&all, id, target, "backup list")?,
+        None => all.last().ok_or_else(|| Error::BackupFailed {
+            detail: "no complete backup at the target; nothing was restored".to_owned(),
+            fix: "bigbrotr backup run makes one".to_owned(),
+        })?,
+    };
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
     m.same_schema_files()?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
@@ -714,21 +707,12 @@ async fn scratch_schema(
     {
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
-    // A scratch copy is no live table: no trigger of the migrations acts on it. The fence of `batch`
-    // (trigger batch_fence) takes the schema lock of the live database, so beside a `migrate` it would refuse the
-    // copy, and before one it would hold that `migrate` off until the proof ends.
-    let fired = pg
-        .query(
-            "SELECT DISTINCT format('ALTER TABLE %I DISABLE TRIGGER USER', c.relname) FROM pg_trigger t \
-             JOIN pg_class c ON c.oid = t.tgrelid \
-             WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal",
-            &[],
-        )
+    // The fence of `batch` takes the schema lock of the live database, so beside a `migrate` it would refuse the copy,
+    // and before one it would hold that `migrate` off until the proof ends. Every other trigger acts on the copy as it
+    // acts on the rows of a restore.
+    pg.batch_execute("ALTER TABLE batch DISABLE TRIGGER batch_fence")
         .await
         .map_err(at())?;
-    for row in fired {
-        pg.batch_execute(row.get(0)).await.map_err(at())?;
-    }
     Ok(live)
 }
 
