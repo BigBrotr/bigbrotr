@@ -149,7 +149,7 @@ pub(crate) struct DiskDoc {
     /// The version of the binary, which the page of the documentation follows.
     pub(crate) bigbrotr: String,
     pub(crate) as_of_ms: i64,
-    /// The time of every value below: the tick of the governor that wrote the row, of collect or of a job.
+    /// The time of the free space and the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
     pub(crate) collect: Option<CollectStatus>,
