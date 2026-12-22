@@ -1547,7 +1547,6 @@ async fn alias_not_judged() {
     assert_eq!(asked, 2, "its check and one probe");
     net.set_hostile(0, Some(http(503))).unwrap();
     w.judge(T0 + 30 * MIN).await;
-    let checks = opens(&w, &a).await.len();
     net.set_hostile(0, None).unwrap();
     assert_eq!(decide(&w, &a.url, Some(&b.url)).await, 0);
     let asked = net.counters(0).upgrades.len();
@@ -1559,10 +1558,10 @@ async fn alias_not_judged() {
     w.stop().await;
 
     assert_eq!(net.counters(0).upgrades.len(), asked);
-    // The failed check of the round that was open is stored at its end.
+    // The last one is the failed check of the round that was open.
     let opened = opens(&w, &a).await;
-    assert_eq!(opened.len(), checks + 1);
-    assert!(opened.iter().all(|o| o.0 < since), "{opened:?}");
+    let last = opened.last().map(|o| (o.0, o.1.as_str()));
+    assert_eq!(last, Some((T0 + 30 * MIN, "fail")), "{opened:?}");
     assert_eq!(log(&w, &a).await, [row(T0, "up", "answered", "round")]);
     assert_eq!(w.health(&a).await, words("alias", "unknown"));
     let latest = "SELECT toUnixTimestamp64Milli(max(at)) FROM relay_latest WHERE relay = ?";

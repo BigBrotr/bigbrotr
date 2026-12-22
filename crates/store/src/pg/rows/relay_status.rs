@@ -517,8 +517,8 @@ async fn pause(
     .map_err(pg_error("write the pause of a host"))
 }
 
-/// The pause of the 403 rule, in seconds: 24 h (docs/spec/census.md#refusals). A pause of the refusal rule is at most
-/// 6 h (docs/spec/collect.md#backoff), so this wait names a pause of the 403 rule.
+/// The pause of the 403 rule, in seconds: 24 h (docs/spec/census.md#refusals). The refusal rule doubles a wait up to
+/// 6 h (docs/spec/collect.md#backoff), so no other wait is this long but one that the relay asked for itself.
 pub const WAIT_403: i32 = 86_400;
 
 /// Writes the pause of the 403 rule of `host` at `at`: `WAIT_403` seconds from `at`, as `pause_host` writes a pause,
