@@ -257,7 +257,8 @@ def tiles(items, label="The headline numbers"):
         sp = f'<span class="tile-s">{chart(t["spark"])}</span>' if t.get("spark") else ""
         lines = "".join(f'<p class="fig-sub">{x}</p>' for x in t.get("lines", []))
         cells.append(f'<div><p class="fig-label">{t["label"]}</p><p class="fig-num">{num}{flag}{sp}</p>{lines}</div>')
-    return f'<div class="figs tiles" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"
+    k = f" n{len(items)}" if len(items) != 4 else ""            # six tiles: two rows of three; fewer than four: one row
+    return f'<div class="figs tiles{k}" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"
 
 
 def ranked(head, rows, rest=None, size=""):
@@ -281,6 +282,129 @@ def entries(items):
     links = "".join(f'<a href="{esc(href(path))}"><b>{place}</b>{(": " + words) if words else ""} {signs.use("arrow-right")}</a>'
                     for place, words, path in items)
     return f'<nav class="entries" aria-label="Where to go">{links}</nav>'
+
+
+def crumb(items):
+    """Where the page is, in one line over its title: "Statistics › Spread and dependence". items: (words, path)."""
+    return ('<nav class="back" aria-label="Where this page is">'
+            + " › ".join(f'<a href="{esc(href(path))}">{words}</a>' for words, path in items) + "</nav>")
+
+
+def factsheet(groups):
+    """The fact sheet of a thing: groups of facts, each a name and its lines. Built from dl.facts: the name of the
+    group is the key, its lines are the value. groups: (name, [line, ...]); a line is words with its values."""
+    out = ['<dl class="facts sheet">']
+    for name, rows in groups:
+        out.append(f'<dt>{name}</dt><dd class="w"><ul>' + "".join(f"<li>{r}</li>" for r in rows) + "</ul></dd>")
+    return "".join(out) + "</dl>"
+
+
+def session(sid):
+    """A session is written "session 81388120": the number as stored, no sign and no separators."""
+    return d(str(sid).replace("#", "").replace(",", ""))
+
+
+def provisional(*questions):
+    """The mark of a part whose document is an accepted question of the statistics plan and is not in api.md yet:
+    an HTML comment in front of the part, <!-- fields provisional: q-108 -->. A reader of the page does not see it;
+    the builder of the page does."""
+    return f"<!-- fields provisional: {', '.join(questions)} -->"
+
+
+def presets(items, label="Ready filters"):
+    """Preset links: a row of links above the filters, each a filter that a reader would not build alone. On a phone
+    it is one row that scrolls. items: (words, path)."""
+    links = "".join(f'<a href="{esc(href(path))}">{words}</a>' for words, path in items)
+    return f'<nav class="presets" aria-label="{esc(label)}" data-scroll-row>{links}</nav>'
+
+
+def fold(summary, body, cls="", open_=False):
+    """A disclosure under a block: one line that opens (details.fold of base.css). body: HTML."""
+    return (f'<details class="fold{(" " + cls) if cls else ""}"{" open" if open_ else ""}><summary>{summary}</summary>'
+            f'<div class="fold-b">{body}</div></details>')
+
+
+def how(paras, title="How it is counted", more=None):
+    """"How it is counted": the definition, the time axis, what is left out, why two installations differ. One click
+    away, closed: it is read once by the reader who needs it. paras: sentences, or (term, words) pairs, which make
+    a list of definitions ("What the columns count"). more: a last line with a link to the method."""
+    if paras and isinstance(paras[0], tuple):
+        body = "<dl>" + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in paras) + "</dl>"
+    else:
+        body = "".join(f"<p>{x}</p>" for x in paras)
+    return fold(title, body + (f'<p class="more">{more}</p>' if more else ""), cls="how")
+
+
+def use_numbers(cite_text, link=None, link_note=None, json=None, csv=None, sql=None, sql_doc=None, cli=None, bid="use"):
+    """"Use these numbers": the cite line (one click selects it), the permalink with the cut or the sentence of a
+    table that keeps only its last state, the files, the SQL, the command. The block of a statistics page that a
+    researcher scrolls to."""
+    groups = cite_text.split(" · ")
+    groups = [g + " ·" if i < len(groups) - 1 else g for i, g in enumerate(groups)]
+    line = " ".join(f'<span class="nowrap">{esc(g)}</span>' if len(g) <= 34 else unbroken(esc(g)) for g in groups)
+    rows = [("Cite", f'<p class="cite-s"><code>{line}</code></p><span class="note">One click selects the whole line.</span>')]
+    if link:
+        rows.append(("Link", f'<a href="{esc(link)}"><code>{wbr(link)}</code></a>'
+                             + (f'<span class="note">{link_note}</span>' if link_note else "")))
+    elif link_note:
+        rows.append(("Link", f'<span class="say">{link_note}</span>'))
+    files = ([f'<a href="{esc(json)}">JSON</a>'] if json else []) + ([f'<a href="{esc(csv)}">CSV</a>'] if csv else [])
+    if files:
+        rows.append(("Files", SEP.join(files)))
+    if sql_doc:
+        rows.append(("SQL", f'<a href="{doc(sql_doc)}">the recipe in the documentation</a>'))
+    elif sql:
+        rows.append(("SQL", f'<details><summary>the query</summary><pre class="code"><code>{esc(sql)}</code></pre></details>'))
+    if cli:
+        rows.append(("Terminal", f'<code class="cmd">{unbroken(esc(cli))}</code>'))
+    body = '<dl class="facts use">' + "".join(f'<dt>{k}</dt><dd class="w">{v}</dd>' for k, v in rows) + "</dl>"
+    return block(bid, "Use these numbers", body)
+
+
+def presence_meter(served, announced, absent, unknown, label=None):
+    """The presence meter of an event: four parts in the forms of the lens. Served solid, announced half, absent
+    outline, unknown hatch. It shows at once how much is unknown; the counts stand in the line over it."""
+    total = served + announced + absent + unknown
+    label = label or (f"Of {total:,} collected relays: served {served:,}, announced {announced:,}, absent {absent:,}, "
+                      f"unknown {unknown:,}")
+    return meter([(served, "ok", f"served by {served:,}"), (announced, "open", f"announced by {announced:,}"),
+                  (absent, "none", f"absent at the last check on {absent:,}"), (unknown, "unknown", f"unknown on {unknown:,}")],
+                 label, cls="presence")
+
+
+def tick(name, value, words, checked=False):
+    """A box to tick in a table row, with its label (the relay it names): a field of a GET form, so it needs no
+    script. The label is the target: 24 px at least."""
+    return (f'<label class="tick"><input type="checkbox" name="{esc(name)}" value="{esc(value)}"{" checked" if checked else ""}>'
+            f'<span class="sr">{words}</span></label>')
+
+
+def refresh(seconds=10, paused=False, base="/status"):
+    """The refresh control of the status page: text and one link. The page that the link opens does not load the
+    script, so a reader can stop the page from changing under them (WCAG 2.2.2)."""
+    if paused:
+        return f'refresh paused{SEP}<a href="{esc(base)}">resume</a>'
+    return f'refreshes every {q(seconds, "s")}{SEP}<a href="{esc(base)}?refresh=off">pause</a>'
+
+
+def compare(heads, groups, label="Compared"):
+    """The compare table: one column per thing, one row per fact, the rows in named groups; the first column stays
+    while the table scrolls. heads: the cells of the head row after the first. groups: (name, [(fact, [cell, ...])])."""
+    out = [f'<div class="scroll-x" tabindex="0"><table class="tbl dense cmp" aria-label="{esc(label)}"><thead><tr><th>Fact</th>'
+           + "".join(f"<th>{h}</th>" for h in heads) + "</tr></thead>"]
+    for name, rows in groups:
+        out.append(f'<tbody><tr class="grp"><th scope="rowgroup" colspan="{len(heads) + 1}">{name}</th></tr>')
+        for fact, cells in rows:
+            out.append(f'<tr><th scope="row">{fact}</th>' + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+        out.append("</tbody>")
+    return "".join(out) + "</table></div>"
+
+
+def answer(lines, source=None, label="The answer in short"):
+    """The lines of answer under a title: what the page says first, in sentences (the event page has three; the relay
+    page one; the author page three)."""
+    return (f'<section class="answer" aria-label="{esc(label)}">' + "".join(f"<p>{x}</p>" for x in lines)
+            + (source or "") + "</section>")
 
 
 def facts(rows, cls=""):
@@ -378,17 +502,24 @@ def filters(rows, label="Filters"):
     return "".join(out)
 
 
-def pager(left, next_path=None, prev_path=None, next_text="Next page"):
-    """Pages by cursor, never by number."""
+def pager(left, next_path=None, prev_path=None, next_text="Next page", first_path=None, sizes=None):
+    """Pages by cursor, never by number. first_path: on every page after the first, "First page": a reader who opens a
+    shared link to a later page has a way back to the start. sizes: the page sizes as links, (rows, path, current)."""
     r = ""
+    if sizes:
+        r += ('<span class="sizes">' + SEP.join(
+            f'<a href="{esc(path)}"{" aria-current=\"true\"" if cur else ""}>{d(rows)}</a>' for rows, path, cur in sizes) + " rows</span>")
+    if first_path:
+        r += f'<a class="btn" href="{esc(first_path)}">First page</a>'
     if next_path:
-        r = f'<a class="btn" href="{esc(next_path)}">{next_text} {signs.use("arrow-right")}</a>'
-    return f'<div class="pager"><span>{left}</span>{r}</div>'
+        r += f'<a class="btn" href="{esc(next_path)}">{next_text} {signs.use("arrow-right")}</a>'
+    return f'<div class="pager"><span>{left}</span>' + (f'<span class="pager-r">{r}</span>' if r else "") + "</div>"
 
 
-def tabs(items):
-    """Sub-views of one thing, each a URL: (text, path, current, count)."""
-    out = ['<nav class="tabs" aria-label="Views">']
+def tabs(items, label="Views"):
+    """Sub-views of one thing, each a URL: (text, path, current, count). label: the name of the landmark; a page with
+    two rows of tabs names each (the tabs of Relays, the views of the list)."""
+    out = [f'<nav class="tabs" aria-label="{esc(label)}">']
     for text, path, current, count in items:
         cur = ' aria-current="page"' if current else ""
         cnt = f'<span class="d">{count}</span>' if count is not None else ""

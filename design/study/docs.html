@@ -70,7 +70,7 @@
     <tbody>
       <tr><td>A command</td><td data-label="Written"><code>bigbrotr prune</code>, with flags only when they matter: <code>bigbrotr prune --kind 4 --to lean</code></td><td data-label="Links to">Reference, Command line, <code>#prune</code></td></tr>
       <tr><td>A configuration key</td><td data-label="Written">The table and the key with a dot: <code>collect.provenance</code>, the same form that <code>config check --json</code> prints. In a file, the TOML form.</td><td data-label="Links to">Reference, Configuration keys, <code>#collect.provenance</code></td></tr>
-      <tr><td>An API path</td><td data-label="Written">The method word and the path, parameters in braces: <code>GET /v1/events/{id}/sightings</code></td><td data-label="Links to"><code>/docs#get-v1-events-id-sightings</code>, on the installation and in the documents</td></tr>
+      <tr><td>An API path</td><td data-label="Written">The method word and the path, parameters in braces: <code>GET /v1/events/{id}/relays</code></td><td data-label="Links to"><code>/docs#get-v1-events-id-relays</code>, on the installation and in the documents</td></tr>
       <tr><td>A SQL view or column</td><td data-label="Written"><code>bb.sighting</code>, <code>bb.event.level</code></td><td data-label="Links to">Reference, SQL views, <code>#bb.sighting</code></td></tr>
       <tr><td>An error type</td><td data-label="Written"><code>query-too-broad</code></td><td data-label="Links to"><code>/docs/problems#query-too-broad</code></td></tr>
       <tr><td>A closed-list value</td><td data-label="Written"><code>not_asked</code> in a sentence about the record; "not asked" in words for people</td><td data-label="Links to">no link: the field that holds it explains it</td></tr>
@@ -89,12 +89,12 @@
 
   <!-- 2 ------------------------------------------------------------------ -->
   <section class="sec" id="reference"><h2><span class="n">2</span>The API reference at <code>/docs</code></h2>
-  <p class="lede"><code>serve</code> renders this page from <code>/openapi.json</code> at build time: plain HTML in the product style, no third-party viewer, no script, no request to another host. It uses the bar and the footer of the web interface, because it is a page of the same binary. All 16 paths are on one page, grouped by resource; each is a details element, and <a href="product/api-docs.html#get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a> is drawn open.</p>
+  <p class="lede"><code>serve</code> renders this page from <code>/openapi.json</code> at build time: plain HTML in the product style, no third-party viewer, no script, no request to another host. It uses the bar and the footer of the web interface, because it is a page of the same binary. All 16 paths are on one page, grouped by resource; each is a details element, and <a href="product/api-docs.html#get-v1-events-id-relays"><code>GET /v1/events/{id}/relays</code></a> is drawn open.</p>
 
   <!-- frames:api-docs -->
   <div class="frames bleed"><div class="frame wide" style="--h:7785px"><p class="label"><span><span class="d">/docs</span>&nbsp;· 1400 px&nbsp;· light<span class="at"><span class="s88">, shown at 88 %</span><span class="s78">, shown at 78 %</span><span class="s67">, shown at 67 %</span><span class="s57">, shown at 57 %</span><span class="s42">, shown at 42 %</span><span class="s0">, not drawn on a narrow screen</span></span></span><a href="product/api-docs.html?theme=light">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=light" title="API reference, 1400 px, light"></iframe></div></div></div>
   <div class="frames bleed"><div class="frame narrow" style="--h:9757px;--hn:10755px"><p class="label"><span><span class="d">/docs</span><span class="px">&nbsp;· 390 px</span>&nbsp;· dark</span><a href="product/api-docs.html?theme=dark">open alone</a></p><div class="view"><iframe src="product/api-docs.html?theme=dark" title="API reference, 390 px, dark"></iframe></div></div></div>
-  <p class="cap">The whole page, at 1400 px in the light theme and at 390 px in the dark theme. One entry is open: <code>GET /v1/events/{id}/sightings</code>.</p>
+  <p class="cap">The whole page, at 1400 px in the light theme and at 390 px in the dark theme. One entry is open: <code>GET /v1/events/{id}/relays</code>.</p>
   <!-- /frames:api-docs -->
 
   <h3>One entry, in the order a person asks</h3>
@@ -154,7 +154,7 @@ x-bigbrotr-as-of-ms: 1812014043104
   },
   "level": "full",
   "verified": { "id": true, "sig": true, "at": "admission" },
-  "ins": "2027-06-03",
+  "insert_day": "2027-06-03",
   "provenance": "all",
   "sightings": { "rows": 7, "first_seen_ms": 1812013900418, "first_live_ms": 1812013900418,
                  "by_method": { "live": 5, "req": 1, "neg": 1 } },
@@ -164,7 +164,7 @@ x-bigbrotr-as-of-ms: 1812014043104
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false },
   "missing": {},
-  "links": { "sightings": "/v1/events/5c8e04b7…6071/sightings" },
+  "links": { "relays": "/v1/events/5c8e04b7…6071/relays" },
   "as_of_ms": 1812014043104
 }</pre><!-- /term -->
     </div>
@@ -184,7 +184,7 @@ x-bigbrotr-as-of-ms: 1812014043104
   <h3>A page, and the next request</h3>
   <div class="cshow">
     <div>
-<!-- term:api-pages:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> u="http://127.0.0.1:7070/v1/events/$id/sightings?limit=3"
+<!-- term:api-pages:colour --><pre class="term cols-machine" tabindex="0"><span class="p">$</span> u="http://127.0.0.1:7070/v1/events/$id/relays?limit=3"
 <span class="p">$</span> q='.items[].relay, .next'
 <span class="p">$</span> curl -s "$u" | jq -c "$q"
 "wss://relay.damus.io"
@@ -250,7 +250,7 @@ x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2
 }
 
 <span class="p">$</span> curl -si \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=gone&amp;limit=1000"
+    "http://127.0.0.1:7070/v1/events/$id/relays?presence=gone&amp;limit=1000"
 <b>HTTP/1.1 400 Bad Request</b>
 content-type: application/problem+json
 x-request-id: 01MQJ7848MV37E3S3E28JT97KB
@@ -367,7 +367,7 @@ link: &lt;/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f60
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false },
   "missing": {},
-  "links": { "sightings": "/v1/events/5c8e04b7…6071/sightings" },
+  "links": { "sightings": "/v1/events/5c8e04b7…6071/relays" },
   "as_of_ms": 1812014043104
 }</pre>
 </figure>

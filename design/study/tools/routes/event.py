@@ -74,8 +74,8 @@ assert len(LIVE) + len(REQ) + len(NEG) == 27          # sightings.rows of the ev
 
 
 def session(sid):
-    """A session id in the form of web.md#event: #81,204,331."""
-    return d("#" + W.fmt.count(sid))
+    """A session id in the form of web.md#event: 81204331."""
+    return d(str(sid))
 
 
 def url_of(host):
@@ -125,7 +125,7 @@ CHARTS = {
                        "data": TIMELINE},
 }
 API = {
-    "event-timeline": (f"/v1/events/{S.EID}/sightings",
+    "event-timeline": (f"/v1/events/{S.EID}/relays",
                        f"SELECT relay_url, first_seen, delay_ms\nFROM bb.sightings_of(id = '{S.EID}')\n"
                        "WHERE method = 'live'\nORDER BY first_seen;"),
 }
@@ -303,7 +303,7 @@ WRITE = [("wss://relay.damus.io", "served", f"first seen {W.at('2026-11-28 14:03
          ("wss://nos.lol", "served", f"first seen {W.at('2026-11-28 14:03:12.030Z')}, <code>live</code>"),
          ("wss://relay.primal.net", "served", f"first seen {W.at('2026-11-28 14:03:12.322Z')}, <code>live</code>"),
          ("wss://nostr.example.org", "absent", f"absent as of {W.at('2026-12-01 06:14Z')}: <code>req</code> session "
-          f"{d('#81,377,950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
+          f"{d('81377950')} covered {d('14:03:11Z')} and ended <code>ok</code>")]
 AT_WORDS = stamp(S.AS_OF, ms=False)
 
 
@@ -392,7 +392,7 @@ def provenance_group():
         + f'<p class="more">{a(EV_PATH + "?presence=unknown", f"Unknown: {n(P["unknown"])} relays")}'
           f"{SEP}list them with the reason</p>",
         aside=f"first seen per relay and method{SEP}ordered by first seen", h=3,
-        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings",
+        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"{EV_JSON}/relays",
                      sql=f"SELECT relay_url, method, access, src, first_seen, delay_ms\n"
                          f"FROM bb.sightings_of(id = '{S.EID}')\nORDER BY first_seen, relay_url;"))
     stopped = W.block(
@@ -406,7 +406,7 @@ def provenance_group():
         + W.say("An audit asked again for the time of the event and the relay did not send it. It counts as "
                 "<code>absent</code> from that moment, and as one of the relays that stopped serving it."),
         aside="a gone transition after a sighting", span=7, h=3,
-        source=W.src(["bb.transition", "bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings?presence=absent",
+        source=W.src(["bb.transition", "bb.presence_of(id, at)"], json=f"{EV_JSON}/relays?presence=absent",
                      sql=f"SELECT relay_url, state, at, session\nFROM bb.transition\nWHERE created_at = {S.CREATED_AT} AND id = '{S.EID}'\nORDER BY at;"))
     write = W.block(
         "write", "The author’s write relays",
@@ -438,25 +438,25 @@ def event_page():
 
 # ---------------------------------------------------------------- the two lists behind the counts
 ABSENT = [
-    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('#81,512,330')} <code>req</code> anon, window "
+    ("wss://bitcoiner.social", "2026-12-04 02:11Z", f"session {d('81512330')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 12:00Z')} to {W.at('2026-11-28 18:00Z')}, ended <code>ok</code>", None),
-    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('#81,601,877')} <code>neg</code> anon, window "
+    ("wss://brb.io", "2026-12-02 21:40Z", f"session {d('81601877')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('#81,388,120')} <code>neg</code> anon, window "
+    ("wss://nostr.einundzwanzig.space", "2026-12-03 13:00Z", f"session {d('81388120')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('#81,377,950')} <code>req</code> anon, window "
+    ("wss://nostr.example.org", "2026-12-01 06:14Z", f"session {d('81377950')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 14:00Z')} to {W.at('2026-11-28 15:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('#81,700,412')} <code>req</code> anon, window "
+    ("wss://nostr.orangepill.dev", "2026-12-05 09:30Z", f"session {d('81700412')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-30 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('#81,744,019')} <code>neg</code> anon, window "
+    ("wss://nostr.rocks", "2026-12-06 17:02Z", f"session {d('81744019')} <code>neg</code> anon, window "
      f"{W.at('2026-11-27 00:00Z')} to {W.at('2026-12-01 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('#81,640,201')} <code>req</code> anon, window "
+    ("wss://nostr.sethforprivacy.com", "2026-12-03 04:48Z", f"session {d('81640201')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 08:00Z')} to {W.at('2026-11-28 20:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('#81,802,566')} <code>req</code> anon, window "
+    ("wss://relay.nostr.info", "2026-12-07 11:15Z", f"session {d('81802566')} <code>req</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
-    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('#81,630,044')}; served it "
+    ("wss://relay.snort.social", "2026-12-02 15:10Z", f"<code>gone</code> transition, session {d('81630044')}; served it "
      f"before: <code>live</code>, first seen {W.at('2026-11-28 14:03:11.902Z')}", "<code>unexplained</code>: no cause in the record"),
-    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('#81,690,048')} <code>neg</code> anon, window "
+    ("wss://relay.wellorder.io", "2026-12-04 23:57Z", f"session {d('81690048')} <code>neg</code> anon, window "
      f"{W.at('2026-11-28 00:00Z')} to {W.at('2026-11-29 00:00Z')}, ended <code>ok</code>", None),
 ]
 NOT_ASKED = f"No closed history session covers {d('2026-11-28 14:03:11Z')}&nbsp;yet"
@@ -507,11 +507,11 @@ def list_page(file, which):
     lensed = W.lens("presence", which, head, True)    # the head carries the lens of the presence it lists
     blk = W.block("list", lensed, W.lede(lede) + tbl
                   + W.pager(f"relays {d(1)} to {d(10)} of {n(count)}{SEP}ordered by relay address", nxt),
-                  source=W.src(["bb.presence_of(id, at)"], json=f"{EV_JSON}/sightings?presence={which}", sql=src_sql))
-    body = back + W.title("Event", W.ident(S.EID), json=f"{EV_JSON}/sightings?presence={which}") + "\n" + blk
+                  source=W.src(["bb.presence_of(id, at)"], json=f"{EV_JSON}/relays?presence={which}", sql=src_sql))
+    body = back + W.title("Event", W.ident(S.EID), json=f"{EV_JSON}/relays?presence={which}") + "\n" + blk
     plain = f"{'Absent at the last check on' if which == 'absent' else 'Unknown on'} {count:,} relays"
     return W.Page(file, f"{EV_PATH}?presence={which}", f"{plain} · Event {SHORT}", body, place="Events",
-                  json=f"{EV_JSON}/sightings?presence={which}",
+                  json=f"{EV_JSON}/relays?presence={which}",
                   cli=f"bigbrotr event {S.NOTE} --absence" if which == "absent" else None,
                   state=f"the {which} relays of the example event, with their {'proofs' if which == 'absent' else 'reasons'}")
 
@@ -562,7 +562,7 @@ for _name, _eid, _created, _seen in (("address-timeline", "c7e14b0a5d93f2e861b4a
                                      ("deleted-timeline", "e83b5d1f0a7c92e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f5a7c9e0b2d4f6a8c1e3", datetime.fromtimestamp(1795701600, UTC), DEL_SEEN)):
     CHARTS[_name] = {"form": "arrival", "src": ["bb.sightings_of(id)"], "api": _name, "asof": S.AS_OF,
                      "data": timeline_data(_created, _seen, "Only the live sightings: their time is the arrival at this host.")}
-    API[_name] = (f"/v1/events/{_eid}/sightings",
+    API[_name] = (f"/v1/events/{_eid}/relays",
                   f"SELECT relay_url, first_seen, delay_ms\nFROM bb.sightings_of(id = '{_eid}')\nWHERE method = 'live'\nORDER BY first_seen;")
 
 
@@ -577,7 +577,7 @@ def small_provenance(eid, p, seen, chart, created):
                        aside=f"x: time after <code>created_at</code>, log scale{SEP}live sightings", h=3)
     last = rows[-1]                 # the sort key of the last row shown: first seen (ms), then the relay URL
     cur = W.cursor([int(last[3].timestamp() * 1000), url_of(last[0])], f"id={eid}")
-    nxt = f"/v1/events/{eid}/sightings?cursor={cur}"
+    nxt = f"/v1/events/{eid}/relays?cursor={cur}"
     seen_b = W.block(
         "seen", holding_now(p['served'], p['announced']),
         sightings_table(rows, later={}, created=created)
@@ -588,7 +588,7 @@ def small_provenance(eid, p, seen, chart, created):
         + f'<p class="more">{a(path + "?presence=unknown", f"Unknown: {n(p["unknown"])} relays")}'
           f"{SEP}list them with the reason</p>",
         aside=f"first seen per relay and method{SEP}ordered by first seen", h=3,
-        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"/v1/events/{eid}/sightings",
+        source=W.src(["bb.sightings_of(id)", "bb.presence_of(id, at)"], json=f"/v1/events/{eid}/relays",
                      sql=f"SELECT relay_url, method, access, src, first_seen, delay_ms\n"
                          f"FROM bb.sightings_of(id = '{eid}')\nORDER BY first_seen, relay_url;"))
     return W.group("provenance", "Which relays had it",
@@ -902,7 +902,7 @@ def imported_page():
                             C("Source", "val", k="src")], rows, size="mid")
                    + W.cap("The times are those of the exporting installation, as it recorded them."),
                    aside=f"from <code>{IMP_SRC}</code>", h=3,
-                   source=W.src(["bb.sightings_of(id)"], json=f"/v1/events/{IMP_ID}/sightings",
+                   source=W.src(["bb.sightings_of(id)"], json=f"/v1/events/{IMP_ID}/relays",
                                 sql=f"SELECT relay_url, method, src, first_seen\nFROM bb.sightings_of(id = '{IMP_ID}')\nORDER BY first_seen;"))
     text = "Notes from the relay operators call: retention windows differ more than we thought."
     ev = {"id": IMP_ID, "pubkey": S.PUBKEY, "created_at": created, "kind": 1, "tags": [], "content": text,

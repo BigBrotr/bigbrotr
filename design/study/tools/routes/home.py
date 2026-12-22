@@ -7,7 +7,7 @@ entry points. Under it: events per day of the last 30 days, and the events of th
 a field of one document; the page computes nothing.
 
 Files: home-public.html (an anonymous reader, public mode), index.html (a token holder), home-low-coverage.html (the
-month is flagged low coverage), home-demo.html (the demo snapshot), home-store-down.html (ClickHouse does not
+month is flagged low coverage), home-no-summary.html (a release before the summary document), home-demo.html (the demo snapshot), home-store-down.html (ClickHouse does not
 answer), home-monitor-only.html (the census without collect), home-first-start.html (before the first complete
 insert day).
 """
@@ -80,8 +80,8 @@ STALE = "2026-12-09 10:36:39Z"      # the store-down state: the as_of_ms of the 
 # coverage of the month, the events per day
 HOME_JSON = ["/v1/stats/summary", "/v1/relays/counts?by=health", "/v1/coverage?by=month&month=2026-11",
              "/v1/stats/events?period=day"]
-SUMMARY_SQL = ("SELECT sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-01' AND day < '2026-12-01';\n"
-               "-- the other headline numbers: the SQL of each is on its statistics page")
+COVERAGE_SQL = ("SELECT relays_collected, relays_covered, partial, refused, paused, not_asked\n"
+                "FROM bb.coverage_month\nWHERE month = 202611 AND kind IS NULL;")
 MONITOR_COUNTS = "/v1/relays/counts?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 
@@ -109,19 +109,25 @@ def tile_relays(monitor=False):
                        health_words("scope=known&" if monitor else "")])
 
 
-def tiles(low=False):
+def tiles(low=False, summary=True):
     """The six headline numbers, the last complete month. low: the document flags the month low coverage: the words
-    stand beside the value of tiles 1, 2 and 4, and no change is printed across the month."""
+    stand beside the value of tiles 1, 2 and 4, and no change is printed across the month. summary False: the summary
+    document does not exist in this release (the route answers 404): tiles 1 to 3 keep their values, which read
+    documents that exist; no change, no small series, and the tiles of a later document are not drawn."""
     m, prev = d(S.MONTH), d(PREV)
     flag = a("/coverage", "low coverage") if low else None
     ch_events = f"{prev}: {W.big(EVENTS_PREV)}" if low else W.change(CM["events"] / EVENTS_PREV - 1, prev, W.big(EVENTS_PREV))
     ch_keys = f"{prev}: {n(KEYS_PREV)}" if low else W.change(S.ACTIVE_MONTH / KEYS_PREV - 1, prev, n(KEYS_PREV))
-    return W.tiles([
-        dict(label=f"Events seen, {m}", num=a("/stats/events?period=month&month=2026-11", W.big(CM["events"])), flag=flag,
-             spark="home-spark-events", lines=[ch_events, f"{n(S.EVENTS_DAY)} on {W.day(S.DAY)}"]),
-        dict(label=f"Keys that signed an event, {m}", num=a("/stats/authors?period=month&month=2026-11", n(S.ACTIVE_MONTH)), flag=flag,
-             spark="home-spark-keys", lines=[ch_keys, f"{n(212_400)} wrote a note{SEP}{n(38_100)} new"]),
-        tile_relays(),
+    events = dict(label=f"Events seen, {m}", num=a("/stats/events?period=month&month=2026-11", W.big(CM["events"])), flag=flag,
+                  spark="home-spark-events", lines=[ch_events, f"{n(S.EVENTS_DAY)} on {W.day(S.DAY)}"])
+    keys = dict(label=f"Keys that signed an event, {m}", num=a("/stats/authors?period=month&month=2026-11", n(S.ACTIVE_MONTH)), flag=flag,
+                spark="home-spark-keys", lines=[ch_keys, f"{n(212_400)} wrote a note{SEP}{n(38_100)} new"])
+    if not summary:
+        events = dict(events, spark=None, lines=[f"{n(S.EVENTS_DAY)} on {W.day(S.DAY)}"])
+        keys = dict(keys, spark=None, lines=[f"{n(S.ACTIVE_DAY)} on {W.day(S.DAY)}"])
+        return W.tiles([events, keys, dict(tile_relays(), spark=None)])
+    return W.provisional("q-108", "q-110", "q-111", "q-112", "q-118", "q-120") + W.tiles([
+        events, keys, tile_relays(),
         dict(label=f"Relays seen holding a note, {m}",
              num=a("/stats/replication?month=2026-11&kinds=1", f'{d(3)}<span class="unit">&nbsp;to&nbsp;</span>{d(5)}'), flag=flag,
              lines=[f"median{SEP}{W.pct(0.306)} of notes on one relay only",
@@ -129,14 +135,15 @@ def tiles(low=False):
         dict(label=f"First live arrival of a note, {m}",
              num=a("/stats/delay?month=2026-11&kinds=1", f'<span class="unit">under&nbsp;</span>{q(2, "s")}'),
              lines=[f"for half of the notes{SEP}{W.pct(0.95, 0)} within {q(40, 's')}", f"of {W.big(14_200_000)} notes with a live arrival"]),
-        dict(label=f"Gone with no cause in the record, {m}", num=a("/stats/removals?month=2026-11", W.pct(0.000011)),
+        dict(label=f"Gone with no cause, {m}", num=a("/stats/removals?month=2026-11", W.pct(0.000011)),
              spark="home-spark-gone",
              lines=[f"{n(3_410)} of {W.big(310_000_000)} ids asked again", f"on {n(1_204)} relays audited"]),
     ])
 
 
 def lines(cm=CM, low=False):
-    """One line for yesterday and one for the coverage of the month, with its meter and its key in one line."""
+    """One line for the last complete day and one for the coverage of the month, with its meter beside it and its
+    key in one line (the words of the coverage resource)."""
     parts = [("relays_covered", "covered", "ok"), ("partial", "partly", "open"),
              ("refused", "refused", "unknown"), ("paused", "paused", "unknown"), ("not_asked", "not asked", "unknown")]
     meter = W.meter([(cm[k], c, f"{w} {cm[k]:,}") for k, w, c in parts],
@@ -145,10 +152,11 @@ def lines(cm=CM, low=False):
     flag = f'{SEP}{a("/coverage", "low coverage")}' if low else ""
     return ('<div class="home-lines">'
             + W.say(f"{W.day(S.DAY)}: {n(S.EVENTS_DAY)} events{SEP}{n(S.ACTIVE_DAY)} keys signed an event")
-            + W.say(f'{a("/coverage", "Coverage")} of {d(S.MONTH)}: {n(cm["relays_covered"])} of {n(cm["relays_collected"])} relays '
-                    f"covered the month{flag}")
-            + meter + W.cap(f"{key}{SEP}complete to {W.day(S.COMPLETE_TO)}")
-            + W.src(["bb.kind_day", "bb.relay", "bb.coverage_month"], json="/v1/stats/summary", sql=SUMMARY_SQL)
+            + '<div class="cov">'
+            + W.say(f'{a("/coverage", "Coverage")} of {d(S.MONTH)}: {n(cm["relays_covered"])} of {n(cm["relays_collected"])} '
+                    f"collected relays covered the month{flag}")
+            + meter + "</div>" + W.cap(f"{key}{SEP}complete to {W.day(S.COMPLETE_TO)}")
+            + W.src(["bb.kind_day", "bb.relay", "bb.coverage_month"], json="/v1/coverage?by=month&month=2026-11", sql=COVERAGE_SQL)
             + "</div>")
 
 
@@ -164,7 +172,7 @@ def changed(monitor=False):
                   f'{d(PREV)} {a("/stats/summary", "now counts")} {W.big(EVENTS_PREV)} events, '
                   f'{W.pct(EVENTS_PREV / EVENTS_PREV_WEEK_AGO - 1)} more than a week ago ({W.big(EVENTS_PREV_WEEK_AGO)})']
     body = '<ul class="changes">' + "".join(f"<li>{x}</li>" for x in items) + "</ul>"
-    return W.block("ov-changed", f"What changed since {since}", body,
+    return W.provisional("q-108") + W.block("ov-changed", f"What changed since {since}", body,
                    aside=f'a line stands here when a change passes its <a href="{W.doc("statistics#thresholds")}">threshold</a>',
                    source=W.src(["bb.kind_day", "bb.relay"], json="/v1/stats/summary",
                                 sql="SELECT month, sum(n) AS events\nFROM bb.kind_day\nWHERE day >= '2026-10-01' AND day < '2026-12-01'\n"
@@ -180,7 +188,7 @@ def families():
     total = CM["events"]
     rows = [(a(f"/kinds?family={nm.lower().replace(' ', '-')}", nm), W.big(v), v / total, W.change(ch))
             for nm, k, v, ch in FAMILIES]
-    body = W.ranked(("Family", "Events", f"Change on {d(PREV)}"), rows, rest=("others", W.big(OTHERS), OTHERS / total, ""))
+    body = W.provisional("q-109") + W.ranked(("Family", "Events", f"Change on {d(PREV)}"), rows, rest=("others", W.big(OTHERS), OTHERS / total, ""))
     return W.block("ov-families", f"Events of {d(S.MONTH)} by family", body,
                    aside=f"by <code>created_at</code>{SEP}complete to {W.day(S.COMPLETE_TO)}", span=6,
                    source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11&by=family",
@@ -188,18 +196,20 @@ def families():
                                     "GROUP BY kind\nORDER BY events DESC;\n-- the family of each kind: GET /v1/kinds"))
 
 
-def per_day(snapshot=False, stale=False):
+def per_day(snapshot=False, stale=False, span=6):
     chart = "home-events-day" + ("-demo" if snapshot else "-stale" if stale else "")
     return W.block("ov-days", a("/stats/events?period=day", "Events per day, last 30 days"), W.chart(chart),
-                   aside=f"by <code>created_at</code> day{SEP}complete to {W.day(S.COMPLETE_TO)}", span=6)
+                   aside=f"by <code>created_at</code> day{SEP}complete to {W.day(S.COMPLETE_TO)}", span=span)
 
 
-def overview(snapshot=False, stale=False, low=False):
+def overview(snapshot=False, stale=False, low=False, summary=True):
     """The home under the box. stale: ClickHouse does not answer; every number is the last value that serve read,
     and no number links to a page that would answer 503 (web.md#states). snapshot: static files, so an address
-    with a query is no link."""
-    first = tiles(low) + lines(CM_LOW if low else CM, low) + "\n" + changed() + "\n"
-    rest = '<div class="home-more">' + entry_points() + W.grid(per_day(snapshot, stale), families()) + "</div>"
+    with a query is no link. summary False: a release before the summary document: the tiles, the lines and the
+    chart that read documents that exist; no change, no series, no "What changed", no families."""
+    first = tiles(low, summary) + lines(CM_LOW if low else CM, low) + "\n" + (changed() + "\n" if summary else "")
+    rest = ('<div class="home-more">' + entry_points()
+            + W.grid(per_day(snapshot, stale, span=6 if summary else 12), families() if summary else "") + "</div>")
     body = first + rest
     if stale:
         body = (body.replace(f"as of {W.asof()}", f"last known, as of {W.at(STALE)}")
@@ -243,6 +253,11 @@ def pages():
         W.Page("home-low-coverage.html", "/", "Home", box_head() + "\n" + overview(low=True), home=True, operator=False,
                json=HOME_JSON, public=True, state="the last complete month is flagged low coverage: no change is printed across it", **share),
     ]
+    out.append(W.Page("home-no-summary.html", "/", "Home", box_head() + "\n" + overview(summary=False), home=True, operator=False,
+                      json=["/v1/relays/counts?by=health", "/v1/stats/events?period=month", "/v1/stats/authors?period=month",
+                            "/v1/coverage?by=month&month=2026-11"], public=True,
+                      state="a release before the summary document: tiles 1 to 3 with their values, no change, no series, "
+                            "no \"What changed\"", **share))
     out.append(W.Page("home-demo.html", "/", "Home", box_head(snapshot=True) + "\n" + overview(snapshot=True), home=True,
                       operator=False, snapshot="2026-12-09",
                       disabled={"Events": "not in the snapshot: the event list needs a running installation"},

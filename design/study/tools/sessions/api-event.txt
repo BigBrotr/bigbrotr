@@ -26,7 +26,7 @@ x-bigbrotr-as-of-ms: 1812014043104
   },
   "level": "full",
   "verified": { "id": true, "sig": true, "at": "admission" },
-  "ins": "2027-06-03",
+  "insert_day": "2027-06-03",
   "provenance": "all",
   "sightings": { "rows": 7, "first_seen_ms": 1812013900418, "first_live_ms": 1812013900418,
                  "by_method": { "live": 5, "req": 1, "neg": 1 } },
@@ -36,6 +36,6 @@ x-bigbrotr-as-of-ms: 1812014043104
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "marks": { "deleted": false, "expired": false, "vanished": false, "replaced": false },
   "missing": {},
-  "links": { "sightings": "/v1/events/5c8e04b7…6071/sightings" },
+  "links": { "relays": "/v1/events/5c8e04b7…6071/relays" },
   "as_of_ms": 1812014043104
 }

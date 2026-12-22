@@ -33,7 +33,7 @@ x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2
 }
 
 $ curl -si \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=gone&limit=1000"
+    "http://127.0.0.1:7070/v1/events/$id/relays?presence=gone&limit=1000"
 {b}HTTP/1.1 400 Bad Request{/}
 content-type: application/problem+json
 x-request-id: 01MQJ7848MV37E3S3E28JT97KB

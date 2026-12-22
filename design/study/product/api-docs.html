@@ -54,7 +54,7 @@
     <div>
       <p class="grp">Events</p>
       <ul>
-        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#get-v1-events-id-sightings"><span class="m">GET</span><span class="p">/v1/events/{id}/sightings</span></a></li><li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
+        <li><a href="#get-v1-events-id"><span class="m">GET</span><span class="p">/v1/events/{id}</span></a></li><li><a href="#get-v1-events-id-relays"><span class="m">GET</span><span class="p">/v1/events/{id}/relays</span></a></li><li><a href="#get-v1-events"><span class="m">GET</span><span class="p">/v1/events?…</span></a></li><li><a href="#post-v1-events-query"><span class="m">POST</span><span class="p">/v1/events/query</span></a></li><li><a href="#get-v1-count"><span class="m">GET</span><span class="p">/v1/count?…</span></a></li>
       </ul>
     </div>
     <div>
@@ -95,7 +95,7 @@
   </dl>
 </section>
 
-<p class="cap">Specimen: one entry, <a href="#get-v1-events-id-sightings"><code>GET /v1/events/{id}/sightings</code></a>, is drawn in full. The other entries show their line only.</p>
+<p class="cap">Specimen: one entry, <a href="#get-v1-events-id-relays"><code>GET /v1/events/{id}/relays</code></a>, is drawn in full. The other entries show their line only.</p>
 
 <section class="agroup" aria-labelledby="g-inst">
   <h2 id="g-inst">Installation <span class="n">3</span></h2>
@@ -118,8 +118,8 @@
   <details class="ep" id="get-v1-events-id">
     <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var></span></p><p class="say">Signed event, storage level, presence summary, the author's write relays, marks, references; <code>{id}</code> is an id or an address. <span class="muted">Data from v0.3 (marks v0.4).</span></p></summary>
   </details>
-  <details class="ep" id="get-v1-events-id-sightings" open>
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/sightings</span></p><p class="say">Every collected relay with its presence word and proof. By default the relays that served or announced it; <code>presence=absent</code> or <code>unknown</code> lists the others, each with its proof or its reason.</p></summary>
+  <details class="ep" id="get-v1-events-id-relays" open>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">/v1/events/<var>{id}</var>/relays</span></p><p class="say">Every collected relay with its presence word and proof. By default the relays that served or announced it; <code>presence=absent</code> or <code>unknown</code> lists the others, each with its proof or its reason.</p></summary>
     <div class="ep-body">
 
       <h3>Parameters</h3>
@@ -170,8 +170,8 @@
 
       <h3>Example <span class="aside">the first page, two relays</span></h3>
 <!-- term:api-sightings:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> id=5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071
-<span class="p">$</span> curl -s "http://127.0.0.1:7070/v1/events/$id/sightings?limit=2"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?limit=2</span><span class="lang">JSON&nbsp;· the first page</span></figcaption>
+<span class="p">$</span> curl -s "http://127.0.0.1:7070/v1/events/$id/relays?limit=2"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/relays?limit=2</span><span class="lang">JSON&nbsp;· the first page</span></figcaption>
 <pre class="code" tabindex="0">{
   "format": "bigbrotr.sightings/1",
   "at_ms": 1812014043104,
@@ -195,9 +195,9 @@
       <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>stopped</code> is <code>null</code> before the first audit.</p>
 
       <h3>Example <span class="aside">relays that did not have it, and relays that nobody can speak for</span></h3>
-<!-- term:api-sightings-absent:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> curl -s \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=absent&amp;limit=1"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?presence=absent&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
+<!-- term:api-sightings-absent:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/relays?presence=absent&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/relays?presence=absent&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
 <pre class="code" tabindex="0">{
   "relay": "wss://nostr.mom",
   "presence": "absent",
@@ -208,9 +208,9 @@
   }
 }</pre>
 </figure>
-<!-- term:api-sightings-unknown:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> curl -s \
-    "http://127.0.0.1:7070/v1/events/$id/sightings?presence=unknown&amp;limit=1"</pre><!-- /term -->
-<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/sightings?presence=unknown&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
+<!-- term:api-sightings-unknown:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> curl -s \
+    "http://127.0.0.1:7070/v1/events/$id/relays?presence=unknown&amp;limit=1"</pre><!-- /term -->
+<figure class="code"><figcaption><span>GET /v1/events/5c8e04b7…/relays?presence=unknown&amp;limit=1</span><span class="lang">JSON&nbsp;· one item</span></figcaption>
 <pre class="code" tabindex="0">{ "relay": "wss://relay.nostr.bg", "presence": "unknown", "reason": "not_asked" }</pre>
 </figure>
       <p class="cap">The rest of each answer is the same as in the first example: <code>format</code>, <code>at_ms</code>, <code>provenance</code>, <code>presence</code>, <code>next</code>, <code>plan</code>, <code>as_of_ms</code>.</p>

@@ -447,12 +447,12 @@ EID = "5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071"
 DAMUS = "wss://relay.damus.io"
 # the JSON link and the SQL of each source line, the same words as the blocks of the web pages
 API = {
-    "arrival-event": (f"/v1/events/{EID}/sightings",
+    "arrival-event": (f"/v1/events/{EID}/relays",
                       f"SELECT relay_url, method, first_seen, delay_ms\nFROM bb.sightings_of(id = '{EID}')\nORDER BY first_seen;"),
-    "coverage-relays": (f"/v1/events/{EID}/sightings",
+    "coverage-relays": (f"/v1/events/{EID}/relays",
                         f"SELECT relay_url, method, t_from, t_to, status\nFROM bb.session\nWHERE relay_url IN (SELECT relay_url FROM bb.sightings_of(id = '{EID}'))\n"
                         "  AND started >= now() - INTERVAL 7 DAY\nORDER BY relay_url, started;"),
-    "meter-coverage": (f"/v1/events/{METER_EID}/sightings", None),
+    "meter-coverage": (f"/v1/events/{METER_EID}/relays", None),
     "health-relay": (f"/v1/relays/wss/relay.damus.io",
                      f"SELECT day, rounds, answered, open_ok, read_ok, open_ms_p50, health\n"
                      f"FROM bb.relay_health_day\nWHERE relay_url = '{DAMUS}' AND day >= today() - 29\nORDER BY day;"),
@@ -472,8 +472,8 @@ API = {
     "overlap-top": ("/v1/relays?sort=sightings_24h",
                     "SELECT a.relay, b.relay, uniqExact(a.id) AS shared\nFROM bb.sighting AS a\nINNER JOIN bb.sighting AS b ON a.id = b.id\n"
                     "WHERE a.ins >= today() - 29\nGROUP BY a.relay, b.relay;"),
-    "dense": (f"/v1/events/{DENSE_EID}/sightings", None),
-    "unrecorded": (f"/v1/events/{UNREC_EID}/sightings", None),
+    "dense": (f"/v1/events/{DENSE_EID}/relays", None),
+    "unrecorded": (f"/v1/events/{UNREC_EID}/relays", None),
     "relay-sessions": ("/v1/relays/wss/relay.damus.io", None),
     "spark-relays": ("/v1/relays?sort=sightings_24h", "SELECT relay, toDate(first_seen) AS day, count() AS sightings\nFROM bb.sighting\n"
                      "WHERE first_seen >= today() - 14 AND first_seen < today()\nGROUP BY relay, day\nORDER BY relay, day;"),

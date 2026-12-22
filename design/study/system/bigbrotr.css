@@ -1704,6 +1704,14 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
   .figs.tiles > div:nth-child(4n+1) { border-left: 0; padding-left: 0; }
   .figs.tiles > div:nth-child(n+5) { border-top: var(--hair) solid var(--line); margin-top: var(--s-4); }
   .figs.tiles.n1 > div, .figs.tiles.n2 > div { border-top: 0; margin-top: 0; }
+  /* six tiles (from the data of v0.5): two rows of three, so no row ends in an empty half */
+  .figs.tiles.n6, .figs.tiles.n5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .figs.tiles:is(.n5, .n6) > div:nth-child(n) { border-left: var(--hair) solid var(--line); padding-left: var(--s-4); border-top: 0; margin-top: 0; }
+  .figs.tiles:is(.n5, .n6) > div:nth-child(3n+1) { border-left: 0; padding-left: 0; }
+  .figs.tiles:is(.n5, .n6) > div:nth-child(n+4) { border-top: var(--hair) solid var(--line); margin-top: var(--s-4); }
+}
+@media (min-width: 561px) and (max-width: 900px) {
+  .figs.tiles > div:nth-child(n+3) { margin-top: var(--s-4); }
 }
 /* on a phone a tile is a row: the label at the left, the number at the right, the lines under them */
 @media (max-width: 560px) {
@@ -1722,13 +1730,24 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 /* the lines under the tiles of the home: yesterday, then the coverage of the month with its meter and its key */
 .home-lines { margin-top: var(--s-5); border-top: var(--hair) solid var(--line); padding-top: var(--s-3); }
 .home-lines > .say { margin: 0 0 var(--s-1); max-width: none; }
-.home-lines > .meter { margin-top: var(--s-2); max-width: 720px; }
-.home-lines > .cap { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
+.home-lines > .cov { display: grid; grid-template-columns: max-content minmax(120px, 1fr); align-items: center; column-gap: var(--s-5); }
+.home-lines > .cov > .say { margin: 0; max-width: none; }
+.home-lines > .cov > .meter { max-width: 520px; }
+.home-lines > .cap { margin-top: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: none; }
 .home-lines > .src { margin-top: var(--s-3); }
+@media (max-width: 900px) {
+  .home-lines > .cov { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-2); }
+  .home-lines > .cov > .meter { max-width: none; }
+  .home-lines > .cap { max-width: var(--measure); }
+}
 /* what changed: one sentence a line */
-.changes { list-style: none; padding: 0; margin: 0; }
-.changes > li { max-width: var(--measure); padding: var(--s-1) 0; }
-.changes > li + li { border-top: var(--hair) solid var(--line); }
+.changes { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-6); }
+.changes > li { max-width: var(--measure); }
+@media (max-width: 900px) {
+  .changes { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .changes > li { padding: var(--s-2) 0; }
+  .changes > li + li { border-top: var(--hair) solid var(--line); }
+}
 /* the entry points: a row of links under one ink rule; on a phone a list, after the charts */
 .home-more { display: flex; flex-direction: column; }
 .entries { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--s-6); margin-top: var(--s-7); border-top: var(--rule) solid var(--rule-ink); }
@@ -1744,6 +1763,104 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 .tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
 .tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
 .ch-rankbar { display: block; }
+/* the fact sheet: groups of facts; the name of a group is the key, its lines are the value (dl.facts) */
+dl.facts.sheet { --facts-label: 96px; }
+dl.facts.sheet > dt { color: var(--ink); font-weight: 650; }
+dl.facts.sheet ul { list-style: none; padding: 0; margin: 0; }
+dl.facts.sheet li { max-width: var(--measure); color: var(--ink-2); }
+dl.facts.sheet li + li { margin-top: var(--s-1); }
+dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
+/* blocks one under the other in one column of the grid */
+.stack { display: grid; row-gap: var(--s-7); align-content: start; }
+.stack > .block { min-width: 0; }
+/* the lines of the block for the operator of a relay: a label, then its value */
+.oplines { list-style: none; padding: 0; margin: 0; }
+.oplines > li { max-width: var(--measure); padding: var(--s-1) 0; color: var(--ink-2); }
+.oplines > li + li { border-top: var(--hair) solid var(--line); }
+.oplines code, .oplines .d { color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
+
+/* ---------- the elements of the reader's pages (the web design of 2026-12-22), each built from what exists ---------- */
+/* the answer of a page with one long sentence (the relay page): the measure of two columns of the grid */
+.answer.wide > p { max-width: calc(2 * var(--measure)); font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
+.answer.wide > p .d, .answer.wide > p .q { color: var(--ink); }
+.answer.wide > p:first-child { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink); }
+/* preset links: a row of links above the filters; on a phone one row that scrolls */
+.presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
+.presets > a { padding: var(--s-1) 0; white-space: nowrap; }
+@media (max-width: 560px) { .presets { flex-wrap: nowrap; overflow-x: auto; } }
+.presets + .filters { margin-top: var(--s-3); }
+/* the filters of a list in two columns of rows on a wide page: the list starts higher */
+.filters.two { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+@media (max-width: 900px) { .filters.two { grid-template-columns: max-content minmax(0, 1fr); } }
+@media (max-width: 560px) { .filters.two { grid-template-columns: minmax(0, 1fr); } }
+/* a text field in a row of filters (q: a part of a host or of a name) */
+.filters .fq { display: flex; gap: var(--s-1); margin: 0; }
+.filters .fq .field { width: 220px; max-width: 100%; height: 28px; font-size: var(--text-sm); }
+.filters .fq button { height: 28px; padding: 0 var(--s-3); font: 400 var(--text-sm)/1 var(--font-text); color: var(--ink); background: none; border: var(--hair) solid var(--line-strong); border-radius: var(--radius); cursor: pointer; }
+.filters .fq button:hover { border-color: var(--ink); }
+/* the filters of a list folded on a phone: the summary names what is chosen */
+details.fold.fl { border-top: 0; margin-top: var(--s-3); }
+details.fold.fl > .fold-b { margin-left: 0; }
+/* "How it is counted", "What the columns count": a disclosure with reading text */
+details.fold.how { margin-top: var(--s-5); }
+.block details.fold.how { margin-top: var(--s-3); }
+details.fold > .fold-b > p, details.fold > .fold-b > dl > dd { max-width: var(--measure); color: var(--ink-2); }
+details.fold > .fold-b > p + p { margin-top: var(--s-2); }
+details.fold > .fold-b > dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+details.fold > .fold-b > dl > dt { font-weight: 650; margin-top: var(--s-2); }
+details.fold > .fold-b > dl > dt:first-child { margin-top: 0; }
+details.fold > .fold-b > dl > dd { margin: 0; }
+details.fold > .fold-b .more { margin-top: var(--s-3); }
+main > details.fold.how { border-top: var(--rule) solid var(--rule-ink); margin-top: var(--s-7); }
+main > details.fold.how > summary { font: 650 var(--text-lg)/var(--lh-lg) var(--font-text); padding: var(--s-3) 0; }
+/* "Use these numbers": the cite line, the permalink, the files, the SQL, the command */
+dl.facts.use { --facts-label: 88px; }
+dl.facts.use .cite-s { margin: 0; max-width: calc(var(--measure) + 2 * var(--s-4)); padding: var(--s-2) var(--s-3); background: var(--well); border-radius: var(--radius); }
+dl.facts.use code.cmd { white-space: normal; overflow-wrap: anywhere; }
+dl.facts.use a > code { color: inherit; overflow-wrap: anywhere; white-space: normal; }
+dl.facts.use details > summary { display: inline; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+dl.facts.use details pre { margin-top: var(--s-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+dl.facts.use dd > .say { display: block; max-width: var(--measure); }
+/* the presence meter of an event: the four forms of the lens as four parts, under the presence line */
+.meter.presence { max-width: 720px; margin-top: var(--s-2); }
+.answer > .meter-key, .answer > .cap { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
+/* a meter in a table cell beside its words: "59 of 61 expected" and the share */
+.tbl td .with-meter { display: grid; grid-template-columns: max-content minmax(72px, 160px); align-items: center; column-gap: var(--s-3); }
+.tbl td .with-meter > .meter { margin-top: 0; }
+/* a box to tick in a table row: the label is the target, 24 px at least */
+label.tick { display: inline-grid; place-items: center; width: 24px; height: 24px; cursor: pointer; }
+input[type="checkbox"] { appearance: none; font: inherit; width: 16px; height: 16px; margin: 0; flex: none; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); display: inline-grid; place-content: center; cursor: pointer; }
+input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]:checked::before { content: ""; width: 9px; height: 5px; border-left: 2px solid var(--on-accent); border-bottom: 2px solid var(--on-accent); transform: translateY(-1px) rotate(-45deg); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tbl th.tickc, .tbl td.tickc { width: 24px; padding-right: var(--s-2); }
+/* the button of a form that is a table (compare the ticked relays) stands in the pager line */
+.pager .btn { cursor: pointer; }
+.pager .pager-r { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-4); }
+.pager .sizes a { padding: var(--s-1) 0; text-decoration: none; color: var(--ink-2); border-bottom: 2px solid transparent; }
+.pager .sizes a[aria-current] { color: var(--ink); border-bottom-color: var(--accent); }
+.pager .sizes a:hover { text-decoration: underline; }
+form.listform { margin: 0; }
+/* the compare table: one column per thing, the facts in named groups, the first column stays */
+.tbl.cmp th[scope="row"] { font-weight: 400; color: var(--ink-2); text-align: left; white-space: normal; min-width: 148px; }
+.tbl.cmp tr.grp > th { padding-top: var(--s-4); font-weight: 650; color: var(--ink); text-align: left; border-bottom: var(--hair) solid var(--line-strong); }
+.tbl.cmp tbody:first-of-type tr.grp > th { padding-top: var(--s-2); }
+.tbl.cmp td { white-space: normal; min-width: 168px; vertical-align: top; }
+.tbl.cmp thead th { vertical-align: bottom; white-space: normal; }
+.scroll-x > .tbl.cmp th[scope="row"] { position: sticky; left: 0; z-index: 1; background: var(--bg); }
+/* a second line in a cell of a list: the base of a share, the word "tor" or "edge" under a time */
+.tbl td .under { display: block; font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--muted); }
+.tbl td .under .d, .tbl td .under .q { font-family: var(--font-mono); color: var(--muted); }
+/* a flag under the name of a relay, only when true */
+.tbl td .flagline { display: block; font: 400 var(--text-xs)/var(--lh-xs) var(--font-text); color: var(--ink-2); white-space: normal; max-width: 26ch; }
+/* a NIP that this installation saw work is in the strong weight */
+.nips b { font-weight: 600; }
+/* the links to the parts of a long page (the status page), and the related questions of a statistic */
+.partnav { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-5); padding-top: var(--s-3); border-top: var(--rule) solid var(--rule-ink); font-size: var(--text-md); line-height: var(--lh-md); }
+.partnav > .lab { color: var(--muted); }
+/* the theme links of the statistics index */
+.themes { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-top: var(--s-3); max-width: none; }
+.themes > a { white-space: nowrap; }
 
 /* BigBrotr product stylesheet, part 3: documents and the API reference.
    The documents site (install, configure, run, query) and the pages that serve renders

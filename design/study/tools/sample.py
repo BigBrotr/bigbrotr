@@ -86,6 +86,7 @@ DRAWN = {
     "/relays/wss/relay.damus.io": "relay.html",
     "/relays/wss/relay.damus.io?view=checks": "relay-checks.html",
     "/relays/wss/relay.damus.io?view=sessions": "relay-sessions.html",
+    "/relays/wss/relay.damus.io?view=collection": "relay-collection.html",
     "/relays/wss/relay.damus.io?view=docs": "relay-docs.html",
     f"/events/{EID}": "event.html",
     f"/events/{EID}?presence=absent": "event-absent.html",
