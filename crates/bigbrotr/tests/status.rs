@@ -57,8 +57,8 @@ fn part(at_ms: i64) -> Value {
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
         "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
-        "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997,
-                    "repeated_bodies_ratio": 0.0125 },
+        "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
+                    "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
@@ -67,8 +67,8 @@ fn part(at_ms: i64) -> Value {
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
             "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 17, "holding": 0 },
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
-            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "copies_per_s": 43.1, "new_ratio": 0.15,
-                           "verify_busy_ratio": 0.01 },
+            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
+                           "verify_busy_share": 0.01 },
             "dedupe": { "fallback": 0, "oldest_ms": 0 },
             "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
@@ -160,7 +160,7 @@ async fn document_matches_schema() {
     assert_eq!(collect["ingest"], part(0)["ingest"]);
     assert_eq!(collect["relays"], part(0)["relays"]);
     assert_eq!(collect["governor"]["wanted"], 1204);
-    assert_eq!(collect["governor"]["credit_ratio"], 0.5);
+    assert_eq!(collect["governor"]["credit_share"], 0.5);
     assert_eq!(collect["bottleneck"], "sockets");
     assert_eq!(doc["disk"]["used_bytes"], 312_004_118u64);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
@@ -560,9 +560,9 @@ async fn not_read_is_null() {
     null_at(
         &doc,
         &[
-            "/roles/collect/governor/credit_ratio",
+            "/roles/collect/governor/credit_share",
             "/roles/collect/governor/parts_max",
-            "/roles/collect/governor/merge_pool_ratio",
+            "/roles/collect/governor/merge_pool_share",
             "/roles/collect/governor/delayed_inserts",
             "/lag/chain_s",
         ],
@@ -684,8 +684,8 @@ async fn thresholds_a_governor_wrote() {
         assert_eq!(
             [
                 &doc["disk"]["refuse_bytes"],
-                &doc["disk"]["collection_stop_bytes"],
-                &doc["disk"]["history_stop_bytes"]
+                &doc["disk"]["collection_guard_bytes"],
+                &doc["disk"]["history_guard_bytes"]
             ],
             [refuse, collection, history],
             "{min:?}"

@@ -4,6 +4,8 @@
 
 use std::fmt::Write;
 
+use super::mark::Mark;
+
 /// The longest line of stranger text that a view prints: content, tags and URLs are cut to it, with `…`.
 pub(crate) const LINE_CHARS: usize = 200;
 
@@ -70,33 +72,30 @@ pub(crate) fn inert_cut(text: &str, max: usize) -> String {
     out
 }
 
-/// The ASCII form of a text for people: each symbol of docs/spec/cli.md#output becomes its ASCII word, and every
-/// other character outside ASCII a visible escape. Applied to the whole text when the terminal wants ASCII, so no
+/// The ASCII form of a text for people: each mark becomes its ASCII form (`Mark`), and every other character outside
+/// ASCII a visible escape, but for the few signs that a sentence uses. Applied to the whole text when the terminal wants ASCII, so no
 /// renderer has an ASCII path of its own.
 pub(crate) fn ascii(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let word = match c {
-            '✓' => "ok",
-            '✗' => "error:",
-            '·' | '—' | '░' | '▯' | '–' => "-",
-            '→' => "->",
-            '←' => "<-",
-            '…' => "...",
-            '█' | '▮' => "#",
-            '×' => "x",
-            '≥' => ">=",
-            '≤' => "<=",
-            _ if c.is_ascii() => {
-                out.push(c);
-                continue;
-            }
-            _ => {
+        if c.is_ascii() {
+            out.push(c);
+            continue;
+        }
+        let word = Mark::ascii(c).or(match c {
+            '–' => Some("-"),
+            '←' => Some("<-"),
+            '×' => Some("x"),
+            '≥' => Some(">="),
+            '≤' => Some("<="),
+            _ => None,
+        });
+        match word {
+            Some(word) => out.push_str(word),
+            None => {
                 let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
-                continue;
             }
-        };
-        out.push_str(word);
+        }
     }
     out
 }
@@ -157,13 +156,13 @@ mod tests {
         assert_eq!(inert_cut(&controls, LINE_CHARS).chars().count(), LINE_CHARS);
     }
 
-    // Property: the ASCII form holds only ASCII bytes, the symbols become the words of docs/spec/cli.md#output, and
-    // other characters their escapes. Source of truth: the symbol list of docs/spec/cli.md#output.
+    // Property: the ASCII form holds only ASCII bytes, the marks take the forms of docs/spec/cli.md#first-screen, and
+    // other characters their escapes. Source of truth: the list of marks of docs/spec/cli.md#first-screen.
     #[test]
     fn ascii_words() {
         assert_eq!(
-            ascii("✓ 10 ok · 0 warnings → … — █░ ✗"),
-            "ok 10 ok - 0 warnings -> ... - #- error:"
+            ascii("✓ 10 ok · 0 warnings → … — █▁ ✗ ≥ 2"),
+            "+ 10 ok | 0 warnings -> ... - #. x >= 2"
         );
         assert_eq!(ascii("日本"), "\\u{65e5}\\u{672c}");
     }
@@ -226,7 +225,14 @@ mod tests {
 
         use crate::cli::Style;
         use crate::render::examples::{absent_items, cli_status, golden};
+        use crate::render::status::tests as screens;
         use crate::render::{event, relay, status};
+        use crate::status::RelayDoc as StatusRelayDoc;
+        use crate::status::parts::{CollectDoc, DiskDoc, HistoryDoc};
+
+        fn json(doc: impl serde::Serialize) -> Value {
+            serde_json::to_value(doc).unwrap()
+        }
 
         let styles = [true, false].map(|tty| Style {
             tty,
@@ -265,11 +271,33 @@ mod tests {
         }
         each!("status", golden("status"), StatusDoc, status::status);
         each!("status of cli.md", cli_status(), StatusDoc, status::status);
+        each!(
+            "status collect",
+            json(screens::stages()),
+            CollectDoc,
+            status::collect
+        );
+        each!(
+            "status history",
+            json(screens::slow_history()),
+            HistoryDoc,
+            status::history
+        );
+        each!(
+            "status disk",
+            json(screens::full_disk()),
+            DiskDoc,
+            status::disk
+        );
+        let mut far = screens::one_relay();
+        far.last_error = Some("closed".to_owned());
+        far.invalid = Some(serde_json::json!({ "id": "2" }));
+        each!("status relay", json(far), StatusRelayDoc, status::relay);
         // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, a job
         // name, an alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
         let mut filled: Value = golden("status");
         filled["notify"]["last_error"] = "connection refused".into();
-        filled["warnings"] = cli_status()["alerts"].clone();
+        filled["warnings"] = golden::<Value>("status")["alerts"].clone();
         filled["roles"]["maintain"]["next"][0]["job"] = "day_job".into();
         each!("status filled", filled, StatusDoc, status::status);
         for (name, words) in [
@@ -326,8 +354,13 @@ mod tests {
             "relay/state_reason",
             "relay/latest/nip11/software",
             "checks/items/1/reason_text",
-            "status of cli.md/alerts/0/value",
-            "status of cli.md/verdict/fix/0",
+            "status/alerts/0/value",
+            "status/verdict/fix/0",
+            "status collect/stages/derived/tables/0",
+            "status history/most_parts/partition",
+            "status disk/months/oldest/0/month",
+            "status relay/last_error",
+            "status relay/url",
             "status filled/notify/last_error",
             "status filled/warnings/0/value",
             "status filled/roles/maintain/next/0/job",
@@ -338,7 +371,11 @@ mod tests {
         ] {
             assert!(names.contains(&field), "{field} not among {names:?}");
         }
-        let shape = |text: &str| (text.lines().count(), text.matches('\t').count());
+        // A long value of a screen of `status` goes on in its own column, so there the lines that start before it count.
+        let shape = |doc: &str, tty: bool, text: &str| {
+            let own = |l: &&str| !tty || !doc.starts_with("status") || !l.starts_with("          ");
+            (text.lines().filter(own).count(), text.matches('\t').count())
+        };
         let mut own = std::collections::BTreeMap::new();
         for (name, render) in &renders {
             for style in styles.iter().chain(&quiet) {
@@ -348,7 +385,7 @@ mod tests {
                     .map_or(name.trim_end_matches(" (own strings)"), |(d, _)| d);
                 let key = (doc.to_owned(), style.tty, style.quiet);
                 if name.ends_with("(own strings)") {
-                    own.insert(key, shape(&text));
+                    own.insert(key, shape(doc, style.tty, &text));
                     continue;
                 }
                 assert!(
@@ -357,7 +394,7 @@ mod tests {
                 );
                 assert!(!text.chars().any(|c| listed().contains(&c)), "{name}");
                 assert_eq!(
-                    Some(&shape(&text)),
+                    Some(&shape(doc, style.tty, &text)),
                     own.get(&key),
                     "{name} tty={} quiet={}: {text}",
                     style.tty,

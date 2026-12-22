@@ -2779,8 +2779,8 @@ async fn disk_guards() {
         assert_eq!(
             (
                 d.refuse_bytes,
-                d.collection_stop_bytes,
-                d.history_stop_bytes
+                d.collection_guard_bytes,
+                d.history_guard_bytes
             ),
             (Some(refuse), Some(collection), Some(history)),
             "{min:?}"

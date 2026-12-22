@@ -1342,7 +1342,7 @@ async fn fallback_full_live_never_waits() {
 // history copy of the same id that waits for its answer. Restricted: the fallback read is held. The stage runs on a
 // clock that the test holds at one instant, and the test reads the summary at that instant: the shares of the last
 // minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s between the
-// two live copies and the end left them out of `new_ratio`).
+// two live copies and the end left them out of `new_share`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tally_by_path() {
     let db = TempDb::new().await;
@@ -1442,17 +1442,17 @@ async fn tally_by_path() {
     assert_eq!((known, new), (2, 4));
     assert_eq!(tally.copies(), known + new);
     // Of the two copies of known ids, the map answered one (l1) with no read.
-    assert_eq!(c.ingest.dedupe_hit_ratio, 0.5);
-    assert_eq!(c.stages.admission.new_ratio, 4.0 / 6.0);
+    assert_eq!(c.ingest.dedupe_hit_share, 0.5);
+    assert_eq!(c.stages.admission.new_share, 4.0 / 6.0);
     assert_eq!(
         (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
         (0, 0)
     );
     // Two of the four bodies went unchecked; one of them repeats a stored body.
-    assert_eq!(c.ingest.repeated_bodies_ratio, 0.5);
+    assert_eq!(c.ingest.repeated_bodies_share, 0.5);
     let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
     assert_eq!(repeated, 1);
-    assert!(c.ingest.repeated_bodies_ratio * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
+    assert!(c.ingest.repeated_bodies_share * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
 }
 
 // Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
@@ -1574,7 +1574,7 @@ async fn later_copies_need_no_read() {
     assert!(s.answered(found).await.is_ok());
 
     let c = tally.collect(now_ms(), &stages::Reading::default());
-    assert_eq!(c.ingest.dedupe_hit_ratio, 2.0 / 3.0);
+    assert_eq!(c.ingest.dedupe_hit_share, 2.0 / 3.0);
     assert_eq!(
         (verdicts(&metrics, "known"), verdicts(&metrics, "new")),
         (3, 1)

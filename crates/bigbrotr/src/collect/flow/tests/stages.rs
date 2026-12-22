@@ -366,9 +366,9 @@ async fn in_the_row() {
     // Each copy was acknowledged after it was sent.
     assert!(c.lag.live_p95_s >= c.lag.admit_s, "{c:?}");
     // Every copy brought a new body.
-    assert!(c.ingest.copies_per_s > 0.0, "{c:?}");
-    assert_eq!(c.ingest.events_per_s, c.ingest.copies_per_s);
-    assert_eq!(c.stages.admission.new_ratio, 1.0);
+    assert!(c.ingest.received_per_s > 0.0, "{c:?}");
+    assert_eq!(c.ingest.events_per_s, c.ingest.received_per_s);
+    assert_eq!(c.stages.admission.new_share, 1.0);
     // The bytes of the live socket, from the counters of the actors.
     assert!(c.stages.sockets.live_bytes_per_s > 0.0, "{c:?}");
     assert_eq!(c.history.since, "all");
@@ -405,7 +405,7 @@ async fn in_the_row() {
 }
 
 // stages::copies_against_replay. Property: with a dedupe map that holds every id, as the start of collect loads it,
-// each copy that 20 relays serve is answered in RAM: `dedupe_hit_ratio` is 1.0, no copy is new, and the copies of the
+// each copy that 20 relays serve is answered in RAM: `dedupe_hit_share` is 1.0, no copy is new, and the copies of the
 // tally are the copies that the relays served. Source of truth: the served log of the replay relays, one line per copy
 // sent; docs/spec/cli.md#status ("copies resolved in RAM": the copies of known ids that the map answered without a read
 // of the engine); the map loaded by `load_map` from the bodies that a first collect wrote. Race: 20 relays send the
@@ -483,10 +483,10 @@ async fn copies_against_replay() {
         .count();
     std::fs::remove_file(&log).unwrap();
     assert_eq!(u64::try_from(served).unwrap(), tally.copies());
-    assert_eq!(c.ingest.dedupe_hit_ratio, 1.0);
+    assert_eq!(c.ingest.dedupe_hit_share, 1.0);
     assert_eq!(
-        (c.ingest.events_per_s, c.stages.admission.new_ratio),
+        (c.ingest.events_per_s, c.stages.admission.new_share),
         (0.0, 0.0)
     );
-    assert_eq!(c.ingest.repeated_bodies_ratio, 0.0);
+    assert_eq!(c.ingest.repeated_bodies_share, 0.0);
 }

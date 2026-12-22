@@ -33,8 +33,8 @@ pub(crate) use derived::{
 use filters::Filters;
 use kinds::{Kinds, Left, Rule};
 use seeds::Seeds;
-pub(crate) use size::GB;
-use size::{KIB, SizeError};
+use size::SizeError;
+pub(crate) use size::{GB, GIB, KIB, MIB};
 
 /// The release whose keys this binary reads.
 const RELEASE: &str = "v0.3";

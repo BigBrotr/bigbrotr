@@ -94,7 +94,7 @@ The schema follows the same rule: each engine has one schema file, which a schem
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
-Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/collect/scheduler/mod.rs` (#2281), `crates/bigbrotr/src/render/status.rs` (#637), `crates/net/src/addr/cdn.rs` (the build script).
+Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/collect/scheduler/mod.rs` (#2281), `crates/net/src/addr/cdn.rs` (the build script).
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 
@@ -374,7 +374,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | warning | a rule that sets the verdict to `warn` and wakes nobody: `PartsHigh`, `ChainSlow` | `warnings[]` | the name | the line `alerts` | A C W | "notice", "info" |
 | alert name | one PascalCase word; its anchor is the name with hyphens | `name`: `RoleDown`, `InsertRejected`, `RecordPartBroken`, `ScrubFailed`, `CollectionPaused`, `LiveLagHigh`, `HistoryCreditZero`, `RepeatedBodies`, `DerivedLag`, `DiskLow`, `ClockOffset`, `SeenOnNoOtherHigh`, `RefusedHigh`, `BackupLate`, `BackupVerifyFailed`, `ListedRelayDown`, `TextIndexStopped`, `CommitSlow`, `RelayMapCycle` | the name | the same | A C W L | a sentence as a name |
 | notify · heartbeat | Two optional secret files, never in `bigbrotr.toml`: `notify_url` receives each alert when it starts and when it ends; `heartbeat_url` receives one request every 5 minutes (start value) while the status verdict is not `fail`, for a dead-man service outside the host. `config check` and `status` print `notify` and `heartbeat` each as `on` or `off`, never a URL ([security.md#secrets](security.md#secrets), [flow.md#alerts](flow.md#alerts)). | `notify {on, last_sent_ms, last_error}`, `heartbeat {…}` | "notify on · heartbeat off" | the line `notify`; `notify test` | A C F | "webhook" (one of several targets), "ping" |
-| status part | a part of `status` with its own detail: `collect`, `history`, `relays`, `relay <relay>`, `census`, `disk`, `backup` | `bigbrotr.status.<part>/1` | the part name | `status <part>` | A C | `--stages`, `--why`  |
+| status part | a part of `status` with its own detail: `collect`, `history`, `relays`, `relay <relay>`, `census`, `disk`, `backup` | `bigbrotr.status.<part>/1` | the part name | `status <part>` | A C | a flag for a part  |
 | stage | one step of the flow in collect: sockets, hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived | `bigbrotr.status.collect/1` | the stage name | `status collect` | A C | "phase" (a long command has phases), "pipeline step" |
 | bottleneck | the one resource that limits collect now | `roles.collect.bottleneck` | "bottleneck now: history bandwidth" | `status collect` | A C | "limit", "problem" |
 | wanted | Ids announced by NIP-77 whose body is not fetched yet. | `governor.wanted` | "12,408 ids wanted" | `status collect` | A C | "pending", "queue" |

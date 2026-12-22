@@ -19,8 +19,10 @@ pub(crate) mod census;
 pub(crate) mod event;
 pub(crate) mod form;
 pub(crate) mod inert;
+pub(crate) mod mark;
 pub(crate) mod migrate;
 pub(crate) mod relay;
+pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod status;
 
@@ -744,8 +746,8 @@ mod tests {
                 free_bytes: 3_190_000_000_000,
                 free_ratio: 0.886,
                 refuse_bytes: Some(31_000_000_000),
-                collection_stop_bytes: Some(41_300_000_000),
-                history_stop_bytes: Some(51_700_000_000),
+                collection_guard_bytes: Some(41_300_000_000),
+                history_guard_bytes: Some(51_700_000_000),
             },
             backup: None,
             prune: None,

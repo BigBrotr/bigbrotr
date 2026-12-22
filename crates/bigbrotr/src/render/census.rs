@@ -1,188 +1,187 @@
-//! `bigbrotr census status` (docs/spec/census.md#reading, docs/spec/cli.md#census): the v0.3 lines of the census
-//! loop, the registry by state and health, the vantage and the checks, every value a field of
-//! `bigbrotr.census.status/1`. Ages are counted to `as_of_ms`, so the text depends on the document alone. The lines of
-//! v0.5 (networks, the last 24 h, the write probe, publishing) are not printed.
-
-use std::fmt::Write;
+//! `bigbrotr status census` (docs/spec/census.md#reading): the v0.3 lines of the census loop, the registry by state and
+//! health, the vantage and the canary, every value a field of `bigbrotr.status.census/1`. Ages are counted to
+//! `as_of_ms`, so the text depends on the document alone. The lines of v0.5 (networks, the last 24 h, the write probe,
+//! publishing) are not printed.
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
 
-use super::form::{DASH, DOT, between, count, minute, on_addresses, span};
+use super::form::{DASH, age, age_between, count, counted, minute, on_addresses};
 use super::inert::inert_line;
+use super::mark::Mark;
+use super::screen::Screen;
+use super::status::{LABEL, relays, start};
 use crate::cli::Style;
 
-/// The column of the line labels, after the indent of two spaces.
-const LABEL: usize = 11;
-/// The first count of a line is aligned right in this many characters on a terminal: `19,090`.
-const COUNT: usize = 6;
-
-/// The text of `census status`; `-q`: the first line alone.
+/// The text of `status census`; `-q`: the line of the loop alone.
 pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
-    let sep = if style.tty { DOT } else { "\t" };
-    let mut s = header(doc, sep);
-    if style.quiet {
-        return s;
-    }
+    let mut s = Screen::new(style, LABEL);
+    head(&mut s, doc, style);
     let n = |v: u64| count(style, v);
-    // The first count of a line, aligned under the others on a terminal.
-    let first = |v: u64| {
-        if style.tty {
-            format!("{:>COUNT$}", n(v))
-        } else {
-            n(v)
-        }
-    };
-    let relays = |state: RelayState, health: Option<Health>| -> u64 {
+    let of = |state: RelayState, health: Option<Health>| -> u64 {
         doc.relays
             .iter()
             .filter(|r| r.state == state && health.is_none_or(|h| r.health == h))
             .map(|r| r.relays)
             .sum()
     };
-    let mut row = |label: &str, parts: &[String]| line(&mut s, style, label, &parts.join(sep));
-
     let r = &doc.registry;
-    row(
+    s.row(
         "registry",
-        &[
-            format!("{} relays", first(r.relays)),
-            format!("{} candidates waiting", n(r.candidates)),
+        &[vec![
+            relays(style, r.relays),
+            format!(
+                "{} waiting",
+                counted(style, r.candidates, "candidate", "candidates")
+            ),
             format!("{} expired", n(r.expired)),
-            format!("{} aliases", n(r.aliases)),
-        ],
+            counted(style, r.aliases, "alias", "aliases"),
+        ]],
     );
     let a = &doc.active;
-    row(
+    let health = |h: Health| n(of(RelayState::Active, Some(h)));
+    s.row(
         "active",
-        &[format!(
-            "{} relays {}",
-            first(relays(RelayState::Active, None)),
-            on_addresses(style, a.addresses, a.addresses_cdn)
-        )],
-    );
-    let health = |h: Health| n(relays(RelayState::Active, Some(h)));
-    row(
-        "",
         &[
-            format!("up {}", health(Health::Up)),
-            format!("flaky {}", health(Health::Flaky)),
-            format!("down {}", health(Health::Down)),
-            format!("unknown {}", health(Health::Unknown)),
-            format!("refuses this installation {}", n(a.refusing)),
-        ],
-    );
-    row(
-        "",
-        &[
-            format!("paused (rate limit) now {}", n(a.paused)),
-            format!(
-                "limited rounds in 24 h: {} on {} relays",
-                n(a.limited_rounds_24h),
-                n(a.limited_relays_24h)
-            ),
+            vec![format!(
+                "{} {}",
+                relays(style, of(RelayState::Active, None)),
+                on_addresses(style, a.addresses, a.addresses_cdn)
+            )],
+            vec![
+                format!("up {}", health(Health::Up)),
+                format!("flaky {}", health(Health::Flaky)),
+                format!("down {}", health(Health::Down)),
+                format!("unknown {}", health(Health::Unknown)),
+                format!("refuse {}", n(a.refusing)),
+            ],
+            vec![
+                format!("paused (rate limit) now {}", n(a.paused)),
+                format!(
+                    "limited rounds in 24 h: {} on {}",
+                    n(a.limited_rounds_24h),
+                    relays(style, a.limited_relays_24h)
+                ),
+            ],
         ],
     );
     let d = &doc.dormant;
-    let dormant = relays(RelayState::Dormant, None);
-    row(
+    let dormant = of(RelayState::Dormant, None);
+    s.row(
         "dormant",
         &[
-            format!(
-                "{} relays {}",
-                first(dormant),
+            vec![format!(
+                "{} {}",
+                relays(style, dormant),
                 on_addresses(style, d.addresses, d.addresses_cdn)
-            ),
-            "re-checked daily".to_owned(),
+            )],
+            // A dormant relay is down from here, or refuses this installation (docs/spec/census.md#life-cycle).
+            vec![
+                "checked once a day".to_owned(),
+                format!("down {}", n(dormant.saturating_sub(d.refused))),
+                format!("refuse {}", n(d.refused)),
+            ],
         ],
     );
-    // A dormant relay is down from here, or refuses this installation (docs/spec/census.md#life-cycle).
-    row(
-        "",
-        &[
-            format!("down {}", n(dormant.saturating_sub(d.refused))),
-            format!("refused {}", n(d.refused)),
-        ],
+    s.row(
+        "blocked",
+        &[vec![relays(style, of(RelayState::Blocked, None))]],
     );
-    row("blocked", &[first(relays(RelayState::Blocked, None))]);
     let v = &doc.vantage;
     let mut vantage = vec![if v.families.is_empty() {
         DASH.to_owned()
     } else {
-        v.families
-            .iter()
-            .map(|f| inert_line(f))
-            .collect::<Vec<_>>()
-            .join(" and ")
+        let families: Vec<String> = v.families.iter().map(|f| inert_line(f)).collect();
+        families.join(" and ")
     }];
-    if let Some(g) = &v.geohash {
-        vantage.push(format!("g {}", inert_line(g)));
-    }
-    if let Some(asn) = v.asn {
-        vantage.push(format!("AS {asn}"));
-    }
-    vantage.push("all latencies and \"unreachable\" are from here".to_owned());
-    row("vantage", &vantage);
-    let c = &doc.checks;
-    let mut canary = format!("canary pool of {}", n(c.canary_pool.into()));
-    if !c.canary_now.is_empty() {
-        // The URLs of relays: text from strangers (docs/spec/security.md#output).
-        let now: Vec<String> = c.canary_now.iter().map(|u| inert_line(u)).collect();
-        let _ = write!(canary, ", now {}", now.join(", "));
-    }
-    row(
-        "checks",
+    vantage.extend(
+        v.geohash
+            .as_ref()
+            .map(|g| format!("geohash {}", inert_line(g))),
+    );
+    vantage.extend(v.asn.map(|asn| format!("AS {asn}")));
+    s.row(
+        "vantage",
         &[
-            format!("{} rows", n(c.rows)),
-            format!("{} rounds unknown", n(c.rounds_unknown)),
-            canary,
+            vantage,
+            vec!["every latency and \"unreachable\" is from here".to_owned()],
         ],
     );
-    s
+    let c = &doc.checks;
+    s.row(
+        "checks",
+        &[vec![
+            counted(style, c.rows, "row", "rows"),
+            format!("rounds unknown {}", n(c.rounds_unknown)),
+        ]],
+    );
+    // The URLs of relays: text from strangers (docs/spec/security.md#output).
+    let now = c.canary_now.iter().map(|url| inert_line(url));
+    let pool = format!(
+        "pool of {}{}",
+        n(c.canary_pool.into()),
+        if c.canary_now.is_empty() {
+            ""
+        } else {
+            ", asked now:"
+        }
+    );
+    s.row("canary", &[vec![pool], now.collect()]);
+    s.end()
 }
 
-/// `census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + read every 30 min · last 1 min 52 s`.
-fn header(doc: &CensusStatusDoc, sep: &str) -> String {
-    let running = match (doc.ok, doc.running_since_ms) {
-        (false, _) => "not running".to_owned(),
-        (true, None) => "running".to_owned(),
-        (true, Some(since)) => format!("running since {} UTC", minute(since)),
+/// The loop: whether it runs, its last check, its round and its pace.
+fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
+    let last = match doc.last_check_ms {
+        Some(at) => format!("last check {} ago", age_between(at, doc.as_of_ms)),
+        None => "no check yet".to_owned(),
     };
-    let round = doc.round.as_ref().map_or_else(
-        || DASH.to_owned(),
-        |r| match r.status {
-            RoundStatus::Ok => r.number.to_string(),
-            RoundStatus::Unknown => format!("{} unknown", r.number),
+    let mut loop_facts: Vec<String> = doc
+        .running_since_ms
+        .filter(|_| doc.ok)
+        .map(|since| format!("since {} UTC", minute(since)))
+        .into_iter()
+        .collect();
+    loop_facts.push(last);
+    let pace = vec![
+        match &doc.round {
+            Some(round) => format!("round {}", round.number),
+            None => "no round has ended yet".to_owned(),
         },
-    );
-    let parts = [
-        "census".to_owned(),
-        running,
-        format!("round {round} ({})", span(doc.round_s * 1_000)),
-        format!("open + read every {}", span(doc.open_read_s * 1_000)),
+        format!("a round is {}", age(doc.round_s.saturating_mul(1_000))),
         format!(
-            "last {}",
-            doc.last_check_ms
-                .map_or_else(|| DASH.to_owned(), |t| between(t, doc.as_of_ms))
+            "open + read every {}",
+            age(doc.open_read_s.saturating_mul(1_000))
         ),
     ];
-    format!("{}\n", parts.join(sep))
-}
-
-/// A line of the body: on a terminal indented two spaces with its label in a column, and a line with no label one
-/// space past the counts; in a pipe the label, or `-` for no label, a tab, then the parts.
-fn line(s: &mut String, style: &Style, label: &str, text: &str) {
-    let _ = if !style.tty {
-        writeln!(s, "{}\t{text}", if label.is_empty() { "-" } else { label })
-    } else if label.is_empty() {
-        writeln!(s, "  {:LABEL$} {text}", "")
+    let unknown = doc
+        .round
+        .as_ref()
+        .filter(|round| round.status == RoundStatus::Unknown)
+        .map(|_| {
+            format!(
+                "the last round is unknown: it judged no relay {}",
+                style.attention()
+            )
+        });
+    let (mark, word) = if doc.ok {
+        (Mark::Full, "running")
     } else {
-        writeln!(s, "  {label:<LABEL$}{text}")
+        (Mark::Ring, "stopped")
     };
+    s.state(
+        "census",
+        mark,
+        word,
+        &[loop_facts, pace, unknown.into_iter().collect()],
+    );
+    if !doc.ok {
+        s.fix(LABEL, &start("census"));
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bigbrotr_census::status::{
         Active, CensusStatusFormat, Checks, Dormant, Registry, RoundItem, StateHealth,
     };
@@ -199,7 +198,7 @@ mod tests {
     }
 
     /// The document of the example of docs/spec/census.md#reading, as far as the v0.3 fields reach.
-    fn example() -> CensusStatusDoc {
+    pub(in crate::render) fn example() -> CensusStatusDoc {
         let pair = |state, health, relays| StateHealth {
             state,
             health,
@@ -268,51 +267,40 @@ mod tests {
         }
     }
 
-    // Property: the text of a document is the v0.3 lines of `census status`, line for line, with the counts of the
-    // document; the `unknown` health count is the one of the document (the example has 9 there, where the spec's
-    // refusing relays are; health counts are what the registry holds). Source of truth: the example of
-    // docs/spec/census.md#reading, the v0.3 lines, typed here by hand.
-    #[test]
-    fn v03_lines() {
-        let text = status(&example(), &tty());
-        let want = "\
-census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + read every 30 min · last 1 min 52 s
-  registry   19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
-  active      2,183 relays on 1,186 addresses and 64 CDN addresses
-              up 1,733 · flaky 96 · down 345 · unknown 9 · refuses this installation 9
-              paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
-  dormant    16,904 relays on 9,870 addresses and 412 CDN addresses · re-checked daily
-              down 16,880 · refused 24
-  blocked         3
-  vantage    v4 and v6 · g u0 · AS 24940 · all latencies and \"unreachable\" are from here
-  checks     265,180 rows · 0 rounds unknown · canary pool of 9, now wss://nos.lol, wss://relay.damus.io, wss://relay.primal.net
-";
-        assert_eq!(text, want);
-    }
-
-    // Property: a census that does not run, has no round and no check prints `not running` and `—` for each value
-    // that is not measured; with the start of the holder hidden it prints `running` with no time; a pipe gets one
-    // tab-separated row per line, `-q` the first line alone; a relay URL with a control character prints it as an
-    // escape, never as the byte. Source of truth: docs/spec/cli.md#output ("Not measured", pipes, `-q`) and
+    // Property: a census that does not run says `stopped`, when it checked last and the command that starts it, and `—`
+    // for a value that is not measured; one with no round and no check says so; a pipe gets one tab-separated row per
+    // line, `-q` the first line alone; a relay URL with a control character prints it as an escape, never as the byte.
+    // Source of truth: docs/spec/cli.md#output ("Not measured", pipes, `-q`), docs/spec/census.md#reading and
     // docs/spec/security.md#output, the escapes written here by hand.
     #[test]
     fn not_running_pipe_and_hostile_url() {
         let mut doc = example();
         doc.ok = false;
         doc.running_since_ms = None;
-        doc.round = None;
-        doc.last_check_ms = None;
         doc.vantage.families.clear();
         let text = status(&doc, &tty());
         assert!(
             text.starts_with(
-                "census · not running · round — (5 min) · open + read every 30 min · last —\n"
+                "census    ○ stopped   last check 1 min ago\n                      round 1748 · "
             ),
             "{text}"
         );
-        assert!(text.contains("\n  vantage    — · g u0"), "{text}");
+        assert!(
+            text.contains("\n          fix: docker compose up -d census\nregistry  "),
+            "{text}"
+        );
+        assert!(text.contains("\nvantage   — · geohash u0"), "{text}");
         doc.ok = true;
-        assert!(status(&doc, &tty()).starts_with("census · running · round —"));
+        doc.round = None;
+        doc.last_check_ms = None;
+        let text = status(&doc, &tty());
+        assert!(
+            text.starts_with(
+                "census    ● running   no check yet\n                      no round has ended yet · "
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("fix: "), "{text}");
 
         let pipe = Style {
             tty: false,
@@ -320,14 +308,13 @@ census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + rea
             quiet: false,
         };
         let text = status(&doc, &pipe);
-        assert!(
-            text.contains(
-                "\nregistry\t19090 relays\t611 candidates waiting\t2940 expired\t5232 aliases\n"
-            ),
-            "{text}"
-        );
-        assert!(text.contains("\n-\tdown 16880\trefused 24\n"), "{text}");
-        assert!(text.contains("\nblocked\t3\n"), "{text}");
+        for line in [
+            "registry\t19090 relays\t611 candidates waiting\t2940 expired\t5232 aliases",
+            "blocked\t3 relays",
+        ] {
+            assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+        }
+        assert!(text.contains("\tdown 16880\trefuse 24\n"), "{text}");
         let quiet = Style {
             quiet: true,
             ..tty()
@@ -341,7 +328,7 @@ census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + rea
             "{text:?}"
         );
         assert!(
-            text.contains("now wss://evil.example\\u{001b}[2J\\u{202e}\n"),
+            text.contains("\n          wss://evil.example\\u{001b}[2J\\u{202e}\n"),
             "{text}"
         );
     }

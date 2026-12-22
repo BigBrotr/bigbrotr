@@ -90,18 +90,32 @@ fn pipe_is_tab_separated_words() {
     // Each line of `status` and `relay show` is its label, a tab, then its parts.
     let status_pipe = status(&golden("status"), &PIPE);
     let relay_pipe = relay(&golden("relay"), &PIPE);
+    let nothing_lost = "Nothing was deleted. No acknowledged epoch was lost.";
     for line in status_pipe.lines().chain(relay_pipe.lines()) {
-        assert!(line.contains('\t'), "{line}");
+        assert!(line.contains('\t') || line == nothing_lost, "{line}");
     }
     assert!(
         relay_pipe.contains("\naliases\twss://relay.example.com/inbox\twss://relay.example.com/nostr (their sightings count here)\n"),
         "{relay_pipe}"
     );
     assert!(
-        status_pipe
-            .contains("\nnotify\ton\tlast alert sent 2027-05-12 08:53 UTC ok\theartbeat off\n"),
+        status_pipe.contains("\nnotify\ton\tlast alert sent 09:12 UTC\theartbeat off\n"),
         "{status_pipe}"
     );
+    // A state without its mark, a value past its threshold with the word of its mark, and each way forward a record.
+    for line in [
+        "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB",
+        "fix\tbigbrotr status disk",
+        "collect\tpaused\tlive subscriptions closed\tthe live gap is fetched again when collection resumes",
+        "seen\t857204118 events\t8301402211 sightings\ton 1702 relays\ttoday 401220 events new\tyesterday 1104871",
+        "backup\ts3\tlast ok 31 h ago warning:\tverified 41 of 112 partitions",
+        "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC",
+    ] {
+        assert!(
+            status_pipe.contains(&format!("{line}\n")),
+            "{line}: {status_pipe}"
+        );
+    }
 }
 
 /// The first words of the header of each table on a terminal.
@@ -170,8 +184,7 @@ fn dumb_terminal_is_ascii() {
     }
     let status_ascii = ascii(&status(&golden("status"), &TTY));
     assert!(
-        status_ascii
-            .contains("\nnotify    on - last alert sent 2027-05-12 08:53 UTC ok - heartbeat off\n"),
+        status_ascii.contains("\nnotify    on | last alert sent 09:12 UTC | heartbeat off\n"),
         "{status_ascii}"
     );
 }

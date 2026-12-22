@@ -568,18 +568,17 @@ async fn collect_runs_governor() {
     assert_eq!(r.at, at);
     assert_eq!(r.p, Some(f32::from(BLOCKS)));
     assert!(r.m.is_some() && r.l == Some(0.0), "{:?} {:?}", r.m, r.l);
-    // The bytes of the record, read as collect, are those of the active parts of the `record` tables as the admin user
-    // reads them; `flood` is of the default policy.
+    // The bytes of the tables, read as collect, are those of the active parts of every table as the admin user reads
+    // them, `flood` of the default policy included.
     let bytes: u64 = ch
         .query(
-            "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active AND table IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record')",
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active",
         )
         .fetch_one()
         .await
         .unwrap();
     assert!(bytes > 0);
-    assert_eq!(r.stages["store"]["record_bytes"], bytes);
+    assert_eq!(r.stages["store"]["tables_bytes"], bytes);
 }
 
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,

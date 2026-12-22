@@ -602,7 +602,7 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
             "the backup target is busy: {who}; waited {} s; nothing was written",
             wait.as_secs()
         ),
-        fix: "retry when it ends: bigbrotr status --why backup".to_owned(),
+        fix: "run the same command again when it ends".to_owned(),
     }
 }
 
@@ -1267,7 +1267,7 @@ impl PieceReader {
                 detail: format!(
                     "backup run stops before it restores the piece {piece} to read its rows: the restore {wait}"
                 ),
-                fix: "free space on the disk of the ClickHouse data (bigbrotr status --why disk), then bigbrotr \
+                fix: "free space on the disk of the ClickHouse data (bigbrotr status disk), then bigbrotr \
                       backup run"
                     .to_owned(),
             });

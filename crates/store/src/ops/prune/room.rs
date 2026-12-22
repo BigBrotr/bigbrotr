@@ -191,7 +191,7 @@ pub(super) fn stopped(run: &Run, why: &str) -> Error {
 }
 
 const FIX: &str = "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr \
-                   status --why disk lists them), then run this prune again";
+                   status disk lists them), then run this prune again";
 
 #[cfg(test)]
 mod tests {

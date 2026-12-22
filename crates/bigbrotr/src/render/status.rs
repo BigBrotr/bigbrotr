@@ -1,81 +1,97 @@
-//! `bigbrotr status` (docs/spec/cli.md#status): the verdict, the setup gaps, then what each role does, disk, memory,
-//! backup, alerts and where they go, every value a field of `bigbrotr.status/1`. Ages are counted to `as_of_ms`, so
-//! the text depends on the document alone.
+//! `bigbrotr status` (docs/spec/cli.md#status): the first screen, each line a field of `bigbrotr.status/1`, and in the
+//! modules below the parts, each from its own document. Ages are counted to `as_of_ms`, so a text depends on its
+//! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so.
 
-use std::fmt::Write;
+mod collect;
+mod disk;
+mod history;
+mod relay;
+
+pub(crate) use collect::collect;
+pub(crate) use disk::disk;
+pub(crate) use history::history;
+pub(crate) use relay::relay;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectStatus, Delivery, MaintainStatus, MemoryUse, RoleState, StatusDoc,
+    VerdictState,
 };
 
 use super::form::{
-    DASH, DOT, between, count, gb, gb1, labelled, minute, on_addresses, or_dash, percent, span,
-    word,
+    age_between, config_size, count, counted, disk_size, float, gb, gb1, hour_minute, minute,
+    or_dash, rounded, thousands, word,
 };
 use super::inert::inert_line;
+use super::mark::Mark;
+use super::screen::Screen;
 use crate::cli::Style;
 
-/// The column of the line labels, and of the role states after them.
-const LABEL: usize = 10;
+/// The column of the text of the first screen and of each part.
+pub(crate) const LABEL: usize = 10;
+/// The first hours of an installation have their own form.
+const FIRST_MS: i64 = 86_400_000;
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
+const LIVE_LAG_S: f64 = 5.0;
+/// What a stop at a disk guard and a pause leave as it was.
+pub(super) const NOTHING_LOST: &str = "Nothing was deleted. No acknowledged epoch was lost.";
 
 /// The text of `status`; `-q`: the verdict line alone.
-#[cfg_attr(not(test), expect(dead_code, reason = "status (#637) prints it"))]
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
-    let mut s = String::new();
-    let sep = if style.tty { DOT } else { "\t" };
-    let row = |s: &mut String, label: &str, parts: &[String]| {
-        labelled(s, style, LABEL, label, &parts.join(sep));
-    };
-    row(&mut s, "verdict", &verdict(doc));
-    if style.quiet {
-        return s;
-    }
-    match &doc.setup {
-        Some(gaps) if gaps.is_empty() => {}
-        Some(gaps) => {
-            let words: Vec<String> = gaps
-                .iter()
-                .map(|g| format!("{} {}", word(&g.id), word(&g.state)))
-                .collect();
-            row(&mut s, "setup", &words);
-        }
-        None => row(&mut s, "setup", &[DASH.to_owned()]),
-    }
-    let _ = writeln!(s, "{}", version(doc).join(sep));
+    let mut s = Screen::new(style, LABEL);
+    let first = doc
+        .seen
+        .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
+    verdict(&mut s, doc, first);
+    setup(&mut s, doc);
+    version(&mut s, doc);
+    roles(&mut s, style, doc);
+    seen(&mut s, style, doc, first);
     if let Some(c) = &doc.roles.collect {
-        collect(&mut s, style, doc, c);
+        s.row("history", &[history_left(style, doc, c)]);
     }
-    if let Some(c) = &doc.roles.census {
-        role(&mut s, style, "census", c.state, &census(style, doc, c));
+    traffic(&mut s, style, doc);
+    disk_room(&mut s, style, doc);
+    backup(&mut s, style, doc);
+    memory(&mut s, style, doc);
+    alerts(&mut s, style, doc);
+    notify(&mut s, style, doc);
+    if first {
+        for (i, command) in TRY.iter().enumerate() {
+            let label = if i == 0 || !style.tty { "try" } else { "" };
+            s.row(label, &[vec![(*command).to_owned()]]);
+        }
+    } else {
+        s.row("more", &[vec![MORE.to_owned()]]);
     }
-    if let Some(m) = &doc.roles.maintain {
-        role(&mut s, style, "maintain", m.state, &maintain(doc, m));
+    if collect_state(doc) == Some(RoleState::Paused) {
+        s.line(NOTHING_LOST);
     }
-    row(&mut s, "disk", &disk(doc));
-    let m = &doc.memory;
-    row(
-        &mut s,
-        "memory",
-        &[
-            format!("collect {}", memory(&m.collect)),
-            format!("clickhouse {}", memory(&m.clickhouse)),
-            format!("postgres {}", memory(&m.postgres)),
-        ],
-    );
-    row(&mut s, "backup", &backup(style, doc));
-    alerts(&mut s, style, "alerts", doc.alerts.as_deref());
-    if let Some(w) = doc.warnings.as_deref().filter(|w| !w.is_empty()) {
-        alerts(&mut s, style, "warnings", Some(w));
-    }
-    row(&mut s, "notify", &notify(style, doc));
-    s
+    s.end()
 }
 
-/// `warn · BackupLate: last backup 31 h ago · fix: bigbrotr backup run`: the state, the reason with the value of
-/// the alert or warning of that name, and its fix.
-fn verdict(doc: &StatusDoc) -> Vec<String> {
+/// Three commands that answer in the first minutes.
+const TRY: [&str; 3] = [
+    "bigbrotr relay list",
+    "bigbrotr sql \"SELECT kind, count() FROM bb.event GROUP BY kind\"",
+    "bigbrotr status --watch",
+];
+/// The parts of this build.
+const MORE: &str = "bigbrotr status collect|history|census|disk";
+
+/// The command that starts a role again.
+pub(crate) fn start(role: &str) -> [String; 1] {
+    [format!("docker compose up -d {role}")]
+}
+
+fn collect_state(doc: &StatusDoc) -> Option<RoleState> {
+    doc.roles.collect.as_ref().map(|c| c.state)
+}
+
+/// `warn · BackupLate: last backup 31 h ago`: the state, and the reason with the value of the alert or the warning of
+/// that name; its fix is on the lines under it.
+fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
     let v = &doc.verdict;
-    let mut parts = vec![word(&v.state)];
+    let mut facts = vec![word(&v.state)];
     if let Some(reason) = &v.reason {
         let value = doc
             .alerts
@@ -83,275 +99,396 @@ fn verdict(doc: &StatusDoc) -> Vec<String> {
             .chain(doc.warnings.iter())
             .flatten()
             .find(|a| &a.name == reason)
-            .map(|a| a.value.as_str())
+            .map(|a| inert_line(&a.value))
             .filter(|v| !v.is_empty());
-        parts.push(match value {
-            Some(value) => format!("{}: {}", inert_line(reason), inert_line(value)),
+        facts.push(match value {
+            Some(value) => format!("{}: {value}", inert_line(reason)),
             None => inert_line(reason),
         });
     }
-    if !v.fix.is_empty() {
-        parts.push(format!("fix: {}", inert_line(&v.fix.join("; "))));
+    if first && v.state == VerdictState::Ok {
+        facts.push(match &doc.seen {
+            Some(n) => format!(
+                "first start: collecting for {}",
+                age_between(n.since_ms, doc.as_of_ms)
+            ),
+            None => "first start".to_owned(),
+        });
     }
-    parts
+    s.row("verdict", &[facts]);
+    s.fix(LABEL, &inert_all(&v.fix));
 }
 
-/// `bigbrotr 0.5.0 · config 5e1d07c2 applied · generated files current · up 6 d 3 h · schema ch 0014 pg 0009`.
-fn version(doc: &StatusDoc) -> Vec<String> {
-    let applied = match doc.config_applied {
-        Some(true) => " applied",
-        Some(false) => " not applied",
-        None => "",
-    };
-    let mut parts = vec![
-        format!("bigbrotr {}", inert_line(&doc.bigbrotr)),
-        format!(
-            "config {}{applied}",
-            doc.config_hash
-                .as_deref()
-                .map_or_else(|| DASH.to_owned(), inert_line)
-        ),
-        format!(
-            "generated files {}",
-            match doc.generated_current {
-                Some(true) => "current",
-                Some(false) => "stale",
-                None => DASH,
-            }
-        ),
-    ];
+fn inert_all(texts: &[String]) -> Vec<String> {
+    texts.iter().map(|t| super::inert(t)).collect()
+}
+
+/// `heartbeat off · how: https://bigbrotr.com/docs/0.5/setup`: the open gaps, and the page that says how to close each.
+fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
+    let gaps = doc.setup.as_deref().unwrap_or_default();
+    if gaps.is_empty() {
+        return;
+    }
+    let mut facts: Vec<String> = gaps
+        .iter()
+        .map(|g| format!("{} {}", word(&g.id), word(&g.state)))
+        .collect();
+    facts.push(format!("how: {}", docs(&doc.bigbrotr, "setup")));
+    s.row("setup", &[facts]);
+}
+
+/// The page of the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.
+pub(super) fn docs(version: &str, page: &str) -> String {
+    let release = version
+        .match_indices('.')
+        .nth(1)
+        .map_or(version, |(end, _)| &version[..end]);
+    format!("https://bigbrotr.com/docs/{}/{page}", inert_line(release))
+}
+
+/// `bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC`; `up` is of the oldest role that runs.
+fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
     let r = &doc.roles;
     let started = [
-        r.collect.as_ref().map(|c| c.since_ms),
-        r.census.as_ref().map(|c| c.since_ms),
-        r.maintain.as_ref().map(|m| m.since_ms),
-        r.serve.as_ref().map(|s| s.since_ms),
+        r.collect.as_ref().map(|c| (c.state, c.since_ms)),
+        r.census.as_ref().map(|c| (c.state, c.since_ms)),
+        r.maintain.as_ref().map(|m| (m.state, m.since_ms)),
+        r.serve.as_ref().map(|s| (s.state, s.since_ms)),
     ]
     .into_iter()
     .flatten()
+    .filter(|(state, _)| !matches!(state, RoleState::Stopped | RoleState::Stale))
+    .map(|(_, since)| since)
     .min();
-    if let Some(since) = started {
-        parts.push(format!("up {}", between(since, doc.as_of_ms)));
-    }
-    let v = |n: Option<u32>| or_dash(n, |n| format!("{n:04}"));
-    parts.push(format!(
-        "schema ch {} pg {}",
-        v(doc.schema.clickhouse),
-        v(doc.schema.postgres)
-    ));
-    parts
+    let mut facts = Vec::new();
+    facts.extend(started.map(|since| format!("up {}", age_between(since, doc.as_of_ms))));
+    facts.extend(doc.config_hash.as_deref().map(|hash| {
+        let applied = if doc.config_applied == Some(true) {
+            " applied"
+        } else {
+            ""
+        };
+        format!("config {}{applied}", inert_line(hash))
+    }));
+    facts.push(format!("{} UTC", minute(doc.as_of_ms)));
+    // The label and its version are one name.
+    s.name(&format!("bigbrotr {}", inert_line(&doc.bigbrotr)), &facts);
 }
 
-/// A role line: its label, its state in a column of its own, then its numbers.
-fn role(s: &mut String, style: &Style, label: &str, state: RoleState, parts: &[String]) {
-    let state = word(&state);
-    if style.tty {
-        let _ = writeln!(s, "{label:<LABEL$}{state:<LABEL$}{}", parts.join(DOT));
-    } else {
-        let _ = writeln!(s, "{label}\t{state}\t{}", parts.join("\t"));
-    }
-}
-
-/// A line under a role, indented by one column on a terminal.
-fn sub(s: &mut String, style: &Style, label: &str, parts: &[String]) {
-    if style.tty {
-        let _ = writeln!(s, "{:<LABEL$}{label:<LABEL$}{}", "", parts.join(DOT));
-    } else {
-        let _ = writeln!(s, "{label}\t{}", parts.join("\t"));
+/// The mark of a role: full while it works, a ring while it does not.
+pub(super) fn state_mark(state: RoleState) -> Mark {
+    match state {
+        RoleState::Running | RoleState::Idle => Mark::Full,
+        RoleState::Paused | RoleState::Stopped | RoleState::Stale => Mark::Ring,
     }
 }
 
-/// The collect lines: relays, ingest, lag, history and the governor (docs/spec/cli.md#status).
-fn collect(s: &mut String, style: &Style, doc: &StatusDoc, c: &CollectStatus) {
-    let r = &c.relays;
-    let n = |v: u32| count(style, v.into());
-    let first = [
-        format!("{} relays live", n(r.live)),
-        format!("{} beyond the live budget", n(r.beyond_live_budget)),
-        format!("{} connecting", n(r.connecting)),
-    ];
-    let second = [
-        format!("{} backoff", n(r.backoff)),
-        format!("{} paused (rate limit)", n(r.paused)),
-        format!("{} refuse this installation", n(r.refusing)),
-    ];
-    if style.tty {
-        role(s, style, "collect", c.state, &first);
-        let _ = writeln!(s, "{:<w$}{}", "", second.join(DOT), w = 2 * LABEL);
-    } else {
-        let all: Vec<String> = first.into_iter().chain(second).collect();
-        role(s, style, "collect", c.state, &all);
-    }
-    if c.state == RoleState::Stale {
-        sub(
+fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let r = &doc.roles;
+    match &r.collect {
+        None => {
+            s.state(
+                "collect",
+                Mark::Dotted,
+                "no state",
+                &[vec!["collect has not given a first tick yet".to_owned()]],
+            );
+            s.fix(LABEL, &start("collect"));
+        }
+        Some(c) => role(
             s,
-            style,
-            "stale",
-            &[format!(
-                "last heartbeat {} ago: the lines below are its last state",
-                span(c.heartbeat_age_s.saturating_mul(1000))
-            )],
+            "collect",
+            c.state,
+            c.heartbeat_age_s,
+            &collect_facts(style, doc, c),
+        ),
+    }
+    if let Some(c) = &r.census {
+        role(
+            s,
+            "census",
+            c.state,
+            c.heartbeat_age_s,
+            &census_facts(style, doc, c),
         );
     }
-    let i = &c.ingest;
-    sub(
-        s,
-        style,
-        "ingest",
-        &[
-            format!("{:.1} events/s new", i.events_per_s),
-            format!("{:.0} copies/s", i.copies_per_s),
-            format!("copies resolved in RAM {}", percent(i.dedupe_hit_ratio)),
-            format!("repeated bodies {:.2} %", i.repeated_bodies_ratio * 100.0),
-        ],
-    );
-    let lag = &doc.lag;
-    let share = lag
-        .chain_s
-        .zip(lag.epoch_s.filter(|e| *e > 0.0))
-        .map(|(c, e)| c / e * 100.0);
-    sub(
-        s,
-        style,
-        "lag",
-        &[
-            format!(
-                "live p95 {}",
-                or_dash(lag.live_p95_s, |v| format!("{v:.1} s"))
-            ),
-            format!(
-                "chain {} of the {} epoch ({})",
-                or_dash(lag.chain_s, |v| format!("{v:.2} s")),
-                or_dash(lag.epoch_s, |v| format!("{v} s")),
-                or_dash(share, |v| format!("{v:.0} %"))
-            ),
-        ],
-    );
-    sub(
-        s,
-        style,
-        "history",
-        &[format!(
-            "{} of {} relays done",
-            n(r.history_done),
-            n(r.history)
-        )],
-    );
-    let g = &c.governor;
-    sub(
-        s,
-        style,
-        "governor",
-        &[
-            format!(
-                "credit {}",
-                or_dash(g.credit_ratio, |r| format!("{:.0} %", r * 100.0))
-            ),
-            format!("parts max {}", or_dash(g.parts_max, n)),
-            format!(
-                "merges {}",
-                or_dash(g.merge_pool_ratio, |m| format!("{m:.2}"))
-            ),
-            format!("wanted {}", count(style, g.wanted)),
-        ],
-    );
+    if let Some(m) = &r.maintain {
+        role(
+            s,
+            "maintain",
+            m.state,
+            m.heartbeat_age_s,
+            &maintain_facts(doc, m),
+        );
+    }
 }
 
-/// `last check 12 min ago · 1,812 active on 1,240 addresses and 61 CDN addresses: up 1,641 · flaky 41 · …`: the
-/// active relays are the health words and the refusing ones (docs/spec/census.md#refusals).
-fn census(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<String> {
+/// The line of a role: its state, then its numbers. A role that stopped has none, and a stale one says that they are
+/// its last; under both the command that starts it.
+fn role(
+    s: &mut Screen<'_>,
+    label: &str,
+    state: RoleState,
+    tick_age_s: u64,
+    numbers: &[Vec<String>],
+) {
+    let last = format!(
+        "last tick {} ago",
+        super::form::age(tick_age_s.saturating_mul(1000))
+    );
+    let groups = match state {
+        RoleState::Stopped => vec![vec![format!("a clean stop, {last}")]],
+        RoleState::Stale => std::iter::once(vec![format!("{last}, its last numbers:")])
+            .chain(numbers.iter().cloned())
+            .collect(),
+        RoleState::Running | RoleState::Idle | RoleState::Paused => numbers.to_vec(),
+    };
+    s.state(label, state_mark(state), &word(&state), &groups);
+    if matches!(state, RoleState::Stopped | RoleState::Stale) {
+        s.fix(LABEL, &start(label));
+    }
+}
+
+/// `1,642 of 1,812 relays live · 155 in backoff`, the relays that do not collect now by their reason, then the new
+/// events and the live lag. A count of 0 is left out, but the live one.
+pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<Vec<String>> {
+    if c.state == RoleState::Paused {
+        return vec![
+            vec!["live subscriptions closed".to_owned()],
+            vec!["the live gap is fetched again when collection resumes".to_owned()],
+        ];
+    }
+    let r = &c.relays;
+    let all: u64 = [
+        r.live,
+        r.beyond_live_budget,
+        r.connecting,
+        r.backoff,
+        r.paused,
+        r.refusing,
+    ]
+    .iter()
+    .map(|n| u64::from(*n))
+    .sum();
+    let n = |v: u32| count(style, v.into());
+    let some = |v: u32, text: &str| (v > 0).then(|| format!("{} {text}", n(v)));
+    let mut live = vec![format!("{} of {} live", n(r.live), relays(style, all))];
+    live.extend(some(r.connecting, "connecting"));
+    live.extend(some(r.backoff, "in backoff"));
+    let out = [
+        some(r.paused, "paused (rate limit)"),
+        some(r.refusing, "refuse this installation"),
+        some(r.beyond_live_budget, "beyond the live budget"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let lag = doc.lag.live_p95_s.map(|lag| {
+        let late = if lag > LIVE_LAG_S {
+            format!(" {}", style.attention())
+        } else {
+            String::new()
+        };
+        format!("live {lag:.1} s behind (p95){late}")
+    });
+    let work = std::iter::once(format!("{:.1} events/s new", c.ingest.events_per_s))
+        .chain(lag)
+        .collect();
+    vec![live, out, work]
+}
+
+/// `1,812 relays`.
+pub(crate) fn relays(style: &Style, n: u64) -> String {
+    counted(style, n, "relay", "relays")
+}
+
+fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<String>> {
+    let Some(last) = c.last_check_ms else {
+        return vec![vec!["no round has ended yet".to_owned()]];
+    };
     let r = &c.relays;
     let n = |v: u32| count(style, v.into());
-    let active = [r.up, r.flaky, r.down, r.unknown, r.refusing]
-        .iter()
-        .map(|v| u64::from(*v))
-        .sum::<u64>();
-    let mut parts = vec![
-        c.last_check_ms.map_or_else(
-            || "no check yet".to_owned(),
-            |t| format!("last check {} ago", between(t, doc.as_of_ms)),
-        ),
-        format!(
-            "{} active {}: up {}",
-            count(style, active),
-            on_addresses(style, r.addresses.into(), r.addresses_cdn.into()),
-            n(r.up)
-        ),
+    let mut health = vec![
+        format!("up {}", n(r.up)),
         format!("flaky {}", n(r.flaky)),
         format!("down {}", n(r.down)),
     ];
     if r.unknown > 0 {
-        parts.push(format!("unknown {}", n(r.unknown)));
+        health.push(format!("unknown {}", n(r.unknown)));
     }
-    parts.push(format!("refuse {}", n(r.refusing)));
-    parts
+    health.push(format!("refuse {}", n(r.refusing)));
+    vec![
+        vec![format!(
+            "last check {} ago",
+            age_between(last, doc.as_of_ms)
+        )],
+        health,
+    ]
 }
 
-/// `next: backup in 2 h 10 min · verify step in 2 h 40 min`.
-fn maintain(doc: &StatusDoc, m: &MaintainStatus) -> Vec<String> {
-    if m.next.is_empty() {
-        return vec!["next: nothing planned".to_owned()];
-    }
-    m.next
+/// `next: backup in 2 h 10 min · verify in 2 h 40 min`.
+fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
+    let jobs: Vec<String> = m
+        .next
         .iter()
         .enumerate()
         .map(|(i, job)| {
             let name = match job.job.as_str() {
-                "backup_verify" => "verify step".to_owned(),
+                "backup_verify" => "verify".to_owned(),
                 other => inert_line(&other.replace('_', " ")),
             };
             let when = if job.at_ms <= doc.as_of_ms {
                 "due now".to_owned()
             } else {
-                format!("in {}", between(doc.as_of_ms, job.at_ms))
+                format!("in {}", age_between(doc.as_of_ms, job.at_ms))
             };
             let head = if i == 0 { "next: " } else { "" };
             format!("{head}{name} {when}")
         })
-        .collect()
+        .collect();
+    if jobs.is_empty() {
+        return vec![vec!["no job is planned".to_owned()]];
+    }
+    vec![jobs]
 }
 
-/// TB with two decimals from 1 TB, whole GB from 10 GB, GB with one decimal from 1 GB, else whole MB: `3.19 TB`,
-/// `412 GB`, `2.4 GB`, `41 MB`.
-fn disk_size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000_000 {
-        let hundredths = (bytes + 5_000_000_000) / 10_000_000_000;
-        format!("{}.{:02} TB", hundredths / 100, hundredths % 100)
-    } else if bytes >= 10_000_000_000 {
-        format!("{} GB", (bytes + 500_000_000) / 1_000_000_000)
-    } else if bytes >= 1_000_000_000 {
-        format!("{} GB", gb1(bytes))
+/// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
+fn seen(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
+    let Some(n) = &doc.seen else {
+        s.row("seen", &[vec!["nothing yet".to_owned()]]);
+        return;
+    };
+    let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
+    let about =
+        |v: u64| rounded(style, v).map_or_else(|| count(style, v), |v| format!("about {v}"));
+    // One `about` says it for the line.
+    let sightings = if rounded(style, n.events).is_some() {
+        short(n.sightings)
     } else {
-        format!("{} MB", (bytes + 500_000) / 1_000_000)
+        about(n.sightings)
+    };
+    let noun = |n: u64, one, many| if n == 1 { one } else { many };
+    let events = format!("{} {}", about(n.events), noun(n.events, "event", "events"));
+    let sightings = format!("{sightings} {}", noun(n.sightings, "sighting", "sightings"));
+    let relays = format!("on {}", relays(style, n.relays.into()));
+    let groups = if first {
+        [
+            vec![events, sightings, relays],
+            vec![format!("since {} UTC", minute(n.since_ms))],
+        ]
+    } else {
+        [
+            vec![events, sightings],
+            vec![
+                relays,
+                format!("today {} events new", short(n.events_today)),
+                format!("yesterday {}", short(n.events_yesterday)),
+            ],
+        ]
+    };
+    s.row("seen", &groups);
+}
+
+/// `1,211 of 1,812 relays done · about 9 days left`, or that the history guard stops it.
+pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
+    if doc.disk.free_bytes < doc.disk.history_guard_bytes {
+        return vec![format!(
+            "stopped at the history guard {}",
+            style.attention()
+        )];
+    }
+    history_done(style, c)
+}
+
+/// The relays whose history is done, and the days left while they are known.
+pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
+    let r = &c.relays;
+    if r.history == 0 {
+        return vec!["no relay to ask".to_owned()];
+    }
+    let mut facts = vec![format!(
+        "{} of {} done",
+        count(style, r.history_done.into()),
+        relays(style, r.history.into())
+    )];
+    facts.extend(c.history.days_left.map(|days| match days {
+        0 => "less than a day left".to_owned(),
+        days => format!("about {} left", days_words(days)),
+    }));
+    facts
+}
+
+/// `0.4 of 2TB this month`, and with `!` the day the cap is reached before the month ends.
+fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(t) = &doc.traffic else {
+        return;
+    };
+    let used = or_dash(t.month_bytes, |used| used_of(used, t.cap_bytes));
+    let mut facts = vec![format!("{used} of {} this month", config_size(t.cap_bytes))];
+    facts.extend(t.cap_reached_ms.map(|at| {
+        let what = if at <= doc.as_of_ms {
+            "the cap is reached".to_owned()
+        } else {
+            format!("the cap is reached on {}", super::form::day(at))
+        };
+        format!("{what} {}", style.attention())
+    }));
+    s.row("traffic", &[facts]);
+}
+
+/// `used` in the unit of `cap`, without the unit; with its own unit when it is under a tenth of that one.
+fn used_of(used: u64, cap: u64) -> String {
+    const TB: u64 = 1_000_000_000_000;
+    const GB: u64 = 1_000_000_000;
+    let unit = [TB, GB].into_iter().find(|u| cap >= *u);
+    match unit {
+        Some(unit) if used >= unit / 10 || used == 0 => {
+            let tenths = (u128::from(used) * 10 + u128::from(unit / 2)) / u128::from(unit);
+            format!("{}.{}", tenths / 10, tenths % 10)
+        }
+        _ => disk_size(used),
     }
 }
 
-/// `clickhouse 412 GB · 3.19 TB free · history guard at 52 GB free: about 6 years at +1.4 GB/day`; the growth is
-/// the free space above the guard over the days left.
-fn disk(doc: &StatusDoc) -> Vec<String> {
+/// `412 GB used · 3.19 TB free · about 6 years left`; from a guard on also the size of the file system and what stops
+/// at which free space.
+fn disk_room(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let d = &doc.disk;
-    let guard = format!("history guard at {} free", disk_size(d.history_stop_bytes));
-    let left = match d.days_to_history_stop {
-        None => format!("{guard}: growth of the last 7 days not known yet"),
-        Some(0) => format!("{guard}: reached"),
-        Some(days) => {
-            let growth = d.free_bytes.saturating_sub(d.history_stop_bytes) / u64::from(days);
-            format!(
-                "{guard}: about {} at +{} GB/day",
-                days_words(days),
-                gb1(growth)
-            )
-        }
+    let low = doc.alerts.iter().flatten().any(|a| a.name == "DiskLow");
+    let used = format!("{} used", disk_size(d.used_bytes));
+    let free = format!("{} free", disk_size(d.free_bytes));
+    let mark = if d.free_bytes < d.collection_guard_bytes {
+        style.fail()
+    } else if low || d.free_bytes < d.history_guard_bytes {
+        style.attention()
+    } else {
+        let mut facts = vec![used, free];
+        facts.extend(
+            d.days_to_history_guard
+                .filter(|days| *days > 0)
+                .map(|days| format!("about {} left", days_words(days))),
+        );
+        s.row("disk", &[facts]);
+        return;
     };
-    vec![
-        format!("clickhouse {}", disk_size(d.used_bytes)),
-        format!("{} free", disk_size(d.free_bytes)),
-        left,
-    ]
+    s.row(
+        "disk",
+        &[
+            vec![
+                used,
+                format!("{free} of {} {mark}", disk_size(d.volume_bytes)),
+            ],
+            vec![
+                format!("history stops below {}", disk_size(d.history_guard_bytes)),
+                format!("live below {}", disk_size(d.collection_guard_bytes)),
+                format!("inserts below {}", disk_size(d.refuse_bytes)),
+            ],
+        ],
+    );
 }
 
 /// Days left in the largest unit that keeps a whole number: `40 days`, `5 months`, `6 years`.
-fn days_words(days: u32) -> String {
+pub(super) fn days_words(days: u32) -> String {
     let d = u64::from(days);
     let (n, unit) = if d < 90 {
         (d, "day")
@@ -363,95 +500,202 @@ fn days_words(days: u32) -> String {
     if n == 1 {
         format!("1 {unit}")
     } else {
-        format!("{n} {unit}s")
+        format!("{} {unit}s", thousands(n))
     }
 }
 
-/// `2.1 / 2.48 GB`: the reading with one decimal, the limit with two.
-fn memory(m: &MemoryUse) -> String {
-    format!("{} / {} GB", or_dash(m.used_bytes, gb1), gb(m.limit_bytes))
-}
-
-/// `s3 · last ok 31 h ago ! · verified 41 of 112 partitions this cycle · last failure none`; `!` while `BackupLate`
-/// fires.
-fn backup(style: &Style, doc: &StatusDoc) -> Vec<String> {
-    let Some(b) = &doc.backup else {
-        return vec![DASH.to_owned()];
-    };
-    let Some(target) = &b.target else {
-        return vec!["no target".to_owned()];
+/// `s3 · last ok 3 h ago · verified 41 of 112 partitions`; a late one ends its line with `!`. No line without a target: `setup`
+/// says it.
+fn backup(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some((b, target)) = doc
+        .backup
+        .as_ref()
+        .and_then(|b| b.target.as_deref().map(|t| (b, t)))
+    else {
+        return;
     };
     let late = doc.alerts.iter().flatten().any(|a| a.name == "BackupLate");
     let last = b.last_ok_ms.map_or_else(
-        || "last ok never".to_owned(),
-        |t| format!("last ok {} ago", between(t, doc.as_of_ms)),
+        || "none yet".to_owned(),
+        |t| format!("last ok {} ago", age_between(t, doc.as_of_ms)),
     );
     let v = &b.verify;
-    vec![
-        inert_line(target),
-        if late {
-            format!("{last} {}", style.attention())
-        } else {
-            last
-        },
-        format!(
-            "verified {} of {} partitions this cycle",
-            count(style, v.cycle_done.into()),
-            count(style, v.cycle_total.into())
-        ),
-        format!(
-            "last failure {}",
-            v.last_failure_ms
-                .map_or_else(|| "none".to_owned(), |t| format!("{} UTC", minute(t)))
-        ),
+    let n = |v: u32| count(style, v.into());
+    let mut facts = vec![inert_line(target), last];
+    let mut cycle = vec![format!(
+        "verified {} of {} partitions",
+        n(v.cycle_done),
+        n(v.cycle_total)
+    )];
+    if late {
+        facts[1] = format!("{} {}", facts[1], style.attention());
+    } else {
+        facts.append(&mut cycle);
+    }
+    let failure = v
+        .last_failure_ms
+        .map(|t| format!("{} the verify of {} UTC failed", style.fail(), minute(t)));
+    s.row("backup", &[facts, cycle, failure.into_iter().collect()]);
+}
+
+/// The services above 90 % of their limit, each with `!`; no line with none.
+fn memory(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let m = &doc.memory;
+    let high: Vec<Vec<String>> = [
+        ("collect", &m.collect),
+        ("clickhouse", &m.clickhouse),
+        ("postgres", &m.postgres),
     ]
+    .into_iter()
+    .filter(|(_, m)| memory_high(m))
+    .map(|(name, m)| vec![format!("{name} {} {}", memory_use(m), style.attention())])
+    .collect();
+    if !high.is_empty() {
+        s.row("memory", &high);
+    }
 }
 
-/// One line per firing alert: `BackupLate since 2027-05-11 09:52 UTC · fix: … · bigbrotr.com/docs/…`.
-fn alerts(s: &mut String, style: &Style, label: &str, list: Option<&[Alert]>) {
-    let sep = if style.tty { DOT } else { "\t" };
-    let Some(list) = list else {
-        labelled(s, style, LABEL, label, DASH);
-        return;
-    };
-    if list.is_empty() {
-        labelled(s, style, LABEL, label, "none");
+pub(super) fn memory_high(m: &MemoryUse) -> bool {
+    m.used_bytes
+        .is_some_and(|used| float(used) > 0.9 * float(m.limit_bytes))
+}
+
+/// `2.1 of 2.48 GB`: the reading with one decimal, the limit with two.
+pub(super) fn memory_use(m: &MemoryUse) -> String {
+    format!("{} of {} GB", or_dash(m.used_bytes, gb1), gb(m.limit_bytes))
+}
+
+/// `09:12 UTC` on the day of `now`, `2027-07-06 11:20 UTC` on another one.
+fn instant(at: i64, now: i64) -> String {
+    if same_day(at, now) {
+        format!("{} UTC", hour_minute(at))
+    } else {
+        format!("{} UTC", minute(at))
     }
-    for (i, a) in list.iter().enumerate() {
-        let mut parts = vec![format!(
-            "{} since {} UTC",
-            inert_line(&a.name),
-            minute(a.since_ms)
-        )];
-        if !a.fix.is_empty() {
-            parts.push(format!("fix: {}", inert_line(&a.fix.join("; "))));
+}
+
+/// Both on one UTC day.
+fn same_day(a: i64, b: i64) -> bool {
+    let day = |ms: i64| ms.div_euclid(86_400_000);
+    day(a) == day(b)
+}
+
+/// Each firing alert with its fix under it, then the alerts that ended in the last 24 hours; the warnings likewise.
+fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let list = |s: &mut Screen<'_>, name: &str, items: &[Alert]| {
+        for (i, a) in items.iter().enumerate() {
+            let label = if i == 0 || !style.tty { name } else { "" };
+            s.row(
+                label,
+                &[vec![
+                    inert_line(&a.name),
+                    word(&a.severity),
+                    format!("since {}", instant(a.since_ms, doc.as_of_ms)),
+                ]],
+            );
+            s.fix(LABEL + 2, &inert_all(&a.fix));
         }
-        parts.push(inert_line(a.doc.strip_prefix("https://").unwrap_or(&a.doc)));
-        let head = if i == 0 || !style.tty { label } else { "" };
-        labelled(s, style, LABEL, head, &parts.join(sep));
+    };
+    if let Some(firing) = &doc.alerts {
+        list(s, "alerts", firing);
+        let ended = doc.alerts_ended.as_ref().map(|ended| {
+            let items: Vec<String> = ended
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{} {} {} {} UTC",
+                        inert_line(&a.name),
+                        if same_day(a.since_ms, a.ended_ms) {
+                            hour_minute(a.since_ms)
+                        } else {
+                            minute(a.since_ms)
+                        },
+                        Mark::To.show(style),
+                        hour_minute(a.ended_ms)
+                    )
+                })
+                .collect();
+            (ended.is_empty(), items)
+        });
+        let head = "ended in the last 24 h: ";
+        let facts = match (firing.is_empty(), ended) {
+            (true, None) => vec!["none".to_owned()],
+            (true, Some((true, _))) => vec!["none".to_owned(), format!("{head}none")],
+            (false, None | Some((true, _))) => Vec::new(),
+            (none, Some((false, mut items))) => {
+                if let Some(first) = items.first_mut() {
+                    first.insert_str(0, head);
+                }
+                if none {
+                    items.insert(0, "none".to_owned());
+                }
+                items
+            }
+        };
+        if !facts.is_empty() {
+            let label = if firing.is_empty() || !style.tty {
+                "alerts"
+            } else {
+                ""
+            };
+            s.row(label, &[facts]);
+        }
     }
+    list(s, "warnings", doc.warnings.as_deref().unwrap_or_default());
 }
 
-/// `on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off`: never a URL (docs/spec/deploy.md#monitoring).
-fn notify(style: &Style, doc: &StatusDoc) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut target = |name: &str, what: &str, d: Option<&Delivery>| {
-        let state = match d {
-            None => DASH,
-            Some(d) if d.on => "on",
-            Some(_) => "off",
-        };
-        parts.push(format!("{name}{state}"));
-        let Some(d) = d.filter(|d| d.on) else {
-            return;
-        };
-        parts.push(match (d.last_sent_ms, &d.last_error) {
-            (_, Some(e)) => format!("{what} failed {}: {}", style.fail(), inert_line(e)),
-            (Some(t), None) => format!("{what} sent {} UTC {}", minute(t), style.ok()),
-            (None, None) => "nothing sent yet".to_owned(),
-        });
-    };
-    target("", "last alert", doc.notify.as_ref());
-    target("heartbeat ", "last heartbeat", doc.heartbeat.as_ref());
-    parts
+/// `on · last alert sent 09:12 UTC · heartbeat on`, and each delivery that failed on a line of its own; never a URL
+/// (docs/spec/deploy.md#monitoring). The heartbeat stops while the verdict is `fail`. No line with both off: `setup` says
+/// it.
+fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    if ![&doc.notify, &doc.heartbeat]
+        .into_iter()
+        .flatten()
+        .any(|d| d.on)
+    {
+        return;
+    }
+    let on =
+        |d: &Option<Delivery>| or_dash(d.as_ref(), |d| if d.on { "on" } else { "off" }.to_owned());
+    let running = |d: &Option<Delivery>| d.clone().filter(|d| d.on);
+    let mut facts = vec![on(&doc.notify)];
+    let mut failed = Vec::new();
+    if let Some(d) = running(&doc.notify) {
+        facts.extend(
+            d.last_sent_ms
+                .map(|t| format!("last alert sent {}", instant(t, doc.as_of_ms))),
+        );
+        failed.extend(d.last_error.map(|e| ("the last alert", e)));
+    }
+    let beats = running(&doc.heartbeat);
+    facts.push(match &beats {
+        Some(_) if doc.verdict.state == VerdictState::Fail => {
+            let since = doc
+                .alerts
+                .iter()
+                .flatten()
+                .find(|a| Some(&a.name) == doc.verdict.reason.as_ref())
+                .map(|a| format!(" at {}", instant(a.since_ms, doc.as_of_ms)));
+            format!("heartbeat stopped{}", since.unwrap_or_default())
+        }
+        _ => format!("heartbeat {}", on(&doc.heartbeat)),
+    });
+    failed.extend(
+        beats
+            .and_then(|d| d.last_error)
+            .map(|e| ("the last heartbeat", e)),
+    );
+    let groups: Vec<Vec<String>> = std::iter::once(facts)
+        .chain(failed.into_iter().map(|(what, why)| {
+            vec![format!(
+                "{} {what} was not sent: {}",
+                style.fail(),
+                inert_line(&why)
+            )]
+        }))
+        .collect();
+    s.row("notify", &groups);
 }
+
+#[cfg(test)]
+pub(super) mod tests;

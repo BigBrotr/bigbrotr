@@ -1,8 +1,16 @@
 //! `stages.collect` of the `governor` row: the part that collect gives the governor at its own 10 s tick, and the
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
-use bigbrotr_core::doc::{CollectRelays, Ingest};
+use bigbrotr_core::doc::{CollectRelays, Ingest, every_key_required};
+use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
+
+/// The schema of a part that this version writes: every key required, and no word on the keys that a later version
+/// adds, though the reader of the row refuses an unknown one.
+fn part_schema(schema: &mut Schema) {
+    every_key_required(schema);
+    schema.remove("additionalProperties");
+}
 
 /// What collect does now, as of its tick `at_ms`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,10 +59,11 @@ pub(crate) struct History {
     pub(crate) open_to: Option<String>,
 }
 
-/// The rows of `status --stages` that collect measures, with each value of the bottleneck rule. The rows of the
+/// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the
 /// chain, the engine and `wanted` come from the governor row and the `batch` rows.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Stages {
     pub(crate) sockets: Sockets,
     pub(crate) hosts: Hosts,
@@ -66,8 +75,9 @@ pub(crate) struct Stages {
     pub(crate) derived: Derived,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Sockets {
     pub(crate) live: u32,
     pub(crate) live_bytes_per_s: f64,
@@ -82,8 +92,9 @@ pub(crate) struct Sockets {
     pub(crate) history_bytes_60s: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Hosts {
     pub(crate) paused: u32,
     /// Hosts with a refusal in the last 24 h, of `hosts`.
@@ -94,8 +105,9 @@ pub(crate) struct Hosts {
     pub(crate) holding: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Permits {
     /// Bytes of the live pool in use.
     pub(crate) live_bytes: u64,
@@ -103,28 +115,34 @@ pub(crate) struct Permits {
     pub(crate) history_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Admission {
     pub(crate) queue_bytes: u64,
     pub(crate) oldest_ms: u64,
-    pub(crate) copies_per_s: f64,
+    pub(crate) received_per_s: f64,
     /// The share of copies that were new events.
-    pub(crate) new_ratio: f64,
+    pub(crate) new_share: f64,
     /// The time the verify threads worked since the tick before, over that time of every thread.
-    pub(crate) verify_busy_ratio: f64,
+    pub(crate) verify_busy_share: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Dedupe {
     /// Ids in the fallback queue, of `DEDUPE_FALLBACK`.
     pub(crate) fallback: u32,
     pub(crate) oldest_ms: u64,
+    /// The ids that the map holds; null, or no key, before the first read of the map.
+    #[serde(default)]
+    pub(crate) entries: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Writer {
     pub(crate) hot_months: u32,
     pub(crate) oldest_ms: u64,
@@ -132,15 +150,17 @@ pub(crate) struct Writer {
     pub(crate) cold_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Wanted {
     pub(crate) oldest_ms: u64,
     pub(crate) fetch_per_s: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
 pub(crate) struct Derived {
     /// The locator tables with an epoch in flight (`id_index`, `tags`).
     pub(crate) tables: Vec<String>,
@@ -152,23 +172,23 @@ impl Collect {
     /// a whole part.
     pub(crate) fn contradiction(&self) -> Option<String> {
         let ratios = [
-            ("ingest.dedupe_hit_ratio", self.ingest.dedupe_hit_ratio),
+            ("ingest.dedupe_hit_share", self.ingest.dedupe_hit_share),
             (
-                "ingest.repeated_bodies_ratio",
-                self.ingest.repeated_bodies_ratio,
+                "ingest.repeated_bodies_share",
+                self.ingest.repeated_bodies_share,
             ),
             (
-                "stages.admission.new_ratio",
-                self.stages.admission.new_ratio,
+                "stages.admission.new_share",
+                self.stages.admission.new_share,
             ),
             (
-                "stages.admission.verify_busy_ratio",
-                self.stages.admission.verify_busy_ratio,
+                "stages.admission.verify_busy_share",
+                self.stages.admission.verify_busy_share,
             ),
         ];
         let rates = [
             ("ingest.events_per_s", self.ingest.events_per_s),
-            ("ingest.copies_per_s", self.ingest.copies_per_s),
+            ("ingest.received_per_s", self.ingest.received_per_s),
             ("lag.admit_s", self.lag.admit_s),
             ("lag.derived_s", self.lag.derived_s),
             ("lag.live_p95_s", self.lag.live_p95_s),
@@ -185,8 +205,8 @@ impl Collect {
                 self.stages.sockets.history_bytes_per_s,
             ),
             (
-                "stages.admission.copies_per_s",
-                self.stages.admission.copies_per_s,
+                "stages.admission.received_per_s",
+                self.stages.admission.received_per_s,
             ),
             ("stages.wanted.fetch_per_s", self.stages.wanted.fetch_per_s),
         ];
@@ -226,7 +246,7 @@ pub(crate) const MERGES_CALM: f64 = 0.7;
 pub(crate) const CHAIN_HOT: f64 = 0.5;
 pub(crate) const CHAIN_CALM: f64 = 0.25;
 
-/// The answer of the rule: a name of the `STAGE` column of `status --stages` (`derived` is in the column but never
+/// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -292,39 +312,38 @@ pub(crate) struct Inputs {
     pub(crate) hosts_holding: u32,
 }
 
-/// The answer of the rule, and whether step 1 gave it: the text then says `history bandwidth`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Bottleneck {
-    pub(crate) stage: Stage,
-    pub(crate) by_bandwidth: bool,
-}
-
 /// `a` is at least 90% of `b`.
 fn ninety(a: u64, b: u64) -> bool {
     u128::from(a) * 10 >= u128::from(b) * 9
 }
 
+/// An input that was read and is past its threshold.
+pub(crate) fn above(input: Option<f64>, limit: f64) -> bool {
+    input.is_some_and(|v| v > limit)
+}
+
+/// Step 1 of the rule: the history bytes of the last minute are at `bandwidth`, bytes a second. With no limit they
+/// never are.
+pub(crate) fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
+    bandwidth
+        .filter(|b| *b > 0)
+        .is_some_and(|b| ninety(history_bytes_60s, b.saturating_mul(60)))
+}
+
 impl Inputs {
     pub(crate) fn engine_hot(&self) -> bool {
-        self.parts.is_some_and(|p| p > PARTS_HOT)
-            || self.merges.is_some_and(|m| m > MERGES_HOT)
+        above(self.parts, PARTS_HOT)
+            || above(self.merges, MERGES_HOT)
             || self.delayed.is_some_and(|d| d > 0)
     }
 
     pub(crate) fn chain_hot(&self) -> bool {
-        self.chain.is_some_and(|l| l > CHAIN_HOT)
+        above(self.chain, CHAIN_HOT)
     }
 
     /// The total cold quota holds history (docs/spec/flow.md#cold-quota).
     pub(crate) fn cold_full(&self) -> bool {
         self.cold_quota > 0 && self.cold_bytes >= self.cold_quota
-    }
-
-    fn at_bandwidth(&self) -> bool {
-        match self.bandwidth {
-            Some(b) if b > 0 => ninety(self.history_bytes_60s, b.saturating_mul(60)),
-            _ => false,
-        }
     }
 
     /// Step 2: the stage at its limit furthest down the path.
@@ -348,28 +367,21 @@ impl Inputs {
     }
 
     /// The rule of docs/spec/flow.md#status, in its order.
-    pub(crate) fn bottleneck(&self) -> Bottleneck {
-        let answer = |stage| Bottleneck {
-            stage,
-            by_bandwidth: false,
-        };
-        if self.at_bandwidth() {
+    pub(crate) fn bottleneck(&self) -> Stage {
+        if at_bandwidth(self.history_bytes_60s, self.bandwidth) {
             return if self.work_left {
-                Bottleneck {
-                    stage: Stage::Sockets,
-                    by_bandwidth: true,
-                }
+                Stage::Sockets
             } else {
-                answer(Stage::Bandwidth)
+                Stage::Bandwidth
             };
         }
         if let Some(stage) = self.at_limit() {
-            return answer(stage);
+            return stage;
         }
         match (self.work_left, self.hosts_holding > 0) {
-            (true, true) => answer(Stage::Hosts),
-            (true, false) => answer(Stage::Sockets),
-            (false, _) => answer(Stage::None),
+            (true, true) => Stage::Hosts,
+            (true, false) => Stage::Sockets,
+            (false, _) => Stage::None,
         }
     }
 }
@@ -624,12 +636,10 @@ mod tests {
             ),
         ];
         for (name, input, stage, by_bandwidth) in cases {
+            let at_bandwidth = at_bandwidth(input.history_bytes_60s, input.bandwidth);
             assert_eq!(
-                input.bottleneck(),
-                Bottleneck {
-                    stage,
-                    by_bandwidth
-                },
+                (input.bottleneck(), stage == Stage::Sockets && at_bandwidth),
+                (stage, by_bandwidth),
                 "{name}"
             );
         }
@@ -689,7 +699,7 @@ mod tests {
             let column = [
                 "sockets", "hosts", "permits", "admission", "dedupe", "writer", "chain", "engine", "wanted", "derived",
             ];
-            let stage = input.bottleneck().stage;
+            let stage = input.bottleneck();
             if input.work_left {
                 prop_assert!(column.contains(&stage.as_str()), "{stage:?}");
             } else {

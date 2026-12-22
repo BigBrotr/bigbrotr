@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::cli::Style;
 use crate::config;
+use crate::config::DiskFreeMin;
 use crate::date::Date;
 
 /// A fixed reading time, so no case reads the clock.
@@ -43,8 +44,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9,
                     "refusing": 3, "history": 1812, "history_done": 1211 },
-        "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996,
-                    "repeated_bodies_ratio": 0.0002 },
+        "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
+                    "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
         "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-05" },
@@ -53,8 +54,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
             "hosts": { "paused": 3, "refusing_24h": 11, "hosts": 1240, "holding": 0 },
             "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
-            "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "copies_per_s": 27970.0, "new_ratio": 0.021,
-                           "verify_busy_ratio": 0.2 },
+            "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
+                           "verify_busy_share": 0.2 },
             "dedupe": { "fallback": 1204, "oldest_ms": 41 },
             "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64 },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
@@ -67,7 +68,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
 pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
-        "store": { "record_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
+        "store": { "tables_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
                    "disk_free_min_bytes": 10_000_000_000u64 }
     });
     if let Some(c) = collect {
@@ -100,6 +101,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         marked_days: 0,
         postgres_schema: Some(5),
         roles: Vec::new(),
+        collect_clean: false,
     }
 }
 
@@ -172,7 +174,25 @@ async fn stale_collect() {
     let v = build(&read(&mut c2).await.unwrap(), &d, NOW).unwrap();
     assert_eq!(v.doc.roles.collect, None);
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
-    assert!(text::status(&v, Variant::Lines, &PIPE).contains("no state"));
+    let first = text::status(&v.doc, &PIPE);
+    assert!(first.contains("\ncollect\tno state\t"), "{first}");
+    assert!(
+        first.contains("\nfix\tdocker compose up -d collect\n"),
+        "{first}"
+    );
+    for part in [
+        text::collect(&v.collect_part(), &PIPE),
+        text::history(&v.history_part(), &PIPE),
+    ] {
+        assert!(
+            part.contains("collect has not given a first tick yet"),
+            "{part}"
+        );
+        assert!(
+            part.contains("\nfix\tdocker compose up -d collect\n"),
+            "{part}"
+        );
+    }
 
     let mut done_above = part(NOW);
     done_above["relays"]["history_done"] = json!(1813);
@@ -181,7 +201,7 @@ async fn stale_collect() {
     let mut negative = part(NOW);
     negative["ingest"]["events_per_s"] = json!(-1.0);
     let mut share = part(NOW);
-    share["ingest"]["dedupe_hit_ratio"] = json!(1.5);
+    share["ingest"]["dedupe_hit_share"] = json!(1.5);
     let mut backwards = part(NOW);
     backwards["since_ms"] = json!(NOW + 1);
     let mut unknown = part(NOW);
@@ -201,16 +221,16 @@ async fn stale_collect() {
     }
 }
 
-// Property: `--why credit` marks exactly the inputs past their threshold and names them in its last line; with the
-// cold total at its quota it names the cold quota. Source of truth: docs/spec/cli.md#status (the example: parts 412
-// and merges 0.94 marked, chain, wanted and disk not) and docs/spec/flow.md#cold-quota.
+// Property: `status history` marks exactly the inputs past their threshold, and gives for each cause a sentence and a
+// command; with the cold total at its quota it names the cold rows. Source of truth: docs/spec/cli.md#status (the
+// example: parts 412 and merges 0.94 marked, chain, wanted and disk not) and docs/spec/flow.md#cold-quota.
 #[test]
-fn why_credit_names_the_input() {
+fn history_part_names_what_holds() {
     let d = derived();
     let mut g = governor(NOW, Some(part(NOW)));
     (g.p, g.m, g.credit) = (Some(412.0), Some(0.94), 0);
     let v = build(&rows(g), &d, NOW).unwrap();
-    let out = text::status(&v, Variant::Credit, &PIPE);
+    let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
         .lines()
         .filter(|l| l.ends_with("\twarning:"))
@@ -218,26 +238,36 @@ fn why_credit_names_the_input() {
         .collect();
     assert_eq!(marked, ["parts max", "merges"], "{out}");
     let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
-    assert_eq!(checked, 5, "{out}");
-    assert!(out.contains("parts max, merges hold the credit"), "{out}");
-    assert!(!out.contains("cold quota"), "{out}");
+    assert_eq!(checked, 4, "{out}");
+    assert!(
+        out.ends_with(
+            "\n->\tmerges are behind the inserts.\n\
+             ->\tCredit comes back when parts < 150 and merges < 70 %.\n\
+             ->\tUsual cause: an HDD under ClickHouse, or memory below the computed need.\n\
+             fix\tbigbrotr config check\n"
+        ),
+        "{out}"
+    );
 
     let mut cold = part(NOW);
     cold["stages"]["writer"]["cold_bytes"] = json!(d.collect.cold_total);
     let v = build(&rows(governor(NOW, Some(cold))), &d, NOW).unwrap();
-    let out = text::status(&v, Variant::Credit, &PIPE);
+    let out = text::history(&v.history_part(), &PIPE);
     let marked: Vec<&str> = out
         .lines()
         .filter(|l| l.ends_with("\twarning:"))
         .map(|l| l.split('\t').next().unwrap())
         .collect();
-    assert_eq!(marked, ["cold total"], "{out}");
-    assert!(out.contains("the total cold quota holds history"), "{out}");
+    assert_eq!(marked, ["cold rows"], "{out}");
+    assert!(
+        out.contains("->\tthe cold rows hold history: it waits"),
+        "{out}"
+    );
     assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
 
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
-    let out = text::status(&calm, Variant::Credit, &TTY);
-    assert!(out.contains("no input holds the credit"), "{out}");
+    let out = text::history(&calm.history_part(), &TTY);
+    assert!(out.ends_with("→ nothing holds the credit.\n"), "{out}");
 }
 
 // Property: history work is left by `history_done` below `history` or by `wanted` alone, judged on the document's own
@@ -260,7 +290,7 @@ fn work_left_from_the_document() {
 
 // Property: with collect stopped, the credit 0 that the tick of a job writes into the row is not read as collect's: a
 // stale part of collect with no stage at its limit gives `none` with no history work left and `sockets` with work left,
-// and the last line of `--stages` says so; the same row with a fresh part and credit 0 gives `permits`. A part exactly
+// and the last line of `status collect` says so; the same row with a fresh part and credit 0 gives `permits`. A part exactly
 // 30 s old is fresh, 1 ms more is stale. Source of truth: docs/spec/flow.md#status, "The bottleneck", step 2 ("while
 // the `collect` part is fresh") and step 4, and #governor (the tick of a job: credit 0 and cap 0); the rows written here.
 #[test]
@@ -280,7 +310,7 @@ fn bottleneck_reads_collects_credit_only() {
         let mut job = governor(NOW, Some(p));
         (job.credit, job.cap, job.wanted, job.l) = (0, 0, 0, Some(0.0));
         let v = build(&rows(job), &d, NOW).unwrap();
-        let stages = text::status(&v, Variant::Stages, &PIPE);
+        let stages = text::collect(&v.collect_part(), &PIPE);
         assert!(
             stages.ends_with(&format!("bottleneck now: {want}.\n")),
             "{age_ms} ms, work left {work_left}: {stages}"
@@ -311,8 +341,19 @@ pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {
     url
 }
 
-// Property: each variant's text rendered from a saved view (written as JSON and read back) equals the text of the
-// command's path on the same database read later; the text of a running and of a stale collect alike. Text from a
+/// The text of a document written as JSON and read back, which equals the text of the document itself.
+fn saved<T: Serialize + serde::de::DeserializeOwned>(
+    doc: &T,
+    text: impl Fn(&T) -> String,
+) -> String {
+    let read: T = serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap();
+    let got = text(&read);
+    assert_eq!(got, text(doc));
+    got
+}
+
+// Property: the text of the first screen and of each part rendered from its saved document (written as JSON and read
+// back) equals the text of the document before; the text of a running and of a stale collect alike. Text from a
 // relay prints with its control and bidirectional characters as escapes. Source of truth: docs/spec/cli.md#rules
 // (the text is a rendering of the document and nothing more) and docs/spec/security.md#output.
 #[tokio::test]
@@ -325,25 +366,23 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let first = view(&url, &d, NOW).await.ok().unwrap();
-        let saved: View = serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
-        let later = view(&url, &d, NOW + 9_000).await.ok().unwrap();
-        for variant in [
-            Variant::Lines,
-            Variant::Stages,
-            Variant::Credit,
-            Variant::Disk,
-        ] {
-            for style in [PIPE, TTY] {
-                let a = text::status(&saved, variant, &style);
-                assert_eq!(a, text::status(&later, variant, &style), "{variant:?}");
-                assert!(!a.is_empty());
+        let v = view(&url, &d, NOW).await.ok().unwrap();
+        for style in [PIPE, TTY] {
+            for text in [
+                saved(&v.doc, |doc| text::status(doc, &style)),
+                saved(&v.collect_part(), |doc| text::collect(doc, &style)),
+                saved(&v.history_part(), |doc| text::history(doc, &style)),
+                saved(&v.disk_part(DiskFreeMin::Auto), |doc| {
+                    text::disk(doc, &style)
+                }),
+            ] {
+                assert!(!text.is_empty());
             }
         }
-        let lines = text::status(&saved, Variant::Lines, &TTY);
-        assert!(lines.contains("1,642 relays live"), "{lines}");
-        let stages = text::status(&saved, Variant::Stages, &TTY);
-        assert!(stages.contains("bottleneck now: engine."), "{stages}");
+        let first = text::status(&v.doc, &TTY);
+        assert!(first.contains("1,642 of 1,812 relays live"), "{first}");
+        let stages = text::collect(&v.collect_part(), &TTY);
+        assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
     let doc = relay(&url, &relay_url, d.collect.cold_per_relay)
         .await
@@ -471,7 +510,7 @@ pub(crate) fn auto_180(mut g: Governor) -> Governor {
 }
 
 // Property: with `"auto"` in the file (the shipped example file) and a largest record partition of 150 GB, `status`
-// shows the thresholds of the governor in the document, in `--why disk` and in `--why credit`, never the 10 GB floor
+// shows the thresholds of the governor in the document, in `status disk` and in `status history`, never the 10 GB floor
 // of the file. The row counts whoever wrote it and however old it is: a fresh row, the row of a collect stopped a day
 // ago, and the row of a prune between two ticks of collect, with no `largest_partition` and no part of collect. The
 // rows go through PostgreSQL. Source of truth: the table of docs/spec/flow.md#disk, read from the file, and
@@ -502,33 +541,28 @@ async fn thresholds_of_the_governor_row() {
         assert_eq!(
             (
                 disk.refuse_bytes,
-                disk.collection_stop_bytes,
-                disk.history_stop_bytes
+                disk.collection_guard_bytes,
+                disk.history_guard_bytes
             ),
             (refuse, collection, history),
             "{name}"
         );
-        let why = text::status(&v, Variant::Disk, &PIPE);
-        for (label, at) in [
-            ("alert", alert),
-            ("history", history),
-            ("collection", collection),
-            ("refuse", refuse),
-        ] {
-            assert!(why.contains(&format!("{label}\t{at}\t")), "{name}: {why}");
+        let why = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
+        for at in [alert, history, collection, refuse] {
+            assert!(why.contains(&format!("\nbelow\t{at}\t")), "{name}: {why}");
         }
-        let credit = text::status(&v, Variant::Credit, &PIPE);
+        let credit = text::history(&v.history_part(), &PIPE);
         assert!(
-            credit.contains("(history stops below 300.00 GB)"),
+            credit.contains("\thistory stops below 300 GB\t"),
             "{name}: {credit}"
         );
     }
 }
 
-// Property: a value that the rows do not give is `null` in the document and `—` in each line of the default text
-// that prints it, and "not read" in `--why credit`, never 0: `p` and `m` NULL (the governor could not read the engine),
-// `l` NULL, a cap of 0, no `batch` row. The same values read give numbers. Source of truth: docs/spec/api.md#res-status
-// ("Not read is null") and the finding on #1547 (the `governor` and `lag` lines printed 0).
+// Property: a value that the rows do not give is `null` in the document, `—` in the lines of `status collect` that print
+// it and "not read" in `status history`, never 0 and never past its threshold: `p` and `m` NULL (the governor could not
+// read the engine), `l` NULL, a cap of 0, no `batch` row, no months. The same values read give numbers. Source of truth:
+// docs/spec/api.md#res-status ("Not read is null").
 #[test]
 fn not_read_lines() {
     let d = derived();
@@ -537,38 +571,43 @@ fn not_read_lines() {
     let v = build(&rows(g), &d, NOW).unwrap();
     let doc = &v.doc.roles.collect.as_ref().unwrap().governor;
     assert_eq!(
-        (doc.credit_ratio, doc.parts_max, doc.merge_pool_ratio),
+        (doc.credit_share, doc.parts_max, doc.merge_pool_share),
         (None, None, None)
     );
     assert_eq!(v.doc.lag.chain_s, None);
-    for style in [PIPE, TTY] {
-        let out = text::status(&v, Variant::Lines, &style);
-        let line = |label: &str| {
-            out.lines()
-                .find(|l| l.trim_start().starts_with(label))
-                .unwrap_or_else(|| panic!("{label}: {out}"))
-                .to_owned()
-        };
-        assert!(
-            line("governor").contains("credit — · parts max — · merges — · wanted"),
-            "{out}"
-        );
-        assert!(
-            line("lag").contains("live p95 1.9 s · chain — of the 2 s epoch (—)"),
-            "{out}"
-        );
-        assert!(
-            line("memory").contains("clickhouse — / ") && line("memory").contains("postgres — / "),
-            "{out}"
-        );
-        let stages = text::status(&v, Variant::Stages, &style);
-        assert!(!stages.contains("0.00 s"), "{stages}");
-        let credit = text::status(&v, Variant::Credit, &style);
-        for input in ["credit not read", "parts max", "merges", "chain"] {
-            let l = credit.lines().find(|l| l.contains(input)).unwrap();
-            assert!(l.contains("not read"), "{input}: {credit}");
-        }
+    let line = |out: &str, label: &str| {
+        out.lines()
+            .rfind(|l| l.split(['\t', ' ']).find(|w| !w.is_empty()) == Some(label))
+            .unwrap_or_else(|| panic!("{label}: {out}"))
+            .replace('\t', " · ")
+    };
+    let stages = text::collect(&v.collect_part(), &PIPE);
+    for (label, want) in [
+        (
+            "governor",
+            "governor · credit — · parts — · merges — · wanted 12408",
+        ),
+        ("chain", "chain · — of the 2 s epoch (—)"),
+    ] {
+        assert_eq!(line(&stages, label), want, "{stages}");
     }
+    let memory = line(&stages, "memory");
+    assert!(
+        memory.contains("clickhouse — of ") && memory.contains("postgres — of "),
+        "{memory}"
+    );
+    let history = v.history_part();
+    assert_eq!(history.held_by, []);
+    let credit = text::history(&history, &PIPE);
+    for input in ["parts", "merges", "chain", "delayed"] {
+        assert!(
+            line(&credit, input).contains("not read"),
+            "{input}: {credit}"
+        );
+    }
+    let disk = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
+    assert!(disk.contains("whole months to drop: not read"), "{disk}");
+    assert!(disk.contains("\ngrowth\tnot known yet\n"), "{disk}");
 
     let mut r = rows(governor(NOW, Some(part(NOW))));
     r.epochs = vec![Batch {
@@ -578,18 +617,19 @@ fn not_read_lines() {
         rows: 1,
         chain_ms: 310,
     }];
-    let out = text::status(&build(&r, &d, NOW).unwrap(), Variant::Lines, &PIPE);
-    assert!(
-        out.contains("credit 100 % · parts max 87 · merges 0.31 · wanted 12408"),
-        "{out}"
-    );
-    assert!(
-        out.contains("live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)"),
-        "{out}"
-    );
+    let stages = text::collect(&build(&r, &d, NOW).unwrap().collect_part(), &PIPE);
+    for (label, want) in [
+        (
+            "governor",
+            "governor · credit 100 % · parts 87 · merges 31 % · wanted 12408",
+        ),
+        ("chain", "chain · 0.31 s of the 2 s epoch (16 %)"),
+    ] {
+        assert_eq!(line(&stages, label), want, "{stages}");
+    }
 }
 
-// Property: a `governor` row whose `store` part lacks `record_bytes`, `volume_bytes` or `disk_free_min_bytes` is refused,
+// Property: a `governor` row whose `store` part lacks `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` is refused,
 // never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value that is no
 // whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on an engine
 // with no refusal and no row before it): no free space is below a guard; the largest value overflows no threshold.
@@ -597,7 +637,7 @@ fn not_read_lines() {
 #[test]
 fn store_part_without_sizes() {
     let d = derived();
-    for key in ["record_bytes", "volume_bytes", "disk_free_min_bytes"] {
+    for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"].as_object_mut().unwrap().remove(key);
         assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store(key)));
@@ -624,14 +664,17 @@ fn store_part_without_sizes() {
         let v = build(&rows(g), &d, NOW).unwrap();
         let disk = v.doc.disk;
         assert_eq!(
-            (disk.refuse_bytes, disk.history_stop_bytes),
+            (disk.refuse_bytes, disk.history_guard_bytes),
             (refuse, history)
         );
-        let why = text::status(&v, Variant::Disk, &PIPE);
-        let past = why.lines().filter(|l| l.ends_with("\twarning:")).count();
+        let why = text::disk(&v.disk_part(DiskFreeMin::Auto), &PIPE);
+        let past = why
+            .lines()
+            .filter(|l| l.starts_with("below\t") && !l.ends_with(" above it"))
+            .count();
         assert_eq!(past, if value == 0 { 0 } else { 4 }, "{why}");
     }
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
-    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("tables_bytes")));
 }

@@ -55,7 +55,7 @@ pub(super) enum Decided {
 }
 
 /// The copies that wait in the admission stage at one instant (the rows `admission` and `dedupe` of
-/// `status --stages`).
+/// `status collect`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Queue {
     /// Ids that wait for a fallback answer, the read in flight included.
@@ -489,16 +489,16 @@ impl Tally {
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
-                copies_per_s: float(copies) / per_s,
+                received_per_s: float(copies) / per_s,
                 // Of the copies of known ids, none needed a read while none came.
-                dedupe_hit_ratio: if t.by_map + t.by_read == 0 {
+                dedupe_hit_share: if t.by_map + t.by_read == 0 {
                     1.0
                 } else {
                     ratio(t.by_map, t.by_map + t.by_read)
                 },
                 // Every body that no read checked: the repeated bodies are among them, the only source of one
                 // (docs/spec/collect.md#dedupe-map). Which of them repeat a stored key: #1892.
-                repeated_bodies_ratio: ratio(t.unchecked, t.bodies),
+                repeated_bodies_share: ratio(t.unchecked, t.bodies),
             },
             lag: Lag {
                 admit_s: t.admit.p95(at_ms),
@@ -549,14 +549,15 @@ impl Tally {
                 admission: Admission {
                     queue_bytes: t.run.queue.bytes,
                     oldest_ms: age(t.run.queue.first_ms),
-                    copies_per_s: float(copies) / per_s,
-                    new_ratio: ratio(new, copies),
+                    received_per_s: float(copies) / per_s,
+                    new_share: ratio(new, copies),
                     // The verify pool that measures its busy time comes with #1874.
-                    verify_busy_ratio: 0.0,
+                    verify_busy_share: 0.0,
                 },
                 dedupe: Dedupe {
                     fallback: u32::try_from(t.run.queue.fallback).unwrap_or(u32::MAX),
                     oldest_ms: age(t.run.queue.fallback_first_ms),
+                    entries: reading.map_entries,
                 },
                 writer: Writer {
                     hot_months: hot_months(&t.run.windows, at_ms),
@@ -837,8 +838,8 @@ mod tests {
         let none = t.collect(now, &Reading::default());
         assert_eq!(
             (
-                none.ingest.dedupe_hit_ratio,
-                none.ingest.repeated_bodies_ratio
+                none.ingest.dedupe_hit_share,
+                none.ingest.repeated_bodies_share
             ),
             (1.0, 0.0)
         );
@@ -853,14 +854,14 @@ mod tests {
             }
         }
         let c = t.collect(now + 1_000, &Reading::default());
-        assert_eq!(c.ingest.dedupe_hit_ratio, 0.75);
-        assert_eq!(c.ingest.repeated_bodies_ratio, 1.0 / 3.0);
-        assert_eq!(c.stages.admission.new_ratio, 3.0 / 11.0);
-        assert_eq!(c.ingest.copies_per_s, 11.0 / 60.0);
+        assert_eq!(c.ingest.dedupe_hit_share, 0.75);
+        assert_eq!(c.ingest.repeated_bodies_share, 1.0 / 3.0);
+        assert_eq!(c.stages.admission.new_share, 3.0 / 11.0);
+        assert_eq!(c.ingest.received_per_s, 11.0 / 60.0);
         assert_eq!(c.ingest.events_per_s, 3.0 / 60.0);
         let later = t.collect(now + 61_000, &Reading::default());
         assert_eq!(
-            (later.ingest.copies_per_s, later.ingest.dedupe_hit_ratio),
+            (later.ingest.received_per_s, later.ingest.dedupe_hit_share),
             (0.0, 0.75)
         );
     }
@@ -987,9 +988,9 @@ mod tests {
                 let c = tick(&t, since, k, step, 3);
                 let case = format!("step {step} ms, tick {} after it: {c:?}", k - stepped);
                 let rates = [
-                    c.ingest.copies_per_s,
+                    c.ingest.received_per_s,
                     c.ingest.events_per_s,
-                    c.stages.admission.copies_per_s,
+                    c.stages.admission.received_per_s,
                     c.stages.wanted.fetch_per_s,
                 ];
                 let s = &c.stages.sockets;

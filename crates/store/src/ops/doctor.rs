@@ -166,10 +166,10 @@ pub struct DiskFree {
     pub refuse_bytes: Option<u64>,
     /// Below it every live subscription closes (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub collection_stop_bytes: Option<u64>,
+    pub collection_guard_bytes: Option<u64>,
     /// Below it history, rebuilds, compaction and `backup verify` stop (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub history_stop_bytes: Option<u64>,
+    pub history_guard_bytes: Option<u64>,
 }
 
 /// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
@@ -354,8 +354,8 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             free_bytes: volume.free,
             free_ratio: volume.free_ratio(),
             refuse_bytes: guards.as_ref().map(|g| g.refuse),
-            collection_stop_bytes: guards.as_ref().map(|g| g.collection),
-            history_stop_bytes: guards.as_ref().map(|g| g.history),
+            collection_guard_bytes: guards.as_ref().map(|g| g.collection),
+            history_guard_bytes: guards.as_ref().map(|g| g.history),
         },
         backup,
     ))

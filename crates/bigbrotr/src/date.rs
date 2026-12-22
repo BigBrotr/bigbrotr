@@ -90,6 +90,16 @@ impl Date {
         }
     }
 
+    /// The first day of its month.
+    pub(crate) fn month_start(self) -> Date {
+        Date { day: 1, ..self }
+    }
+
+    /// Its first instant, Unix ms.
+    pub(crate) fn start_ms(self) -> i64 {
+        self.days() * 86_400_000
+    }
+
     pub(crate) fn next_day(self) -> Date {
         Date::from_days(self.days() + 1)
     }

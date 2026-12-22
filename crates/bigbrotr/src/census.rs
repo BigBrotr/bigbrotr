@@ -1,4 +1,4 @@
-//! The census role, `census status` and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#census):
+//! The census role and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#short-commands):
 //! the file of `-c`, the engines of the environment, the census lock, the dialer of the role, the seed list, the
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
 //! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::checks::Net;
-use bigbrotr_census::{CensusCmd, cycle, status};
+use bigbrotr_census::{cycle, status};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -27,15 +27,6 @@ use crate::config::seeds::Seeds;
 use crate::date::now_ms;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
-/// `bigbrotr census` or `bigbrotr census status`.
-pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
-    if cmd.is_role() {
-        role(global, out)
-    } else {
-        status_command(out)
-    }
-}
-
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before any engine or relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
@@ -43,7 +34,7 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
 /// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). Its
 /// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
-fn role(global: &Global, out: &Out) -> u8 {
+pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     // `config check` refuses a file with no seed list, and its lines are canonical: a file that passed has them all.
     let list: Vec<RelayUrl> = match &seeds {
@@ -202,25 +193,13 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     }
 }
 
-/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The addresses beside the counts are
-/// one more read, of `checks` (`status::addresses`).
-fn status_command(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let read = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
-        let s = store.census_status().await?;
-        Ok::<_, Error>((s, status::addresses(&store).await?))
-    });
-    match read {
-        Ok((s, addresses)) => {
-            let doc = status::document(&s, &addresses, now_ms());
-            out.document(&doc, |style| crate::render::census::status(&doc, style))
-        }
-        Err(e) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
-    }
+/// `bigbrotr.status.census/1` as of now (`status census`). The addresses beside the counts are one more read, of
+/// `checks` (`status::addresses`).
+pub(crate) async fn document(ch: &str, pg: &str) -> Result<status::CensusStatusDoc, Error> {
+    let store = Store::connect(ch, pg).await?;
+    let read = store.census_status().await?;
+    let addresses = status::addresses(&store).await?;
+    Ok(status::document(&read, &addresses, now_ms()))
 }
 
 /// `bigbrotr health census`: exit 0 when ready, else 1 with one line on stderr. One try: Compose runs it again.

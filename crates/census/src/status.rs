@@ -1,6 +1,6 @@
-//! `bigbrotr.census.status/1` (docs/spec/census.md#reading, docs/spec/cli.md#census): the census loop, the registry
+//! `bigbrotr.status.census/1` (docs/spec/census.md#reading, docs/spec/cli.md#status): the census loop, the registry
 //! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
-//! vantage and the canary: the v0.3 lines of `census status`. A field that a later issue fills (the refusals, the
+//! vantage and the canary: the v0.3 lines of `status census`. A field that a later issue fills (the refusals, the
 //! `limited` rounds, the canary pool) is 0 or empty until that issue exists. The lines of v0.5 (networks, the last
 //! 24 h, the write probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
 //! (`role_fields`), which the role keeps in its `role_status` row.
@@ -100,7 +100,7 @@ pub async fn role_fields(
     ]))
 }
 
-/// The document of `census status` from the rows of `Store::census_status` and the `Addresses`, read at `as_of_ms`.
+/// The document of `status census` from the rows of `Store::census_status` and the `Addresses`, read at `as_of_ms`.
 /// The fields that later issues fill (refusals, pauses, `limited` rounds, the canary pool) are 0 or empty.
 pub fn document(s: &CensusStatus, addresses: &Addresses, as_of_ms: i64) -> CensusStatusDoc {
     let sum = |alias: bool| {
@@ -199,7 +199,7 @@ pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
 /// The value of `format`: no other string reads as this document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum CensusStatusFormat {
-    #[serde(rename = "bigbrotr.census.status/1")]
+    #[serde(rename = "bigbrotr.status.census/1")]
     V1,
 }
 
@@ -444,7 +444,7 @@ mod tests {
             (2, 1, 4, 0)
         );
         let json = serde_json::to_value(&doc).unwrap();
-        assert_eq!(json["format"], "bigbrotr.census.status/1");
+        assert_eq!(json["format"], "bigbrotr.status.census/1");
         assert_eq!(json["round"]["status"], "unknown");
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null

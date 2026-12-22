@@ -39,11 +39,11 @@ pub(super) fn golden<T: DeserializeOwned>(name: &str) -> T {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// The `bigbrotr.status/1` of `status --json` in docs/spec/cli.md#status: the one with a firing alert.
+/// The `bigbrotr.status/1` of `status --json` in docs/spec/cli.md#status: the document of its first example.
 pub(super) fn cli_status() -> Value {
     let text = spec("cli.md");
     let section = &text[text.find("<a id=\"status\"></a>").unwrap()..];
-    let command = "$ ./bigbrotr status --json\n";
+    let command = "$ bigbrotr status --json\n";
     let start = section.find(command).unwrap() + command.len();
     serde_json::from_str(&section[start..start + section[start..].find("\n```").unwrap()]).unwrap()
 }

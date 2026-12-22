@@ -674,7 +674,7 @@ impl Flow {
         gauges
             .relays_without_live
             .set(part.relays.beyond_live_budget.into());
-        gauges.dedupe_hit_ratio.set(part.ingest.dedupe_hit_ratio);
+        gauges.dedupe_hit_ratio.set(part.ingest.dedupe_hit_share);
         match serde_json::to_value(&part) {
             Ok(v) => {
                 self.collect.send_replace(v);

@@ -3,7 +3,7 @@
 //!
 //! The binary joins `CensusCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). The loop
 //! of rounds is `cycle`; the `open` + `read` checks of a round are `checks`, their rows `monitor`; step 1 of the alias
-//! test is `catch_all`; the document of `census status` is `status`; the `bb_census_*` metrics are `metrics`.
+//! test is `catch_all`; the document of `status census` is `status`; the `bb_census_*` metrics are `metrics`.
 
 pub mod catch_all;
 pub mod checks;
@@ -15,34 +15,18 @@ pub mod validate;
 
 use bigbrotr_core::doc::Document;
 
-/// `bigbrotr census`, the role, and `bigbrotr census status` (docs/spec/cli.md#census). The role takes no argument
-/// besides the global options (docs/spec/cli.md#short-commands).
+/// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
 pub enum CensusCmd {
-    /// Keep the relay registry: checks, health, discovery, NIP-66 (docs/spec/census.md); status: the loop and counts
-    Census {
-        #[command(subcommand)]
-        cmd: Option<CensusSub>,
-    },
-}
-
-/// The commands under `census` (v0.3: `status`; v0.5 adds `discover`).
-#[derive(clap::Subcommand, Debug)]
-pub enum CensusSub {
-    /// The census loop, the registry counts by state and health, the vantage and the canary
-    Status,
+    /// Keep the relay registry: checks, health, discovery, NIP-66 (docs/spec/census.md)
+    Census,
 }
 
 impl CensusCmd {
-    /// The role runs until a signal; `census status` is a command (docs/spec/code.md#roles).
-    pub fn is_role(&self) -> bool {
-        matches!(self, CensusCmd::Census { cmd: None })
-    }
-
-    /// The document types of the census commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    /// The document types of the census, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
     pub fn documents() -> Vec<Document> {
         vec![Document {
-            name: "census.status",
+            name: "status.census",
             major: 1,
             schema: || schemars::schema_for!(status::CensusStatusDoc),
         }]
@@ -88,48 +72,6 @@ impl std::error::Error for Error {
         match self {
             Error::Store(e) => Some(e),
             Error::ChainEnded | Error::LockLost | Error::SchemaLost => None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use clap::Parser;
-
-    use super::{CensusCmd, CensusSub};
-
-    #[derive(Parser)]
-    struct Cli {
-        #[command(subcommand)]
-        cmd: CensusCmd,
-    }
-
-    // Property: `census` alone is the role and `census status` the command; a word that is not a census command of
-    // v0.3 (`discover` comes with v0.5) is refused, and so is an argument of the role.
-    // Source of truth: the rows `census` and `census status` of docs/spec/cli.md#command-tree, and "the roles take no
-    // arguments besides the global options" of docs/spec/cli.md#short-commands.
-    #[test]
-    fn role_and_status() {
-        let role = Cli::try_parse_from(["bigbrotr", "census"]).unwrap().cmd;
-        assert!(role.is_role());
-        let status = Cli::try_parse_from(["bigbrotr", "census", "status"])
-            .unwrap()
-            .cmd;
-        assert!(matches!(
-            status,
-            CensusCmd::Census {
-                cmd: Some(CensusSub::Status)
-            }
-        ));
-        assert!(!status.is_role());
-        for refused in [
-            &["bigbrotr", "census", "discover"][..],
-            &["bigbrotr", "census", "--round", "5"],
-            &["bigbrotr", "census", "status", "extra"],
-        ] {
-            assert!(Cli::try_parse_from(refused).is_err(), "{refused:?}");
         }
     }
 }

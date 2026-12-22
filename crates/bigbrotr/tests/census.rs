@@ -1,4 +1,4 @@
-//! `bigbrotr census`, `census status` and `health census` as processes on the engines of compose.yaml
+//! `bigbrotr census`, `status census` and `health census` as processes on the engines of compose.yaml
 //! (docs/spec/census.md#life-cycle, docs/spec/census.md#reading, docs/spec/deploy.md#monitoring). The role reads
 //! ClickHouse as its user `census`, with only its own password; the registry is seeded and counted with the SQL of this
 //! file, and the census lock is read in `pg_locks`, never with product code. A round that the role would close at the
@@ -456,10 +456,10 @@ mod status {
 
     use super::*;
 
-    // Property: `census status --json` is `bigbrotr.census.status/1` with the counts by state and health of the
+    // Property: `status census --json` is `bigbrotr.status.census/1` with the counts by state and health of the
     // registry, the relays without the aliases, the aliases and the candidates; `ok` is false with no census and true
     // with the start of the holding session while one holds the lock; the same counts read as the user `census`; the
-    // text has the v0.3 lines of census status, one per label, in their order. Source of truth:
+    // text has the v0.3 lines of status census, one per label, in their order. Source of truth:
     // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and `backend_start` of `pg_stat_activity`, run here;
     // the labels of the example of docs/spec/census.md#reading.
     #[tokio::test]
@@ -481,7 +481,7 @@ mod status {
             serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
         };
         let doc = read(&admin);
-        assert_eq!(doc["format"], "bigbrotr.census.status/1");
+        assert_eq!(doc["format"], "bigbrotr.status.census/1");
         assert_eq!(doc["ok"], false);
         assert!(doc["running_since_ms"].is_null() && doc["round"].is_null());
         let mut items: Vec<(String, String, u64)> = doc["relays"]
@@ -727,13 +727,13 @@ mod health {
     }
 }
 
-/// `census status` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
+/// `status census` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
 /// SQL rows: 9 `active` relays, 3 on each of 127.0.0.1, 127.0.0.2 and 127.0.0.3, the last address in a CDN range.
 mod census_status {
     use super::record::{self, Chk, R};
     use super::*;
 
-    // Property: `census status` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
+    // Property: `status census` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
     // `open` of each relay, in text ("9 relays on 2 addresses and 1 CDN address", a noun in the singular for 1) and
     // in `--json`; the `dormant` set has none. Source of truth: docs/spec/census.md#reading (addresses beside a relay
     // count, CDN addresses apart; the line of the example) and the addresses typed here.

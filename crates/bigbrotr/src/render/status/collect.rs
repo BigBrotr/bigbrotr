@@ -1,0 +1,474 @@
+//! `bigbrotr status collect` (docs/spec/flow.md#status): each stage of the flow and the bottleneck, then what the engine
+//! feels of it.
+
+use bigbrotr_core::doc::{MemoryUse, RoleState};
+
+use super::super::form::{
+    DASH, age, age_between, bytes, config_size, count, float, or_dash, percent, percent_whole,
+    ratio, whole, word,
+};
+use super::super::inert::{inert, inert_line};
+use super::super::mark::Mark;
+use super::super::screen::{Screen, WIDTH, pad, words};
+use super::{LABEL, memory_high, memory_use, start, state_mark};
+use crate::cli::Style;
+use crate::status::parts::CollectDoc;
+use crate::status::stages::{
+    DEDUPE_FALLBACK, PARTS_HOT, PARTS_STOP, Stages, WANTED_HOT, at_bandwidth,
+};
+
+/// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
+const COLUMNS: [usize; 4] = [10, 18, 8, 18];
+/// The columns of the last cell.
+const USE: usize = WIDTH - 54;
+/// The cells of a bar.
+const BAR: u64 = 10;
+
+/// The cells of a stage: each is its facts, a fact on a line of its own on a terminal. Only the last cell has more than
+/// one, so in a pipe the first four fields of a row are its first four columns.
+type Row = (&'static str, [Vec<String>; 4]);
+
+pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, LABEL);
+    head(&mut s, doc);
+    if style.tty {
+        table_row(
+            &mut s,
+            "STAGE",
+            &["IN FLIGHT", "OLDEST", "RATE", "USE"].map(one),
+        );
+    }
+    let mut last = "";
+    for (stage, cells) in rows(doc, style) {
+        if style.tty {
+            // The second line of a stage stands under its name.
+            table_row(&mut s, if stage == last { "" } else { stage }, &cells);
+            last = stage;
+        } else {
+            s.row(stage, &cells);
+        }
+    }
+    s.gap();
+    details(&mut s, doc, style);
+    s.line(&format!("bottleneck now: {}.", bottleneck(doc)));
+    s.end()
+}
+
+/// The state of collect, the time since its start and its last tick.
+fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
+    let Some(c) = &doc.collect else {
+        s.state(
+            "collect",
+            Mark::Dotted,
+            "no state",
+            &[vec!["collect has not given a first tick yet".to_owned()]],
+        );
+        s.fix(LABEL, &start("collect"));
+        return;
+    };
+    let tick = format!(
+        "last tick {} ago",
+        age(c.heartbeat_age_s.saturating_mul(1000))
+    );
+    let facts = if down(doc) {
+        vec![tick, "the numbers below are of that tick".to_owned()]
+    } else {
+        vec![
+            format!("up {}", age_between(c.since_ms, doc.as_of_ms)),
+            tick,
+        ]
+    };
+    s.state("collect", state_mark(c.state), &word(&c.state), &[facts]);
+    if down(doc) {
+        s.fix(LABEL, &start("collect"));
+    }
+}
+
+fn down(doc: &CollectDoc) -> bool {
+    doc.collect
+        .as_ref()
+        .is_some_and(|c| matches!(c.state, RoleState::Stale | RoleState::Stopped))
+}
+
+fn one(text: &str) -> Vec<String> {
+    vec![text.to_owned()]
+}
+
+/// The lines of one stage: each cell breaks between its words in its own column, with one space at least before the
+/// next one.
+fn table_row(s: &mut Screen<'_>, stage: &str, cells: &[Vec<String>; 4]) {
+    let [stage_column, columns @ ..] = COLUMNS;
+    let widths = [columns[0] - 1, columns[1] - 1, columns[2] - 1, USE];
+    let broken: Vec<Vec<String>> = cells
+        .iter()
+        .zip(widths)
+        .map(|(facts, width)| facts.iter().flat_map(|f| words(f, width)).collect())
+        .collect();
+    let lines = broken.iter().map(Vec::len).max().unwrap_or(0);
+    for i in 0..lines {
+        let mut line = pad(if i == 0 { stage } else { "" }, stage_column);
+        for (cell, width) in broken.iter().zip(widths) {
+            let text = cell.get(i).map_or("", String::as_str);
+            line.push_str(&pad(text, width + 1));
+        }
+        s.line(&line);
+    }
+}
+
+/// `█████████▁ 96 % of 640 MB`: a cell for each tenth that has begun, the last one only at the limit. In a pipe the
+/// percent alone.
+fn meter(style: &Style, share: f64, of: &str) -> Vec<String> {
+    let share = share.max(0.0);
+    let full = if share >= 1.0 {
+        BAR
+    } else {
+        whole((share * float(BAR)).ceil()).min(BAR - 1)
+    };
+    let bar: String = (0..BAR)
+        .map(|i| if i < full { Mark::Filled } else { Mark::Empty })
+        .map(|cell| cell.show(style))
+        .collect();
+    let mut percent = whole((share * 100.0).round());
+    if share < 1.0 {
+        percent = percent.min(99);
+    }
+    let number = [bar, format!("{percent} %")]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let of = format!("of {of}");
+    if number.chars().count() + 1 + of.chars().count() <= USE {
+        vec![format!("{number} {of}")]
+    } else {
+        vec![number, of]
+    }
+}
+
+/// The rows of the table, in the order of the flow.
+fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
+    let mut rows = doc
+        .stages
+        .as_ref()
+        .map(|stages| measured(doc, stages, style))
+        .unwrap_or_default();
+    let n = |v: u64| count(style, v);
+    let none = || one(DASH);
+    let g = doc.collect.as_ref().map(|c| &c.governor);
+    let (chain, epoch) = (doc.lag.chain_s, doc.lag.epoch_s);
+    rows.push((
+        "chain",
+        [
+            vec![
+                doc.epoch
+                    .map_or_else(|| "no epoch yet".to_owned(), |e| format!("epoch {e}")),
+            ],
+            none(),
+            one(&or_dash(chain, |c| format!("{c:.2} s (p95)"))),
+            match chain.zip(epoch.filter(|e| *e > 0.0)) {
+                Some((chain, epoch)) => meter(style, chain / epoch, &format!("{epoch} s")),
+                None => none(),
+            },
+        ],
+    ));
+    if let Some(g) = g {
+        rows.push((
+            "engine",
+            [
+                vec![format!("parts {}", or_dash(g.parts_max, |p| n(p.into())))],
+                none(),
+                none(),
+                vec![
+                    format!("slow above {PARTS_HOT:.0} parts,"),
+                    format!("history stops above {PARTS_STOP:.0}"),
+                    format!("merges {}", or_dash(g.merge_pool_share, percent_whole)),
+                    format!("delayed inserts {}", or_dash(g.delayed_inserts, n)),
+                ],
+            ],
+        ));
+        let wanted = doc.stages.as_ref().map(|s| s.wanted);
+        rows.push((
+            "wanted",
+            [
+                vec![format!("{} ids", n(g.wanted))],
+                one(&or_dash(wanted, |w| duration(w.oldest_ms))),
+                one(&or_dash(wanted, |w| {
+                    format!("{} ids/s", n(whole(w.fetch_per_s)))
+                })),
+                meter(style, ratio(g.wanted, WANTED_HOT), &n(WANTED_HOT)),
+            ],
+        ));
+    }
+    if let Some(d) = doc.stages.as_ref().map(|s| &s.derived) {
+        let tables = if d.tables.is_empty() {
+            "none".to_owned()
+        } else {
+            inert(&d.tables.join(", "))
+        };
+        rows.push((
+            "derived",
+            [
+                vec![tables],
+                one(&duration(d.oldest_ms)),
+                none(),
+                vec![format!("marked days {}", n(doc.marked_days))],
+            ],
+        ));
+    }
+    rows
+}
+
+/// The rows of the stages that collect measures.
+fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
+    let n = |v: u32| count(style, v.into());
+    let none = || one(DASH);
+    let l = &doc.limits;
+    let rate = |b: f64| format!("{:.1} MB/s", b.max(0.0) / 1e6);
+    let (sockets, hosts) = (&st.sockets, &st.hosts);
+    vec![
+        (
+            "sockets",
+            [
+                vec![format!("{} live", n(sockets.live))],
+                none(),
+                vec![rate(sockets.live_bytes_per_s)],
+                vec![
+                    format!("read pauses {:.0} s in 10 min", sockets.read_pause_s),
+                    format!("{} relays out of live", n(sockets.out_of_live)),
+                ],
+            ],
+        ),
+        (
+            "sockets",
+            [
+                vec![format!("{} requests", n(sockets.history_requests))],
+                none(),
+                vec![rate(sockets.history_bytes_per_s)],
+                match l.bandwidth_bytes_per_s {
+                    Some(b) => meter(
+                        style,
+                        sockets.history_bytes_per_s / float(b),
+                        &format!("{}/s", config_size(b)),
+                    ),
+                    None => vec!["no bandwidth limit".to_owned()],
+                },
+            ],
+        ),
+        (
+            "hosts",
+            [
+                vec![format!("{} paused", n(hosts.paused))],
+                none(),
+                none(),
+                vec![
+                    format!("{} of {} hosts", n(hosts.refusing_24h), n(hosts.hosts)),
+                    "refused in 24 h".to_owned(),
+                    format!("{} hold a due request", n(hosts.holding)),
+                    format!(
+                        "at most {} connections/s",
+                        count(style, l.new_connections_per_s)
+                    ),
+                ],
+            ],
+        ),
+        (
+            "permits",
+            [
+                vec![format!("live {}", bytes(st.permits.live_bytes))],
+                none(),
+                none(),
+                meter(
+                    style,
+                    ratio(st.permits.live_bytes, l.live_pool_bytes),
+                    &bytes(l.live_pool_bytes),
+                ),
+            ],
+        ),
+        (
+            "permits",
+            [
+                vec![format!("history {}", bytes(st.permits.history_bytes))],
+                none(),
+                none(),
+                if doc.credit_bytes == 0 && down(doc) {
+                    // The tick of a job writes credit 0 into the row of a collect that does not run.
+                    none()
+                } else if doc.credit_bytes == 0 {
+                    vec!["credit 0: history waits".to_owned()]
+                } else {
+                    meter(
+                        style,
+                        ratio(st.permits.history_bytes, doc.credit_bytes),
+                        &bytes(doc.credit_bytes),
+                    )
+                },
+            ],
+        ),
+        (
+            "admission",
+            [
+                vec![bytes(st.admission.queue_bytes)],
+                vec![duration(st.admission.oldest_ms)],
+                vec![format!(
+                    "{} events received/s",
+                    count(style, whole(st.admission.received_per_s))
+                )],
+                vec![
+                    format!("new {}", percent(st.admission.new_share)),
+                    format!(
+                        "verify busy {}",
+                        percent_whole(st.admission.verify_busy_share)
+                    ),
+                ],
+            ],
+        ),
+        (
+            "dedupe",
+            [
+                vec![format!("fallback {}", n(st.dedupe.fallback))],
+                vec![duration(st.dedupe.oldest_ms)],
+                none(),
+                meter(
+                    style,
+                    ratio(st.dedupe.fallback.into(), DEDUPE_FALLBACK),
+                    &count(style, DEDUPE_FALLBACK),
+                )
+                .into_iter()
+                .chain([format!(
+                    "map {}",
+                    or_dash(st.dedupe.entries, |ids| format!(
+                        "{} ids",
+                        count(style, ids)
+                    ))
+                )])
+                .collect(),
+            ],
+        ),
+        (
+            "writer",
+            [
+                vec![format!(
+                    "hot {} month{}",
+                    n(st.writer.hot_months),
+                    if st.writer.hot_months == 1 { "" } else { "s" }
+                )],
+                vec![duration(st.writer.oldest_ms)],
+                none(),
+                std::iter::once(format!("cold {}", bytes(st.writer.cold_bytes)))
+                    .chain(meter(
+                        style,
+                        ratio(st.writer.cold_bytes, l.cold_quota_bytes),
+                        &bytes(l.cold_quota_bytes),
+                    ))
+                    .collect(),
+            ],
+        ),
+    ]
+}
+
+/// An age under 10 s has the digits that a stage needs: `41 ms`, `1.2 s`; then as every age.
+pub(super) fn duration(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms} ms"),
+        1_000..9_950 => format!("{:.1} s", float(ms) / 1000.0),
+        _ => age(ms),
+    }
+}
+
+/// What the engine feels of the flow: the governor, the write chain, the lags, the dedupe map and the memory.
+fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
+    if let Some(c) = &doc.collect {
+        let g = &c.governor;
+        s.row(
+            "governor",
+            &[vec![
+                format!("credit {}", or_dash(g.credit_share, percent_whole)),
+                format!("parts {}", or_dash(g.parts_max, |p| count(style, p.into()))),
+                format!("merges {}", or_dash(g.merge_pool_share, percent_whole)),
+                format!("wanted {}", count(style, g.wanted)),
+            ]],
+        );
+    }
+    let lag = &doc.lag;
+    let share = lag
+        .chain_s
+        .zip(lag.epoch_s.filter(|e| *e > 0.0))
+        .map(|(chain, epoch)| chain / epoch);
+    s.row(
+        "chain",
+        &[vec![format!(
+            "{} of the {} epoch ({})",
+            or_dash(lag.chain_s, |v| format!("{v:.2} s")),
+            or_dash(lag.epoch_s, |v| format!("{v} s")),
+            or_dash(share, percent_whole)
+        )]],
+    );
+    s.row(
+        "lag",
+        &[vec![
+            format!(
+                "admission {}",
+                or_dash(lag.admit_s, |v| format!("{v:.2} s"))
+            ),
+            format!(
+                "locators {}",
+                or_dash(lag.derived_s, |v| format!("{v:.1} s"))
+            ),
+            format!(
+                "live {} behind (p95)",
+                or_dash(lag.live_p95_s, |v| format!("{v:.1} s"))
+            ),
+        ]],
+    );
+    if let Some(c) = &doc.collect {
+        let i = &c.ingest;
+        s.row(
+            "dedupe",
+            &[
+                vec![format!(
+                    "answered by the dedupe map {}",
+                    percent(i.dedupe_hit_share)
+                )],
+                vec![format!(
+                    "repeated bodies {:.2} %",
+                    i.repeated_bodies_share * 100.0
+                )],
+            ],
+        );
+    }
+    let memory = |name: &str, m: &MemoryUse| {
+        let high = if memory_high(m) {
+            format!(" {}", style.attention())
+        } else {
+            String::new()
+        };
+        vec![format!("{name} {}{high}", memory_use(m))]
+    };
+    let m = &doc.memory;
+    s.row(
+        "memory",
+        &[
+            memory("collect", &m.collect),
+            memory("clickhouse", &m.clickhouse),
+            memory("postgres", &m.postgres),
+        ],
+    );
+}
+
+/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words.
+fn bottleneck(doc: &CollectDoc) -> String {
+    let Some(c) = &doc.collect else {
+        return "not known, collect has no state".to_owned();
+    };
+    let bandwidth = doc.limits.bandwidth_bytes_per_s;
+    let history = doc
+        .stages
+        .as_ref()
+        .is_some_and(|s| at_bandwidth(s.sockets.history_bytes_60s, bandwidth));
+    match (c.bottleneck.as_str(), bandwidth) {
+        ("sockets" | "bandwidth", Some(b)) if history => {
+            format!("history bandwidth ({}/s)", config_size(b))
+        }
+        (stage, _) => inert_line(stage),
+    }
+}

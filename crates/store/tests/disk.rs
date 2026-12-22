@@ -84,24 +84,29 @@ fn thresholds_table() {
     );
 }
 
-// Property: the `disk` object of the status document carries the three thresholds as byte values, and the used and
-// free bytes as given.
-// Source of truth: `disk.refuse_bytes`, `disk.collection_stop_bytes` and `disk.history_stop_bytes` of
+// Property: the `disk` object of the status document carries the three thresholds as byte values, and the used bytes
+// and the volume as given.
+// Source of truth: `disk.refuse_bytes`, `disk.collection_guard_bytes` and `disk.history_guard_bytes` of
 // docs/spec/flow.md#disk, the 180 GB column of its table.
 #[test]
 fn status_values() {
-    let d = disk::thresholds(180 * GB).status(600 * GB, 400 * GB);
+    let volume = Volume {
+        free: 400 * GB,
+        total: 1_200 * GB,
+    };
+    let d = disk::thresholds(180 * GB).status(600 * GB, volume);
     assert_eq!(
         (
             d.used_bytes,
             d.free_bytes,
+            d.volume_bytes,
             d.refuse_bytes,
-            d.collection_stop_bytes,
-            d.history_stop_bytes
+            d.collection_guard_bytes,
+            d.history_guard_bytes
         ),
-        (600 * GB, 400 * GB, 180 * GB, 240 * GB, 300 * GB)
+        (600 * GB, 400 * GB, 1_200 * GB, 180 * GB, 240 * GB, 300 * GB)
     );
-    assert_eq!(d.days_to_history_stop, None);
+    assert_eq!(d.days_to_history_guard, None);
 }
 
 // Property: free space that moves ±5 GB around a guard changes the guard once, not at each tick, and the live state
@@ -264,7 +269,6 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
         partition: "202603".to_owned(),
         parts: 1,
         bytes,
-        record_policy: record,
         record,
     }
 }
@@ -352,9 +356,8 @@ async fn stopped_table(ch: &clickhouse::Client, name: &str, partition: &str, pol
         .unwrap();
 }
 
-// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition, mark
-// the partitions of the `record` policy (partitioned or not) and of record tables (the `record` policy and a partition
-// key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the next read. With `"auto"` a tick sets
+// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition and mark
+// those of record tables (the policy `record` and a partition key); 1 MB of random bytes inserted grows the partition by at least 1 MB at the next read. With `"auto"` a tick sets
 // `bb_store_disk_free_min_bytes` to the value of those partitions: the 10 GB floor on a test database.
 // Source of truth: the insert blocks (one part each, merges stopped), the size of the random strings (1,000 rows of
 // 1,000 random bytes do not compress), the storage policy and the partition key each table was made with.
@@ -386,15 +389,10 @@ async fn partitions_on_real_engine() {
     };
     let before = disk::partitions(db.store()).await.unwrap();
     let even = find(&before, "grow", "0");
-    assert_eq!(
-        (even.parts, even.record, even.record_policy),
-        (3, true, true)
-    );
+    assert_eq!((even.parts, even.record), (3, true));
     assert_eq!(find(&before, "grow", "1").parts, 1);
-    let side = find(&before, "side", "0");
-    assert!(!side.record && !side.record_policy);
-    let flat = find(&before, "flat", "tuple()");
-    assert!(!flat.record && flat.record_policy);
+    assert!(!find(&before, "side", "0").record);
+    assert!(!find(&before, "flat", "tuple()").record);
 
     ch.query("INSERT INTO grow SELECT 0, randomString(1000) FROM numbers(1000)")
         .execute()

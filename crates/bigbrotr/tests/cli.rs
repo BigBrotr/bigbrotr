@@ -1660,8 +1660,8 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     assert_eq!(
         [
             &doc["disk"]["refuse_bytes"],
-            &doc["disk"]["collection_stop_bytes"],
-            &doc["disk"]["history_stop_bytes"]
+            &doc["disk"]["collection_guard_bytes"],
+            &doc["disk"]["history_guard_bytes"]
         ],
         [200_000_000_000u64, 266_666_666_666, 333_333_333_333]
             .map(Value::from)
@@ -1679,7 +1679,7 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     let out = bigbrotr(&["doctor", "--json"], &no_file[..2]);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{doc}");
-    assert!(doc["disk"].get("history_stop_bytes").is_none(), "{doc}");
+    assert!(doc["disk"].get("history_guard_bytes").is_none(), "{doc}");
     let out = bigbrotr(&["backup", "verify", "--json"], &no_file);
     let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(2), "{problem}");
