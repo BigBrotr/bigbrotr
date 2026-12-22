@@ -32,6 +32,8 @@ enum Fill {
     Chunks { kind: u16, file: &'static str },
     /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
     RelayList,
+    /// `write_relay_span`: every kind 10002 version of those authors, in the same chunks, through the URL rules.
+    WriteRelays,
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
 }
@@ -118,10 +120,22 @@ pub(super) const STEPS: &[Step] = &[
         fill: Fill::RelayList,
     },
     Step {
+        table: "write_relay_span",
+        after: &["current"],
+        place: Place::Whole,
+        fill: Fill::WriteRelays,
+    },
+    Step {
         table: "author_relay",
         after: &[],
         place: Place::Attach,
         fill: Fill::File("author_relay"),
+    },
+    Step {
+        table: "relay_declared",
+        after: &["relay_list", "author_relay"],
+        place: Place::Whole,
+        fill: Fill::File("relay_declared"),
     },
 ];
 
@@ -156,7 +170,9 @@ async fn in_place(
     done: i32,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
-    fill(job, session, step.fill, (day, day)).await?;
+    // A whole table reads its rows up to `done`, as far as the tables of `after` go.
+    let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
+    fill(job, session, step.fill, (day, last)).await?;
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
         Place::Attach => {
@@ -205,6 +221,7 @@ async fn fill(
             Ok(())
         }
         Fill::RelayList => relay_list(job, session).await,
+        Fill::WriteRelays => write_relays(job, session, d2).await,
         Fill::Deletion => {
             send(job, session, "deletion", &days).await?;
             vanish(job, session).await
@@ -243,18 +260,52 @@ async fn relay_list(job: Job<'_>, session: &Session) -> Result<(), Error> {
     for c in first_bytes(job, 10_002).await? {
         let listed: Vec<Listed> =
             run::rows(job, sql::load(FILE)?, &[("c", c.into())], FILE).await?;
-        let mut rows: Vec<Listed> = listed
-            .into_iter()
-            .filter_map(|row| {
-                let url = canonical(&row.url).ok()?.as_str().to_owned();
-                Some(Listed { url, ..row })
-            })
-            .collect();
-        rows.sort_unstable();
-        rows.dedup();
+        let rows = canonical_rows(listed, |row| Some(&mut row.url));
         insert(job, session, "relay_list_rows", &rows).await?;
     }
     Ok(())
+}
+
+/// One row of `write_relay_span.sql`: a version, or one of its write relays.
+#[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Written {
+    author: String,
+    /// `''`: the row of the version itself.
+    url: String,
+    t_from: u64,
+    t_to: u64,
+    list: String,
+    known: u8,
+}
+
+/// The rows of `write_relay_span` from the versions up to the insert day `last`, the last one that `current` holds
+/// (docs/spec/statistics.md#write-relay-span).
+async fn write_relays(job: Job<'_>, session: &Session, last: u16) -> Result<(), Error> {
+    const FILE: &str = "write_relay_span";
+    for c in first_bytes(job, 10_002).await? {
+        let params = [("c", c.into()), ("d", last.into())];
+        let written: Vec<Written> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+        let rows = canonical_rows(written, |row| (!row.url.is_empty()).then_some(&mut row.url));
+        insert(job, session, "write_relay_span_rows", &rows).await?;
+    }
+    Ok(())
+}
+
+/// `rows` with the URL of each one, where `url` gives one, in canonical form, without the rows whose URL the rules reject
+/// and without the duplicates that the forms of one URL make.
+fn canonical_rows<T: Ord>(rows: Vec<T>, url: impl Fn(&mut T) -> Option<&mut String>) -> Vec<T> {
+    let mut rows: Vec<T> = rows
+        .into_iter()
+        .filter_map(|mut row| {
+            if let Some(url) = url(&mut row) {
+                *url = canonical(url).ok()?.as_str().to_owned();
+            }
+            Some(row)
+        })
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
 }
 
 /// One vanish request, as `deletion_vanish.sql` reads it and `deletion_vanish_rows.sql` writes it.
@@ -322,6 +373,9 @@ mod tests {
             ("active_authors", "author_day"),
             ("follows", "current"),
             ("relay_list", "current"),
+            ("write_relay_span", "current"),
+            ("relay_declared", "relay_list"),
+            ("relay_declared", "author_relay"),
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");

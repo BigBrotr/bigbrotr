@@ -74,8 +74,14 @@ fn one_of_each(day: i32, n: u64) -> Vec<Ev> {
 async fn content(rig: &Rig) -> Vec<String> {
     let mut out = Vec::new();
     for table in TABLES {
-        // The two whole tables have no merge that folds rows, so `FINAL` is an error on them.
-        let whole = ["follows", "relay_list"].contains(&table);
+        // A whole table has no merge that folds rows, so `FINAL` is an error on it.
+        let whole = [
+            "follows",
+            "relay_list",
+            "write_relay_span",
+            "relay_declared",
+        ]
+        .contains(&table);
         let merged = if whole { "" } else { "FINAL" };
         let sum = format!("SELECT '{table}', count(), sum(cityHash64(*)) FROM {table} {merged}");
         out.extend(rig.read(&sum).await);
@@ -142,6 +148,9 @@ async fn steps_in_order() {
         ("active_authors", "author_day.attach"),
         ("follows", "current.attach"),
         ("relay_list", "current.attach"),
+        ("write_relay_span", "current.attach"),
+        ("relay_declared", "relay_list.exchange"),
+        ("relay_declared", "author_relay.attach"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -155,8 +164,9 @@ async fn steps_in_order() {
                 (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
-                (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1"]);
+                (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
+                (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared)";
+    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1 4 10"]);
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
@@ -441,6 +451,8 @@ async fn sum_table_fails_before_and_after_its_mark() {
             ("current", D - 1, state),
             ("follows", D - 1, "ok"),
             ("relay_list", D - 1, "ok"),
+            ("write_relay_span", D - 1, "ok"),
+            ("relay_declared", D - 1, "ok"),
         ]
     };
     rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")
@@ -512,7 +524,7 @@ async fn marked_sum_table_is_rebuilt() {
 }
 
 // Property (race): while another session holds `day_pass` a run changes nothing and says so; while one holds the job
-// lock of a table, that table and the one that reads it stay, and the others reach L. A table in state `rebuilding` and
+// lock of a table, that table and the ones that read it stay, and the others reach L. A table in state `rebuilding` and
 // a table with no `derived` row are left out the same way. After the locks are free the next run does what is left.
 // Source of truth: the locks that the test takes, and the checkpoints.
 #[tokio::test]
@@ -538,6 +550,7 @@ async fn locks_keep_a_second_run_out() {
             ("author_day", D - 1, "ok"),
             ("active_authors", D - 1, "ok"),
             ("deletion", D - 1, "rebuilding"),
+            ("relay_declared", D - 1, "ok"),
         ],
     );
     left.retain(|row| row.0 != "author_relay");
@@ -547,7 +560,13 @@ async fn locks_keep_a_second_run_out() {
     rig.checkpoint("deletion", D - 1, "ok").await;
     rig.checkpoint("author_relay", D - 1, "ok").await;
     let report = rig.run(D).await;
-    let rest = vec!["author_day", "active_authors", "deletion", "author_relay"];
+    let rest = vec![
+        "author_day",
+        "active_authors",
+        "deletion",
+        "author_relay",
+        "relay_declared",
+    ];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));
 }
