@@ -204,6 +204,9 @@ pub(super) struct Stretch {
     pub(super) saturated: Vec<u64>,
     /// The kinds that the session asked; `None` for every kind.
     pub(super) kinds: Option<Vec<u16>>,
+    /// The kinds that collect skips, as runs: the session claims nothing about them, and a copy of one that the relay
+    /// sent is not in `named`.
+    pub(super) skipped: Vec<(u16, u16)>,
     pub(super) named: Named,
 }
 
@@ -222,6 +225,10 @@ impl Stretch {
         self.settled().contains(at)
             && !self.saturated.contains(&at)
             && self.kinds.as_ref().is_none_or(|k| k.contains(&kind.0))
+            && !self
+                .skipped
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&kind.0))
     }
 
     /// Leaves in `held`, ids that the archive has from other relays only, those that the claims of the session say the
@@ -358,7 +365,7 @@ mod tests {
     }
 
     // Property: the missing known ids of a stretch are the known ids in it, outside its saturated seconds, of an asked
-    // kind outside the restricted set and of a known kind, created at least 1 h before the session started, that the
+    // kind outside the restricted set and the skipped kinds and of a known kind, created at least 1 h before the session started, that the
     // walk did not return; all of them when there are 20 or fewer, else 20 of them.
     // Source of truth: docs/spec/collect.md#spot-checks (the row "REQ walk", "at most 20, random; all if fewer", "Only
     // settled ids"),
@@ -391,6 +398,7 @@ mod tests {
             started: 157 + 3_600,
             saturated: vec![141, 155],
             kinds: None,
+            skipped: Vec::new(),
             named: returned(&[142, 143, 199]),
         };
         let mut got = missing_known(&known, &stretch, kind_of, 3);
@@ -405,6 +413,7 @@ mod tests {
             started: LATER,
             saturated: Vec::new(),
             kinds,
+            skipped: Vec::new(),
             named: returned(&[]),
         };
         assert!(missing_known(&known, &whole(Some(vec![7])), kind_of, 3).is_empty());
@@ -415,7 +424,13 @@ mod tests {
             got.is_empty(),
             "a kind 4 id asked by name is still restricted"
         );
-        let whole = whole(None);
+        let mut whole = whole(None);
+        whole.skipped = vec![(1, 3)];
+        assert!(
+            missing_known(&known, &whole, kind_of, 3).is_empty(),
+            "a skipped kind, though the walk asked every kind"
+        );
+        whole.skipped = vec![(0, 0), (2, 9)];
         let got = missing_known(&known, &whole, kind_of, 3);
         let set: HashSet<EventId> = got.iter().copied().collect();
         assert_eq!((got.len(), set.len()), (20, 20));
@@ -448,7 +463,7 @@ mod tests {
     }
 
     // Property: of the ids that other relays gave, a session claims the absence of those in its window, of a kind it
-    // asked, outside its saturated seconds, created at least 1 h before it started, and named by it nowhere: not
+    // asked and does not skip, outside its saturated seconds, created at least 1 h before it started, and named by it nowhere: not
     // returned by its walk, and not announced, before or after it asked, by its NIP-77 relay. A window whose settled part
     // is empty claims nothing, also one whose session started in the first hour of 1970. Source of truth:
     // docs/spec/collect.md#spot-checks (the rows "absence of ids held elsewhere" and the rule "Only settled ids"); the
@@ -492,6 +507,7 @@ mod tests {
                 started,
                 saturated: saturated.to_vec(),
                 kinds,
+                skipped: vec![(2, 6), (8, 9)],
                 named,
             };
             let mut got = pool();
@@ -549,6 +565,21 @@ mod tests {
             [(104, 7)],
             "kinds"
         );
+        let mut got = pool();
+        let skips = Stretch {
+            window: Window {
+                t_from: 100,
+                t_to: 106,
+            },
+            started: LATER,
+            saturated: Vec::new(),
+            kinds: None,
+            skipped: vec![(7, 7)],
+            named: walk(&[]),
+        };
+        skips.absent(&mut got);
+        assert_eq!(got.len(), 6);
+        assert!(got.iter().all(|h| h.kind == Kind(1)), "a skipped kind");
         let settled = at(walk(&[]), 102 + 3_600, &[], None);
         assert_eq!(
             settled,

@@ -229,8 +229,8 @@ struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    /// The live `pos` of each `active` relay of the registry, when it has one: the start of the gap that its first live
-    /// subscription asks.
+    /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
+    /// live subscription asks.
     gaps: Vec<(RelayId, Option<i64>)>,
     map: Map,
 }
@@ -308,7 +308,14 @@ impl Inputs<'_> {
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
         let begun = async {
-            let started = start(ch, pg, self.urls.clone(), &self.logged, &handles.store).await?;
+            let started = start(
+                ch,
+                pg,
+                (self.urls.clone(), &self.setup),
+                &self.logged,
+                &handles.store,
+            )
+            .await?;
             // The governor, the relay status rows and the connection budget have connections of their own, so a row
             // never waits behind an epoch transaction, nor a count behind a tick.
             let of_governor = (
@@ -791,7 +798,7 @@ impl governor::Clock for Until {
 async fn start(
     ch: &str,
     pg: &str,
-    urls: Vec<RelayUrl>,
+    (urls, setup): (Vec<RelayUrl>, &history::Setup),
     logged: &ConfigStart,
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
@@ -822,7 +829,7 @@ async fn start(
         .relays()
         .await?
         .into_iter()
-        .filter(|r| r.state == State::Active)
+        .filter(|r| r.state == State::Active && setup.reads(&r.url).is_some())
         .map(|r| r.id)
         .collect();
     let from: HashMap<RelayId, i64> = writer.live_gaps(&active).await?.into_iter().collect();

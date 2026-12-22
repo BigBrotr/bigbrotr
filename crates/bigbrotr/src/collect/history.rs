@@ -180,6 +180,17 @@ pub(super) struct Setup {
     pub(super) room: Room,
 }
 
+impl Setup {
+    /// The URL of the registry row `url` when collect reads its relay: in the list, or any with `"discovered"`, and in
+    /// the networks of the file.
+    pub(super) fn reads(&self, url: &str) -> Option<RelayUrl> {
+        canonical(url).ok().filter(|u| {
+            let listed = self.listed.as_ref();
+            listed.is_none_or(|l| l.contains(u.as_str())) && self.networks.contains(&u.network())
+        })
+    }
+}
+
 /// What the dedupe map may hold, in bytes: two rows of the collector share (docs/spec/flow.md#permits, "How the
 /// collector share is split").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,11 +534,7 @@ impl Runner {
                 pg::State::Alias => RelayState::Alias,
                 pg::State::Blocked => RelayState::Blocked,
             };
-            let url = canonical(&r.url).ok().filter(|u| {
-                let listed = self.setup.listed.as_ref();
-                listed.is_none_or(|l| l.contains(u.as_str()))
-                    && self.setup.networks.contains(&u.network())
-            });
+            let url = self.setup.reads(&r.url);
             // A relay out of the list or of the networks is not collected, whatever its state; nor is one that the 403
             // rule holds, while it has no open socket (docs/spec/collect.md#backoff, rule 7).
             let (state, url) = match url {

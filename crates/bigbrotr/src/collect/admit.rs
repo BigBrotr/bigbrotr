@@ -373,15 +373,14 @@ impl Hub {
         }
     }
 
-    /// Gives `check` to `history::Checker` when the runner runs its session, else gives it back: nobody waits for it.
+    /// Gives `check` to `history::Checker`; gives it back when the checker has ended or the runner does not run its
+    /// session.
     fn spot_check(&self, check: SpotCheck) -> Option<SpotCheck> {
         let s = self.state();
         if s.closed || !s.sessions.contains(&check.session) {
             return Some(check);
         }
-        // A checker that has ended answers nothing: the stop of the actor ends the session.
-        let _ = self.checks.send(check);
-        None
+        self.checks.send(check).err().map(|unsent| unsent.0)
     }
 
     /// The ids of a check of `session`, before the actor gets them: the stage counts what comes of them.
@@ -731,6 +730,7 @@ impl Open {
             started: u64::try_from(self.started_ms / 1_000).unwrap_or(0),
             saturated,
             kinds: self.asked.kinds.clone(),
+            skipped: self.asked.skipped.clone(),
             named,
         }
     }
@@ -1821,13 +1821,15 @@ pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Map> {
 }
 
 /// The parts of a session's filter that an event matches or not (NIP-01): `since` and `until` both included, and
-/// `kinds`. The filter is the actor's own text; a member that is absent, or that this stage cannot read, asks for
-/// every event.
+/// `kinds`; and its note of the kinds that collect skips. The filter is the actor's own text; a member that is absent,
+/// or that this stage cannot read, asks for every event.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Asked {
     since: Option<u64>,
     until: Option<u64>,
     kinds: Option<Vec<u16>>,
+    /// Runs `[first, last]` (docs/spec/collect.md#sessions, the key `skipped`).
+    skipped: Vec<(u16, u16)>,
 }
 
 impl Asked {
@@ -1844,6 +1846,10 @@ impl Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
             kinds,
+            skipped: f
+                .get("skipped")
+                .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+                .unwrap_or_default(),
         }
     }
 

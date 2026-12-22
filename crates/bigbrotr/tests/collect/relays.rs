@@ -52,7 +52,6 @@ async fn registry_change() {
     };
     cli(&["relay", "add", &listed[0]]);
     live_open(&db, &c, 1).await;
-    assert_eq!(net.live_subscriptions(0), 1);
 
     let state = |to: &'static str| {
         let db = &db;

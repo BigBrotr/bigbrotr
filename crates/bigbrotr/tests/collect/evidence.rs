@@ -55,9 +55,9 @@ async fn logs_hold_no_relay_bytes() {
     .unwrap();
     let c = Collect::start_with(&db, &urls(&net), &["-vv"], Stdio::null());
     wait_until(
-        "relay 0 holds the live subscription, relay 1 refused",
+        "relay 0 holds the live subscription and that of step 1 of its probe, relay 1 refused",
         &c,
-        || async { net.live_subscriptions(0) == 1 && !net.counters(1).upgrades.is_empty() },
+        || async { net.live_subscriptions(0) == 2 && !net.counters(1).upgrades.is_empty() },
     )
     .await;
     net.closed(0, &format!("auth-required: {closed}"));

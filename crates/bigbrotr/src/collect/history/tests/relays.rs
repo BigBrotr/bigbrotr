@@ -62,7 +62,7 @@ impl Role {
 }
 
 /// The live sessions of `relay`, oldest first: status, start and end in Unix ms (0: open).
-async fn live_sessions(db: &TempDb, relay: RelayId) -> Vec<(String, i64, i64)> {
+pub(super) async fn live_sessions(db: &TempDb, relay: RelayId) -> Vec<(String, i64, i64)> {
     db.clickhouse()
         .query(
             "SELECT toString(status), toUnixTimestamp64Milli(started), \

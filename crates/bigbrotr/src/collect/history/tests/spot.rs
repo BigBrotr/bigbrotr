@@ -8,6 +8,7 @@ use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use super::super::super::spot::{Named, Stretch};
 use super::super::Checker;
 use super::asks::{steps_on, write_class};
+use super::relays::live_sessions;
 use super::*;
 
 /// A relay of the registry that no actor runs: the record holds bodies from it, so they are held elsewhere.
@@ -1018,8 +1019,10 @@ async fn late_event_not_asked() {
             .any(|(_, r)| matches!(r, Report::Checkpoint { .. }))
     })
     .await;
-    role.until("Q live", || async { net.live_subscriptions(1) == 1 })
-        .await;
+    role.until("Q live", || async {
+        live_sessions(&db, q).await.len() == 1
+    })
+    .await;
     net.publish(1, late.clone());
     let of_q = BTreeSet::from([(q.0, "live".to_owned())]);
     role.until("the late event from Q in the record", || async {
@@ -1068,6 +1071,7 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
             started: START_S,
             saturated: vec![full],
             kinds: None,
+            skipped: Vec::new(),
             named: Named::Returned(named),
         },
         of_neg: None,
