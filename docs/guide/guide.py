@@ -225,9 +225,9 @@ def check(guide, root=ROOT, binary=None):
 # ---------- the references, generated from the binary ----------
 
 
-def run(binary, *args, env=None, ok=(0,)):
+def run(binary, *args, env=None):
     r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=env or clean_env(), timeout=HELP_TIMEOUT)
-    if r.returncode not in ok:
+    if r.returncode != 0:
         raise SystemExit("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
     return r.stdout
 
@@ -327,17 +327,14 @@ def reference_metrics(binary):
 
 
 def documents(binary):
-    """The commands that print a JSON document, as the binary names them when asked for one that does not exist."""
-    doc = json.loads(run(binary, "--json", "schema", "json", "_", ok=(2,)))
-    prefix = "the commands with a document: "
-    detail = doc.get("detail", "")
-    if not detail.startswith(prefix):
-        raise SystemExit("build: bigbrotr schema json no longer lists its documents: %r" % detail)
-    names = [d.strip() for d in detail[len(prefix):].split(",") if d.strip()]
+    """The name of every JSON document, one per line as the binary prints them."""
+    names = run(binary, "schema", "json").splitlines()
+    if not names:
+        raise SystemExit("build: bigbrotr schema json names no document")
     for name in names:
-        # The words of a schema name: lower case, digits and "_" (bigbrotr.stats.active_authors/1, api.md#documents).
+        # The words of a schema name: lower case, digits and "_" (bigbrotr.stats.authors/1, api.md#documents).
         # The name is a file of the site, so no other character passes.
-        if not re.fullmatch(r"[a-z0-9_]+( [a-z0-9_]+)*", name):
+        if not re.fullmatch(r"[a-z0-9_]+(\.[a-z0-9_]+)*", name):
             raise SystemExit("build: bigbrotr schema json names a document %r that is not the words of a schema name"
                              % name)
     return names
@@ -346,15 +343,15 @@ def documents(binary):
 def reference_schemas(binary, out_dir):
     """One section per document: the JSON Schema of its --json output, also written as a file beside the page."""
     parts = ["# JSON documents", "",
-             "Generated from `bigbrotr schema json <command>` by the binary of this version. Each schema is also a "
+             "Generated from `bigbrotr schema json <name>` by the binary of this version. Each schema is also a "
              "file in `schemas/`.", ""]
     (out_dir / "schemas").mkdir(parents=True, exist_ok=True)
     for name in documents(binary):
-        text = run(binary, "schema", "json", *name.split())
+        text = run(binary, "schema", "json", name)
         json.loads(text)
-        file = "schemas/%s.json" % name.replace(" ", ".")
+        file = "schemas/%s.json" % name
         (out_dir / file).write_text(text, encoding="utf-8")
-        parts += ["## bigbrotr %s" % name, "", '<p><a href="%s">%s</a></p>' % (file, file), "", pre(text), ""]
+        parts += ["## bigbrotr.%s" % name, "", '<p><a href="%s">%s</a></p>' % (file, file), "", pre(text), ""]
     return "\n".join(parts)
 
 

@@ -20,7 +20,7 @@ pub(crate) fn validate(
     };
     for (word, arg) in schema {
         match word.as_str() {
-            "$schema" | "$defs" | "title" | "description" | "default" => {}
+            "$schema" | "$id" | "$defs" | "title" | "description" | "default" => {}
             "$ref" => {
                 let pointer = arg.as_str().unwrap().strip_prefix('#').unwrap();
                 validate(root, root.pointer(pointer).unwrap(), value, at, errors);

@@ -1,0 +1,179 @@
+//! Stacked columns: the parts of a whole, period by period.
+
+use super::columns::{BAR, known, label_largest, label_last, last, slot, top};
+use super::draw::{
+    Anchor, Drawing, Form, Mark, Part, Pc, Px, Scale, Text, cut, portions, spread, width,
+};
+use super::{
+    Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
+};
+use crate::web::html::Html;
+
+/// The class of each part, from the floor up, and its form in the key: the data colours in their order, as many as a
+/// chart has parts at most (docs/spec/web.md#charts).
+pub(super) const PARTS: [(&str, Form); 6] = [
+    ("band cp-1", &[("band cp-1", 0.0, 14.0)]),
+    ("band cp-2", &[("band cp-2", 0.0, 14.0)]),
+    ("band cp-3", &[("band cp-3", 0.0, 14.0)]),
+    ("band cp-4", &[("band cp-4", 0.0, 14.0)]),
+    ("band cp-5", &[("band cp-5", 0.0, 14.0)]),
+    ("band cp-6", &[("band cp-6", 0.0, 14.0)]),
+];
+
+/// Columns from 0, each made of its parts, which are all of the whole. More parts than a chart has colours are one last
+/// part, "others". A period in which a part has no value has no whole, so it is a gap; a period with low coverage is
+/// one hatch as high as its whole.
+pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Html {
+    let (parts, n) = named(parts);
+    if n == 0 {
+        return nothing(frame);
+    }
+    let parts = folded(parts, n);
+    let all = ("All".to_owned(), wholes(&parts, n));
+    let forms = [false, true].map(|narrow| draw(plot, &parts, &all, n, narrow));
+    let names = parts.iter().map(|(name, _)| name.clone());
+    let key = PARTS
+        .iter()
+        .zip(names)
+        .map(|((_, form), name)| (*form, name));
+    let key = key.collect();
+    let mut columns = parts;
+    columns.push(all);
+    let numbers = numbers(frame, plot, n, &columns);
+    plotted(frame, plot, n, key, forms, numbers)
+}
+
+/// The parts, with the last ones as one where there are more than a chart has colours.
+fn folded(mut parts: Vec<Column>, n: usize) -> Vec<Column> {
+    if parts.len() > PARTS.len() {
+        let others = parts.split_off(PARTS.len() - 1);
+        parts.push((format!("{} others", others.len()), wholes(&others, n)));
+    }
+    parts
+}
+
+/// The sum of the parts of each period.
+fn wholes(parts: &[Column], n: usize) -> Vec<Value> {
+    let whole = |k: usize| {
+        let mut sum = Value::Whole(0.0);
+        for value in parts.iter().filter_map(|(_, values)| values.get(k)) {
+            let add = |v: f64| v + value.number().unwrap_or(0.0);
+            sum = match (sum, value) {
+                (Value::None(words), _) | (_, &Value::None(words)) => Value::None(words),
+                (Value::Low(v), _) | (Value::Whole(v) | Value::Part(v, _), Value::Low(_)) => {
+                    Value::Low(add(v))
+                }
+                (Value::Part(v, words), _) => Value::Part(add(v), words),
+                (Value::Whole(v), Value::Part(_, words)) => Value::Part(add(v), words.clone()),
+                (Value::Whole(v), Value::Whole(_)) => Value::Whole(add(v)),
+            };
+        }
+        sum
+    };
+    (0..n).map(whole).collect()
+}
+
+fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool) -> Drawing {
+    let (_, wholes) = all;
+    let whole = std::slice::from_ref(all);
+    let known = known(wholes);
+    let top = top(whole, n, narrow);
+    let scale = Scale::over(
+        known.iter().fold(0.0, |most, (_, v)| v.max(most)),
+        known.iter().all(|(_, v)| v.fract() == 0.0),
+        3.0,
+        top,
+        if narrow { 132.0 } else { 168.0 },
+    );
+    let last = last(plot, wholes, n);
+    // in a wide box the last column has its parts and its whole beside it, each with its name
+    let mut beside: Vec<Vec<Part>> = Vec::new();
+    if let (Some(Value::Whole(_) | Value::Part(..)), Some((.., whole)), false) =
+        (wholes.last(), &last, narrow)
+    {
+        beside.extend(
+            parts
+                .iter()
+                .filter_map(|(name, values)| label(name, values)),
+        );
+        beside.push([vec![("word", "all ".to_owned())], whole.clone()].concat());
+    }
+    let right = match &last {
+        _ if narrow => 0.0,
+        Some((k, _, label)) if beside.is_empty() && k + 1 == n => width(label) + 12.0,
+        _ if beside.is_empty() => 136.0,
+        _ => beside.iter().map(|label| width(label)).fold(0.0, f64::max) + 12.0,
+    };
+    let class = if narrow { "ch-stack n" } else { "ch-stack" };
+    let mut drawing = Drawing::new(narrow, class, scale.room().max(44.0), right);
+    drawing.scale = scale.words();
+    scale.grid(&mut drawing);
+    draw_gaps(&mut drawing, plot, whole, n, (top, scale.height));
+
+    let mut places = Vec::new();
+    for (k, whole) in wholes.iter().enumerate() {
+        let Some(sum) = whole.number() else { continue };
+        let note = whole
+            .note()
+            .map(|words| format!(" · {words}"))
+            .unwrap_or_default();
+        let title = |words: &str| format!("{} · {words} {}{note}", plot.x.key(k), plot.unit);
+        if let Value::Low(_) = whole {
+            drawing.low(slot(k, n, BAR), &scale, sum, title(&number(sum)));
+            continue;
+        }
+        let of_part = |(_, values): &Column| values.get(k).and_then(Value::number).unwrap_or(0.0);
+        let shares: Vec<(f64, f64)> = parts.iter().map(|part| (of_part(part), 1.0)).collect();
+        let mut floor = scale.floor();
+        places.clear();
+        let heights = portions(&shares, scale.height_of(sum));
+        for (((name, _), (class, _)), ((v, _), height)) in
+            parts.iter().zip(PARTS).zip(shares.iter().zip(heights))
+        {
+            floor -= height;
+            places.push(floor + height / 2.0);
+            if height > 0.0 {
+                drawing.marks.push(Mark::Rect {
+                    x: slot(k, n, BAR),
+                    y: Px(floor),
+                    height: Px(height),
+                    class,
+                    title: title(&format!("{name} · {} of {}", number(*v), number(sum))),
+                });
+            }
+        }
+        places.push(floor);
+    }
+    if beside.is_empty() {
+        if let Some(last) = last {
+            label_last(&mut drawing, &scale, top, n, narrow, last);
+        }
+    } else {
+        let places = spread(&places, 15.0, top, scale.floor());
+        for (label, y) in beside.into_iter().zip(places) {
+            drawing.write(Text {
+                x: Pc(1.0),
+                dx: Px(10.0),
+                y: Px(y + 4.0),
+                anchor: Anchor::Start,
+                class: "",
+                parts: label,
+            });
+        }
+    }
+    label_largest(&mut drawing, &scale, &known, n);
+    plot.x.draw(&mut drawing, n, scale.floor());
+    drawing
+}
+
+/// The name of a part and its last value. The number stays whole, and the name takes the room that it leaves.
+fn label(name: &str, values: &[Value]) -> Option<Vec<Part>> {
+    const ROOM: f64 = 228.0;
+    let last = number(values.last()?.number()?);
+    let label = |longest: usize| {
+        let name = format!("{} ", cut(name, longest));
+        vec![("word", name), ("val", last.clone())]
+    };
+    let fits = (4..=30).rev().map(label).find(|label| width(label) <= ROOM);
+    Some(fits.unwrap_or_else(|| label(3)))
+}

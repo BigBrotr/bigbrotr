@@ -7,12 +7,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RankSurface {
     /// `[rank] seeds` is empty.
-    #[serde(rename = "no seeds")]
+    #[serde(rename = "no_seeds")]
     NoSeeds,
-    #[serde(rename = "no converged run")]
+    #[serde(rename = "no_converged_run")]
     NoConvergedRun,
     /// The graph needs more than `memory` / 16, so the job does not run.
-    #[serde(rename = "over the memory bound")]
+    #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
     #[serde(rename = "ready")]
     Ready,
@@ -30,6 +30,6 @@ pub enum Nip85Surface {
     /// To `[rank.publish] relays`.
     #[serde(rename = "pushed")]
     Pushed,
-    #[serde(rename = "served and pushed")]
+    #[serde(rename = "served_and_pushed")]
     ServedAndPushed,
 }

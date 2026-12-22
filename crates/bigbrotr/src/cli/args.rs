@@ -228,7 +228,7 @@ pub(crate) enum Requires {
     Payment,
 }
 
-/// The orders of v0.3; `unexplained_share` is v0.5, `availability` v0.10.
+/// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum Sort {
@@ -236,8 +236,8 @@ pub(crate) enum Sort {
     #[value(name = "events_30d")]
     Events30d,
     Url,
-    OpenMsP50,
-    LastCheck,
+    OpenP50Ms,
+    LastCheckMs,
 }
 
 /// The check types of v0.3: `open` and `read`; the others are v0.5.

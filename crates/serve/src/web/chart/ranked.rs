@@ -1,0 +1,136 @@
+//! A ranked list: a table with a bar for each share, so it is its own numbers.
+
+use askama::Template;
+
+use super::draw::Pc;
+use super::{Frame, figure, no_rows};
+use crate::web::fmt;
+use crate::web::html::Html;
+
+/// The rows of a ranked list at most (docs/spec/web.md#charts).
+const ROWS: usize = 20;
+
+/// What a ranked list ranks, and what its shares are of.
+#[derive(Clone, Copy, Debug)]
+pub struct Ranking<'a> {
+    /// The head of the names: "Family".
+    pub things: &'a str,
+    /// The head of the values: "Events".
+    pub unit: &'a str,
+    pub whole: Whole,
+    /// The rows that the list shows, 20 at most.
+    pub rows: usize,
+    pub compared: Compared<'a>,
+}
+
+/// What the last column says of the period before, `2026-10`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compared<'a> {
+    /// There is no such column.
+    Nothing,
+    /// The places that a row moved since this period.
+    Position(&'a str),
+    /// The change of its value on this period.
+    Value(&'a str),
+}
+
+/// What the shares of a ranked list are of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whole {
+    /// The rows are its parts, so a last row, "others", has what the shown ones leave of it.
+    Parts(u64),
+    /// The rows overlap ("70.8 % of the events are also on nos.lol"), so they leave nothing that a row could state.
+    Overlap(u64),
+}
+
+/// A row, in the order of the document.
+#[derive(Clone, Copy, Debug)]
+pub struct Rank<'a> {
+    pub name: &'a str,
+    /// The page of the thing: a path of this site.
+    pub link: Option<&'a str>,
+    pub value: u64,
+    /// Its position, from 1 on, or its value in the period before, as the list compares them; none for a new row.
+    pub before: Option<u64>,
+}
+
+/// The rows in their order, each with its position, its value, its share with a bar, and what `Compared` says.
+pub fn ranked(frame: &Frame<'_>, ranking: &Ranking<'_>, rows: &[Rank<'_>]) -> Html {
+    #[derive(Template)]
+    #[template(path = "chart-ranked.html")]
+    struct Ranked<'a> {
+        id: &'a str,
+        what: &'a str,
+        ranking: &'a Ranking<'a>,
+        /// The head of the last column: its words and the period.
+        since: Option<(&'static str, &'a str)>,
+        rows: Vec<Row<'a>>,
+    }
+    struct Row<'a> {
+        /// The position; none for the others.
+        at: Option<u64>,
+        name: String,
+        link: Option<&'a str>,
+        value: String,
+        share: Html,
+        /// Its part of the largest share.
+        bar: Pc,
+        compared: Html,
+    }
+    if rows.is_empty() {
+        return no_rows(frame);
+    }
+    let shown = rows.get(..ranking.rows.min(ROWS)).unwrap_or(rows);
+    let sum = shown
+        .iter()
+        .fold(0_u64, |sum, row| sum.saturating_add(row.value));
+    let (whole, others) = match ranking.whole {
+        // a whole that was counted before its rows is never less than they are
+        Whole::Parts(whole) => (whole.max(sum), whole.saturating_sub(sum)),
+        Whole::Overlap(whole) => (whole, 0),
+    };
+    let values = shown.iter().map(|row| row.value);
+    let most = values.chain([others]).max().unwrap_or(0);
+    let row = |value: u64| Row {
+        at: None,
+        name: "others".to_owned(),
+        link: None,
+        value: fmt::count(value),
+        share: fmt::share(fmt::ratio(value, whole)),
+        bar: Pc(fmt::ratio(value, most)),
+        compared: Html::default(),
+    };
+    let named = shown.iter().zip(1..).map(|(rank, at)| Row {
+        at: Some(at),
+        name: fmt::visible(rank.name),
+        link: rank.link,
+        compared: compared(ranking.compared, at, rank),
+        ..row(rank.value)
+    });
+    let list = Ranked {
+        id: frame.id,
+        what: frame.what,
+        ranking,
+        since: match ranking.compared {
+            Compared::Nothing => None,
+            Compared::Position(period) => Some(("Moved since", period)),
+            Compared::Value(period) => Some(("Change on", period)),
+        },
+        rows: named.chain((others > 0).then(|| row(others))).collect(),
+    };
+    figure(frame, Html::default(), Html::of(&list), Html::default())
+}
+
+/// Against the period before: "+2" for a row at position 3 that was at 5, or the change of its value.
+fn compared(with: Compared<'_>, at: u64, rank: &Rank<'_>) -> Html {
+    match (with, rank.before) {
+        (Compared::Nothing, _) => Html::default(),
+        (_, None) => Html::text("new"),
+        (Compared::Value(period), Some(before)) => fmt::change(rank.value, before, period),
+        (Compared::Position(_), Some(before)) => Html::text(&match before.abs_diff(at) {
+            0 => "same".to_owned(),
+            places if before > at => format!("+{places}"),
+            places => format!("−{places}"),
+        }),
+    }
+}

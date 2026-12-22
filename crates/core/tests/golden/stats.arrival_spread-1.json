@@ -1,5 +1,7 @@
 {
   "format": "bigbrotr.stats.arrival_spread/1",
+  "meaning": "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one.",
+  "params": {},
   "items": [
     {
       "month": "2026-10",
@@ -10,12 +12,12 @@
       "p95_ms": null,
       "max_ms": null,
       "missing": {
-        "kind": "not recorded",
-        "k_band": "not recorded",
-        "events": "not recorded",
-        "p50_ms": "not recorded",
-        "p95_ms": "not recorded",
-        "max_ms": "not recorded"
+        "kind": "not_recorded",
+        "k_band": "not_recorded",
+        "events": "not_recorded",
+        "p50_ms": "not_recorded",
+        "p95_ms": "not_recorded",
+        "max_ms": "not_recorded"
       }
     },
     {
@@ -24,16 +26,16 @@
       "k_band": 2,
       "events": 1204331,
       "p50_ms": {
-        "from": 0,
-        "to": 1
+        "from_ms": 0,
+        "to_ms": 1
       },
       "p95_ms": {
-        "from": 4096,
-        "to": 8192
+        "from_ms": 4096,
+        "to_ms": 8192
       },
       "max_ms": {
-        "from": 268435456,
-        "to": 536870912
+        "from_ms": 268435456,
+        "to_ms": 536870912
       }
     },
     {
@@ -42,16 +44,16 @@
       "k_band": 3,
       "events": 803112,
       "p50_ms": {
-        "from": 256,
-        "to": 512
+        "from_ms": 256,
+        "to_ms": 512
       },
       "p95_ms": {
-        "from": 16384,
-        "to": 32768
+        "from_ms": 16384,
+        "to_ms": 32768
       },
       "max_ms": {
-        "from": 536870912,
-        "to": 1073741824
+        "from_ms": 536870912,
+        "to_ms": 1073741824
       }
     },
     {
@@ -60,25 +62,28 @@
       "k_band": 50,
       "events": 412,
       "p50_ms": {
-        "from": 2048,
-        "to": 4096
+        "from_ms": 2048,
+        "to_ms": 4096
       },
       "p95_ms": {
-        "from": 65536,
-        "to": 131072
+        "from_ms": 65536,
+        "to_ms": 131072
       },
       "max_ms": {
-        "from": 1048576,
-        "to": 2097152
+        "from_ms": 1048576,
+        "to_ms": 2097152
       }
     }
   ],
-  "meaning": "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one.",
-  "params": {},
+  "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -88,8 +93,7 @@
     "schema": 8,
     "software": "0.8.0"
   },
-  "cite": "bigbrotr 0.8.0 · arrival-spread 2026-10..2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · arrival-spread 2026-10..2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.arrival_spread",
-  "as_of_ms": 1796812937104
+  "plan": "stats.arrival_spread"
 }
