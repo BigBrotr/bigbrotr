@@ -379,14 +379,6 @@ def tick(name, value, words, checked=False):
             f'<span class="sr">{words}</span></label>')
 
 
-def refresh(seconds=10, paused=False, base="/status"):
-    """The refresh control of the status page: text and one link. The page that the link opens does not load the
-    script, so a reader can stop the page from changing under them (WCAG 2.2.2)."""
-    if paused:
-        return f'refresh paused{SEP}<a href="{esc(base)}">resume</a>'
-    return f'refreshes every {q(seconds, "s")}{SEP}<a href="{esc(base)}?refresh=off">pause</a>'
-
-
 def compare(heads, groups, label="Compared"):
     """The compare table: one column per thing, one row per fact, the rows in named groups; the first column stays
     while the table scrolls. heads: the cells of the head row after the first. groups: (name, [(fact, [cell, ...])])."""

@@ -178,9 +178,9 @@ def events_page():
     sql = (f"SELECT id, kind, created_at, level, content\nFROM bb.events_of(author = '{S.PUBKEY}', kinds = [1, 30023])\n"
            "WHERE created_at >= 1793491200\nORDER BY created_at DESC, id ASC\nLIMIT 10;")
     blk = W.block("list", "Events",
-                  count_line(64, "distinct ids, events key", count_qs=f"authors={S.NPUB}&kinds=1,30023&since=1793491200")
+                  count_line(21, "distinct ids, events key", count_qs=f"authors={S.NPUB}&kinds=1,30023&since=1793491200")
                   + events_table(ROWS[:10], with_author=False, public=True)      # one author in the filter: no Author column
-                  + W.pager(f"events {d(1)} to {d(10)} of {n(64)}", f"/events?{QS}&cursor={CURSOR}", sizes=sizes(QS)),
+                  + W.pager(f"events {d(1)} to {d(10)} of {n(21)}", f"/events?{QS}&cursor={CURSOR}", sizes=sizes(QS)),
                   aside=f"newest first{SEP}{d('created_at')} DESC, id ASC",
                   source=src_events(QS, sql))
     body = (W.title("Events", None, json=f"/v1/events?{QS}",
@@ -188,7 +188,7 @@ def events_page():
             + "\n" + filter_form(FILTER) + "\n" + blk)
     return W.Page("events.html", f"/events?{QS}", "Events", body, place="Events", json=f"/v1/events?{QS}",
                   cli=QUERY, operator=False, public=True,
-                  description=f"64 events of one author, kinds 1 and 30023, created from 2026-11-01. As of {S.AS_OF:%Y-%m-%d}.",
+                  description=f"21 events of one author, kinds 1 and 30023, created from 2026-11-01. As of {S.AS_OF:%Y-%m-%d}.",
                   state="an anonymous reader: an author's notes and articles, newest first")
 
 

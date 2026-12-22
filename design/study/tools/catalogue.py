@@ -21,7 +21,8 @@ FRAMES = [
     ("relay.html", "The relay page", "One relay, for the person who chooses it and for the person who runs it: one line of answer, "
      "four figures, the fact sheet, and what this installation asks of the relay.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
-    ("status.html", "The operator view", "The verdict, the roles, the alerts and the setup gaps. In both themes.",
+    ("status.html", "The operator view", "The verdict, then the first screen of `bigbrotr status` in its order and its words, "
+     "then the parts. In both themes.",
      [("wide", "light"), ("wide", "dark"), ("narrow", "light")]),
     ("stats-events.html", "A statistics question", "Events per day and kind: one question, its chart, its table and its source.",
      [("wide", "light"), ("narrow", "dark")]),

@@ -92,7 +92,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 | `presence`, and a lookup | served | announced (no colour) | absent, not found (no colour) | unknown | |
 | check `status` | ok | | fail (red); skip (muted) | unknown | |
 | session `status` | ok | interrupted, saturated, refused, budget; open (no colour) | refused_auth, refused_size, refused_age, violation, inconsistent (red) | | |
-| role `state` | running, idle | | stopped (muted); stale (red) | | |
+| role `state` | running, idle | | paused, stopped (muted); stale (red) | | |
 | `verdict` | ok | warn | fail (red) | | |
 
 - The lists and their lens come from one mapping, `LISTS` in `tools/names.py`, which follows the vocabulary of `docs/spec/README.md`. The names page, the foundations page and the web templates read it.

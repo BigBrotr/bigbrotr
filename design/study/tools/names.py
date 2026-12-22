@@ -67,7 +67,7 @@ LISTS = {
                                             "down": ["refused_auth", "refused_size", "refused_age", "violation",
                                                      "inconsistent"]}),
     # a stale role: no sign of life for 3 ticks; the verdict is fail
-    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale"]}),
+    "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["paused", "stopped"], "down": ["stale"]}),
     "verdict": ("`verdict`", {"ok": ["ok"], "part": ["warn"], "down": ["fail"]}),
 }
 
