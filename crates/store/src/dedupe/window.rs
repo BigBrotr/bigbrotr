@@ -114,8 +114,8 @@ impl Window {
         let mut local: HashMap<RelayId, Vec<u32>> =
             relays.iter().map(|&r| (r, Vec::new())).collect();
         // The order names the whole id, so the rows of one id are adjacent and its index is the last one. No
-        // `DISTINCT`: ClickHouse runs it in that order at 50 to 60 us per id (#2252). So a relay can have more than
-        // one row of an id (another method, a part not merged), and its set takes the index once.
+        // `DISTINCT`: ClickHouse runs it in that order at 50 to 60 us per id. So a relay can have more than one row of
+        // an id (another method, a part not merged), with other relays between them, and its set takes the index once.
         let mut rows = ch
             .query(
                 "SELECT created_at, id, relay, src, kind FROM sightings \

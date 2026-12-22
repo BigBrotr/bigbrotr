@@ -766,13 +766,13 @@ async fn window_sets_equal_the_record() {
     assert_eq!(off.local_set(window, relays[2]), Some(want));
 }
 
-// Property (#2252): the read of a window has no `Distinct` step, and still each id counts once: the map holds each id
-// of the range once, and the local set of a relay is the ids of its `src = 0` rows, each once, in `created_at` then
-// id order. The rows of an id here: the same row in two parts not merged, two methods of one relay, a second relay, an
-// import, or an import alone; 5,000 ids share each second. A relay with only imports has an empty set, and so has each
-// relay in a range with no row. The reads run as the user `collect`. Source of truth: `SELECT DISTINCT` on the same
-// rows, written here, and `EXPLAIN PIPELINE` of the text that `system.query_log` has for the read, which shows the
-// step when that text gets a `DISTINCT`.
+// Property: the read of a window has no `Distinct` step, and still each id counts once: the map holds each id of the
+// range once, and the local set of a relay is the ids of its `src = 0` rows, each once, in `created_at` then id order.
+// The rows of an id here: two relays, each in two parts not merged, so that a row of the other relay stands between
+// two of one relay; two methods of one relay; an import, or an import alone; 5,000 ids share each second. A relay with
+// only imports has an empty set, and so has each relay in a range with no row. The reads run as the user `collect`.
+// Source of truth: `SELECT DISTINCT` on the same rows, written here, and `EXPLAIN PIPELINE` of the text that
+// `system.query_log` has for the read, which shows the step when that text gets a `DISTINCT`.
 #[tokio::test]
 async fn window_read_takes_each_id_once() {
     const FROM: u64 = 1_796_688_000;
@@ -786,8 +786,8 @@ async fn window_read_takes_each_id_once() {
         .unwrap();
     // Each insert is one part: the method, `src`, the relay of id `number`, and the ids.
     let parts = [
-        ("live", 0, "1 + number % 2", "numbers(30000)"),
-        ("live", 0, "1 + number % 2", "numbers(30000)"),
+        ("live", 0, "arrayJoin([1, 2])", "numbers(30000)"),
+        ("live", 0, "arrayJoin([1, 2])", "numbers(30000)"),
         ("neg", 0, "1 + number % 2", "numbers(30000)"),
         ("req", 0, "2 - number % 2", "numbers(10000)"),
         ("import", 5, "1 + number % 2", "numbers(29500, 1000)"),
