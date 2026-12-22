@@ -14,5 +14,5 @@ Depends on: #797
 
 **Acceptance**
 - [ ] `problem::quota_is_named`: the `429` of a token over its quota, of an address over its own and of all addresses over the cap have `quota` `token`, `address` and `global`, each with `retry_after_s` equal to its `Retry-After` header and with `no-store`
-- [ ] `http::cache_rules`: a token answer has `private, no-cache` and a `304` on a repeat with its `etag`, also after `complete_to` moved and no number did; an anonymous `200` has `public, max-age=60` and no RateLimit header; `/v1/status` has `no-store`; no answer to a token has `public`
+- [ ] `http::cache_rules`: a token answer has `private, no-cache` and a `304` on a repeat with its `etag`, for a statistic with `as_of` also after `complete_to` moved; an anonymous `200` has `public, max-age=60` and no RateLimit header; `/v1/status` has `no-store`; no answer to a token has `public`
 - [ ] `http::compression`: a body of 100 KiB comes as `zstd` for a client that takes it and equal after decoding, and plain for one that names only `gzip`; a body under 1 KiB comes plain

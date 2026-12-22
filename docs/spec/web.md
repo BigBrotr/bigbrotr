@@ -839,7 +839,7 @@ The stylesheet of the design system gives the two faces fallback faces with matc
 
 | Response | Headers |
 |---|---|
-| a public page, anonymous | `etag` of the body without the context line; `cache-control: public, max-age=60`; `vary: cookie` |
+| a public page, anonymous | `etag` of the body without the context line; `cache-control: public, max-age=60`; the `vary` of every answer ([api.md#conventions](api.md#conventions)) |
 | any page with a session; `/status`, `/config` | `cache-control: no-store` |
 | the stylesheet, the fonts, the icon | a path that holds the version; `cache-control: public, max-age=31536000, immutable` |
 
