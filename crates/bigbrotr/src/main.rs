@@ -549,6 +549,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
             fix.as_str(),
         ),
         Error::SqlRefused { fix, .. } => ("sql-refused", "sql refused".into(), 400, fix.as_str()),
+        Error::SqlOutFailed { fix, .. } => (
+            "sql-out-failed",
+            "the rows could not be written to the file of --out".into(),
+            507,
+            fix.as_str(),
+        ),
+        Error::Interrupted { .. } => (
+            "interrupted",
+            "the command was interrupted".into(),
+            499,
+            "run it again",
+        ),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
 }
