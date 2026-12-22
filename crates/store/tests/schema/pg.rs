@@ -1019,7 +1019,7 @@ async fn checkpoint_rows() {
 
     // level_raise
     let raise = LevelRaise {
-        tbl: level_raise::Table::Current,
+        tbl: level_raise::Table::Deletion,
         kind: 30_023,
         raised: t(DAY_START),
         state: level_raise::State::Waiting,
@@ -1040,7 +1040,7 @@ async fn checkpoint_rows() {
     .unwrap();
     assert_eq!(
         dump(pg, "level_raise").await,
-        ["(current,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
+        ["(deletion,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
     );
 
     // invariant_day
