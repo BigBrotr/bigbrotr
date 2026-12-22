@@ -506,6 +506,9 @@ fn store_problem(e: &Error) -> ProblemDoc {
             503,
             fix.as_str(),
         ),
+        Error::BackupNotFound { fix, .. } => {
+            ("not-found", "no such backup".into(), 404, fix.as_str())
+        }
         Error::PruneRefused { fix, .. } => {
             ("prune-refused", "prune refused".into(), 400, fix.as_str())
         }
@@ -520,6 +523,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the disk has no room for this prune".into(),
             507,
             fix.as_str(),
+        ),
+        Error::CollectNotStopped { .. } => (
+            "collect-not-stopped",
+            "collect did not stop for the prune".into(),
+            503,
+            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
         ),
         Error::SchemaHeld { .. } => (
             "schema-locked",

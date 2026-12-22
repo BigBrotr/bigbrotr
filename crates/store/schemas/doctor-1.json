@@ -303,7 +303,7 @@
       "type": "object",
       "properties": {
         "cursors_beyond_acknowledged": {
-          "description": "Cursors that claim progress the record does not hold: a live cursor after W, or a history cursor that no\nclosed `req` or `neg` session of its relay reaches (`t_from` at or below it, docs/spec/collect.md#start-stop-crash).",
+          "description": "Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a\nhistory cursor that the written window of no closed `req` or `neg` session of its relay holds\n(docs/spec/collect.md#start-stop-crash).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
