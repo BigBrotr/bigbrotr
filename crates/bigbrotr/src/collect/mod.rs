@@ -358,7 +358,7 @@ impl Inputs<'_> {
         let mut registry = Registry::default();
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
-        let (hub, toward) = admit::Hub::new();
+        let (hub, toward, checks) = admit::Hub::new();
         let board = rows::Board::default();
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
@@ -464,7 +464,7 @@ impl Inputs<'_> {
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let runner = tokio::spawn(runner.run(runner_stopped));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks));
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             reports_rx,
