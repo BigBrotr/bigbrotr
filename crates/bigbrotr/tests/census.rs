@@ -456,14 +456,14 @@ mod status {
 
     use super::*;
 
-    // Property: `status census --json` is `bigbrotr.status.census/1` with the counts by state and health of the
-    // registry, the relays without the aliases, the aliases and the candidates; `ok` is false with no census and true
-    // with the start of the holding session while one holds the lock; the same counts read as the user `census`; the
-    // text has the v0.3 lines of status census, one per label, in their order. Source of truth:
-    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and `backend_start` of `pg_stat_activity`, run here;
-    // the labels of the example of docs/spec/census.md#reading.
+    // Property: `status census --json` is `bigbrotr.status.census/1`, valid under the schema that `schema json
+    // status.census` prints, with the counts by state and health of the registry, the relays without the aliases, the
+    // aliases and the candidates; `ok` is false with no census and true with the start of the holding session while one
+    // holds the lock; the same counts read as the user `census`; the text has the v0.3 lines of status census, one per
+    // label, in their order. Source of truth: `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and
+    // `backend_start` of `pg_stat_activity`, run here; the labels of the example of docs/spec/census.md#reading.
     #[tokio::test]
-    async fn counts_equal_registry() {
+    async fn census_part_document() {
         let db = TempDb::new().await;
         let counts = seed(&db).await;
         let admin = vec![
@@ -482,6 +482,12 @@ mod status {
         };
         let doc = read(&admin);
         assert_eq!(doc["format"], "bigbrotr.status.census/1");
+        let schema = bigbrotr(&["schema", "json", "status.census"], &[]);
+        assert_eq!(schema.status.code(), Some(0));
+        let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
         assert_eq!(doc["ok"], false);
         assert!(doc["running_since_ms"].is_null() && doc["round"].is_null());
         let mut items: Vec<(String, String, u64)> = doc["relays"]

@@ -373,7 +373,7 @@ fn largest_stages() -> CollectDoc {
     st.derived.tables = ["id_index", "tags", "by_time", "by_author"]
         .map(str::to_owned)
         .to_vec();
-    doc.epoch = Some(LARGEST as i64);
+    doc.epoch = i64::try_from(LARGEST).ok();
     (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
     doc.collect.as_mut().unwrap().governor.wanted = LARGEST;
     doc
