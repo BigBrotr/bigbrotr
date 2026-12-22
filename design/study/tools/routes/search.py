@@ -186,7 +186,7 @@ def off_page():
             + index_line("disabled")
             + W.notice("note", "Search off",
                        "This installation keeps no text index (<code>[search] enabled = false</code>), so no search runs "
-                       "here. The box at the top opens any event, author or relay by its identifier, in the forms below.",
+                       "here. The box at the top opens an event, an author, a relay or a kind by its identifier, in the forms below.",
                        f"A substring search over content runs in SQL: {recipe_link()}, always with a kind and a time "
                        "range.",
                        ways=["[search] enabled = true", "bigbrotr config check", "bigbrotr config env",
