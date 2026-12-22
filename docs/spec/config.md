@@ -92,7 +92,7 @@ Every other choice is a key with a default. `init` writes nothing that an answer
 |---|---|---|---|---|
 | Which relays | yes | 100× | yes | question 1 |
 | What to store of each event | yes | about 640 → 200 B per event, or nothing | yes, by aim | question 2 |
-| How far back | yes | about 1.4 G events of history, or live only | yes | question 3 |
+| How far back | yes | about 1.4 billion events of history, or live only | yes | question 3 |
 | Memory | the need can be computed; the free share of the machine cannot be known | yes | yes | question 4; default: the computed need |
 | Which kinds | yes | 10× for a service that needs four kinds | no: needs kind numbers | flag `--kinds`; the file shows a commented example |
 | Encrypted content | yes | about 1.3× the bytes per event | no: needs to know what is encrypted | flag `--encrypted full`; the summary says what is not stored and the line that keeps it |
@@ -325,7 +325,7 @@ Release: v0.3
 
 `config check --kinds <list>` explains which rule decides each kind of the list.
 
-Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (`the `--kind` example test of `tests/config/check.rs``).
+Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (the `--kind` example test of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check --kind 1 --kind 4 --kind 7 --kind 30023 --kind 20001 --kind 24133 --kind 45000
@@ -816,7 +816,7 @@ It prints:
 
 Example, the default installation.
 
-Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (`check_origins of `tests/config/check.rs``).
+Built today: `v03-app-config-check-screen` replaces the text below, which a gate test reads (the test `check_origins` of `tests/config/check.rs`).
 
 ```
 $ bigbrotr config check
