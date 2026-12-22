@@ -449,7 +449,7 @@ Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<vers
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
-When NIP-66 publishing is on and `name` is set, the identity key publishes a kind 0 with `name`, `nip05` and an `about` line made from the version and `contact`. Without `[identity]` no kind 0 is published (P12), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
+When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
 Release: v0.3 (the `User-Agent`), v0.5 (the table)
 
@@ -477,7 +477,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 | `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
 | `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
 
-Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3, though it is used from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
+Keys: the identity key (`BIGBROTR_IDENTITY_KEY_FILE`) is the installation's one name. It signs NIP-66 when publishing is on and answers AUTH when `auth = "on"`; `init` makes it from v0.3; `export` signs `MANIFEST.sig` with it from v0.4 ([data.md#export](data.md#export)), and the roles use it from v0.5 (AUTH and publication); `bigbrotr key new identity` makes a new one. The probe key (`BIGBROTR_PROBE_KEY_FILE`) is separate and made only when the write probe is turned on (`bigbrotr key new probe`): a relay that allow-lists the monitor would otherwise answer "open" to the probe. One separation rule: the probe key is never the identity key and never the `key_file` key; `config check` refuses the same key in two of these roles. The key file format is in [census.md#keys](census.md#keys). `bigbrotr key show` prints both npubs and the roles that use them ([cli.md](cli.md)).
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`, v0.10) is a third key file, made only by `bigbrotr key new nip85`; the separation rule covers it ([[rank]](#rank)).
 
@@ -627,6 +627,7 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | origins allowed by CORS, for a third-party page that reads `/v1`; empty: no CORS headers | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect: restart each | v0.9 |
 
 Release: v0.6
 
@@ -653,7 +654,7 @@ Release: v0.6
 |---|---|---|---|
 | `enabled` | boolean, default `true` | build and keep the text index `content_text` of NIP-50 search ([api.md#search](api.md#search)) | v0.9 |
 
-An operator who does not need search turns it off: `enabled = false`, or `init --search off`. What it costs is in [What the index costs](#search-cost). The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. The v0.9 migration also sets the table setting `text_index_max_memory_usage_before_flush = 268435456` (256 MiB): with the default of 1 GiB each merge with the index holds about 1.6 GB, even a merge of 1.3 M rows (measured, [api.md#search](api.md#search)). Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
+An operator who does not need search turns it off: `enabled = false`, or `init --search off`. What it costs is in [What the index costs](#search-cost). The index stays in the schema in both states, so the schema has one form ([data.md#events](data.md#events)); only its data changes. The schema file also sets the table setting `text_index_max_memory_usage_before_flush = 268435456` (256 MiB): with the default of 1 GiB each merge with the index holds about 1.6 GB, even a merge of 1.3 M rows (measured, [api.md#search](api.md#search)). Three per-index settings carry the key; the global settings `materialize_skip_indexes_on_insert` and `materialize_skip_indexes_on_merge` are not used, because they would also stop `ins_mm`:
 
 | Setting | Where | Set by | Effect while it names `content_text` |
 |---|---|---|---|
@@ -665,12 +666,14 @@ An operator who does not need search turns it off: `enabled = false`, or `init -
 
 maintain applies the whole target state of the key at each start, with statements that can run again after a crash or a failed step:
 
-- Off: a pending `MATERIALIZE INDEX content_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX content_text` while `system.data_skipping_indices` shows data for it. The v0.9 migration adds the index with the table setting already set.
+- Off: a pending `MATERIALIZE INDEX content_text` mutation is killed (`KILL MUTATION`); then the table setting, the user setting of `collect`, then `ALTER TABLE events CLEAR INDEX content_text` while `system.data_skipping_indices` shows data for it. The schema file adds the index with the table setting already set.
 - On: the change is done when neither the table setting nor the user setting of `collect` names `content_text`; maintain does nothing then. When its status row holds a stop for memory ([The memory guard](#search-guard)), maintain applies Off instead, unless the ClickHouse share is now larger than the recorded one; a start with the key off clears the record. Else, in this order: the user setting of `collect` (it marks a change that is not done); `RESET SETTING` of the table setting; `ALTER TABLE events MATERIALIZE INDEX content_text IN PARTITION` for each partition, one after the other, each when no such mutation is pending (heavy mutations in the background, under the governor, [deploy.md#upgrade](deploy.md#upgrade); one partition at a time, because the build of all partitions at once holds the memory of all of them: +7.6 GB at 120.4 M events, measured); when the last one is done, `DROP SETTINGS` of the user setting of `collect`. A crash at any step leaves the mark, so the next start runs the rest again. After a crash the walk starts again at the first partition; a part that has the index is skipped (about 1 s for a part of 434.4 M rows, measured), so only the part that the crash cut is built again. Parts that collect writes during the build have no index until their first merge, which builds it; search gives the right rows on them, it only reads them in full.
 
 Measured on ClickHouse 26.8 (text-index study, part 2): with both exclusions, no part has index data (`system.data_skipping_indices` 0 B) after inserts and merges; a change of the user setting applies to the next insert of the user, with no restart of collect; a merge while the table excludes the index drops the index data of its parts; `MATERIALIZE INDEX` builds the index while the table still excludes it. A search on parts without the index still gives the right rows (12 of 12 terms); it reads every part in full (265 s for one term at 120.4 M events). Turning the key on over data costs one build of each partition: 333 s for all 79 parts at once on 12 cores at 120.4 M events with content (measured); one partition builds on one core. Turning it off costs one `CLEAR INDEX` (3.8 s at 1 M events, measured).
 
 The state comes from the engine, never from the file: maintain reads it at each tick and writes it into its status row, and `/v1/meta` reads that row. `disabled` while the table setting names `content_text`; `building` while a `MATERIALIZE INDEX content_text` mutation is pending (`system.mutations`, with `parts_to_do` for the progress) or the user setting of `collect` still names it; else `ready`. A stop for memory reads `disabled` on every public surface; the reason is for the operator ([The memory guard](#search-guard)).
+
+Release: v0.9
 
 <a id="search-cost"></a>
 ### What the index costs
@@ -709,6 +712,8 @@ changes against the running configuration
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
 apply   restart maintain: docker compose restart maintain
 ```
+
+Release: v0.9
 
 <a id="search-guard"></a>
 ### The memory guard

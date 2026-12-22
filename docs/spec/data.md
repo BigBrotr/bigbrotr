@@ -122,7 +122,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
          storage_policy = 'record';
 ```
 
-From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}EMOJI])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}EMOJI]+\\p{M}*', ' '))`, where `EMOJI` stands for the 78 code point ranges of `Extended_Pictographic` in the Unicode 16.0 file `emoji-data.txt`, written as RE2 ranges (`\\x{A9}\\x{AE}\\x{203C}…\\x{1FC00}-\\x{1FFFD}`; one constant, `analyzer::v1::SQL`, holds the whole expression). The backslashes are doubled because the expression is a ClickHouse string literal: `'\x{A9}'` would be read as a hex escape. This is analyzer v1 of [api.md#search](api.md#search). The v0.9 migration adds the index together with the table settings `exclude_materialize_skip_indexes_on_merge = 'content_text'` and `text_index_max_memory_usage_before_flush = 268435456` (256 MiB, [api.md#search](api.md#search)), so it adds no data; maintain builds it when `[search] enabled` is on ([config.md#search](config.md#search)). It adds 145 B per event with content, 104 B per event of the test corpus (measured). The index and the two table settings are additive and the settings change at run time, so none is an item of the physical hash of [#freeze](#freeze).
+From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = replaceRegexpAll(replaceRegexpAll(concat(' ', replaceAll(lowerUTF8(normalizeUTF8NFKC(toValidUTF8(content))), 'ς', 'σ')), '([\\p{Han}\\p{Hiragana}\\p{Katakana}EMOJI])', ' \\1 '), '[^\\p{L}\\p{M}\\p{N}EMOJI]+\\p{M}*', ' '))`, where `EMOJI` stands for the 78 code point ranges of `Extended_Pictographic` in the Unicode 16.0 file `emoji-data.txt`, written as RE2 ranges (`\\x{A9}\\x{AE}\\x{203C}…\\x{1FC00}-\\x{1FFFD}`; one constant, `analyzer::v1::SQL`, holds the whole expression). The backslashes are doubled because the expression is a ClickHouse string literal: `'\x{A9}'` would be read as a hex escape. This is analyzer v1 of [api.md#search](api.md#search). The schema file adds the index together with the table settings `exclude_materialize_skip_indexes_on_merge = 'content_text'` and `text_index_max_memory_usage_before_flush = 268435456` (256 MiB, [api.md#search](api.md#search)), so it adds no data; maintain builds it when `[search] enabled` is on ([config.md#search](config.md#search)). It adds 145 B per event with content, 104 B per event of the test corpus (measured). The index and the two table settings are additive and the settings change at run time, so none is an item of the physical hash of [#freeze](#freeze).
 
 | Column | Why this way |
 |---|---|
@@ -579,10 +579,10 @@ SETTINGS storage_policy = 'derived';
 CREATE TABLE bigbrotr.imports (
   id        UInt16 CODEC(LZ4),             -- the src value of its sightings; PostgreSQL sequence import_id, never reused
   job       UInt64 CODEC(LZ4),             -- the PostgreSQL job id (job name import:<id>)
-  source    String CODEC(LZ4),             -- e.g. 'jsonl:v0l-2026-03', 'export:<instance>'
+  source    String CODEC(LZ4),             -- e.g. 'jsonl:v0l-2026-03', 'export:<name>'
   format    Enum8('jsonl' = 1, 'export' = 2) CODEC(LZ4),
   relay     UInt32 CODEC(LZ4),             -- pseudo relay of the source; 0 if every row names a real address
-  alias_map String CODEC(LZ4),             -- name of the alias decisions the import brought (e.g. 'export:<instance>:canon-14'), '' if none
+  alias_map String CODEC(LZ4),             -- name of the alias decisions the import brought (e.g. 'export:<name>:canon-14'), '' if none
   started   DateTime64(3) CODEC(LZ4),
   ended     DateTime64(3) CODEC(LZ4),
   events    UInt64 CODEC(LZ4),
@@ -1105,7 +1105,7 @@ CREATE TABLE own_events (                -- events this installation signs for t
   addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
   id         bytea NOT NULL UNIQUE,      -- event id
   kind       integer NOT NULL,
-  created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires
+  created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
   send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
@@ -1145,7 +1145,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   socket         text NOT NULL,          -- socket state of collect.md
   class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
   probed_at      timestamptz,
-  page           integer,                -- page size: at most 500, measured by the probe and the walk (collect.md#class); never from NIP-11 before v0.5
+  page           integer,                -- page size: at most 500, measured by the walk; a probe sets it back to 500 (collect.md#class); never from NIP-11 before v0.5
   depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
@@ -1160,7 +1160,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
+  refusals_day   jsonb,                  -- refusals by answer, each once: 429, 403, 503, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h (collect.md#limits)
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
@@ -1688,6 +1688,8 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 
 **What an import writes.** `events`, `sightings`, the `imports` row and the registry rows of addresses new to the installation; nothing else. The other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation: its coverage is not coverage here, so only the folder's `views.sql` reads them. The derived tables, `current` among them, are computed again by the importing installation. The report of the run is `bigbrotr.import/1`, kept as `imports/<N>.json` in the install folder ([cli.md#import](cli.md#import)).
 
+**The source.** The `imports` row names an export folder as `export:<name>`, from `source.name` of its manifest ([#export](#export)). The report of the run keeps the `source` object and `signed`: `true` when `MANIFEST.sig` verifies against `source.npub`, `false` when the folder has no signature; a signature that does not verify refuses the folder (exit 2). So every surface that says "imported" can say "declared by <name>". An import holds what the source saw, not what the source asked: its sessions stay in the folder, so inside the importing installation only presence can be compared, and "A saw it, B did not" needs the two folders side by side ([product.md#releases](product.md#releases), the later row of the recipe "two points of view").
+
 **The pseudo relay** of a source has network `import`. It is never connected and is no relay evidence: the relay statistics leave it out ([statistics.md#day-job](statistics.md#day-job)). It exists so that an imported event without any known relay still has a sighting.
 
 **Local and imported evidence.** An imported row never takes the key of a local row (`src` is in the key), so it never replaces a local `first_seen`. Imported rows count as evidence that a relay had an event; they never count as an arrival time here, nor as coverage ([#sightings](#sightings)). Test: an export of installation B, imported into A, changes no local `first_seen` of A, adds nothing to `delay_first` and `relay_lag`, and is removed again with one `src = N` delete.
@@ -1717,6 +1719,7 @@ Release: v0.4 (export folders, JSONL dumps, removal of one import run with `prun
   "format": "bigbrotr.export/1",
   "created": "2026-12-09T11:20:07Z",
   "software": { "version": "0.4.0", "commit": "3f9c2ab" },
+  "source": { "name": "observatory", "npub": "npub16277…af3ram" },
   "schema_version": 8,
   "cut": { "ins_max": 20796, "as_of_ms": 1796813892000, "canon": 14 },
   "filter": { "since": 1793491200, "until": 1796083200, "ins_after": null, "kinds": [1, 7] },
@@ -1733,7 +1736,9 @@ Rules:
 
 - The manifest is written last: if it is there, the export is complete.
 - Each record table that a view of `views.sql` reads is exported, so every DuckDB view answers over the folder: `transitions` and `retention` (v0.5) for `bb.transition`, `bb.retention` and `bb.presence`.
-- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
+- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`, and from v0.6 `protected` (the event carries the tag `["-"]` of NIP-70, [api.md#archive-relay](api.md#archive-relay)). Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
+- The manifest names its source: `name` (the name of the installation, [config.md#identity](config.md#identity)) and `npub`, the public part of the identity key, the installation's one name on the network ([census.md#keys](census.md#keys)); it is the identity key also when `[census.publish] key_file` signs the NIP-66 events. Why: without `source` two folders of two installations look the same, and an import cannot say whose evidence it holds.
+- The manifest is signed when the identity key file exists (`init` makes it from v0.3): `MANIFEST.sig` holds one line, the BIP-340 signature in hex, by the identity key, of the SHA-256 of the bytes of `MANIFEST.json`, made with 32 zero bytes as the auxiliary data of BIP-340, so one manifest has one signature. A reader checks it against `source.npub`, the key that also signs the NIP-66 events of the installation. No option turns it on or off.
 - The manifest names its cut: `ins_max`, the last insert day (a day number) that the files hold; `as_of_ms`, the time of the cut in milliseconds; `canon`, the relay map version that the relay URLs follow. `filter.ins_after` is the `ins_max` of the manifest given to `--after`, else `null`. This is the one example of `MANIFEST.json`; [api.md#export](api.md#export) links it.
 - JSONL holds only `full` rows, because only they verify as Nostr events. `lean` and `meta` rows go only to Parquet. The command prints how many rows it left out and why.
 - `--after <manifest>` exports the rows with `ins` above the cut of that manifest: a delta that also holds old events that arrived later.

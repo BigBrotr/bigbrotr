@@ -1,26 +1,23 @@
-//! The secret files and the key files (docs/spec/security.md#secrets): `read_secret`, the one loader of a secret file
-//! under the file rules; `parse_key`, the key file format (docs/spec/census.md#keys); and the commands `key show`,
+//! The key files (docs/spec/security.md#secrets), each read by the one loader of the secret files
+//! (`migrations::secret`): `parse_key`, the key file format (docs/spec/census.md#keys); and the commands `key show`,
 //! `key new identity` and `key import identity` (docs/spec/cli.md#key). No output, error or log holds a byte of a
 //! secret: a key is shown as its npub, a file by its path and its mode.
 
 use std::fmt::{self, Write as _};
-use std::fs::{File, Metadata, OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::sign::SecretKey;
+use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Failure, KeyCmd, Out, Style, confirmed};
 use crate::date::{Date, unix_ms};
 use crate::render::form::{DOT, clock, day};
-
-/// The most bytes of a secret file (docs/spec/security.md#secrets, "File rules").
-pub(crate) const MOST_BYTES: u64 = 4096;
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;
@@ -37,149 +34,6 @@ const NEW_NOTES: [&str; 2] = [
     "keep a copy off this host",
     "restart the roles that use it: docker compose up -d",
 ];
-
-/// A secret file as read: its bytes, which have no `Display` and which `Debug` never shows, and the facts of the
-/// file that a command prints.
-pub(crate) struct Secret {
-    bytes: Vec<u8>,
-    /// The permission bits: 0o400 or 0o600.
-    pub(crate) mode: u32,
-    pub(crate) modified: SystemTime,
-}
-
-impl Secret {
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(..)")
-    }
-}
-
-/// Why a secret file is not used. The text names the rule that the file breaks, never a byte of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
-    Missing,
-    /// A FIFO, a socket, a device or a folder. A FIFO in place at the check is never opened, so the check does not
-    /// block on it; only the owner of the folder could swap one in before the open.
-    NotRegular(&'static str),
-    Owner {
-        owner: u32,
-        uid: u32,
-    },
-    Mode(u32),
-    Size,
-    /// The path names another file at the open than at the check: the file was replaced in between.
-    Replaced,
-    Unreadable(ErrorKind),
-    /// The uid of this process: the owner of `/proc/self`.
-    NoUid(ErrorKind),
-}
-
-impl fmt::Display for Refused {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Refused::Missing => f.write_str("missing"),
-            Refused::NotRegular(what) => write!(f, "{what}, not a regular file"),
-            Refused::Owner { owner, uid } => {
-                write!(
-                    f,
-                    "owned by uid {owner}, not by uid {uid}, which runs bigbrotr"
-                )
-            }
-            Refused::Mode(mode) => write!(
-                f,
-                "mode {mode:04o}: a secret file has mode 0400 or 0600, readable by its owner only"
-            ),
-            Refused::Size => write!(f, "more than {MOST_BYTES} bytes"),
-            Refused::Replaced => f.write_str("replaced while it was read"),
-            Refused::Unreadable(kind) => write!(f, "cannot be read: {kind}"),
-            Refused::NoUid(kind) => write!(
-                f,
-                "the uid of this process cannot be read from /proc/self: {kind}"
-            ),
-        }
-    }
-}
-
-/// The secret file `path` under the file rules: a regular file, owned by the uid that runs this process, mode 0400 or
-/// 0600, at most 4 KiB. The rules hold on the path before the open, so a FIFO or a device is never opened, and on the
-/// open file, which must be the file checked: a file swapped in between is refused, never read.
-pub(crate) fn read_secret(path: &Path) -> Result<Secret, Refused> {
-    // The owner of /proc/self is the effective uid of this process (proc(5)); std has no getuid, and the crate
-    // forbids the unsafe of a libc call.
-    let uid = std::fs::metadata("/proc/self")
-        .map_err(|e| Refused::NoUid(e.kind()))?
-        .uid();
-    let checked = std::fs::metadata(path).map_err(io)?;
-    read_checked(path, &checked, uid)
-}
-
-/// `read_secret` once `checked`, the facts of the path, is read.
-fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Refused> {
-    rules(checked, uid)?;
-    let file = File::open(path).map_err(io)?;
-    let opened = file.metadata().map_err(io)?;
-    if (opened.dev(), opened.ino()) != (checked.dev(), checked.ino()) {
-        return Err(Refused::Replaced);
-    }
-    rules(&opened, uid)?;
-    let mut bytes = Vec::new();
-    // One byte past the limit tells a file that grew after the check.
-    file.take(MOST_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(io)?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MOST_BYTES) {
-        return Err(Refused::Size);
-    }
-    Ok(Secret {
-        bytes,
-        mode: opened.mode() & 0o777,
-        modified: opened.modified().map_err(io)?,
-    })
-}
-
-/// The file rules on the facts of one file, for the process of `uid`.
-fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
-    let kind = meta.file_type();
-    if !kind.is_file() {
-        return Err(Refused::NotRegular(if kind.is_fifo() {
-            "a FIFO"
-        } else if kind.is_socket() {
-            "a socket"
-        } else if kind.is_block_device() || kind.is_char_device() {
-            "a device"
-        } else if kind.is_dir() {
-            "a folder"
-        } else {
-            "no file"
-        }));
-    }
-    if meta.uid() != uid {
-        return Err(Refused::Owner {
-            owner: meta.uid(),
-            uid,
-        });
-    }
-    let mode = meta.mode() & 0o7777;
-    if mode != 0o400 && mode != 0o600 {
-        return Err(Refused::Mode(mode));
-    }
-    if meta.len() > MOST_BYTES {
-        return Err(Refused::Size);
-    }
-    Ok(())
-}
-
-fn io(e: std::io::Error) -> Refused {
-    match e.kind() {
-        ErrorKind::NotFound => Refused::Missing,
-        kind => Refused::Unreadable(kind),
-    }
-}
 
 /// The form of a key file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +327,10 @@ pub(crate) fn command(cmd: KeyCmd, out: &Out) -> u8 {
 fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
     let secret = read_secret(path).map_err(|why| unusable(path, why))?;
     let (key, _) = parse_key(secret.bytes()).map_err(|why| bad_format(path, why))?;
+    let written = secret
+        .metadata()
+        .modified()
+        .map_err(|e| unusable(path, Refused::Unreadable(e)))?;
     let doc = ShowDoc {
         format: ShowFormat::V1,
         ok: true,
@@ -480,8 +338,8 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
             name: "identity".into(),
             npub: npub(&key),
             file: shown(path),
-            mode: mode(secret.mode),
-            written_at: rfc3339(unix_ms(secret.modified)),
+            mode: mode(secret.metadata().mode() & 0o777),
+            written_at: rfc3339(unix_ms(written)),
             used_by: Vec::new(),
             used_for: IDENTITY_USES.map(str::to_owned).to_vec(),
             used_from: Some(USED_FROM.into()),
@@ -546,7 +404,7 @@ fn import(path: &Path, from: &Path, out: &Out) -> Result<u8, Failure> {
         file: shown(path),
         mode: mode(KEY_MODE),
         form: form.as_str().into(),
-        source_mode: Some(mode(secret.mode)),
+        source_mode: Some(mode(secret.metadata().mode() & 0o777)),
         old_file: old.as_deref().map(shown),
         // The key came from a file off this host: the copy exists.
         notes: Vec::new(),

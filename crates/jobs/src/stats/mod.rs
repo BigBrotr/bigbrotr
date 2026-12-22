@@ -1,0 +1,5 @@
+//! The statistics tables (docs/spec/statistics.md). A table is SQL files and tests on `sql` and `run`, with no machinery
+//! of its own.
+
+pub mod run;
+pub mod sql;
