@@ -629,32 +629,25 @@ fn statements() -> Vec<String> {
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
         sightings.join(", ")
     ));
-    for s in sessions() {
-        // the row written at open, then the final row, which replaces it in the merge
-        let open = format!(
-            "({}, {}, '{}', '{}', '{}', {}, {}, fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli(0), 'open')",
-            s.id, s.relay, s.access, s.method, s.filter, s.t_from, s.t_to
-        );
-        let mut rows = vec![open];
-        if s.status != "open" {
-            rows.push(format!(
-                "({}, {}, '{}', '{}', '{}', {}, {}, fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({}), '{}')",
-                s.id,
-                s.relay,
-                s.access,
-                s.method,
-                s.filter,
-                s.t_from,
-                s.t_to,
-                S0 + s.ended_h * HOUR,
-                s.status
-            ));
-        }
-        out.push(format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}",
-            rows.join(", ")
-        ));
-    }
+    let sessions: Vec<String> = sessions()
+        .iter()
+        .flat_map(|s| {
+            // the row written at open, then the final row, which replaces it in the merge
+            let row = |ended: i64, status: &str| {
+                format!(
+                    "({}, {}, '{}', '{}', '{}', {}, {}, fromUnixTimestamp64Milli({S0}), \
+                     fromUnixTimestamp64Milli({ended}), '{status}')",
+                    s.id, s.relay, s.access, s.method, s.filter, s.t_from, s.t_to
+                )
+            };
+            let last = (s.status != "open").then(|| row(S0 + s.ended_h * HOUR, s.status));
+            std::iter::once(row(0, "open")).chain(last)
+        })
+        .collect();
+    out.push(format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES {}",
+        sessions.join(", ")
+    ));
     // k is collected only through a connection row of collect (method 128)
     out.push(format!(
         "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) VALUES \

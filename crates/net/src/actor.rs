@@ -52,6 +52,7 @@ use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::live::Kinds;
 use crate::msg::{Filter, RelayMsg};
+use crate::neg;
 use crate::probe::{self, Probed};
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
@@ -89,6 +90,8 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
+    /// The largest relay set of one NIP-77 window: a larger window is cut (docs/spec/collect.md#nip77, "Windows").
+    pub neg_set_max: usize,
     /// Seconds without an answer inside a request: a history request ends `interrupted`
     /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
@@ -109,6 +112,7 @@ impl Limits {
                 .unwrap_or(usize::MAX)
                 .saturating_add(MESSAGE_SLACK),
             neg_message_max: 2 << 20,
+            neg_set_max: neg::SET_MAX,
             silent_s: 30,
             silent_tor_s: 90,
             invalid_permille: 10,

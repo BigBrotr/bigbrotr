@@ -209,7 +209,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // A stack: the newest piece is last, so it goes first.
         let mut todo = vec![Piece { w, count: None }];
         // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
-        let mut cap = u64::try_from(neg::SET_MAX).unwrap_or(u64::MAX);
+        let mut cap = u64::try_from(self.ctx.shared.limits.neg_set_max).unwrap_or(u64::MAX);
         let mut counts = true;
         // The largest count, not approximate, that the relay answered in this session.
         let mut top = 0;
@@ -403,7 +403,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let first = local.partition_point(|(at, _)| *at < p.w.t_from);
         let end = local.partition_point(|(at, _)| *at < p.w.t_to);
         let ids = local[first..end].to_vec();
-        let Ok(mut client) = Client::new(p.w, ids, self.frame_limit) else {
+        let set_max = self.ctx.shared.limits.neg_set_max;
+        let Ok(mut client) = Client::new(p.w, ids, self.frame_limit, set_max) else {
             return Reconciled::End(Status::Interrupted);
         };
         let sub = client.sub().to_owned();
