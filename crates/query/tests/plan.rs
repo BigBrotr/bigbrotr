@@ -948,8 +948,16 @@ async fn budget_refuses_before_running() {
         format!(r#"{{"ids": ["{}"]}}"#, id_of(1)),
     ] {
         let f = filter(&json);
-        too_broad(&q.events(&f, None, late).await.unwrap_err());
-        too_broad(&q.count(&f, late).await.unwrap_err());
+        for err in [
+            q.events(&f, None, late).await.unwrap_err(),
+            q.count(&f, late).await.unwrap_err(),
+        ] {
+            too_broad(&err);
+            assert!(
+                err.to_string().starts_with("the time of the request ended"),
+                "{err}"
+            );
+        }
     }
     // the operator budget reads the same filter, and its reads are in the log
     let page = q

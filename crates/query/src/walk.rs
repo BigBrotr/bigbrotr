@@ -5,9 +5,10 @@
 //! follow each other in the order of the page: (`created_at` DESC, `id` ASC).
 //!
 //! Every statement on the record or a locator is estimated with `EXPLAIN ESTIMATE` before it runs: a slice before it is
-//! read, and every read that follows a batch before one of them is made. The estimates of the statements that run add
-//! up to at most the budget; a request that needs more is refused with `422 query-too-broad`. ClickHouse holds the same
-//! limits on each statement (`max_rows_to_read`, `max_execution_time`, each with the overflow mode `throw`).
+//! read, and every read that follows a batch before one of them is made. The estimates that are counted, one for each
+//! slice and one for each read that follows a batch, add up to at most the budget; a request that needs more is refused
+//! with `422 query-too-broad`. ClickHouse holds the same limits on each statement (`max_rows_to_read`,
+//! `max_execution_time`, each with the overflow mode `throw`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,7 +23,7 @@ use serde::Deserialize;
 use crate::cursor::Key;
 use crate::filter::{Filter, invalid};
 use crate::slice::{Slice, Slicer};
-use crate::{Budget, Estimate, Event, Plan, Query, ReadError};
+use crate::{Budget, Estimate, Event, Plan, Query, ReadError, TooBroad};
 
 /// The rows of one batch of a count, and of a statement of a sorted read after the first one of its request.
 const BATCH: usize = 500;
@@ -390,7 +391,7 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
         )])),
         Plan::Search => Some(ReadError::QueryTooBroad {
             budget,
-            estimate: None,
+            cause: TooBroad::NoPath,
             fix: fix(f),
         }),
         _ => None,
@@ -504,7 +505,7 @@ impl<'q> Reads<'q> {
             | Plan::Window
             | Plan::RelaySightings => self.newest_first(f, page, want, take).await?,
             // `refused` answered for these before the walk
-            Plan::Arrival | Plan::Search => return Err(self.too_broad(None, fix(f))),
+            Plan::Arrival | Plan::Search => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
         }
         Ok(())
     }
@@ -556,7 +557,7 @@ impl<'q> Reads<'q> {
                     .tags
                     .iter()
                     .next()
-                    .ok_or_else(|| self.too_broad(None, fix(f)))?;
+                    .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))?;
                 let param = format!("{{{}:Array(String)}}", tag_param(*letter));
                 let value = if values.len() == 1 {
                     format!("value = {param}[1]")
@@ -719,7 +720,7 @@ impl<'q> Reads<'q> {
             }
             slice = slicer
                 .halved(&slice)
-                .ok_or_else(|| self.too_broad(rows, fewer(self.plan, w.f)))?;
+                .ok_or_else(|| self.over(rows, fewer(self.plan, w.f)))?;
             halved = true;
         };
         if let (Some(whole), false) = (whole, in_order || halved)
@@ -846,7 +847,7 @@ impl<'q> Reads<'q> {
                 if need != usize::MAX {
                     fix.insert(0, "lower limit".to_owned());
                 }
-                return Err(self.too_broad(sum.map(|s| self.spent.saturating_add(s)), fix));
+                return Err(self.over(sum.map(|s| self.spent.saturating_add(s)), fix));
             }
             asked = (asked / 2).max(need);
         }
@@ -1037,7 +1038,7 @@ impl<'q> Reads<'q> {
     fn remaining(&self, f: &Filter) -> Result<Duration, ReadError> {
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(self.too_broad(Some(self.spent), fix(f)));
+            return Err(self.too_broad(TooBroad::Time(self.rows(self.spent)), fix(f)));
         }
         Ok(left)
     }
@@ -1055,7 +1056,10 @@ impl<'q> Reads<'q> {
             .await
         {
             Ok(rows) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
-            Err(ReadError::QueryTooBroad { estimate: None, .. }) => Ok(None),
+            Err(ReadError::QueryTooBroad {
+                cause: TooBroad::RowLimit(_),
+                ..
+            }) => Ok(None),
             Err(e) => Err(e),
         }
     }
@@ -1072,18 +1076,32 @@ impl<'q> Reads<'q> {
                 self.spent += rows;
                 Ok(rows)
             }
-            rows => Err(self.too_broad(rows.map(|r| self.spent.saturating_add(r)), fix(f))),
+            rows => Err(self.over(rows.map(|r| self.spent.saturating_add(r)), fix(f))),
         }
     }
 
-    fn too_broad(&self, rows: Option<u64>, fix: Vec<String>) -> ReadError {
+    /// The refusal of a request that would take `rows`; `None`: the engine refused to estimate them.
+    fn over(&self, rows: Option<u64>, fix: Vec<String>) -> ReadError {
+        let cause = match rows {
+            None => TooBroad::RowLimit(None),
+            Some(n) if n > self.budget.max_rows_to_read => TooBroad::OverBudget(self.rows(n)),
+            Some(n) => TooBroad::OverRest(self.rows(n)),
+        };
+        self.too_broad(cause, fix)
+    }
+
+    fn too_broad(&self, cause: TooBroad, fix: Vec<String>) -> ReadError {
         ReadError::QueryTooBroad {
             budget: self.budget,
-            estimate: rows.map(|rows| Estimate {
-                rows,
-                plan: self.plan,
-            }),
+            cause,
             fix,
+        }
+    }
+
+    fn rows(&self, rows: u64) -> Estimate {
+        Estimate {
+            rows,
+            plan: self.plan,
         }
     }
 
@@ -1142,12 +1160,13 @@ impl<'q> Reads<'q> {
         match query.fetch_all().await {
             Ok(rows) => Ok(rows),
             // TOO_MANY_ROWS, TIMEOUT_EXCEEDED: the hard limits of the budget
-            Err(clickhouse::error::Error::BadResponse(text))
-                if text.starts_with("Code: 158.") || text.starts_with("Code: 159.") =>
-            {
+            Err(clickhouse::error::Error::BadResponse(text)) if text.starts_with("Code: 158.") => {
                 // A range that the engine refuses to estimate has no number.
-                let counted = step == READ || text.starts_with("Code: 159.");
-                Err(self.too_broad(counted.then_some(self.spent), fix(f)))
+                let counted = (step == READ).then(|| self.rows(self.spent));
+                Err(self.too_broad(TooBroad::RowLimit(counted), fix(f)))
+            }
+            Err(clickhouse::error::Error::BadResponse(text)) if text.starts_with("Code: 159.") => {
+                Err(self.too_broad(TooBroad::Time(self.rows(self.spent)), fix(f)))
             }
             Err(source) => Err(ReadError::Store(bigbrotr_store::Error::ClickHouse {
                 at: format!("read the path {} ({step})", self.plan.as_str()),

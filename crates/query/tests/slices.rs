@@ -471,6 +471,10 @@ async fn row_limit_of_the_user() {
     let f = filter(&format!(
         r#"{{"authors": ["{A2}"], "kinds": [3], "until": {END}}}"#
     ));
-    let (estimate, _) = too_broad(&q.events(&f, None, limited).await.unwrap_err());
-    assert_eq!(estimate, None);
+    let err = q.events(&f, None, limited).await.unwrap_err();
+    assert_eq!(too_broad(&err).0, None);
+    assert!(
+        err.to_string().starts_with("ClickHouse counted more rows"),
+        "{err}"
+    );
 }

@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use cursor::Cursor;
-pub use error::{Estimate, ReadError};
+pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{Filter, Order};
 pub use plan::Plan;
 

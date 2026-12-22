@@ -80,8 +80,9 @@ fn unhexed(authors: &[String]) -> String {
 }
 
 // Property: when ten values do not fit, `fix` names fewer of them and no field to add, and each half of them passes
-// under the same budget with its whole answer; so also under a budget below one granule for each value. Source of
-// truth: a direct query over `events`, and docs/spec/api.md#read-paths ("The refusal").
+// under the same budget with its whole answer; so also under a budget below one granule for each value. The refusal
+// says that the read is over the budget only when it is. Source of truth: a direct query over `events`, and
+// docs/spec/api.md#read-paths ("The refusal") and #errors.
 #[tokio::test]
 async fn refusal_names_fewer() {
     let db = quiet_authors().await;
@@ -89,9 +90,21 @@ async fn refusal_names_fewer() {
     let authors: Vec<String> = (0..10).map(quiet).collect();
     let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(&authors)));
     for rows in [200_000, 5_000] {
-        let (estimate, fix) = too_broad(&q.events(&f, None, budget(rows)).await.unwrap_err());
-        assert!(estimate.unwrap() > 10_000, "{estimate:?}");
+        let err = q.events(&f, None, budget(rows)).await.unwrap_err();
+        let (estimate, fix) = too_broad(&err);
+        let estimate = estimate.unwrap();
+        assert!(estimate > 10_000, "{estimate}");
         assert_eq!(fix, ["fewer authors", "use SQL for scans"]);
+        // the first budget has room for one slice and not for all of them, the second for none
+        let why = if estimate <= rows {
+            format!("the next read of the plan by_author takes about {estimate} rows, more than")
+        } else {
+            format!(
+                "the plan by_author would read about {estimate} rows; the budget is {rows} rows"
+            )
+        };
+        assert_eq!(estimate <= rows, rows == 200_000, "{estimate}");
+        assert!(err.to_string().starts_with(&why), "{err}");
     }
     for half in authors.chunks(5) {
         let f = filter(&format!(r#"{{"authors": [{}]}}"#, quoted(half)));
