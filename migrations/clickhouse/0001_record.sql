@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
-  exp         UInt64                                       COMMENT 'The first expiration tag (NIP-40), Unix seconds, for every kind; 0: none, no number, or above UInt64.',
+  exp         UInt64                                       COMMENT 'The first expiration tag (NIP-40), Unix seconds, for every kind; 0: none, no number, 0, or above UInt64.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
