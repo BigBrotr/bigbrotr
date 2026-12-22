@@ -11,7 +11,7 @@ use crate::alerts::tests::calm;
 use crate::alerts::{Backup, Beside, inputs, role_rows};
 use crate::date::unix_ms;
 use crate::status::read;
-use crate::status::tests::{NOW, at, derived, governor, part};
+use crate::status::tests::{NOW, at, auto_180, derived, governor, part};
 
 const MIN: i64 = 60_000;
 
@@ -180,6 +180,7 @@ async fn state_rows_follow_rules() {
         (i.credit, i.commit_limit_ms, i.disk_free, i.parts),
         (None, None, None, None)
     );
+    assert_eq!((i.disk_alert, i.history_guard), (None, None));
     assert_eq!(firing(&evaluate(&i, &prev, late).next), ["RoleDown"]);
 
     // A backup target: no row before, `BackupLate` at 27 h, resolved at 1 h.
@@ -223,9 +224,9 @@ async fn state_rows_follow_rules() {
 #[test]
 fn time_left_disk_low() {
     let base = calm();
-    let guard = base.history_guard;
-    assert_eq!(base.disk_alert, 20_000_000_000);
-    assert!(guard < base.disk_alert);
+    let (guard, alert) = (base.history_guard.unwrap(), base.disk_alert.unwrap());
+    assert_eq!(alert, 20_000_000_000);
+    assert!(guard < alert);
     let free = 100_000_000_000_u64;
     let growth = |days: u64| (free - guard) / days;
     for (days, fires) in [(13, true), (15, false)] {
@@ -252,7 +253,7 @@ fn time_left_disk_low() {
     );
 
     let low = Inputs {
-        disk_free: Some(base.disk_alert - 1),
+        disk_free: Some(alert - 1),
         ..base
     };
     let mut prev = Previous::default();
@@ -265,6 +266,81 @@ fn time_left_disk_low() {
             "at +{} s",
             k * 10
         );
+    }
+}
+
+// alerts::disk_low_follows_the_governor. Property: with `"auto"` in the file and a largest record partition of 150 GB,
+// `DiskLow` fires after 10 min of free space 1 B below the alert threshold of the governor (360 GB), not at it, and at
+// once when the growth reaches the history guard of the governor (300 GB) in 13 days, not in 15: the 10 GB floor of the
+// file gives neither. A prune that writes every second row (no `largest_partition`, no part of collect) does not start
+// the 10 min again. A row 31 s old gives no threshold, and a row at 0 (no guard) no `DiskLow` at any free space.
+// Source of truth: the table of docs/spec/flow.md#disk, read from the file, and docs/spec/flow.md#alerts (`DiskLow`).
+#[tokio::test]
+async fn disk_low_follows_the_governor() {
+    let db = TempDb::new().await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    #[allow(clippy::as_conversions)]
+    let [.., history, alert] = crate::config::tests::disk_column(1).map(|gb| (gb * 1e9) as i64);
+    let at_free = |ms: i64, free: i64| {
+        let mut g = auto_180(ticking(ms, 1, 0));
+        g.disk_free = free;
+        g
+    };
+    let none = Beside::default();
+    for (free, fires) in [(alert - 1, true), (alert, false)] {
+        let mut prev = Previous::default();
+        for k in 0..=60 {
+            let now = NOW + k * 10_000;
+            row::upsert(db.postgres(), &at_free(now - 5_000, free))
+                .await
+                .unwrap();
+            if k % 2 == 1 {
+                let mut prune = at_free(now, free);
+                prune.stages.as_object_mut().unwrap().remove("collect");
+                let store = prune.stages["store"].as_object_mut().unwrap();
+                store.remove("largest_partition");
+                row::upsert(db.postgres(), &prune).await.unwrap();
+            }
+            prev = tick(&mut c, &none, &prev, now).await.next;
+            let want = if fires && k == 60 {
+                vec!["DiskLow"]
+            } else {
+                vec![]
+            };
+            assert_eq!(firing(&prev), want, "{free} B free at +{} s", k * 10);
+        }
+        if fires {
+            assert_eq!(
+                row(&prev, "DiskLow").value.as_deref(),
+                Some("free 360.00 GB below 360.00 GB")
+            );
+        }
+    }
+
+    let free = alert + 100_000_000_000;
+    for (days, fires) in [(13, true), (15, false)] {
+        row::upsert(db.postgres(), &at_free(NOW, free))
+            .await
+            .unwrap();
+        let growing = Beside {
+            growth_per_day: u64::try_from((free - history) / days).ok(),
+            ..Beside::default()
+        };
+        let e = tick(&mut c, &growing, &Previous::default(), NOW).await;
+        let want = if fires { vec!["DiskLow"] } else { vec![] };
+        assert_eq!(firing(&e.next), want, "{days} days");
+    }
+
+    let mut open = at_free(NOW, 0);
+    open.stages["store"]["disk_free_min_bytes"] = 0.into();
+    for (g, thresholds) in [
+        (at_free(NOW - 31_000, 0), (None, None)),
+        (open, (Some(0), Some(0))),
+    ] {
+        row::upsert(db.postgres(), &g).await.unwrap();
+        let i = inputs(&read(&mut c).await.unwrap(), &[], &derived(), &none, NOW).unwrap();
+        assert_eq!((i.disk_alert, i.history_guard), thresholds);
+        assert_eq!((rule("DiskLow").unwrap().condition)(&i), None);
     }
 }
 

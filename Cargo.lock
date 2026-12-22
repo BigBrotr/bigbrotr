@@ -294,9 +294,12 @@ dependencies = [
 name = "bigbrotr-jobs"
 version = "0.1.0"
 dependencies = [
+ "bigbrotr-core",
+ "bigbrotr-replay",
  "bigbrotr-store",
  "clap",
  "clickhouse",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-postgres",

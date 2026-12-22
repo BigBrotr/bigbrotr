@@ -1,0 +1,828 @@
+//! The job itself: when a day is worked on, the slices of the pass, the order of the steps, the checkpoints, and what a
+//! failure leaves.
+
+use std::future::Future;
+use std::pin::{Pin, pin};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::Store;
+use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::doctor;
+use bigbrotr_store::testkit::{self, Manual};
+use bigbrotr_store::writer::{Epoch, Writer};
+use tokio_postgres::{Client, NoTls};
+
+use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+
+/// Every table at `day` with the state `ok`.
+fn all_at(day: i32) -> Vec<(String, i32, String)> {
+    TABLES
+        .iter()
+        .map(|t| ((*t).to_owned(), day, "ok".to_owned()))
+        .collect()
+}
+
+/// `all_at(day)`, but for the tables of `other`.
+fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
+    let mut rows = all_at(day);
+    for (table, done, state) in other {
+        let row = rows.iter_mut().find(|r| r.0 == *table).unwrap();
+        *row = ((*table).to_owned(), *done, (*state).to_owned());
+    }
+    rows
+}
+
+/// The tables that failed in `report`, with the day.
+fn failed(report: &Report) -> Vec<(&'static str, i32)> {
+    report.failed.iter().map(|f| (f.table, f.day)).collect()
+}
+
+/// The steps that ended in `report`, by day.
+fn steps(report: &Report) -> Vec<(i32, Vec<&'static str>)> {
+    let names = |d: &day::Done| d.steps.iter().map(|s| s.0).collect();
+    report.days.iter().map(|d| (d.day, names(d))).collect()
+}
+
+/// An event for every table on the insert day `day`: a note, a profile, a follow list, a relay list and a deletion of
+/// the author `n`, each with a key of its own.
+fn one_of_each(day: i32, n: u64) -> Vec<Ev> {
+    // `author_day` keeps the first 8 bytes of a key, so two authors differ there.
+    let author = hex32(u8::try_from(n).unwrap(), n);
+    let at = u64::try_from(day).unwrap() * DAY + n;
+    let id = |kind: u16| hex32(u8::try_from(kind % 251).unwrap(), at);
+    let ev = |kind: u16| Ev::new(kind, &author, at, &id(kind), day);
+    vec![
+        ev(1),
+        ev(0),
+        ev(3).tag(&["p", &hex32(0xab, n)]),
+        ev(10_002).tag(&["r", A]),
+        ev(5).tag(&["e", &id(1)]),
+    ]
+}
+
+/// A checksum of the rows of every table of the job, as a reader sees them, and the sums of the two `sum` tables, which
+/// a day added twice changes.
+async fn content(rig: &Rig) -> Vec<String> {
+    let mut out = Vec::new();
+    for table in TABLES {
+        // The two whole tables have no merge that folds rows, so `FINAL` is an error on them.
+        let whole = ["follows", "relay_list"].contains(&table);
+        let merged = if whole { "" } else { "FINAL" };
+        let sum = format!("SELECT '{table}', count(), sum(cityHash64(*)) FROM {table} {merged}");
+        out.extend(rig.read(&sum).await);
+    }
+    out.extend(
+        rig.read("SELECT sum(n), (SELECT sum(versions) FROM current) FROM author_kind")
+            .await,
+    );
+    out
+}
+
+/// The kinds of the statements that the bulk door sent, in the order in which the server began them, at least `n`.
+async fn sent(rig: &Rig, n: usize) -> Vec<String> {
+    let rows: Vec<(String, i64)> = rig
+        .db
+        .query_log(
+            "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.][0-9a-f]{16}$') AS k, \
+                    toUnixTimestamp64Micro(query_start_time_microseconds) AS t \
+             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? AND k != '' ORDER BY t",
+            n,
+        )
+        .await;
+    rows.into_iter().map(|r| r.0).collect()
+}
+
+async fn session(rig: &Rig) -> Client {
+    let (pg, connection) = tokio_postgres::connect(&rig.db.postgres_url(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    pg
+}
+
+async fn lock(pg: &Client, name: &str) {
+    let took: bool = pg
+        .query_one("SELECT pg_try_advisory_lock(hashtext($1))", &[&name])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(took, "{name}");
+}
+
+// Property: on a day with a row for every table, each step begins after its predecessors are in place and each fill
+// after the pass; the day is in each table once, as many rows as the record gives; the values of the checkpoint that a
+// rebuild owns stay, in PostgreSQL and in its ClickHouse copy. Source of truth: the order of
+// docs/spec/statistics.md#day-job, written here, `system.query_log`, and the test's own counts over the record.
+#[tokio::test]
+async fn steps_in_order() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D, 2)].concat())
+        .await;
+    let report = rig.run(D).await;
+    assert_eq!(report.closed, Some(D));
+    assert_eq!(steps(&report), [(D, TABLES.to_vec())]);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+
+    let sent = sent(&rig, 40).await;
+    let first = |kind: &str| sent.iter().position(|k| k == kind).unwrap();
+    let last = |kind: &str| sent.iter().rposition(|k| k == kind).unwrap();
+    for table in TABLES {
+        assert!(last("day_new") < first(table), "{table}: {sent:?}");
+    }
+    for (table, before) in [
+        ("active_authors", "author_day.attach"),
+        ("follows", "current.attach"),
+        ("relay_list", "current.attach"),
+    ] {
+        assert!(last(before) < first(table), "{table}: {sent:?}");
+    }
+
+    let one = |sql: &'static str| async { rig.read(sql).await };
+    let kinds = one("SELECT sum(n) FROM author_kind").await;
+    assert_eq!(kinds, one("SELECT count() FROM events FINAL").await);
+    let versions = one("SELECT sum(versions) FROM current").await;
+    assert_eq!(versions, ["6"], "kinds 0, 3 and 10002 of two authors");
+    let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
+                (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
+                (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors)";
+    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6"]);
+
+    let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
+    let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
+    let rows: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    assert_eq!(rows, [format!("3 7 2 {{202401}} {D} ok")]);
+    let copy = "SELECT DISTINCT epoch, canon, canon_removed, kept_months, done_ins, state FROM derived_state FINAL";
+    assert_eq!(rig.read(copy).await, [format!("3 7 2 [202401] {D} ok")]);
+}
+
+// Property: a run after a done day starts no step, no day pass included, and every table holds the same rows, the two
+// `sum` tables too. Source of truth: the test's own checksum of each table and `system.query_log`.
+#[tokio::test]
+async fn second_run_changes_nothing() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    rig.run(D).await;
+    let (before, sent_before) = (content(&rig).await, sent(&rig, 40).await);
+    let report = rig.run(D).await;
+    assert_eq!(steps(&report), []);
+    assert_eq!(content(&rig).await, before);
+    let after = sent(&rig, sent_before.len() + 1).await;
+    assert_eq!(after[sent_before.len()..], ["config_levels"]);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+}
+
+// Property: a run that stopped between two steps goes on with the steps that have no checkpoint, and the day is in each
+// table once, also in one whose rows went in place just before the stop: `author_kind`, `author_day` and `current`
+// have their checkpoint, the others not, though their rows are there. Source of truth: the content of a run that did
+// not stop, and the steps of the report.
+#[tokio::test]
+async fn stopped_run_goes_on() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    rig.run(D).await;
+    let whole = content(&rig).await;
+    let left = [
+        "active_authors",
+        "deletion",
+        "follows",
+        "relay_list",
+        "author_relay",
+    ];
+    for table in left {
+        rig.checkpoint(table, D - 1, "ok").await;
+    }
+    let report = rig.run(D).await;
+    assert_eq!(steps(&report), [(D, left.to_vec())]);
+    assert!(report.days[0].pass.is_some());
+    assert_eq!(content(&rig).await, whole);
+
+    // Two whole tables alone: they read no working table, so the day has no pass.
+    rig.checkpoint("follows", D - 1, "ok").await;
+    let report = rig.run(D).await;
+    assert_eq!(steps(&report), [(D, vec!["follows"])]);
+    assert!(report.days[0].pass.is_none());
+    assert_eq!(content(&rig).await, whole);
+}
+
+// Property: days with no row and days with rows are done one at a time, the oldest first, up to the last closed one;
+// a day that has not ended is not worked on. A day whose checks maintain has stored is still closed for the job, also
+// when no other day is. Source of truth: the days written here.
+#[tokio::test]
+async fn days_oldest_first() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D + 2, 2)].concat())
+        .await;
+    rig.write(&one_of_each(D + 3, 3)).await;
+    // Every day up to D + 2 is checked, so the closure gives no day.
+    for d in D..=D + 2 {
+        doctor::check_day(rig.db.store(), d, SystemTime::now(), ONE)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let days = day::closed_days(rig.db.store(), after(D + 2)).await;
+    assert_eq!(days.unwrap(), Vec::<i32>::new());
+    let report = rig.run(D + 2).await;
+    let all = TABLES.to_vec();
+    assert_eq!(
+        steps(&report),
+        [(D, all.clone()), (D + 1, all.clone()), (D + 2, all)]
+    );
+    assert_eq!(rig.checkpoints().await, all_at(D + 2));
+    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["10"]);
+}
+
+/// What the pass wrote: every row of the three working tables.
+async fn working(rig: &Rig) -> [Vec<String>; 3] {
+    let rows = async |table: &str| {
+        let columns = "* REPLACE (hex(id) AS id, hex(pubkey) AS pubkey)";
+        rig.read(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))
+            .await
+    };
+    [
+        rows("day_pairs").await,
+        rows("day_events").await,
+        rows("day_new").await,
+    ]
+}
+
+// Property: a day with rows in two months and one hour above K gives the same working tables in slices of 1,000 rows as
+// in one slice; every statement of the pass names the bounds of its slice, the slices do not overlap, and each holds at
+// most K rows; `day_new` has each event new on the day once, with the first `expiration` tag of the event as its `exp`:
+// 0 for a text, a negative number, a number above UInt64 and no tag, and the level and the tags of the richest row. A
+// second fill begins on new tables: nothing of the first one stays. Source of truth: the rows written here, counted by
+// the test's own SQL, and `system.query_log`.
+#[tokio::test]
+async fn slices_equal_one_pass() {
+    const K: u64 = 1_000;
+    let rig = Rig::new().await;
+    // 2,500 events in one hour of the insert day, 40 of them in one second, and 500 over 50 hours of a month before.
+    // Every event is served by the relays 1 and 2, each third also by the alias of 1; each third is stored at `meta` too,
+    // before its `full` row in the one month and after it in the other. No merge folds the two rows before the job reads
+    // them. The ids end in zero bytes.
+    rig.ch("SYSTEM STOP MERGES events").await;
+    for (first, step, n, seed) in [
+        (T + 3_600, "intDiv(number, 40) * 40", 2_500_u64, 1_u32),
+        (T - 40 * DAY, "number * 360", 500, 2),
+    ] {
+        let event = format!(
+            "[1, 0, 5, 1059, 30023][number % 5 + 1] AS kind, toFixedString(char(number % 7), 32) AS pubkey, \
+             {first} + {step} AS created_at, \
+             toFixedString(unhex(hex(sipHash128(number, {seed}))), 32) AS id"
+        );
+        let mut stored = [
+            ("meta", "[['d', 'x']]", 3),
+            ("full", "[['d', 'x'], ['e', repeat('a', 64)]]", 1),
+        ];
+        if seed == 2 {
+            stored.reverse();
+        }
+        for (level, tags, every) in stored {
+            rig.ch(&format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+                 SELECT {event}, {tags}, number, '{level}', {D} FROM numbers({n}) WHERE number % {every} = 0"
+            ))
+            .await;
+        }
+        for (relay, method, every) in [(1, "live", 1), (2, "req", 1), (3, "live", 3)] {
+            rig.ch(&format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT created_at, id, {relay}, '{method}', 0, toDateTime64({T} + number, 3, 'UTC') + {relay}, {D}, kind \
+                 FROM (SELECT number, {event} FROM numbers({n})) WHERE number % {every} = 0"
+            ))
+            .await;
+        }
+    }
+    let exp = [
+        ("1700000000", 1_700_000_000_u64),
+        ("18446744073709551615", u64::MAX),
+        ("18446744073709551616", 0),
+        ("-5", 0),
+        ("tomorrow", 0),
+        ("", 0),
+    ];
+    let mut events: Vec<Ev> = (0_u64..)
+        .zip(exp)
+        .map(|(n, (value, _))| {
+            Ev::new(1, &hex32(9, n), T + 5, &hex32(9, n), D)
+                .tag(&["t", "x"])
+                .tag(&["expiration", value])
+                .tag(&["expiration", "7"])
+        })
+        .collect();
+    events.push(Ev::new(7, &hex32(9, 90), T + 5, &hex32(9, 90), D).tag(&["expiration"]));
+    events.push(Ev::new(7, &hex32(9, 91), T + 5, &hex32(9, 91), D));
+    rig.write(&events).await;
+
+    let day = u16::try_from(D).unwrap();
+    let session = Session::open(rig.job()).await.unwrap();
+    day::pass(rig.job(), &session, (day, day), ONE)
+        .await
+        .unwrap();
+    let one = working(&rig).await;
+    let slices = "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, query FROM system.query_log \
+                  WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('day_pairs', 'day_events', 'day_new') \
+                  ORDER BY query_start_time_microseconds";
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 3).await;
+    assert_eq!(logged.len(), 3);
+    day::pass(rig.job(), &session, (day, day), K).await.unwrap();
+    assert_eq!(working(&rig).await, one);
+
+    let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \
+               FROM day_new";
+    assert_eq!(rig.read(new).await, ["3008 3008 3008 600"]);
+    let pairs = rig.read("SELECT count() FROM day_pairs").await;
+    assert_eq!(pairs, ["6008"], "the alias makes no pair of its own");
+    let got = rig
+        .read("SELECT exp FROM day_new WHERE startsWith(pubkey, char(9)) ORDER BY pubkey")
+        .await;
+    let expected: Vec<String> = exp.iter().map(|e| e.1.to_string()).collect();
+    assert_eq!(got, [expected, vec!["0".to_owned(); 2]].concat());
+
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 3 + 3 * 8).await;
+    let bounds = |kind: &str| -> Vec<(u64, u64)> {
+        logged[3..]
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, query)| bounds(query))
+            .collect()
+    };
+    let slices = bounds("day_new");
+    assert_eq!(bounds("day_pairs"), slices);
+    assert_eq!(bounds("day_events"), slices);
+    assert!(slices.len() > 8, "{slices:?}");
+    let mut rows = 0;
+    for pair in slices.windows(2) {
+        assert!(pair[0].1 < pair[1].0, "{slices:?}");
+    }
+    for (a, b) in &slices {
+        let count = format!(
+            "SELECT (SELECT count() FROM sightings WHERE created_at BETWEEN {a} AND {b}) \
+             + (SELECT count() FROM events WHERE created_at BETWEEN {a} AND {b})"
+        );
+        let n: u64 = rig.read(&count).await[0].parse().unwrap();
+        assert!(n <= K, "{a} to {b}: {n} rows");
+        rows += n;
+    }
+    let all = "SELECT (SELECT count() FROM sightings) + (SELECT count() FROM events)";
+    assert_eq!(rig.read(all).await, [rows.to_string()]);
+}
+
+/// The one range of `created_at` that every read of `query` names. The log holds the value of a parameter as
+/// `_CAST(1796779920, 'UInt64')`.
+fn bounds(query: &str) -> (u64, u64) {
+    let number = |text: &str| -> u64 {
+        let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().unwrap()
+    };
+    let ends = |mark: &str| -> Vec<u64> {
+        let mut ends: Vec<u64> = query.split(mark).skip(1).map(number).collect();
+        ends.dedup();
+        ends
+    };
+    let (a, b) = (ends("created_at >= _CAST("), ends("created_at <= _CAST("));
+    assert_eq!((a.len(), b.len()), (1, 1), "{query}");
+    (a[0], b[0])
+}
+
+// Property: a step that fails leaves `failed` and its `done_ins` on its table only; the step that reads that table waits
+// at its own checkpoint, and every other table reaches L, two days on. The next run, with the cause gone, brings both to
+// L. The cause: a constraint of `author_day`, which `<table>_next` takes over, that no row passes. Source of truth: the
+// checkpoints, and the direct count of the authors.
+#[tokio::test]
+async fn failure_isolated() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D + 1, 2)].concat())
+        .await;
+    rig.ch("ALTER TABLE author_day ADD CONSTRAINT held CHECK day < '2000-01-01'")
+        .await;
+    let report = rig.run_k(D + 1, ONE).await;
+    assert_eq!(failed(&report), [("author_day", D)]);
+    let text = report.failed[0].error.to_string();
+    assert!(
+        text.contains("author_day") && text.contains("held"),
+        "{text}"
+    );
+    let waits = [
+        ("author_day", D - 1, "failed"),
+        ("active_authors", D - 1, "ok"),
+    ];
+    assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
+    assert_eq!(rig.read("SELECT count() FROM author_day").await, ["0"]);
+
+    rig.ch("ALTER TABLE author_day DROP CONSTRAINT held").await;
+    let report = rig.run(D + 1).await;
+    let both = vec!["author_day", "active_authors"];
+    assert_eq!(steps(&report), [(D, both.clone()), (D + 1, both)]);
+    assert_eq!(rig.checkpoints().await, all_at(D + 1));
+    let authors =
+        "SELECT count() FROM (SELECT DISTINCT toDate(toDateTime(created_at)), pubkey FROM events)";
+    let rows = rig.read("SELECT count() FROM author_day FINAL").await;
+    assert_eq!(rows, rig.read(authors).await);
+}
+
+// Property: a `sum` table whose step fails while it fills `<table>_next` keeps its state and runs again; one whose step
+// fails after the mark stays `failed` with its old `done_ins`, though its rows are in place, runs no step again and has
+// one `queued` job row for its rebuild; the tables that read it wait. The causes: a constraint of `current`, then one of
+// `derived_state` that refuses the last checkpoint. Source of truth: docs/spec/statistics.md#sum-once, the versions
+// counted here.
+#[tokio::test]
+async fn sum_table_fails_before_and_after_its_mark() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    let wait = |state| {
+        [
+            ("current", D - 1, state),
+            ("follows", D - 1, "ok"),
+            ("relay_list", D - 1, "ok"),
+        ]
+    };
+    rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")
+        .await;
+    let report = rig.run_k(D, ONE).await;
+    assert_eq!(failed(&report), [("current", D)]);
+    assert_eq!(rig.checkpoints().await, all_but(D, &wait("ok")));
+    assert_eq!(queued(&rig).await, Vec::<String>::new());
+    rig.ch("ALTER TABLE current DROP CONSTRAINT held").await;
+
+    rig.ch(&format!(
+        "ALTER TABLE derived_state ADD CONSTRAINT held CHECK tbl != 'current' OR done_ins != {D}"
+    ))
+    .await;
+    let report = rig.run_k(D, ONE).await;
+    assert_eq!(failed(&report), [("current", D)]);
+    assert_eq!(rig.checkpoints().await, all_but(D, &wait("failed")));
+    rig.ch("ALTER TABLE derived_state DROP CONSTRAINT held")
+        .await;
+    for _ in 0..2 {
+        assert_eq!(steps(&rig.run(D).await), []);
+        assert_eq!(queued(&rig).await, ["rebuild:current"]);
+    }
+    assert_eq!(rig.checkpoints().await, all_but(D, &wait("failed")));
+    assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["3"]);
+}
+
+async fn queued(rig: &Rig) -> Vec<String> {
+    let rows = rig
+        .db
+        .postgres()
+        .query(
+            "SELECT name FROM job WHERE state = 'queued' ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+// Property: with `author_kind` marked `failed` and its `done_ins` one day behind its rows, as a stop between the attach
+// and the checkpoint leaves it, the job runs no step of it, queues `rebuild:author_kind` once, and brings the other
+// tables to L. Source of truth: the row written here, `system.query_log`, and the test's own checksum of `author_kind`.
+#[tokio::test]
+async fn marked_sum_table_is_rebuilt() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D + 1, 2)].concat())
+        .await;
+    rig.run(D).await;
+    rig.checkpoint("author_kind", D - 1, "failed").await;
+    let rows = "SELECT count(), sum(cityHash64(*)) FROM author_kind";
+    let before = rig.read(rows).await;
+    let sent_before = sent(&rig, 40).await.len();
+
+    let report = rig.run(D + 1).await;
+    assert_eq!(steps(&report), [(D + 1, TABLES[1..].to_vec())]);
+    let marked = [("author_kind", D - 1, "failed")];
+    assert_eq!(rig.checkpoints().await, all_but(D + 1, &marked));
+    rig.run(D + 1).await;
+    assert_eq!(queued(&rig).await, ["rebuild:author_kind"]);
+    assert_eq!(rig.read(rows).await, before);
+    let after = sent(&rig, sent_before + 35).await;
+    let kinds: Vec<&String> = after[sent_before..]
+        .iter()
+        .filter(|k| k.starts_with("author_kind"))
+        .collect();
+    assert_eq!(kinds, Vec::<&String>::new());
+}
+
+// Property (race): while another session holds `day_pass` a run changes nothing and says so; while one holds the job
+// lock of a table, that table and the one that reads it stay, and the others reach L. A table in state `rebuilding` and
+// a table with no `derived` row are left out the same way. After the locks are free the next run does what is left.
+// Source of truth: the locks that the test takes, and the checkpoints.
+#[tokio::test]
+async fn locks_keep_a_second_run_out() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    let other = session(&rig).await;
+    lock(&other, "day_pass").await;
+    let run = day::run(rig.job(), after(D), ONE).await.unwrap();
+    assert!(run.is_none(), "{run:?}");
+    assert_eq!(rig.checkpoints().await, all_at(D - 1));
+    let unlock = "SELECT pg_advisory_unlock(hashtext('day_pass'))";
+    other.execute(unlock, &[]).await.unwrap();
+
+    lock(&other, "day:author_day").await;
+    rig.checkpoint("deletion", D - 1, "rebuilding").await;
+    rig.pg("DELETE FROM derived WHERE tbl = 'author_relay'")
+        .await;
+    rig.run(D).await;
+    let mut left = all_but(
+        D,
+        &[
+            ("author_day", D - 1, "ok"),
+            ("active_authors", D - 1, "ok"),
+            ("deletion", D - 1, "rebuilding"),
+        ],
+    );
+    left.retain(|row| row.0 != "author_relay");
+    assert_eq!(rig.checkpoints().await, left);
+    let unlock = "SELECT pg_advisory_unlock(hashtext('day:author_day'))";
+    other.execute(unlock, &[]).await.unwrap();
+    rig.checkpoint("deletion", D - 1, "ok").await;
+    rig.checkpoint("author_relay", D - 1, "ok").await;
+    let report = rig.run(D).await;
+    let rest = vec!["author_day", "active_authors", "deletion", "author_relay"];
+    assert_eq!(steps(&report), [(D, rest)]);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+}
+
+/// Polls `run` until its pass has filled 50 rows of a `day_new` that is not the table `not`, and returns that table; then
+/// nobody polls it, so the run stands still between two of its statements until the test goes on with it.
+async fn hold<T>(rig: &Rig, mut run: Pin<&mut impl Future<Output = T>>, not: &str) -> String {
+    let filled = async {
+        loop {
+            let table = "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'day_new' \
+                         AND (SELECT count() >= 50 FROM day_new)";
+            match rig.read(table).await.first() {
+                Some(table) if table != not => return table.clone(),
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        _ = run.as_mut() => panic!("the run ended before the test held it"),
+        table = filled => table,
+    }
+}
+
+// Property (race): a run whose PostgreSQL session ends inside its day pass writes no row into the working tables of the
+// run that takes the lock after it: with the second run held inside its own pass, the first one goes on, sends no
+// slice and ends with the error of the lock, and the second one then gives each table its rows of the day once. Source
+// of truth: the 200 events and 200 sightings written here, 10 of each per hour, so a slice of 20 rows is one hour.
+#[tokio::test]
+async fn a_lost_session_sends_no_more() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString(char(number % 7 + 1), 32), {T} + 3600 * intDiv(number, 10), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} FROM numbers(200)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, toDateTime64({T}, 3, 'UTC'), {D}, 1 FROM events"
+    ))
+    .await;
+    let mut first = pin!(day::run(rig.job(), after(D), 20));
+    let of_first = hold(&rig, first.as_mut(), "").await;
+    let ended = rig
+        .db
+        .postgres()
+        .query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND objid::bigint = hashtext('day_pass')::bigint & 4294967295",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(ended.len(), 1);
+
+    let mut second = pin!(async {
+        loop {
+            // The lock is free only when the server has ended the first session.
+            if let Some(report) = day::run(rig.job(), after(D), 20).await.unwrap() {
+                return report;
+            }
+        }
+    });
+    hold(&rig, second.as_mut(), &of_first).await;
+    let error = first.await.unwrap_err().to_string();
+    assert!(error.contains("prove the job lock"), "{error}");
+    let report = second.await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    let sums = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay), \
+                       (SELECT count() FROM day_pairs), (SELECT count() FROM day_events), (SELECT count() FROM day_new)";
+    assert_eq!(rig.read(sums).await, ["200 200 200 200 200"]);
+}
+
+// Property (restricted): the user `collect`, which can insert and makes no table, cannot run the job: the run is an
+// error that names the refusal, every checkpoint stays, and no table changes. The job then runs as `admin`, the user of
+// `maintain` (docs/spec/security.md). Source of truth: the grants of migrations/clickhouse, the checkpoints.
+#[tokio::test]
+async fn needs_the_user_of_maintain() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    let empty = content(&rig).await;
+    let collect = rig.db.store_as("collect").await;
+    let refused = day::run(rig.job_on(&collect), after(D), ONE).await;
+    let text = refused.unwrap_err().to_string();
+    assert!(text.contains("ACCESS_DENIED"), "{text}");
+    assert_eq!(rig.checkpoints().await, all_at(D - 1));
+    assert_eq!(content(&rig).await, empty);
+    rig.run(D).await;
+    assert_eq!(rig.checkpoints().await, all_at(D));
+}
+
+/// One UTC day in milliseconds.
+const DAY_MS: i64 = 86_400_000;
+
+/// Epoch `number` of collect with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
+fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
+    let mut epoch = testkit::epoch(number);
+    let at = i64::from(ins) * DAY_MS + 1_000;
+    let policy = KindPolicy::all(Level::Full);
+    for e in events {
+        let raw = e.to_json();
+        let len = u64::try_from(raw.len()).unwrap();
+        let copy = Received {
+            relay,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: raw.into(),
+            recv_ms: at - 500,
+            permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+        };
+        epoch.push(admit(&copy, &policy, 1 << 20, |_| None).unwrap(), Seen::New);
+    }
+    testkit::seal(&mut epoch, at, at - 1_000);
+    epoch
+}
+
+async fn writer(collect: &Store) -> Writer {
+    let lock = collect.collect_lock().await.unwrap();
+    collect.collect_writer(lock).await.unwrap()
+}
+
+/// Ends `writer` with no clean end, and returns when its session is gone: the lock is free and the mark false.
+async fn cut(rig: &Rig, writer: Writer) {
+    drop(writer);
+    while rig.db.store().collect_locked().await.unwrap() {
+        tokio::task::yield_now().await;
+    }
+    assert!(!rig.db.store().collect_clean().await.unwrap());
+}
+
+/// Runs a chain of collect with one empty epoch on the insert day `ins` to its normal end, which sets the clean-stop
+/// mark.
+async fn clean_end(collect: &Store, ins: i32) {
+    let writer = writer(collect).await.with_inputs(Inputs {
+        clock: Arc::new(Manual::new(i64::from(ins) * DAY_MS + 1_000)),
+        ..Inputs::default()
+    });
+    let (items, rx) = tokio::sync::mpsc::channel(1);
+    drop(items);
+    let (acks, _) = tokio::sync::watch::channel(None);
+    chain::run(rx, writer, acks).await.unwrap();
+}
+
+/// The closed days at 00:15 UTC after the insert day `day`: the job and `doctor` give the same.
+async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
+    let store = rig.db.store();
+    let days = day::closed_days(store, after(day)).await.unwrap();
+    let doctor = doctor::closed_days(store, day + 1).await.unwrap();
+    assert_eq!(days, doctor);
+    days
+}
+
+// Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
+// not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
+// row of that epoch; a `batch` row of collect with `ins` D + 1 closes D, and the job then counts the events of the cut
+// epoch too. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
+// that the writer of collect writes here, and the count of their events.
+#[tokio::test]
+async fn closure() {
+    let rig = Rig::new().await;
+    rig.pg("UPDATE collect_stop SET clean = false").await;
+    let relay = canonical("wss://closure.example").unwrap();
+    let relay = rig.db.store().relay_id(&relay, "operator").await.unwrap();
+    let events = synthetic(5);
+    let collect = rig.db.store_as("collect").await;
+    let idle = |report: &Report| {
+        assert_eq!(steps(report), []);
+        assert!(report.closed < Some(D), "{report:?}");
+    };
+
+    let mut first = writer(&collect).await;
+    let whole = epoch(1, &events[..2], relay, D);
+    first.commit(&whole).await.unwrap();
+    rig.ch("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
+        .await;
+    let half = epoch(2, &events[2..], relay, D);
+    first.commit(&half).await.unwrap_err();
+    cut(&rig, first).await;
+    rig.ch("ALTER TABLE sightings DROP CONSTRAINT held").await;
+    assert_eq!(closed(&rig, D).await, Vec::<i32>::new());
+    idle(&rig.run(D).await);
+
+    let mut next = writer(&collect).await;
+    assert_eq!(next.complete_journal().await.unwrap().len(), 1);
+    cut(&rig, next).await;
+    assert_eq!(closed(&rig, D).await, Vec::<i32>::new());
+    idle(&rig.run(D).await);
+    assert_eq!(rig.checkpoints().await, all_at(D - 1));
+
+    let mut next = writer(&collect).await;
+    next.commit(&epoch(3, &[], relay, D + 1)).await.unwrap();
+    cut(&rig, next).await;
+    assert_eq!(closed(&rig, D + 1).await, [D]);
+    rig.run(D + 1).await;
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    let counts = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay)";
+    assert_eq!(rig.read(counts).await, ["5 5"]);
+
+    clean_end(&collect, D + 1).await;
+    assert_eq!(closed(&rig, D + 1).await, [D, D + 1]);
+    rig.run(D + 1).await;
+    assert_eq!(rig.checkpoints().await, all_at(D + 1));
+}
+
+// Property: the closed days of the job are those of `doctor` in each case of the tests `doctor::day_closure`,
+// `doctor::lost_session_keeps_day_open` and `doctor::journal_keeps_day_open`: an empty record, no `batch` row, one of the
+// same day and one of a later day, a day that has not ended, a cut writer, a clean end, the next take of the lock, a
+// running import with its lock and without it, a live writer that lost its lock session, a journal row, and a checked
+// day. Source of truth: the days written by hand from docs/spec/statistics.md#day-job; `closed` compares the two.
+#[tokio::test]
+async fn closure_is_doctor_closure() {
+    let rig = Rig::new().await;
+    let none = Vec::<i32>::new();
+    assert_eq!(closed(&rig, D + 4).await, none, "an empty record");
+    rig.pg("UPDATE collect_stop SET clean = false").await;
+    rig.write(&one_of_each(D, 1)).await;
+    assert_eq!(closed(&rig, D + 1).await, none, "no batch row");
+    let batch = |epoch: i32, writer: &str, ins: i32| {
+        format!(
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({epoch}, '{writer}', now(), {ins}, 1, 1)"
+        )
+    };
+    rig.pg(&batch(1, "collect", D)).await;
+    assert_eq!(closed(&rig, D + 1).await, none, "a batch of the same day");
+
+    // A live writer without its session: the lock is free, and the epoch that it sealed on D is not written.
+    let collect = rig.db.store_as("collect").await;
+    let mut live = writer(&collect).await;
+    rig.pg(
+        "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+         AND classid = x'6262636f'::bigint::oid AND objid = x'6c6c6563'::bigint::oid",
+    )
+    .await;
+    while rig.db.store().collect_locked().await.unwrap() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(closed(&rig, D + 1).await, none, "a lost lock session");
+    let relay = RelayId(1);
+    // The first call finds the dead session, a later one takes the lock again.
+    while live.commit(&epoch(2, &[], relay, D + 1)).await.is_err() {}
+    assert_eq!(closed(&rig, D).await, [D]);
+    assert_eq!(closed(&rig, D + 3).await, [D], "D + 1 has no later batch");
+    assert_eq!(closed(&rig, D - 1).await, none, "D has not ended");
+    cut(&rig, live).await;
+    assert_eq!(closed(&rig, D + 3).await, [D], "a cut writer");
+    rig.pg(&format!(
+        "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (9, {}, 0, '')",
+        D + 1
+    ))
+    .await;
+    assert_eq!(closed(&rig, D + 3).await, [D], "a journal row");
+    rig.pg("DELETE FROM epoch_journal").await;
+    clean_end(&collect, D + 2).await;
+    let four = [D, D + 1, D + 2, D + 3];
+    assert_eq!(closed(&rig, D + 3).await, four, "a clean end");
+
+    let import = session(&rig).await;
+    lock(&import, "import:7").await;
+    rig.pg("INSERT INTO job (name, state) VALUES ('import:7', 'running')")
+        .await;
+    assert_eq!(closed(&rig, D + 3).await, none, "an import with no batch");
+    rig.pg(&batch(100, "import:7", D + 2)).await;
+    assert_eq!(closed(&rig, D + 3).await, [D, D + 1], "a running import");
+    drop(import);
+    while closed(&rig, D + 3).await.len() < 4 {}
+
+    let live = writer(&collect).await;
+    assert_eq!(closed(&rig, D + 3).await, [D, D + 1], "the next take");
+    cut(&rig, live).await;
+    let checks = doctor::check_day(rig.db.store(), D, SystemTime::now(), ONE).await;
+    assert!(checks.unwrap().is_some());
+    assert_eq!(closed(&rig, D + 3).await, [D + 1], "D is checked");
+}
