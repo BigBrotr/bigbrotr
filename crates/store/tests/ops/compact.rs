@@ -908,43 +908,114 @@ async fn waits_for_a_left_rewrite() {
     assert!(report.snapshot > 0);
 }
 
-/// A read of `events` with the id `id` that holds every part that was active at its start, so the engine keeps them on
-/// disk when a rewrite replaces them, for 300 s or until the test kills it (`kill_held`). The time is in the other side
-/// of a cross join: 600 rows of `numbers`, one per block, with 0.5 s of sleep each, which the engine builds before it
-/// reads `events`; the query takes its parts when it starts. So the time does not depend on the rows of `events`: a
-/// sleep in the read of `events` would ask for more than the 3 s per block that the engine allows, since a part of a
-/// few hundred rows is one block, and fail at once (measured on 26.8.59.11: a part of 340 rows held for as long as the
-/// query ran).
-fn hold_events(db: &TempDb, id: &str) -> tokio::task::JoinHandle<()> {
-    let (ch, id) = (db.clickhouse().clone(), id.to_owned());
-    tokio::spawn(async move {
-        // Killed by the test: its error is the expected end.
-        let _ = ch
-            .query(
-                "SELECT count() FROM events AS e CROSS JOIN \
-                   (SELECT number FROM numbers(600) WHERE sleepEachRow(0.5) = 0 SETTINGS max_block_size = 1) AS n \
-                 WHERE NOT ignore(e.content)",
-            )
-            .with_setting("query_id", id)
-            .execute()
-            .await;
-    })
+/// A read of `events` that holds every part that was active at its start, so the engine keeps them on disk when a
+/// rewrite replaces them, until the test ends it (`release`) or drops it. The time is in the other side of a cross
+/// join: 7,200 rows of `numbers`, one per block, with 0.5 s of sleep each (1 h), which the engine builds before it reads
+/// `events`; the query takes its parts when it starts. So the time does not depend on the rows of `events`: a sleep in
+/// the read of `events` would ask for more than the 3 s per block that the engine allows, since a part of a few hundred
+/// rows is one block, and fail at once (measured on 26.8.59.11: a part of 340 rows held for as long as the query ran).
+struct HeldRead {
+    id: String,
+    /// A client that no request used yet, for the kill of `drop` on a runtime of its own.
+    killer: clickhouse::Client,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// Kills the read of `hold_events` with the id `id`, which must still run: what it held was on disk until here.
-async fn kill_held(db: &TempDb, id: &str) {
-    let running: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM system.processes WHERE query_id = ?")
-        .bind(id)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(
-        running, 1,
-        "the held read {id} ended before the test killed it"
-    );
-    kill(db, id).await;
+impl HeldRead {
+    /// Starts the read and returns once it holds each active part of `events`: its `refcount` is 1 with no read.
+    async fn start(db: &TempDb) -> HeldRead {
+        let id = format!("hold_{}", db.name());
+        let (ch, query_id) = (db.clickhouse().clone(), id.clone());
+        let task = tokio::spawn(async move {
+            // Killed by the test: its error is the expected end.
+            let _ = ch
+                .query(
+                    "SELECT count() FROM events AS e CROSS JOIN \
+                       (SELECT number FROM numbers(7200) WHERE sleepEachRow(0.5) = 0 SETTINGS max_block_size = 1) \
+                       AS n \
+                     WHERE NOT ignore(e.content)",
+                )
+                .with_setting("query_id", query_id)
+                .execute()
+                .await;
+        });
+        until_running(db, &id).await;
+        within("the read holds the parts of events", async {
+            loop {
+                let free: u64 = db
+                    .clickhouse()
+                    .query(
+                        "SELECT countIf(refcount < 2) FROM system.parts \
+                         WHERE active AND database = currentDatabase() AND table = 'events'",
+                    )
+                    .fetch_one()
+                    .await
+                    .unwrap();
+                if free == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
+        let user: String = db
+            .clickhouse()
+            .query("SELECT currentUser()")
+            .fetch_one()
+            .await
+            .unwrap();
+        HeldRead {
+            id,
+            killer: db.clickhouse_as(&user),
+            task: Some(task),
+        }
+    }
+
+    /// Kills the read, which must still run: what it held was on disk until here.
+    async fn release(mut self, db: &TempDb) {
+        let running: u64 = db
+            .clickhouse()
+            .query("SELECT count() FROM system.processes WHERE query_id = ?")
+            .bind(&self.id)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(
+            running, 1,
+            "the held read {} ended before the test killed it",
+            self.id
+        );
+        kill(db, &self.id).await;
+        self.task.take().unwrap().await.unwrap();
+    }
+}
+
+impl Drop for HeldRead {
+    /// A test that fails before `release` kills the read here: else the drop of `TempDb` (`DROP DATABASE … SYNC`)
+    /// waits for its hour. Drop cannot await, and the runtime of a test is single-threaded: the kill runs on a thread
+    /// with a runtime of its own, as the drop of `TempDb` does, with a client of its own.
+    fn drop(&mut self) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        task.abort();
+        let (ch, id) = (self.killer.clone(), self.id.clone());
+        let killed = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(
+                ch.query("KILL QUERY WHERE query_id = ? SYNC")
+                    .bind(id)
+                    .execute(),
+            )
+            .map_err(|e| e.to_string())
+        })
+        .join();
+        if !matches!(killed, Ok(Ok(()))) {
+            eprintln!("held read {}: not killed: {killed:?}", self.id);
+        }
+    }
 }
 
 /// The bytes on disk of the active parts of one partition: the bytes that its rewrite replaces.
@@ -1061,9 +1132,7 @@ async fn replaced_wait_limit() {
         bytes(&db, Table::Events, part(b)).await,
         parts(&db, Table::Events, part(b)).await,
     );
-    let id = format!("hold_{}", db.name());
-    let read = hold_events(&db, &id);
-    until_running(&db, &id).await;
+    let read = HeldRead::start(&db).await;
     let at_once = || {
         with_go_ahead(
             &db,
@@ -1073,8 +1142,7 @@ async fn replaced_wait_limit() {
     let first = at_once().await.unwrap();
     let after_first = parts(&db, Table::Events, part(b)).await;
     let second = at_once().await.unwrap();
-    kill_held(&db, &id).await;
-    read.await.unwrap();
+    read.release(&db).await;
     assert_eq!(keys(&first.done), vec![(Table::Events, part(a))]);
     assert_eq!(
         first.replaced_left,
@@ -1115,9 +1183,7 @@ async fn pause_in_replaced_wait() {
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let other = parts(&db, Table::Events, part(b)).await;
-    let id = format!("hold_{}", db.name());
-    let read = hold_events(&db, &id);
-    until_running(&db, &id).await;
+    let read = HeldRead::start(&db).await;
     let held = Held::new(&db, Disk::None, Bulk::MayStart).await;
     let report = held
         .during(run_with(
@@ -1149,14 +1215,13 @@ async fn pause_in_replaced_wait() {
                         other,
                         "the second partition was rewritten beside the old parts of the first"
                     );
-                    kill_held(&db, &id).await;
+                    read.release(&db).await;
                 })
             },
         ),
     )
     .await
     .unwrap();
-    read.await.unwrap();
     assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
     assert_eq!(report.replaced_left, None);
 }
@@ -1176,7 +1241,6 @@ async fn later_merge_not_waited() {
     let a = "2025-01";
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     let replaced = parts(&db, Table::Events, part(a)).await;
-    let id = format!("hold_{}", db.name());
     let mut read = None;
     let report = with_go_ahead(
         &db,
@@ -1212,8 +1276,7 @@ async fn later_merge_not_waited() {
                     .await;
                     write(&db, Table::Events, start(a), 1_000, 10).await;
                     write(&db, Table::Events, start(a), 2_000, 10).await;
-                    read = Some(hold_events(&db, &id));
-                    until_running(&db, &id).await;
+                    read = Some(HeldRead::start(&db).await);
                     db.clickhouse()
                         .query(&format!(
                             "OPTIMIZE TABLE events PARTITION ID '{}' FINAL",
@@ -1238,8 +1301,7 @@ async fn later_merge_not_waited() {
         .fetch_one()
         .await
         .unwrap();
-    kill_held(&db, &id).await;
-    read.unwrap().await.unwrap();
+    read.unwrap().release(&db).await;
     assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
     assert_eq!(report.replaced_left, None);
     assert_eq!(report.stopped, None);
