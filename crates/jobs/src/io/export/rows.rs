@@ -117,8 +117,8 @@ const STEP_ROWS: u64 = 1_000_000;
 /// No row weighs less, so a whole step is longer than a file: each step ends one file at least.
 const WEIGHT_MIN: u64 = 135;
 const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
-/// The ids of a relay in one span of `created_at`. Its events are the ones in a set of `IN`, which never spills to
-/// disk and takes four times the memory above 524,288 ids.
+/// The ids of a relay in one span of `created_at`: a set of `IN`, which never spills to disk and takes four times the
+/// memory above 524,288 ids.
 const SPAN_IDS: u64 = 500_000;
 
 impl Source {
