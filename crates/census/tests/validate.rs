@@ -985,17 +985,17 @@ async fn two_passes(host: Host) -> (Vec<i64>, Vec<CheckStatus>, u64) {
         upgraded == eoses && sleeping + eoses >= passes
     });
     let turns = paused.turns.as_ref();
-    let round = checks.round(&store, turns, T0, T0 + 5 * MIN);
-    let validated = async {
+    let round = Box::pin(checks.round(&store, turns, T0, T0 + 5 * MIN));
+    let validated = Box::pin(async {
         let tally = validate::pass(&dialer, &store, &lock, turns).await;
         tally.unwrap().passed
-    };
+    });
     let both = async {
         match host {
             Host::OnePort | Host::TwoPorts => tokio::join!(round, validated),
             Host::RelayFull => (round.await, validated.await),
             Host::Step1 => {
-                let (round, tested) = tokio::join!(round, tester.pass(&store, turns));
+                let (round, tested) = tokio::join!(round, Box::pin(tester.pass(&store, turns)));
                 tested.unwrap();
                 let written = catch_all_hosts(&db).await.len();
                 (round, u64::try_from(written).unwrap())
