@@ -6,6 +6,7 @@ pub mod cursor;
 mod error;
 pub mod filter;
 pub mod plan;
+mod slice;
 mod walk;
 
 use std::time::Duration;
@@ -20,7 +21,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use cursor::Cursor;
-pub use error::{Estimate, ReadError};
+pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{Filter, Order};
 pub use plan::Plan;
 
@@ -108,12 +109,9 @@ impl Query {
         let limit = usize::from(f.limit);
         let mut items: Vec<walk::Body> = Vec::new();
         if limit > 0 {
-            let mut reads = walk::Reads::new(self, plan, budget);
-            reads
-                .walk(f, page, limit + 1, |batch| {
-                    items.extend(batch);
-                    items.len() <= limit
-                })
+            // one row more than the page shows whether a next page is there
+            items = walk::Reads::new(self, plan, budget)
+                .page(f, page, limit + 1)
                 .await?;
         }
         let next = match items.get(limit.wrapping_sub(1)) {
@@ -137,16 +135,8 @@ impl Query {
     pub async fn count(&self, f: &Filter, budget: Budget) -> Result<Count, ReadError> {
         let (plan, _) = self.admit(f, None, budget)?;
         let as_of_ms = self.as_of().await?;
-        let mut count = 0u64;
-        let mut reads = walk::Reads::new(self, plan, budget);
-        reads
-            .walk::<walk::Id>(f, None, walk::COUNT_BATCH, |batch| {
-                count += u64::try_from(batch.len()).unwrap_or(u64::MAX);
-                true
-            })
-            .await?;
         Ok(Count {
-            count,
+            count: walk::Reads::new(self, plan, budget).count(f).await?,
             plan,
             as_of_ms,
         })
