@@ -3,17 +3,19 @@
 //!
 //! Every `READ_EVERY` (`Setup::every`) it reads the registry, the probe fields and the coverage, stops the actor of each
 //! relay that is no longer `active` (`registry::stops`), gives the live places (`relays::place`), starts an actor for
-//! each relay that has none, also at the start of the role, probes each relay with no class, and runs `plan::next`. A window that the plan opens is loaded into the dedupe map with one
-//! scan, which gives the local set of each NIP-77 session in it; each `Assign::History` becomes `Handle::history`.
+//! each relay that has none, also at the start of the role, probes each relay with no class, and runs `plan::next`. A
+//! window that the plan opens is loaded into the dedupe map with one scan, which gives the local set of each NIP-77
+//! session in it; each `Assign::History` becomes `Handle::history`.
 //!
 //! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
 //! left"); an id that history brings into it later is not in that count, and closes no window. The plan knows no density
 //! before a range is read, so it opens the whole free range, `Runner::measure` counts it and the part that
 //! `plan::fit_around` gives opens; the plan runs again after each window that opens, as its sessions depend on the cut.
 //!
-//! The spot checks of the walks (docs/spec/collect.md#spot-checks) are answered by `Checker`, on a task of its own: a
-//! walk that waits for its ids holds what is left of a page reservation, and a step of the plan can load a window for
-//! minutes (docs/spec/flow.md#idle-pools).
+//! The spot checks (docs/spec/collect.md#spot-checks) get their ids from `Checker`, on a task of its own: a session that
+//! waits for them holds permits, and a step of the plan can load a window for minutes (docs/spec/flow.md#idle-pools).
+//! A relay whose session failed its check is judged at the first step after the record holds that end (`Runner::judge`):
+//! the rules "3 in a row" and "Depth limit" read every history end since its probe, also those before a restart.
 //!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
@@ -69,6 +71,7 @@ use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_store::Store;
+use bigbrotr_store::coverage::{Held, HistoryEnd};
 use bigbrotr_store::dedupe::{self, WindowId};
 use bigbrotr_store::disk::{self, PartitionSize};
 use bigbrotr_store::governor::Neg;
@@ -88,10 +91,12 @@ use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Assign, Inputs};
 use super::scheduler::registry;
-use super::spot;
+use super::scheduler::samples::{self, After};
+use super::spot::{self, Sampled};
 use super::stages;
 use crate::config;
 use crate::date::{now_ms, unix_ms, unix_s};
+use crate::metrics::{SpotKind, SpotResult};
 
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
@@ -127,9 +132,12 @@ const PROBE_AGAIN: Duration = Duration::from_secs(7 * 86_400);
 /// Step 4 of the probe asks the newest known id with `created_at` at most this far before now: step 3 asked nothing
 /// newer (docs/spec/collect.md#class).
 const PROBE_BEFORE_S: u64 = 3_600;
-/// The reads of the newest known id that run at once. The read of a relay with no sighting goes through all of
+/// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
+/// Up to this many ids that a session named in its window, one read gives the ids held elsewhere of the whole window: it
+/// holds that many more than a sample, about 1 MB.
+const POOL_NAMED: usize = 20_000;
 
 /// The addresses of a relay with no live place on any of them are looked up again after this long (start value): a relay
 /// can move to another address.
@@ -339,7 +347,10 @@ pub(super) struct Runner {
     probing: HashSet<RelayId>,
     /// The relays that wait for their probe: a probe takes a socket of the history pool.
     unprobed: BTreeSet<RelayId>,
-    /// Held by each read of a newest known id of a probe.
+    /// The relays with a history session that ended `violation` or `inconsistent`, with its end in Unix seconds, until
+    /// `judge` has read it back.
+    failed: BTreeMap<RelayId, u64>,
+    /// Held by each read of the ids of step 4 of a probe.
     probe_reads: Arc<Semaphore>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
@@ -394,6 +405,7 @@ impl Runner {
             neg_errors: HashMap::new(),
             probing: HashSet::new(),
             unprobed: BTreeSet::new(),
+            failed: BTreeMap::new(),
             probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             probed_tx,
             probed_rx,
@@ -421,6 +433,7 @@ impl Runner {
         checks: mpsc::UnboundedReceiver<SpotCheck>,
     ) {
         let checker = Checker {
+            whole: POOL_NAMED,
             store: Arc::clone(&self.parts.store),
             hub: self.parts.hub.clone(),
             map: Arc::clone(&self.parts.map),
@@ -466,13 +479,14 @@ impl Runner {
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
         }
-        let probes = match self.probes(now).await {
+        let mut probes = match self.probes(now).await {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, "probe fields not read; no history in this step");
                 return;
             }
         };
+        self.judge(&mut probes).await;
         if let Some(since) = self.setup.since {
             if let Err(e) = self.plan(now, since, &probes).await {
                 tracing::warn!(error = %e, "the plan did not run in this step");
@@ -850,7 +864,13 @@ impl Runner {
             .probes(&relays)
             .await?
             .into_iter()
-            .map(|p| (p.relay, p))
+            .map(|mut p| {
+                // The tick of the relay status rows writes what `judge` found: until then the row has the old values.
+                if let Some(after) = self.parts.board.judged_of(p.relay) {
+                    apply(after, &mut p);
+                }
+                (p.relay, p)
+            })
             .collect();
         for relay in relays {
             let p = probes.get(&relay);
@@ -870,6 +890,58 @@ impl Runner {
         Ok(probes)
     }
 
+    /// The class and the depth limit of each relay with a failed session that the record holds now
+    /// (docs/spec/collect.md#spot-checks, "What a failed check does"): a change goes to the tick of the relay status rows
+    /// and into `probes`. A read that fails is read again at the next step.
+    async fn judge(&mut self, probes: &mut BTreeMap<RelayId, pg::Probed>) {
+        for (relay, ended) in self.failed.clone() {
+            // A relay with no actor waits: its row keeps its class until the next one.
+            let Some(p) = probes.get_mut(&relay) else {
+                continue;
+            };
+            let (Some(class), Some(probed_at)) = (p.probe.class, p.probe.probed_at) else {
+                self.failed.remove(&relay);
+                continue;
+            };
+            let recent = SystemTime::UNIX_EPOCH
+                + Duration::from_secs(ended.saturating_sub(samples::RECENT_OK_S));
+            let ends = match self
+                .parts
+                .store
+                .history_ends(relay, probed_at.min(recent))
+                .await
+            {
+                Ok(ends) => ends,
+                Err(e) => {
+                    tracing::warn!(error = %e, relay = relay.0, "history ends not read; read again at the next step");
+                    continue;
+                }
+            };
+            let failed = |e: &HistoryEnd| {
+                e.ended >= ended && matches!(e.status, Status::Violation | Status::Inconsistent)
+            };
+            if !ends.iter().any(failed) {
+                continue;
+            }
+            self.failed.remove(&relay);
+            let before = After {
+                class,
+                depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
+            };
+            let after = samples::class_after(class, unix_s(probed_at), &ends);
+            if after != before {
+                tracing::info!(
+                    relay = relay.0,
+                    class = ?after.class,
+                    depth_limit = after.depth_limit,
+                    "failed spot checks change what history asks until the next probe"
+                );
+                self.parts.board.judged(relay, after);
+                apply(after, p);
+            }
+        }
+    }
+
     /// Probes the relays that wait for it, as many as the history pool has sockets.
     fn probe_next(&mut self, now: SystemTime) {
         for _ in 0..self.history_room() {
@@ -880,9 +952,9 @@ impl Runner {
         }
     }
 
-    /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h,
-    /// when it has one (`Store::newest_id`); the pool of ids held elsewhere for a relay with none comes with the spot
-    /// checks (#586). A read that fails probes nothing: the next read of the probes tries again.
+    /// Probes `relay`. Step 4 asks the newest id that the relay gave here with `created_at` at or below `now` − 1 h
+    /// (`Store::newest_id`); of a relay that gave none, ids of the last 24 h that other relays gave
+    /// (`samples::probe_window`). A read that fails probes nothing: the next read of the probes tries again.
     fn probe(&mut self, relay: RelayId, now: SystemTime) {
         if !read_actors(&self.parts.actors).contains_key(&relay) {
             return;
@@ -894,24 +966,28 @@ impl Runner {
             Arc::clone(&self.parts.actors),
         );
         let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
+        let (window, seed) = (samples::probe_window(until), self.spread.hash_one(relay.0));
         tokio::spawn(async move {
-            let newest = {
+            let ids = async {
                 let _read = reads.acquire().await;
-                store.newest_id(relay, until).await
+                if let Some(id) = store.newest_id(relay, until).await? {
+                    return Ok(vec![id]);
+                }
+                let limit = u32::try_from(samples::SAMPLE).unwrap_or(u32::MAX);
+                let held = store.held_elsewhere(relay, window, limit, seed).await?;
+                Ok::<_, bigbrotr_store::Error>(samples::elsewhere(&held, window, seed))
             };
-            let probed = match newest {
-                Ok(id) => {
+            let probed = match ids.await {
+                Ok(ids) => {
                     // The actor of now: a registry change can have stopped the one of the step.
-                    let result = read_actors(&actors)
-                        .get(&relay)
-                        .map(|h| h.probe(id.into_iter().collect()));
+                    let result = read_actors(&actors).get(&relay).map(|h| h.probe(ids));
                     match result {
                         Some(r) => r.await.ok(),
                         None => None,
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, relay = relay.0, "newest known id not read; probed at the next read");
+                    tracing::warn!(error = %e, relay = relay.0, "ids of the probe not read; probed at the next read");
                     None
                 }
             };
@@ -935,12 +1011,22 @@ impl Runner {
             auth_required: Some(p.probe.auth_required),
             broad_filters_refused: broad_filters(&p),
         };
+        if let Some(result) = broad_result(&p) {
+            self.parts
+                .board
+                .spot(relay, now_ms(), SpotKind::Probe, result);
+        }
         let written = {
             let _rows = self.parts.board.write().await;
-            self.parts.store.write_probe(relay, now, &probe).await
+            let written = self.parts.store.write_probe(relay, now, &probe).await;
+            if written.is_ok() {
+                self.parts.board.unjudged(relay);
+            }
+            written
         };
         match written {
             Ok(()) => {
+                self.failed.remove(&relay);
                 self.neg_errors.remove(&relay);
                 tracing::info!(relay = relay.0, class = ?p.probe.class, "relay probed");
             }
@@ -1733,6 +1819,10 @@ impl Runner {
             "history session ends"
         );
         let status = e.status;
+        if matches!(status, Status::Violation | Status::Inconsistent) {
+            let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
+            self.failed.insert(run.relay, ended);
+        }
         self.parts.hub.end(session, moves, bodies);
         if self.parts.stage.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
@@ -2007,10 +2097,12 @@ impl Runner {
     }
 }
 
-/// Answers the spot checks of the walks (docs/spec/collect.md#spot-checks), one at a time in the order they come, on a
-/// task beside the runner: a walk holds what is left of a page reservation until it has its answer, so the answer waits
-/// for no plan step and no end of a session (docs/spec/flow.md#idle-pools).
+/// Answers the spot checks (docs/spec/collect.md#spot-checks), one at a time in the order they come, on a task beside
+/// the runner: a session holds permits for the answer until it has its ids, so the answer waits for no plan step and no
+/// end of a session (docs/spec/flow.md#idle-pools).
 struct Checker {
+    /// `POOL_NAMED`.
+    whole: usize,
     store: Arc<Store>,
     hub: Hub,
     map: SharedMap,
@@ -2023,42 +2115,134 @@ impl Checker {
     /// Runs until the runner ends it.
     async fn run(self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
         while let Some(check) = checks.recv().await {
-            let ids = match self.ids(&check).await {
+            let (known, elsewhere) = match self.ids(&check).await {
                 Ok(ids) => ids,
                 Err(e) => {
-                    // Nothing tested proves nothing: the walk covers no part of this stretch or below it. The walk
-                    // goes on, as no answer fails the check but a served id.
+                    // Nothing tested proves nothing: the session covers no part of this stretch or below it. It goes
+                    // on, as no answer fails the check but a served id.
                     let top = check.stretch.window.t_to;
                     self.hub.unproved(check.session, top);
-                    let why = "known ids not read; the walk covers nothing from here down";
+                    let why =
+                        "ids of a spot check not read; the session covers nothing from here down";
                     tracing::warn!(error = %e, session = check.session.0, top, "{why}");
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 }
             };
-            // No actor: its relay left the registry, and its stop ends the walk.
-            if let Some(h) = read_actors(&self.actors).get(&check.relay) {
-                h.check(check.session, ids);
+            let SpotCheck {
+                session,
+                relay,
+                stretch,
+                of_neg,
+            } = check;
+            let sampled = |asked| {
+                self.hub
+                    .sampled(session, Sampled::new(stretch.window, asked))
+            };
+            match of_neg {
+                Some((mut samples, reply)) => {
+                    samples.elsewhere.clone_from(&elsewhere);
+                    sampled(vec![
+                        (SpotKind::Need, samples.need.clone()),
+                        (SpotKind::Have, samples.have.clone()),
+                        (SpotKind::Elsewhere, elsewhere),
+                    ]);
+                    let _ = reply.send(samples);
+                }
+                None => {
+                    let ids = known.iter().chain(&elsewhere).copied().collect();
+                    sampled(vec![
+                        (SpotKind::Walk, known),
+                        (SpotKind::Elsewhere, elsewhere),
+                    ]);
+                    // No actor: its relay left the registry, and its stop ends the walk.
+                    if let Some(h) = read_actors(&self.actors).get(&relay) {
+                        h.check(session, ids);
+                    }
+                }
             }
         }
     }
 
-    /// The ids of a spot check: a sample of the missing known ids of its stretch, from a read of the known ids of the
-    /// stretch at the check (`relay_set`), so a walk holds none of them between two checks. None with provenance
-    /// `off`, which keeps no relay's ids.
-    async fn ids(&self, check: &SpotCheck) -> Result<Vec<EventId>, bigbrotr_store::Error> {
-        if !self.provenance {
-            return Ok(Vec::new());
+    /// The ids of a spot check: of a walk a sample of the missing known ids of its stretch, from a read of the known
+    /// ids of the stretch at the check (`relay_set`), so a walk holds none of them between two checks; and of each
+    /// session the ids held elsewhere. None with provenance `off`, which keeps no relay's ids.
+    async fn ids(
+        &self,
+        check: &SpotCheck,
+    ) -> Result<(Vec<EventId>, Vec<EventId>), bigbrotr_store::Error> {
+        let window = check.stretch.settled();
+        if !self.provenance || window.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        let window = check.stretch.window;
-        let known = relay_set(&self.store, &self.map, window, check.relay, true).await?;
-        let map = super::admit::read_map(&self.map);
         let seed = self.spread.hash_one((check.session.0, window.t_from));
-        Ok(spot::missing_known(
-            &known,
-            &check.stretch,
-            |id| Some(map.known_id(id)?.kind()),
-            seed,
-        ))
+        let (mut own, mut known) = (Vec::new(), Vec::new());
+        if check.of_neg.is_none() {
+            own = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+            let map = super::admit::read_map(&self.map);
+            let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
+            known = spot::missing_known(&own, &check.stretch, kind_of, seed);
+        }
+        let pool = self.elsewhere(check, window, seed).await?;
+        let mut elsewhere = samples::elsewhere(&pool, window, seed);
+        // The store cannot see a sighting of the relay itself that waits in an open epoch: the map can.
+        if check.of_neg.is_some() {
+            let sampled = pool.iter().filter(|h| elsewhere.contains(&h.id));
+            for at in sampled.map(|h| h.created_at).collect::<BTreeSet<_>>() {
+                let second = Window {
+                    t_from: at,
+                    t_to: at.saturating_add(1),
+                };
+                own.extend(relay_set(&self.store, &self.map, second, check.relay, true).await?);
+            }
+        }
+        let own: HashSet<EventId> = own
+            .into_iter()
+            .map(|(_, id)| id)
+            .filter(|id| elsewhere.contains(id))
+            .collect();
+        elsewhere.retain(|id| !own.contains(id));
+        Ok((known, elsewhere))
+    }
+
+    /// The pool of the ids of `window` that other relays gave and the relay of `check` did not. The store cuts its
+    /// answer at a limit, the most replicated first, before the ids that the session itself named leave it: those are
+    /// popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample are
+    /// left of a cut answer. A session that named many reads `window` in the spans of `relay_set`, so a read holds the
+    /// ids of one of them at most, as that one does (`beside`).
+    async fn elsewhere(
+        &self,
+        check: &SpotCheck,
+        window: Window,
+        seed: u64,
+    ) -> Result<Vec<Held>, bigbrotr_store::Error> {
+        let stretch = &check.stretch;
+        let spans: Vec<Window> = if stretch.named.within(window) <= self.whole {
+            vec![window]
+        } else {
+            read_spans(window).collect()
+        };
+        let mut pool = Vec::new();
+        for span in spans {
+            let mut limit = stretch.named.within(span).saturating_add(samples::SAMPLE);
+            loop {
+                let asked = u32::try_from(limit).unwrap_or(u32::MAX);
+                let mut held = self
+                    .store
+                    .held_elsewhere(check.relay, span, asked, seed)
+                    .await?;
+                let whole = held.len() < limit;
+                stretch.absent(&mut held);
+                // A wanted id of the session whose body another relay gave since: the relay announced it.
+                held.retain(|h| !self.hub.open_in(check.session, &h.id));
+                if whole || held.len() >= samples::SAMPLE {
+                    held.truncate(samples::SAMPLE);
+                    pool.append(&mut held);
+                    break;
+                }
+                limit = limit.saturating_mul(4);
+            }
+        }
+        Ok(pool)
     }
 }
 
@@ -2090,7 +2274,8 @@ fn read_length(window: Window) -> u64 {
 }
 
 /// The most that sessions in the open window `w` read beside it at once: two reads of `relay_set`, one for the start of
-/// a session and one for a spot check, each with the list of the densest span of `density`.
+/// a session and one for a spot check, each with the list of the densest span of `density`. The ids held elsewhere of a
+/// check are read after its `relay_set`, and are of one span too (`Checker::elsewhere`).
 fn beside(density: &[(Window, u64)], w: Window) -> u64 {
     let length = read_length(w);
     let starts = density
@@ -2200,6 +2385,26 @@ fn broad_filters(p: &Probed) -> Option<bool> {
         }
     }
     flag
+}
+
+/// How step 4 of a probe went, when it asked an id: a relay that serves one after an empty broad answer fails it.
+fn broad_result(p: &Probed) -> Option<SpotResult> {
+    p.steps.iter().find_map(|step| match *step {
+        Step::Ids {
+            end, served, asked, ..
+        } if asked > 0 => Some(match end {
+            _ if served > 0 => SpotResult::Failed,
+            StepEnd::Eose => SpotResult::Passed,
+            StepEnd::Closed { .. } | StepEnd::Lost | StepEnd::Violation => SpotResult::NotCheckable,
+        }),
+        _ => None,
+    })
+}
+
+/// Gives the probe fields `p` what the failed sessions since that probe changed.
+fn apply(after: After, p: &mut pg::Probed) {
+    p.probe.class = Some(after.class);
+    p.depth_limit = after.depth_limit.and_then(|d| i64::try_from(d).ok());
 }
 
 /// Adds to the store read `stored` each of the runner's `pending` ends that no entry of its relay `holds`, and keeps in

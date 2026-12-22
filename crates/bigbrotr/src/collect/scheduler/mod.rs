@@ -18,13 +18,6 @@ pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;
 pub(crate) mod registry;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the held-elsewhere sample, the probe pool and the class after failures wait for #2281"
-    )
-)]
 pub(crate) mod samples;
 pub(crate) mod unserved;
 

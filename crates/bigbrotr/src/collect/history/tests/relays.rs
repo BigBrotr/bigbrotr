@@ -23,7 +23,7 @@ async fn replay(relays: usize, corpus: Vec<Event>, class: ReplayClass) -> bigbro
         relays,
         rate: Rate::off(),
         hostile: Vec::new(),
-        classes: vec![class],
+        classes: vec![class; relays],
         served_log: None,
     })
     .await

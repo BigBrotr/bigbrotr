@@ -171,8 +171,8 @@ fn shares_match_spec() {
 }
 
 // Property (#1828): `[resources] new_connections_per_second` is 20 by default, a whole number from 1 to 1,000 from the
-// file with its line as origin, and marked as not applied by collect of this build (#1918); 0, a negative number,
-// 1,001, a string and a float are each one `type` error on the key (exit 2). The collect plan holds the cold quota of
+// file with its line as origin, and applied by this build; 0, a negative number, 1,001, a string and a float are each
+// one `type` error on the key (exit 2). The collect plan holds the cold quota of
 // one relay: 1/8 of the cold total. Source of truth: docs/spec/config.md#resources (the row of the key) and #defaults,
 // docs/spec/flow.md#permits (row "cold per relay"), `bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND` (the start value
 // of the pace).
@@ -196,10 +196,7 @@ fn new_connections_pace_is_checked() {
         bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND
     );
     assert_eq!(row["origin"], "default");
-    assert!(
-        row["not_applied"].as_str().unwrap().contains("#1918"),
-        "{row}"
-    );
+    assert!(row["not_applied"].is_null(), "{row}");
     let plan = &doc["collect"];
     let total = plan["cold_total_bytes"].as_u64().unwrap();
     assert_eq!(plan["cold_per_relay_bytes"].as_u64().unwrap(), total / 8);
@@ -1161,14 +1158,7 @@ fn shares_worked_cases() {
             assert!(message.contains(&format!("({named},")), "{case}: {message}");
             continue;
         }
-        // Collect of this build reads only a list (#1410): `"discovered"` is the one error, and the plan is printed.
-        if relays_of(case).contains("discovered") {
-            assert_eq!(code, 2, "{case}: {doc}");
-            assert_eq!(doc["errors"].as_array().unwrap().len(), 1, "{case}: {doc}");
-            assert_eq!(doc["errors"][0]["rule"], "this-build", "{case}");
-        } else {
-            assert_eq!(code, 0, "{case}: {doc}");
-        }
+        assert_eq!(code, 0, "{case}: {doc}");
         let c = &doc["collect"];
         assert_eq!(c["socket_room"].as_f64().unwrap(), number(room), "{case}");
         let sockets = format!("{} + {} = {}", c["live"], c["history_pool"], c["sockets"]);
@@ -1214,12 +1204,11 @@ fn live_first_under_memory() {
 }
 
 /// Property: on the default file every value has the origin of the example, the `setup` line names only the open
-/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3; its
-/// `relays = "discovered"` is the one error, `this-build`, as collect of this build reads only a list (#1410), so the
-/// exit codes are read on the same file with one listed relay. Source of truth: the default file of
-/// docs/spec/config.md#example-default and the output of the example of docs/spec/config.md#config-check, read from
-/// the spec text; keys of later releases in the example (`keep`, `auth`, `[census.publish]`, `[rank]`) are named here
-/// and must be the only ones missing. `relays_see` is the `User-Agent` constant of net, and names no operator contact.
+/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3. Source of
+/// truth: the default file of docs/spec/config.md#example-default and the output of the example of
+/// docs/spec/config.md#config-check, read from the spec text; keys of later releases in the example (`keep`, `auth`,
+/// `[census.publish]`, `[rank]`) are named here and must be the only ones missing. `relays_see` is the `User-Agent`
+/// constant of net, and names no operator contact.
 #[test]
 fn check_origins() {
     let text = spec("config.md");
@@ -1250,19 +1239,8 @@ fn check_origins() {
     assert!(rows.len() >= 15, "{rows:?}");
     let path = named("default", &file_text);
     let (code, doc) = check(&path, &["--strict"]);
-    assert_eq!(code, 2, "{doc}");
-    let rules: Vec<&Value> = doc["errors"].as_array().unwrap().iter().collect();
-    assert_eq!(rules.len(), 1, "{doc}");
-    assert_eq!(rules[0]["rule"], "this-build");
-    assert_eq!(rules[0]["line"], 9);
+    assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"], serde_json::json!([]));
-    let listed_text = file_text.replace(
-        "relays = \"discovered\"",
-        "relays = [\"wss://relay.example.com\"]",
-    );
-    let listed = named("default-listed", &listed_text);
-    let (code, doc_listed) = check(&listed, &["--strict"]);
-    assert_eq!(code, 0, "{doc_listed}");
     let got: Vec<(String, String)> = doc["values"]
         .as_array()
         .unwrap()
@@ -1319,9 +1297,9 @@ fn check_origins() {
             env.push(("BIGBROTR_HEARTBEAT_URL_FILE", secret.as_path()));
         }
         let host = Host { env: &env, ..PLAIN };
-        let (code, json) = run(&listed, &["--strict"], true, &host);
+        let (code, json) = run(&path, &["--strict"], true, &host);
         assert_eq!(code, 0);
-        let (_, shown) = run(&listed, &[], false, &host);
+        let (_, shown) = run(&path, &[], false, &host);
         let doc: Value = serde_json::from_str(&json).unwrap();
         (doc["setup"].clone(), shown)
     };
@@ -1340,7 +1318,7 @@ fn check_origins() {
     // provenance = "off": a warning, so --strict exits 3.
     let off = named(
         "provenance-off",
-        &listed_text.replace("# provenance = \"all\"", "provenance = \"off\""),
+        &file_text.replace("# provenance = \"all\"", "provenance = \"off\""),
     );
     let (code, doc) = check(&off, &["--strict"]);
     assert_eq!(code, 3, "{doc}");

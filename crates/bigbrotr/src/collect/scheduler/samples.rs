@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, Window};
+use bigbrotr_store::coverage::{Held, HistoryEnd};
 
 /// A check asks at most this many ids, all of them when there are fewer.
 pub(crate) const SAMPLE: usize = 20;
@@ -20,16 +21,6 @@ pub(crate) const RECENT_OK_S: u64 = 7 * 86_400;
 pub(crate) struct Known {
     pub(crate) id: EventId,
     pub(crate) kind: Kind,
-}
-
-/// An id that the archive holds from other relays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Held {
-    pub(crate) id: EventId,
-    pub(crate) kind: Kind,
-    pub(crate) created_at: u64,
-    /// The relays that gave it to this installation.
-    pub(crate) copies: u32,
 }
 
 /// The sample of a claim checked at random: the need ids whose body is known, the have ids, the missing known ids
@@ -103,25 +94,13 @@ pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<EventId
     pool.into_iter().take(SAMPLE).map(|h| h.id).collect()
 }
 
-/// The pool of probe step 4 for a relay with no known id (docs/spec/collect.md#class): ids held elsewhere with
-/// `created_at` in the last 24 h and at most `now − 1 h`.
-pub(crate) fn probe_pool(held: &[Held], now: u64, seed: u64) -> Vec<EventId> {
-    let window = Window {
-        t_from: now.saturating_sub(86_400),
-        t_to: now.saturating_sub(3_600).saturating_add(1),
-    };
-    elsewhere(held, window, seed)
-}
-
-/// A closed history session of one relay, as `class_after` reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Ended {
-    pub(crate) method: Method,
-    pub(crate) status: Status,
-    /// The window asked, from `filter` when the written one is empty.
-    pub(crate) asked: Window,
-    /// When it ended, Unix seconds.
-    pub(crate) ended: u64,
+/// The window of the ids that step 4 of the probe asks of a relay with no known id (docs/spec/collect.md#class): ids
+/// held elsewhere with `created_at` in the last 24 h and at most `until`, now − 1 h.
+pub(crate) fn probe_window(until: u64) -> Window {
+    Window {
+        t_from: until.saturating_sub(86_400 - 3_600),
+        t_to: until.saturating_add(1),
+    }
 }
 
 /// The class and the depth limit of a relay.
@@ -131,19 +110,24 @@ pub(crate) struct After {
     pub(crate) depth_limit: Option<u64>,
 }
 
-/// The class and the depth limit after the sessions of the relay since its last probe, oldest first; `probed` is the
-/// class the probe gave, and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the class
+/// The class and the depth limit after `ends`, the history sessions of the relay in the order of their end: those since
+/// its last probe at `probed_at`, and before them those of the last `RECENT_OK_S`, which only show the windows that it
+/// serves. `class` is the one of its row: the class that the probe gave, or the one that this rule left there, which the
+/// same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the class
 /// that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status ends
 /// the run. An `inconsistent` `req` session whose asked window lies below the window of an `ok` `req` session that
 /// ended in the `RECENT_OK_S` before it does not count: its top becomes the depth limit and the class stays
 /// (docs/spec/collect.md#spot-checks).
-pub(crate) fn class_after(probed: Class, since_probe: &[Ended]) -> After {
-    let mut class = probed;
+pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {
+    let mut class = class;
     let mut run = 0;
     let mut depth_limit: Option<u64> = None;
-    for (i, e) in since_probe.iter().enumerate() {
+    for (i, e) in ends.iter().enumerate() {
+        if e.ended < probed_at {
+            continue;
+        }
         if e.method == Method::Req && e.status == Status::Inconsistent {
-            let below_recent_ok = since_probe[..i].iter().any(|o| {
+            let below_recent_ok = ends[..i].iter().any(|o| {
                 o.method == Method::Req
                     && o.status == Status::Ok
                     && o.ended.saturating_add(RECENT_OK_S) >= e.ended
@@ -213,7 +197,9 @@ mod tests {
     use bigbrotr_core::policy::{ENCRYPTED, Selector};
     use bigbrotr_core::{KindPolicy, Level};
 
-    use super::{After, Ended, Held, Known, Reservoir, class_after, elsewhere, probe_pool, random};
+    use super::{
+        After, Held, HistoryEnd, Known, Reservoir, class_after, elsewhere, probe_window, random,
+    };
 
     /// The restricted set as the table of docs/spec/collect.md#restricted lists it, not the constant of `core`.
     const RESTRICTED: [u16; 4] = [4, 78, 1059, 30078];
@@ -329,7 +315,7 @@ mod tests {
             let set = |v: Vec<EventId>| v.into_iter().collect::<HashSet<_>>();
             assert_eq!(set(random(&ids, seed)), want);
             assert_eq!(set(elsewhere(&held, window, seed)), want);
-            assert_eq!(set(probe_pool(&held, NOW, seed)), want);
+            assert_eq!(set(elsewhere(&held, probe_window(NOW - 3_600), seed)), want);
         }
     }
 
@@ -357,11 +343,11 @@ mod tests {
                 .map(|h| h.id).collect();
             check("elsewhere", &got, &eligible)?;
             let now = NOW - DAY + at;
-            let got = probe_pool(&others, now, seed);
+            let got = elsewhere(&others, probe_window(now - 3_600), seed);
             let eligible = others.iter()
                 .filter(|h| !restricted(h.kind) && h.created_at + DAY >= now && h.created_at + 3_600 <= now)
                 .map(|h| h.id).collect();
-            check("probe_pool", &got, &eligible)?;
+            check("probe window", &got, &eligible)?;
         }
     }
 
@@ -430,18 +416,20 @@ mod tests {
                 ..h(5, 9, NOW - 7_200)
             },
         ];
-        let mut got = probe_pool(&edges, NOW, 1);
+        let mut got = elsewhere(&edges, probe_window(NOW - 3_600), 1);
         got.sort();
         assert_eq!(got, vec![id(2), id(3)]);
     }
 
     // Property: 3 `violation` or `inconsistent` sessions in a row of the method of the class move `nip77` to `paged`
     // and `paged` to `live`; any other final status ends the run; an `inconsistent` `req` window below a recent `ok`
-    // `req` window writes a depth limit (the highest top), keeps the class and does not count in the run.
+    // `req` window writes a depth limit (the highest top), keeps the class and does not count in the run. A session
+    // that ended before the probe, 10 days ago here, counts in no run and gives no depth limit; an `ok` one of the 7
+    // days before the inconsistent window still says what the relay serves.
     // Source of truth: docs/spec/collect.md#spot-checks ("What a failed check does", "Depth limit") and #class.
     #[test]
     fn class_after_case_table() {
-        let s = |method, status, t_from: u64, ended: u64| Ended {
+        let s = |method, status, t_from: u64, ended: u64| HistoryEnd {
             method,
             status,
             asked: Window {
@@ -455,7 +443,7 @@ mod tests {
         let deep = NOW - 200 * DAY;
         let recent = NOW - 2 * DAY;
         let after = |class, depth_limit| After { class, depth_limit };
-        let cases: Vec<(&str, Class, Vec<Ended>, After)> = vec![
+        let cases: Vec<(&str, Class, Vec<HistoryEnd>, After)> = vec![
             (
                 "no session",
                 Class::Nip77,
@@ -650,8 +638,41 @@ mod tests {
                 after(Class::Paged, None),
             ),
         ];
-        for (name, probed, since_probe, want) in cases {
-            assert_eq!(class_after(probed, &since_probe), want, "{name}");
+        for (name, probed, ends, want) in cases {
+            assert_eq!(class_after(probed, NOW - 10 * DAY, &ends), want, "{name}");
+        }
+
+        let failures = [NOW - 2 * DAY, NOW - DAY, NOW].map(|at| s(req, odd, recent, at));
+        for (name, probed_at, ends, want) in [
+            (
+                "1 of 3 before the probe",
+                NOW - DAY,
+                failures.to_vec(),
+                after(Class::Paged, None),
+            ),
+            (
+                "the first in the second of the probe",
+                NOW - 2 * DAY,
+                failures.to_vec(),
+                after(Class::Live, None),
+            ),
+            (
+                "an ok before the probe shows the depth",
+                NOW - DAY,
+                vec![s(req, ok, recent, NOW - 2 * DAY), s(req, odd, deep, NOW)],
+                after(Class::Paged, Some(deep + DAY)),
+            ),
+            (
+                "a depth limit before the probe is cleared",
+                NOW - DAY,
+                vec![
+                    s(req, ok, recent, NOW - 3 * DAY),
+                    s(req, odd, deep, NOW - 2 * DAY),
+                ],
+                after(Class::Paged, None),
+            ),
+        ] {
+            assert_eq!(class_after(Class::Paged, probed_at, &ends), want, "{name}");
         }
     }
 }

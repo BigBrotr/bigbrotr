@@ -1,5 +1,5 @@
-//! The collect role (docs/spec/collect.md#role): the start path, one actor per listed relay, the admission stage, the
-//! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
+//! The collect role (docs/spec/collect.md#role): the start path, one actor per collected relay, the admission stage,
+//! the chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
 //! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
 //! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
@@ -11,7 +11,8 @@
 //! from start step 2, the pause for a migration announcement and the resume as after a start
 //! (docs/spec/collect.md#start-stop-crash, "An upgrade"), the same pause for a prune that removes bodies, whose resume
 //! takes the collect lock again and loads a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
-//! `default` and `[collect.kinds]`.
+//! `default` and `[collect.kinds]`; every `active` relay of the registry under the live budget (`relays`), and the
+//! connection budget that the roles and the CLI share (`budget`).
 
 mod admit;
 mod budget;
@@ -376,7 +377,7 @@ impl Inputs<'_> {
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let (hub, toward, checks) = admit::Hub::new();
-        let board = rows::Board::default();
+        let board = rows::Board::counting(handles.bigbrotr.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let admission = admit::Admission {

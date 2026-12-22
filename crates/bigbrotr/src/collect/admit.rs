@@ -25,7 +25,7 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{Fingerprints, Report, SessionEnd, SessionOpen, Skipped};
+use bigbrotr_net::actor::{Fingerprints, Report, Samples, SessionEnd, SessionOpen, Skipped};
 use bigbrotr_net::addr;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
@@ -43,7 +43,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::fetch;
 use super::scheduler::unserved::{Tallies, Tally};
-use super::spot::{Claims, Stretch, Verdict};
+use super::spot::{Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 
 /// How often the stage tries to move W.
@@ -128,14 +128,16 @@ pub(super) enum Toward {
     },
 }
 
-/// The walk `session` of `relay` waits for the ids of the spot check of `stretch` (`Handle::check`), with what is left
-/// of a page reservation in its hands. It goes to `history::Checker` and not to the runner, whose plan step can take
-/// minutes.
+/// `session` of `relay` waits for the ids of the spot check of `stretch`, with permits for their answer in its hands. It
+/// goes to `history::Checker` and not to the runner, whose plan step can take minutes.
 #[derive(Debug)]
 pub(super) struct SpotCheck {
     pub(super) session: SessionId,
     pub(super) relay: RelayId,
     pub(super) stretch: Stretch,
+    /// A NIP-77 session: its need and have samples, and the reply of `Report::Samples`. `None` for a walk
+    /// (`Handle::check`).
+    pub(super) of_neg: Option<(Samples, oneshot::Sender<Samples>)>,
 }
 
 /// A body that came for a session of the runner: `server` served it, at `at_ms`.
@@ -195,6 +197,8 @@ struct HubState {
     /// The top of the highest stretch of each walk whose known ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
+    /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
+    sampled: HashMap<SessionId, Sampled>,
 }
 
 impl Hub {
@@ -320,7 +324,7 @@ impl Hub {
     }
 
     /// The Tally of `session` holds `id` open.
-    fn open_in(&self, session: SessionId, id: &EventId) -> bool {
+    pub(super) fn open_in(&self, session: SessionId, id: &EventId) -> bool {
         self.state().tallies.open_in(session, id)
     }
 
@@ -360,13 +364,34 @@ impl Hub {
         }
     }
 
-    /// Gives `check` to `history::Checker` when the runner runs its walk: else nobody waits for it.
-    fn spot_check(&self, check: SpotCheck) {
+    /// Gives `check` to `history::Checker` when the runner runs its session, else gives it back: nobody waits for it.
+    fn spot_check(&self, check: SpotCheck) -> Option<SpotCheck> {
         let s = self.state();
-        if !s.closed && s.sessions.contains(&check.session) {
-            // A checker that has ended answers nothing: the stop of the actor ends the walk.
-            let _ = self.checks.send(check);
+        if s.closed || !s.sessions.contains(&check.session) {
+            return Some(check);
         }
+        // A checker that has ended answers nothing: the stop of the actor ends the session.
+        let _ = self.checks.send(check);
+        None
+    }
+
+    /// The ids of a check of `session`, before the actor gets them: the stage counts what comes of them.
+    pub(super) fn sampled(&self, session: SessionId, sampled: Sampled) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) {
+            s.sampled.insert(session, sampled);
+        }
+    }
+
+    /// A copy of `id` came on `session`.
+    fn copy(&self, session: SessionId, id: &EventId) {
+        if let Some(sampled) = self.state().sampled.get_mut(&session) {
+            sampled.copy(id);
+        }
+    }
+
+    fn take_sampled(&self, session: SessionId) -> Option<Sampled> {
+        self.state().sampled.remove(&session)
     }
 
     /// The known ids of a stretch of the walk `session` with the top `top` were not read for its spot check. Said
@@ -649,6 +674,7 @@ struct Open {
     /// copies of it) or a sweep. The runner can end it before the fallback answers of its last copies (`Hub::end`).
     runner: bool,
     asked: Asked,
+    started_ms: i64,
     /// Copies of the session that wait for a fallback answer: its final row waits for them.
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
@@ -669,6 +695,7 @@ impl Open {
             relay,
             runner,
             asked: Asked::default(),
+            started_ms: 0,
             pending: 0,
             out_of_filter: 0,
             fetched: BTreeMap::new(),
@@ -685,6 +712,17 @@ impl Open {
             Method::Live => Hold::Arrival,
             Method::Req if !self.runner => Hold::Arrival,
             Method::Req | Method::Neg | Method::Import => Hold::Window,
+        }
+    }
+
+    /// What this session claims of `window` at a spot check.
+    fn stretch(&self, window: bigbrotr_core::Window, saturated: Vec<u64>, named: Named) -> Stretch {
+        Stretch {
+            window,
+            started: u64::try_from(self.started_ms / 1_000).unwrap_or(0),
+            saturated,
+            kinds: self.asked.kinds.clone(),
+            named,
         }
     }
 }
@@ -822,6 +860,7 @@ impl Stage {
                 stretch,
                 saturated,
             } => {
+                self.checked(session, None);
                 if let Some(check) = self.spot_check(session, stretch, saturated)
                     && let Some(hub) = &self.hub
                 {
@@ -845,8 +884,28 @@ impl Stage {
             }
             Report::Samples { session, reply } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
-                if let Some(claims) = self.claims(session) {
-                    let _ = reply.send(claims.samples());
+                let hub = self.hub.clone();
+                if let Some(open) = self.sessions.get_mut(&session)
+                    && let Some(claims) = open.claims.as_mut()
+                {
+                    let (samples, named) = claims.samples();
+                    let window = open.asked.window();
+                    let check = SpotCheck {
+                        session,
+                        relay: open.relay,
+                        stretch: open.stretch(window, Vec::new(), named),
+                        of_neg: Some((samples, reply)),
+                    };
+                    let back = match hub {
+                        Some(hub) => hub.spot_check(check),
+                        None => Some(check),
+                    };
+                    // No checker: the claims of the session itself are still tested.
+                    if let Some((samples, reply)) = back.and_then(|c| c.of_neg)
+                        && reply.send(samples).is_ok()
+                    {
+                        self.tested(session);
+                    }
                 }
                 Ok(())
             }
@@ -887,6 +946,7 @@ impl Stage {
                     .entry(o.session)
                     .or_insert_with(|| Open::new(o.relay, runner));
                 open.asked = Asked::parse(&o.filter);
+                open.started_ms = o.started_ms;
                 if o.method == Method::Req && runner {
                     open.walked = Some(Vec::new());
                 }
@@ -898,10 +958,20 @@ impl Stage {
                     None => Ok(()),
                 }
             }
-            Report::SessionEnd(e) => {
+            Report::SessionEnd(mut e) => {
+                // An actor that stops opens no gap (`net::actor::Stop`), and its relay can come back to the registry
+                // in this run: the live coverage that ended here is a gap like any other.
+                if e.method == Method::Live
+                    && e.status == Status::Interrupted
+                    && e.gap_from_ms == Some(None)
+                    && e.started_ms < e.ended_ms
+                {
+                    e.gap_from_ms = Some(Some(e.ended_ms));
+                }
                 if let Some(from) = e.gap_from_ms {
                     self.board.gap(e.relay, from);
                 }
+                self.checked(e.session, Some(&e));
                 if e.method == Method::Neg {
                     self.verdict(&e).await?;
                 }
@@ -951,6 +1021,11 @@ impl Stage {
         let open = self.sessions.entry(session).or_insert_with(|| {
             Open::new(copy.relay(), hub.as_ref().is_some_and(|h| h.runs(session)))
         });
+        if let Some(hub) = hub
+            && open.runner
+        {
+            hub.copy(session, &copy.event().id);
+        }
         if !open.asked.matches(copy.event()) {
             // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
             let (relay, id) = (copy.relay(), copy.event().id);
@@ -1056,16 +1131,35 @@ impl Stage {
             .into_iter()
             .partition(|(at, _)| *at >= window.t_from);
         open.walked = Some(below);
+        let named = Named::Returned(returned.into_iter().map(|(at, id)| (id, at)).collect());
         Some(SpotCheck {
             session,
             relay: open.relay,
-            stretch: Stretch {
-                window,
-                saturated,
-                kinds: open.asked.kinds.clone(),
-                returned: returned.into_iter().map(|(_, id)| id).collect(),
-            },
+            stretch: open.stretch(window, saturated, named),
+            of_neg: None,
         })
+    }
+
+    /// The actor of the NIP-77 session `session` got its samples.
+    fn tested(&mut self, session: SessionId) {
+        if let Some(claims) = self.claims(session) {
+            claims.answered();
+        }
+    }
+
+    /// The last spot check of `session` has its result: its session went on, or ended with `end`.
+    fn checked(&mut self, session: SessionId, end: Option<&SessionEnd>) {
+        let Some(sampled) = self.hub.as_ref().and_then(|h| h.take_sampled(session)) else {
+            return;
+        };
+        self.tested(session);
+        let Some(open) = self.sessions.get(&session) else {
+            return;
+        };
+        let at_ms = end.map_or_else(|| self.clock.now_ms(), |e| e.ended_ms);
+        for (kind, result) in sampled.results(end.map(|e| (e.status, e.window))) {
+            self.board.spot(open.relay, at_ms, kind, result);
+        }
     }
 
     /// The end of a NIP-77 session as its actor reported it (`spot::Verdict`). Its `neg` sightings go to the writer
@@ -1737,6 +1831,16 @@ impl Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
             kinds,
+        }
+    }
+
+    /// The asked window of a history session, whose `since` and `until` are both included.
+    fn window(&self) -> bigbrotr_core::Window {
+        let t_from = self.since.unwrap_or(0);
+        let top = self.until.map_or(t_from, |u| u.saturating_add(1));
+        bigbrotr_core::Window {
+            t_from,
+            t_to: top.max(t_from),
         }
     }
 

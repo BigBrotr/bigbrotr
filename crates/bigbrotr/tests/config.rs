@@ -119,20 +119,15 @@ fn collect_verdict(path: &PathBuf) -> (Option<i32>, Value) {
 }
 
 /// Property: `config check` and the start of collect give one verdict on each hostile file: a file the check refuses
-/// makes collect exit 2 at its check with every error message of the check, among them a file with no relay list
-/// (collect's line "collect of this build reads only a list of relays"), an unknown key, a refused storage rule, a
-/// value past each limit and a file that cannot be read; a file at each limit passes both; and a file changed after
-/// its check is judged as it is when collect starts. Source of truth: docs/spec/config.md#config-check ("A role runs
-/// the same code at start and never starts with a file that `config check` refuses") and the acceptance of #1410.
+/// makes collect exit 2 at its check with every error message of the check: an unknown key, a refused storage rule, a
+/// value past each limit and a file that cannot be read; a file at each limit passes both, and so does one with no
+/// relay list, which means every relay of the registry (`relays = "discovered"`); and a file changed after its check is
+/// judged as it is when collect starts. Source of truth: docs/spec/config.md#config-check ("A role runs the same code
+/// at start and never starts with a file that `config check` refuses").
 #[test]
 fn check_and_collect_agree() {
     let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
     let refused = [
-        ("memory-only", "[resources]\nmemory = \"7GB\"\n".to_owned()),
-        (
-            "discovered",
-            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n".to_owned(),
-        ),
         (
             "unknown-key",
             format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
@@ -170,44 +165,29 @@ fn check_and_collect_agree() {
             );
         }
     }
-    let path = named("agree-memory-only", &refused[0].1);
-    let (_, doc) = check(&path, &[]);
-    assert_eq!(doc["errors"][0]["rule"], "this-build", "{doc}");
-    assert!(
-        doc["errors"][0]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("collect of this build reads only a list of relays"),
-        "{doc}"
-    );
-    let shown = String::from_utf8(
-        bin()
-            .args(["config", "check"])
-            .arg(&path)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert!(
-        shown.contains(": collect of this build reads only a list of relays"),
-        "{shown}"
-    );
-    assert!(!shown.contains("did not run"), "{shown}");
-
-    // At each limit: both pass; collect goes on to the engines.
-    let at_limits = named(
-        "agree-at-limits",
-        &format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"6GB\"\n"),
-    );
-    let (out, doc) = check(&at_limits, &[]);
-    assert_eq!(out.status.code(), Some(0), "{doc}");
-    let (code, problem) = collect_verdict(&at_limits);
-    assert_eq!(
-        (code, &problem["type"]),
-        (Some(2), &"/docs/problems#engine-url".into()),
-        "{problem}"
-    );
+    // At each limit, and with no list: both pass; collect goes on to the engines.
+    let passed = [
+        (
+            "at-limits",
+            format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"6GB\"\n"),
+        ),
+        ("memory-only", "[resources]\nmemory = \"7GB\"\n".to_owned()),
+        (
+            "discovered",
+            "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n".to_owned(),
+        ),
+    ];
+    for (name, text) in &passed {
+        let path = named(&format!("agree-{name}"), text);
+        let (out, doc) = check(&path, &[]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {doc}");
+        let (code, problem) = collect_verdict(&path);
+        assert_eq!(
+            (code, &problem["type"]),
+            (Some(2), &"/docs/problems#engine-url".into()),
+            "{name}: {problem}"
+        );
+    }
 
     // A value that the check marks not applied in this build (the canary of the census, #1759) passes both.
     let unapplied = named(
@@ -231,8 +211,9 @@ fn check_and_collect_agree() {
     );
 
     // Changed after its check: collect judges the file it reads at its start.
-    std::fs::write(&at_limits, &refused[0].1).unwrap();
-    let (code, problem) = collect_verdict(&at_limits);
+    let changed = named("agree-at-limits", &passed[0].1);
+    std::fs::write(&changed, &refused[0].1).unwrap();
+    let (code, problem) = collect_verdict(&changed);
     assert_eq!(
         (code, &problem["type"]),
         (Some(2), &"/docs/problems#config".into()),
@@ -485,9 +466,10 @@ async fn collect_with(
 // process does with the same file: the level of the body of one event of each kind of `SENT` (`skip`: none), the
 // sightings, its disk threshold on `/metrics`, and the bytes that its governor counts in the month. A mark that stays
 // names the open issue that removes it. `since` and `bandwidth` show their effect only on history, after a plan step
-// of 30 s, and as a rate: their rows carry no mark, and the collect tests
-// `collect::scheduler::plan::tests::overflow_edges` (the window from `since`) and
-// `collect::flow::tests::bandwidth_caps_history` are their sources. Hostile: an ephemeral kind that no rule names comes
+// of 30 s, and as a rate, and `new_connections_per_second` and `connections` in what one relay or one hour gets: their
+// rows carry no mark, and the collect tests `collect::scheduler::plan::tests::overflow_edges` (the window from
+// `since`), `collect::flow::tests::bandwidth_caps_history`, `collect::flow::tests::pace::start_paced` and
+// `collect::relays::tests::live_budget_order` are their sources. Hostile: an ephemeral kind that no rule names comes
 // on the live socket. Source of truth: the rows of the collect process by SQL and its `/metrics`; the events signed
 // here; docs/spec/config.md#config-check (the note) and #kinds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -585,7 +567,12 @@ async fn not_applied_in_this_build() {
         for k in SENT {
             assert_eq!(kind_level(&doc, k), level(k), "{name}: --kind {k}: {doc}");
         }
-        for key in ["collect.since", "resources.bandwidth"] {
+        for key in [
+            "collect.since",
+            "resources.bandwidth",
+            "resources.connections",
+            "resources.new_connections_per_second",
+        ] {
             assert!(row(&doc, key)["not_applied"].is_null(), "{name}: {key}");
         }
         for why in doc["values"]

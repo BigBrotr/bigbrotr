@@ -23,11 +23,14 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, Hot, SessionMethod, SessionRow};
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -40,6 +43,7 @@ use super::super::flow::{self, Acting, Actors};
 use super::super::metrics;
 use super::super::relays::Sockets;
 use super::*;
+use crate::metrics::SpotLabel;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01, 2023-12-01 at 00:00.
 const OCT_1: u64 = 1_696_118_400;
@@ -407,6 +411,7 @@ struct Role {
     /// day.
     verdicts: metrics::AdmitMetrics,
     board: Board,
+    spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -507,6 +512,7 @@ impl Role {
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
         let shares = flow::Shares::default();
+        let spot_checks = Family::<SpotLabel, Counter>::default();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -517,7 +523,7 @@ impl Role {
             shares: shares.clone(),
             hub: Some(hub.clone()),
             refused: None,
-            board: Board::default(),
+            board: Board::counting(spot_checks.clone()),
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
             provenance: true,
@@ -868,6 +874,7 @@ impl Role {
             tally,
             verdicts,
             board: stage_board,
+            spot_checks,
             hold_chain,
             hold_neg_end,
             release,
@@ -898,6 +905,28 @@ impl Role {
 
     fn steps(&self) -> u64 {
         self.steps.load(Ordering::SeqCst)
+    }
+
+    /// The spot checks of every relay that counted `result` for a claim of `kind`.
+    fn spots(&self, kind: SpotKind, result: SpotResult) -> u64 {
+        self.spot_checks
+            .get_or_create(&SpotLabel { kind, result })
+            .get()
+    }
+
+    /// One tick of the relay status rows (`rows::Rows`), which this harness does not run.
+    async fn tick_rows(&self, db: &TempDb) {
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let rows = super::super::rows::Rows::start(
+            coordination,
+            self.table.clone(),
+            self.board.clone(),
+            Arc::clone(&self.actors),
+            self.shares.clone(),
+            self.cold.clone(),
+        )
+        .await;
+        rows.tick(SystemTime::now()).await;
     }
 
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
@@ -2484,6 +2513,7 @@ async fn broad_flag_after_restart() {
 
 mod asks;
 mod neg;
+mod probe;
 mod relays;
 mod retry;
 mod room;

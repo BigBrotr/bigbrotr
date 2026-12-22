@@ -74,7 +74,10 @@ async fn upgrades(key: usize) -> Vec<i64> {
         .collect();
     drop((sink, shared));
     loop {
-        tokio::task::yield_now().await;
+        // tokio polls the sockets once in 61 polls of tasks: so many for one read of the counters of every relay.
+        for _ in 0..61 {
+            tokio::task::yield_now().await;
+        }
         let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
             let c = n.counters(0);
             (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())

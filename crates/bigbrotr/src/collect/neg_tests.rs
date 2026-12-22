@@ -26,6 +26,7 @@ use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain;
+use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Ack;
@@ -40,7 +41,7 @@ use super::metrics;
 use super::rows::Board;
 use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Assign, Inputs};
-use super::scheduler::samples::{self, Held};
+use super::scheduler::samples;
 use super::scheduler::unserved::Tally;
 use crate::date::now_ms;
 

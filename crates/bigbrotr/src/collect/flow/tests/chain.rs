@@ -312,13 +312,14 @@ async fn cold_total_holds_history() {
 
 // chain::cold_relay_quota_ends_only_its_live and chain::cold_relay_quota_at_small_memory. Property: one replay relay
 // sends events of all 242 partitions live beside 3 relays of the current month: only it reaches the cold bytes that
-// the configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB, where a fixed 32 MB is
-// above the whole total) and stops its reads; the total never holds; its live session
-// ends by the pause limit and, once its rows went out and it read again, also after it filled its quota a second time,
-// it asks its gap as `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the
-// quota of one relay by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as `req`), docs/spec/collect.md#live
-// (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage − 120 s); the replay log of
-// the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions FINAL` by SQL; the sizes by hand:
+// the configuration gives one relay (32 MB on the load test machine; an eighth of the total at 6 GB, where a fixed
+// 32 MB is above the whole total) and stops its reads; the total never holds; its live session ends by the pause limit
+// and, once its rows went out and it read again, also after it filled its quota a second time, it asks its gap as
+// `req`; no live session of the other relays ends. Source of truth: docs/spec/flow.md#permits (the quota of one relay
+// by memory), docs/spec/flow.md#epoch (a pause over 10 s in 60 s ends the live session and the gap returns as `req`),
+// docs/spec/collect.md#live (rules 2 and 4: the restart after 60 s of reading, the gap from the end of live coverage −
+// 120 s); the replay log of the relays (the old-month bytes each sent, the `REQ` of the gap) and `sessions FINAL` by
+// SQL; the sizes by hand:
 // a pass of 242 events of 16 kB is 3.9 MB, so two passes more than the quota holds are over it and, at 6 GB, under the
 // total; and 64 more are 1 MB, over the 4 months of at most 11 events (0.7 MB) that the last epoch of a drain takes.
 // Hostile: the relay of 242 months, which sends more of them once it is read again. Restricted: the smallest memory.
