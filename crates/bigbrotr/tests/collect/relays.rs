@@ -19,8 +19,8 @@ async fn live_rows(db: &TempDb) -> Vec<(String, i64, i64)> {
 
 // Property: a collect with `relays = "discovered"` starts on an empty registry and follows it with no restart: a relay
 // that `relay add` puts there gets its live socket, one that turns `dormant` loses its socket at the next read and its
-// open session ends `interrupted`, and one that turns `active` again gets a new live session, whose first request asks
-// the time between from the end of the old one − 120 s. Source of truth: docs/spec/collect.md#relays (the read of
+// open session ends `interrupted`, one that turns `active` again gets a new live session, whose first request asks the
+// time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well. Source of truth: docs/spec/collect.md#relays (the read of
 // every 30 s) and #live ("Recovery after a gap"); the live subscriptions and the requests that the replay relay
 // counted, and `sessions FINAL` by SQL. Race: the relay turns `dormant` while its live session runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -41,13 +41,16 @@ async fn registry_change() {
     .await;
     assert_eq!(net.counters(0).upgrades.len(), 0);
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["--json", "relay", "add", &listed[0]])
-        .envs(env.iter().map(|(k, v)| (*k, v)))
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{said}");
+    let cli = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+    };
+    cli(&["relay", "add", &listed[0]]);
     live_open(&db, &c, 1).await;
     assert_eq!(net.live_subscriptions(0), 1);
 
@@ -58,11 +61,11 @@ async fn registry_change() {
             assert_eq!(db.postgres().execute(&sql, &[]).await.unwrap(), 1);
         }
     };
-    state("dormant").await;
-    wait_until("the live session ended", &c, || async {
+    let left = || async {
         live_rows(&db).await.iter().all(|(s, ..)| s != "open") && net.live_subscriptions(0) == 0
-    })
-    .await;
+    };
+    state("dormant").await;
+    wait_until("the live session ended", &c, left).await;
     let rows = live_rows(&db).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].0, "interrupted");
@@ -80,6 +83,13 @@ async fn registry_change() {
         reqs.iter().flat_map(|r| &r.filters).any(asks_gap)
     })
     .await;
+
+    let host = canonical(&listed[0]).unwrap().host().to_owned();
+    cli(&["relay", "block", &listed[0], &format!("--confirm={host}")]);
+    wait_until("the live session of the blocked relay ended", &c, left).await;
+    let rows = live_rows(&db).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[1].0, "interrupted");
     let (status, log) = c.term().await;
     assert!(status.success(), "{log}");
 }
