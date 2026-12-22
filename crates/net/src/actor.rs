@@ -290,7 +290,8 @@ pub struct Samples {
 pub struct Dial {
     pub relay: RelayId,
     pub kind: Kind,
-    /// Unix milliseconds at the start of the dial: the `at` of the row.
+    /// Unix milliseconds when the table counted the connection (`dial::Dialed::at_ms`), or at the start of a dial
+    /// that failed before that: the `at` of the row.
     pub at_ms: i64,
     /// The open sockets of the process to relays of the relay's host when the dial started (`Table::host_sockets`).
     pub host_sockets: usize,
@@ -314,6 +315,9 @@ pub struct Unopened {
     /// Empty but for an HTTP answer other than `101`.
     pub kept: Kept,
     pub phases: Phases,
+    /// The address that the dial reached before it failed (`dial::Failed::peer`); `None` when TCP failed or was
+    /// never tried.
+    pub peer: Option<SocketAddr>,
 }
 
 /// The first answer of a live `REQ`, for the `read` row of collect (docs/spec/census.md#health-evidence).
@@ -760,6 +764,9 @@ struct Running {
     /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
     /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
+    /// The levels of admission: `Shared::policy`, but in a spot check of the probe, whose copies pass the full
+    /// verification whatever their kind (`history::probe`).
+    policy: Arc<KindPolicy>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
@@ -839,7 +846,7 @@ impl Running {
     ) -> Result<Result<(Admitted, Permit), Reject>, ()> {
         self.received += 1;
         let limits = &shared.limits;
-        let (policy, fingerprints) = (Arc::clone(&shared.policy), Arc::clone(&shared.fingerprints));
+        let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
         let skips = self.skips_stored;
         let (r, verdict, skipped) = shared
@@ -917,6 +924,7 @@ impl<R> Ctx<R> {
             method,
             filter,
             kinds: Arc::clone(kinds),
+            policy: Arc::clone(&self.shared.policy),
             start: None,
             message_limit: false,
             saturated: Vec::new(),
@@ -1113,7 +1121,7 @@ impl<R: Resolve> Ctx<R> {
         stopped: &mut watch::Receiver<Option<Stop>>,
     ) -> Option<Result<dial::Dialed, Box<dial::Failed>>> {
         let s = &self.shared;
-        let at_ms = s.clock.unix_ms();
+        let started_ms = s.clock.unix_ms();
         let host_sockets = s.table.host_sockets(&self.url);
         let dialled = tokio::select! {
             biased;
@@ -1122,21 +1130,28 @@ impl<R: Resolve> Ctx<R> {
         };
         let outcome = match &dialled {
             _ if !s.evidence => None,
-            Ok(open) => Some(Ok(Opened {
-                peer: open.socket.peer,
-                family: open.family,
-                phases: open.phases,
-            })),
+            Ok(open) => Some((
+                open.at_ms,
+                Ok(Opened {
+                    peer: open.socket.peer,
+                    family: open.family,
+                    phases: open.phases,
+                }),
+            )),
             Err(failed) if matches!(failed.reason, DialError::Revisit | DialError::Paused(_)) => {
                 None
             }
-            Err(failed) => Some(Err(Unopened {
-                reason: failed.reason,
-                kept: failed.kept.clone(),
-                phases: failed.phases,
-            })),
+            Err(failed) => Some((
+                failed.at_ms.unwrap_or(started_ms),
+                Err(Unopened {
+                    reason: failed.reason,
+                    kept: failed.kept.clone(),
+                    phases: failed.phases,
+                    peer: failed.peer,
+                }),
+            )),
         };
-        if let Some(outcome) = outcome {
+        if let Some((at_ms, outcome)) = outcome {
             self.report(Report::Dial(Box::new(Dial {
                 relay: self.relay,
                 kind,

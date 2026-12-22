@@ -869,7 +869,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
             match frame {
                 Some(Some(Ok(Message::Text(text)))) => {
-                    self.ctx.served(text.len());
+                    self.ctx
+                        .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
                     let at = clock.unix_ms();
                     self.deliver(Some(text.as_bytes()), at, deadline).await;
                     break (Bytes::from(text), at);
@@ -881,10 +882,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let mark = limit.mark();
                     let unmarked = limit.unmarked();
                     if let Some(Mark::Head { head, bytes }) = mark {
+                        let read = bytes.saturating_add(unmarked);
+                        self.ctx.served(read);
                         self.deliver(Some(&head), clock.unix_ms(), deadline).await;
                         if let Some(s) = s.as_mut() {
                             s.messages += 1;
-                            s.bytes = s.bytes.saturating_add(bytes).saturating_add(unmarked);
+                            s.bytes = s.bytes.saturating_add(read);
                         }
                     }
                     if let Some(s) = s.as_mut() {
@@ -1060,9 +1063,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 impl<R> Ctx<R> {
-    /// A message of `len` bytes read on the history socket (`Status::served_today`).
-    fn served(&self, len: usize) {
-        let bytes = u64::try_from(len).unwrap_or(u64::MAX);
+    /// The `bytes` of a message read on the history socket (`Status::served_today`), also of one above the message
+    /// limit up to its drop.
+    fn served(&self, bytes: u64) {
         self.note(|s| s.served_today = s.served_today.saturating_add(bytes));
     }
 
