@@ -232,7 +232,7 @@ One file names the kinds: `config/kinds.tsv`, shipped in the binary as the seed 
 
 A kind that no line names has the family `other`, no NIP, no name and no mark. The NIP-01 class of a kind (regular, replaceable, addressable, ephemeral) is not in the file: it follows from the number.
 
-**One list.** `core::kinds` reads the file at compile time and gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them. The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, and the job SQL takes the restricted kinds as a parameter. The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when a source file under `crates/*/src/` holds an array of kind numbers outside `core::kinds`. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
+**One list.** `core::kinds` reads the file at compile time and gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them. The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, and the job SQL takes the restricted kinds as a parameter, and the withheld kinds, which are both sets together (`{withheld}`, 14 kinds: an anonymous reader gets no list and no view per key of them). The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when a source file under `crates/*/src/` holds an array of kind numbers outside `core::kinds`. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
 
 ```sql
 CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one per kind; ranges written out
@@ -603,7 +603,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 -- One headline value as the installation showed it after one closed insert day (statistics.md#headline-log)
 CREATE TABLE bigbrotr.headline_log (
-  ins    UInt16 CODEC(LZ4),                -- the cut: the closed insert day whose job had ended
+  insert_day Date CODEC(LZ4),              -- the cut: the closed insert day whose job had ended
   name   LowCardinality(String) CODEC(LZ4), -- the headline, from the fixed list of statistics.md#headline-log
   start  Date CODEC(LZ4),                  -- the first day of the period of the value; 1970-01-01: all time
   value  Float64 CODEC(LZ4),
@@ -611,7 +611,7 @@ CREATE TABLE bigbrotr.headline_log (
   relays_collected UInt32 CODEC(LZ4),
   low_coverage     UInt8 CODEC(LZ4),
   at     DateTime64(3) CODEC(LZ4)          -- when the row was written
-) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, ins)
+) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The keys of the events that one prune action removes, written before any delete (#prune-restart)
@@ -1570,8 +1570,9 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deleted, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the table's columns, summed over `ins`, plus `as_of`, and `relay_url` for a table with a relay column; where the section of the table lists the columns of its view, that list holds: `bb.replication` (`month, kind, k, n` with the denominators), `bb.overlap` (`month, relay_url, r2_url, n, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`) | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |
 | `bb.replication_summary`, `bb.relay_cover`, `bb.delay_summary`, `bb.relay_lag_summary`, `bb.retention_horizon` | scan | the columns that [statistics.md#summary-views](statistics.md#summary-views) lists | summaries of one small read each: nothing is stored for them (v0.4: the first two; v0.5: the others) |
+| `bb.relay` | scan | gains `software, version` (v0.5) | the `software` and `version` that the latest NIP-11 document of the relay states (`docs.facts` of the latest `nip11` row of `relay_latest`); NULL with no document |
 | `bb.kind_day` | scan | gains `name, nip, family` | the kind registry beside each kind ([#kind-registry](#kind-registry)); a kind with no row reads the family `other` (v0.4) |
-| `bb.headline_log` | scan | the columns of `headline_log` | one row per (`name`, `start`, `ins`) (`FINAL`) (v0.4) |
+| `bb.headline_log` | scan | the columns of `headline_log` | one row per (`name`, `start`, `insert_day`) (`FINAL`) (v0.4) |
 | `bb.rank`, `bb.rank_runs` | scan | `pubkey, position, rank, score, followers` and the counts at the cut, with the run columns; every run | the newest converged run only; `rank_runs` in full (v0.10, [statistics.md#rank](statistics.md#rank)) |
 | `bb.follow_span`, `bb.mutes`, `bb.author_counts` | scan, key | the edges with their spans; mute edges; `bb.author_counts`: `pubkey, posts, replies, reactions_recd, reports_recd, reports_sent, first_ca, as_of`, the counts summed and `first_ca` the minimum over `ins ≤ as_of` | v0.10 ([statistics.md#follow-span](statistics.md#follow-span)) |
 | `bb.derived_state` | scan | `tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated` | freshness of each derived table, the relay map version it was built with, and the oldest map version of the rows it keeps for removed months |

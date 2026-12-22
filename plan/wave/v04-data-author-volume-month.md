@@ -13,7 +13,7 @@ Depends on: #1995, v04-schema-catalogue
 
 **Acceptance**
 - [ ] `author_volume_month_equals_direct`: the fixture of `docs/spec/statistics.md#claim-tests`; every row of the table equals a direct query on `events`, for the scopes `kind`, `nip`, `family` and `all`
-- [ ] `author_volume::one_author_per_group`: an author with events of two kinds of one family counts once in the family and once in `all`, and is in `only` of the family and of no kind
+- [ ] `author_volume::one_author_per_group`: an author with events of two kinds of one family counts once in the family and once in `all`, and is in `in_no_other` of the family and of no kind
 - [ ] `author_volume::top_holds_the_largest`: with 1,001 authors of one kind, `top` holds the 1,000 largest counts in descending order and the view gives `top10` as the sum of the first ten
 - [ ] `author_volume::month_replaced`: a second run of the month after one more event of an author replaces the month: no row of the first run stays
 - [ ] `author_volume::moved_kind_reruns`: after `kinds` moves one kind to another family, the months with events of that kind are due and their rows show the new family; a month without that kind is not due

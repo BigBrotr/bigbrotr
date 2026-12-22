@@ -3,13 +3,13 @@ Type: Feature
 Labels: critical
 Milestone: v0.8
 Lane: data
-Depends on: v08-data-pass-facets, v04-data-ins-day-facets
+Depends on: v08-data-pass-facets, v04-data-seen-day-facets
 
 **Goal.** Two step files read `day_tags` and fill the tag and content facets of `facet_month` and the table `facet_day`, with the bound that keeps free text from filling a table.
 
 **Context.** `docs/spec/statistics.md#day-tags` (the statement of the tag facets, "The bound of free text": at least 3 keys and the 1,000 values with the most keys, per insert day and month; the denominators), `#facet-day` (the statement, what `keys` counts), `#level-raise` (both tables are marked for any kind raised from `meta`; `facet_month` for a content kind raised from `lean` to `full`). Measured for one test corpus day: 1.1 to 1.7 s and 0.7 to 1.0 s, under 0.80 GB.
 
-**Design.** `crates/jobs/sql/facet_month_tags.sql` and `facet_day.sql`, written for a range of insert days; both write into the `_next` of their table with the `size` and `hour` rows of #v04-data-ins-day-facets in one attach. The two bounds are parameters of the files (3 and 1,000; the tests set 2 and 2). The tables join the list of the level-raise rule and the roll-up list (`facet_month`). Ordinary edges: a value used by 2 keys (the row `''`), a tie at the last kept position (the lower value), a closed facet (`note`: never bounded), a day with no tagged event (no row). Out of scope: the views, the documents, a rebuild beyond the files of the day job.
+**Design.** `crates/jobs/sql/facet_month_tags.sql` and `facet_day.sql`, written for a range of insert days; both write into the `_next` of their table with the `size` and `hour` rows of #v04-data-seen-day-facets in one attach. The two bounds are parameters of the files (3 and 1,000; the tests set 2 and 2). The tables join the list of the level-raise rule and the roll-up list (`facet_month`). Ordinary edges: a value used by 2 keys (the row `''`), a tie at the last kept position (the lower value), a closed facet (`note`: never bounded), a day with no tagged event (no row). Out of scope: the views, the documents, a rebuild beyond the files of the day job.
 
 **Acceptance**
 - [ ] `facets_say_what_was_tagged`: the fixture of `docs/spec/statistics.md#claim-tests`; `facet_month` equals a direct query on `events` with the bound applied, for every facet
