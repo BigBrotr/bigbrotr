@@ -396,7 +396,7 @@ async fn cycle(
 /// docs/spec/deploy.md#backup-verify, step 4: the governor's go-ahead, and free space minus the partition above the
 /// history guard. `None`: the step may start.
 async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
-    let bulk = governor::go_ahead(store).await;
+    let bulk = governor::go_ahead(store, min).await;
     if bulk != Bulk::MayStart {
         return Ok(Some(Wait::Governor(bulk)));
     }
