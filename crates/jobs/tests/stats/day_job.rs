@@ -577,23 +577,35 @@ async fn locks_keep_a_second_run_out() {
     assert_eq!(rig.checkpoints().await, all_at(D));
 }
 
-/// Polls `run` until its pass has filled 50 rows of a `day_new` that is not the table `not`, and returns that table; then
-/// nobody polls it, so the run stands still between two of its statements until the test goes on with it.
+/// Polls `run` until its pass has filled 50 rows of a `day_new` that is not the table `not` and it then waits for the
+/// go-ahead of its next block, and returns that table; then nobody polls it, so it stands still there until the test
+/// goes on with it. Held anywhere else, the run could have a proof of its lock from before what the test does next. The
+/// go-ahead reads and writes the table `governor`, which the test locks on a session of its own.
 async fn hold<T>(rig: &Rig, mut run: Pin<&mut impl Future<Output = T>>, not: &str) -> String {
-    let filled = async {
-        loop {
+    let pg = session(rig).await;
+    let waits = async {
+        let filled = loop {
             let table = "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'day_new' \
                          AND (SELECT count() >= 50 FROM day_new)";
             match rig.read(table).await.first() {
-                Some(table) if table != not => return table.clone(),
+                Some(table) if table != not => break table.clone(),
                 _ => {}
             }
-        }
+        };
+        pg.batch_execute("BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !pg.query_one(waiting, &[]).await.unwrap().get::<_, bool>(0) {}
+        filled
     };
-    tokio::select! {
+    let table = tokio::select! {
         _ = run.as_mut() => panic!("the run ended before the test held it"),
-        table = filled => table,
-    }
+        table = waits => table,
+    };
+    pg.batch_execute("COMMIT").await.unwrap();
+    table
 }
 
 // Property (race): a run whose PostgreSQL session ends inside its day pass writes no row into the working tables of the

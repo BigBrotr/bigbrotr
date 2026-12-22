@@ -692,6 +692,11 @@ async fn denominators_at_cut() {
         None,
     ];
     assert_eq!(all(D).await, first);
+    // A table that is not built yet is no table without coverage.
+    rig.ch("TRUNCATE TABLE coverage_month").await;
+    assert_eq!(at(202_503, None, D).await, first[3]);
+    rig.checkpoint("coverage_month", D - 1, "ok").await;
+    rig.run(D).await;
 
     let next = T + DAY;
     config(&rig, next, MARCH + 10 * DAY, r#"{"default":"full"}"#).await;

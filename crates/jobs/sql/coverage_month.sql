@@ -8,7 +8,7 @@ WITH
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
   read AS (
     SELECT canonical AS r, access, method, t_from, t_to, toString(status) AS st, ended >= day_from AS due,
-           -- 2106-02 is the last month of every table, the one that holds the last second of a DateTime
+           -- 2106-02, which holds the last second of a DateTime, is the last month of every table
            toStartOfMonth(toDate(toUInt16(least(intDiv(JSONExtractUInt(filter, 'since'), 86400), 49709)))) AS asked_from,
            toDate(toUInt16(if(JSONHas(filter, 'until'), least(intDiv(JSONExtractUInt(filter, 'until'), 86400), 49709),
                               49709))) AS asked_to,
@@ -25,7 +25,8 @@ WITH
   -- the written window of each session, cut to each month that it asked: [a, b), empty when b <= a
   parts AS (
     SELECT r, access, method, st, due, skipped,
-           addMonths(asked_from, arrayJoin(range(toUInt32(greatest(0, dateDiff('month', asked_from, asked_to) + 1))))) AS month,
+           greatest(0, dateDiff('month', asked_from, asked_to) + 1) AS n,
+           addMonths(asked_from, arrayJoin(range(toUInt32(n)))) AS month,
            toUInt64(toUInt16(month)) * 86400 AS m_from, toUInt64(toUInt16(addMonths(month, 1))) * 86400 AS m_to,
            greatest(t_from, m_from) AS a, least(t_to, m_to) AS b
     FROM read),
@@ -50,6 +51,7 @@ WITH
                                arrayPopBack(arrayPushFront(parts, parts[1])))) AS kinds
     FROM months)
 SELECT r, toYYYYMM(month), access, method, covered_s,
-       greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut)))) - toInt64(least(greatest(m_from, {since:UInt64}), m_to))),
+       greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut))))
+                   - toInt64(least(greatest(m_from, {since:UInt64}), m_to))),
        kinds, statuses, {d2:UInt16}
 FROM joined

@@ -19,7 +19,8 @@ WITH
                                                     arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
               JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped,
            arrayFilter(x -> t_from <= x AND x < t_to,
-                       JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second) AS full
+                       JSONExtract(filter, 'saturated',
+                                   'Array(Tuple(second UInt64, kinds Array(UInt16)))').second) AS full
     FROM sessions FINAL
     WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
       AND ((SELECT count() FROM prune_log FINAL
@@ -51,7 +52,8 @@ WITH
     SELECT groupArray((
              multiIf(m = 0, 0, m = 1, 2208988800, toUInt64(toUInt16(first)) * 86400),
              multiIf(m = 0, 1577836800, m = 1, 18446744073709551615, toUInt64(toUInt16(addMonths(first, 1))) * 86400)))
-    FROM (SELECT DISTINCT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m, makeDate(intDiv(m, 100), m % 100, 1) AS first
+    FROM (SELECT DISTINCT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS m,
+                          makeDate(intDiv(m, 100), m % 100, 1) AS first
           FROM prune_log FINAL WHERE what IN ('months', 'provenance', 'keep'))),
   -- the stretches between two ends of a window or of a removed month that a window holds, each with the skipped kinds
   -- of every such window
@@ -60,7 +62,8 @@ WITH
            groupArrayIf((a, b, skipped), st = '') AS won,
            arraySort(groupArrayIf((a, b, st), st != '')) AS failed,
            arraySort(arrayDistinct(groupArrayArray(full))) AS full,
-           arraySort(arrayDistinct(arrayConcat(won.1, won.2, (SELECT * FROM removed).1, (SELECT * FROM removed).2))) AS ends,
+           arraySort(arrayDistinct(arrayConcat(won.1, won.2, (SELECT * FROM removed).1,
+                                               (SELECT * FROM removed).2))) AS ends,
            arrayFilter(s -> notEmpty(s.3) AND NOT arrayExists(m -> m.1 <= s.1 AND s.1 < m.2, (SELECT * FROM removed)),
              arrayMap((x, y) -> (x, y, arrayDistinct(arrayFilter(w -> w.1 <= x AND y <= w.2, won).3)),
                       arrayPopBack(ends), arrayPopFront(ends))) AS held
@@ -69,10 +72,12 @@ WITH
   -- a kind is skipped in a stretch when each of its windows skipped it
   alike AS (
     SELECT r, access, method, full, failed, held,
-           arrayMap(sets -> arraySort(arrayDistinct(arrayConcat(arrayFlatten(sets).1,
-                                                                arrayMap(k -> k + 1, arrayFlatten(sets).2)))), held.3) AS ends,
-           arrayMap((sets, e) -> arrayFilter(k -> arrayAll(one -> arrayExists(run -> run.1 <= k.1 AND k.2 <= run.2, one), sets),
-                                             arrayMap((x, y) -> (x, y - 1), arrayPopBack(e), arrayPopFront(e))),
+           arrayMap(sets -> arraySort(arrayDistinct(
+                              arrayConcat(arrayFlatten(sets).1, arrayMap(k -> k + 1, arrayFlatten(sets).2)))),
+                    held.3) AS ends,
+           arrayMap((sets, e) -> arrayFilter(
+                                   k -> arrayAll(one -> arrayExists(run -> run.1 <= k.1 AND k.2 <= run.2, one), sets),
+                                   arrayMap((x, y) -> (x, y - 1), arrayPopBack(e), arrayPopFront(e))),
                     held.3, ends) AS parts,
            arrayMap(ks -> arrayMap(g -> (g[1].1, g[-1].2),
                                    arraySplit((k, before) -> k.1 != before.2 + 1, ks,
@@ -83,5 +88,6 @@ WITH
                     arraySplit((s, before) -> (before.2, before.3) != (s.1, s.3), each,
                                arrayPopBack(arrayPushFront(each, each[1])))) AS spans
     FROM stretches)
-SELECT r, access, method, spans, arrayFilter(x -> arrayExists(s -> s.1 <= x AND x < s.2, spans), full), failed, {d2:UInt16}
+SELECT r, access, method, spans, arrayFilter(x -> arrayExists(s -> s.1 <= x AND x < s.2, spans), full), failed,
+       {d2:UInt16}
 FROM alike

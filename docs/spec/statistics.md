@@ -585,7 +585,7 @@ The coverage that every count rests on: which windows of `created_at` each canon
 **The denominators.** This section owns them; every other file links here.
 
 - `relays_collected(M)`: the canonical relays that collect read at any time from the start of month M to the cut: a relay with a `sessions` row whose `started` is at or after the start of M, or a `checks` row of collect (`method` = 128, `collect-v1`) with `at` at or after it ([data.md#census-tables](data.md#census-tables)). A relay read today counts for an old month, because a history session can still cover it; a relay that refuses every connection counts too (its `checks` rows).
-- `relays_covered(M, K)`: the relays of `relays_collected(M)` that could have held events of M and whose sessions covered M: their `coverage_month` row for M (the best of its access and method rows) has `covered_s ≥ 0.9 × window_s` (start value) and K not in `kinds_skipped`; they have a pair in `relay_day` with a `created_at` day at or before the end of M, as of the cut (a relay whose oldest event is younger than M held nothing of M; at the current cut this is `relay_span.first_ca`); and no `retention` row of the relay, as of the cut, has a range `[t_from, t_min)` that meets M (the relay keeps nothing of that part of M). The kind-less form, for counts with no kind (`seen_only_here`, events per day, active authors, new authors): no kind that the configuration stores is in `kinds_skipped`. A month with `window_s = 0` is outside the configured time window and has no denominator.
+- `relays_covered(M, K)`: the relays of `relays_collected(M)` that could have held events of M and whose sessions covered M: their `coverage_month` row for M (the best of its access and method rows) has `covered_s ≥ 0.9 × window_s` (start value) and K in no run of `kinds_skipped`; they have a pair in `relay_day` with a `created_at` day at or before the end of M, as of the cut (a relay whose oldest event is younger than M held nothing of M; at the current cut this is `relay_span.first_ca`); and no `retention` row of the relay, as of the cut, has a range `[t_from, t_min)` that meets M (the relay keeps nothing of that part of M). The kind-less form, for counts with no kind (`seen_only_here`, events per day, active authors, new authors): no kind that history asks for is in `kinds_skipped`. History asks for each kind that the configuration at the cut stores, but for the ephemeral ones ([config.md#kinds](config.md#kinds)): every history session skips those, so they say nothing about a relay. A month with `window_s = 0` is outside the configured time window and has no denominator.
 - `weighted_ratio(M, K)`: the same ratio weighted by events. The weight of a relay is its events in `relay_day` over the 3 `created_at` months before M (start value); `weighted_ratio` is the weight of the covered relays over the weight of the collected relays. It is `null` when the collected relays have no events in those 3 months. Why: a month whose three largest relays are not covered has a fine relay ratio and has lost most of its events; the count of relays cannot show it.
 - `low_coverage_ratio = 0.8` (start value): a month is "low coverage" when `relays_covered / relays_collected` or `weighted_ratio` is below it, month-wide, for every count of that month.
 
@@ -620,99 +620,25 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-The step of day *d*: the relays (mapped to canonical) of the sessions whose final row has `toDate(ended) = d`; for each of them, read all its closed `req` and `neg` sessions (the `sessions` key starts with `relay`), merge their written windows into spans by the rules of [data.md#sessions](data.md#sessions) (two windows join only when their skipped kinds are equal), put the asked window (the `since` and `until` of the filter) of each session that covered less than it asked into `failed` with its status, and write one `coverage_span` row per (relay, access, method) and the `coverage_month` rows of every month that a session asked, covered or not, with `as_of = d`. So a relay that refused the window 2024 with `refused_age` has a `failed` entry and `coverage_month` rows for 2024 with `covered_s = 0`: presence answers `unknown` with the reason `refused` there, never `not_asked` ([data.md#presence](data.md#presence)). Live sessions never cover: presence needs `req` or `neg`. A removed window (`prune_log`) is cut out of the spans of `coverage_span` only, so it reads `unknown` with the reason `removed`, not covered. `coverage_month.covered_s` keeps the seconds that the sessions covered, so a kept count of a removed month keeps its denominator ([#rules](#rules), rule 10).
+The step of day *d*: the relays (mapped to canonical) of the sessions whose final row has `toDate(ended) = d`; for each of them, read all its closed `req` and `neg` sessions (the `sessions` key starts with `relay`), merge their written windows into spans by the rules of [data.md#sessions](data.md#sessions) (two windows join only when their skipped kinds are equal; where windows overlap, a kind is skipped when each of them skipped it), put the asked window (the `since` and `until` of the filter) of each session that covered less than it asked into `failed` with its status, and write one `coverage_span` row per (relay, access, method) and the `coverage_month` rows of every month that a session of *d* asked, covered or not, with `as_of = d`. The skipped kinds are runs in both tables. A session that notes its kept kinds instead ([collect.md#sessions](collect.md#sessions), `filter`) skipped the kinds between their runs: at most one run more than it notes, so no table needs the second form. So a relay that refused the window 2024 with `refused_age` has a `failed` entry and `coverage_month` rows for 2024 with `covered_s = 0`: presence answers `unknown` with the reason `refused` there, never `not_asked` ([data.md#presence](data.md#presence)). Live sessions never cover: presence needs `req` or `neg`. A removed window (`prune_log`) is cut out of the spans of `coverage_span` only, so it reads `unknown` with the reason `removed`, not covered; on the day on which a removal of months began, the step writes the `coverage_span` rows of every relay, since a relay with no new session holds the removed window too. `coverage_month.covered_s` keeps the seconds that the sessions covered, so a kept count of a removed month keeps its denominator ([#rules](#rules), rule 10).
 
 Reads: the coverage line of an event reads `coverage_span` (one row per relay, access and method: about 10,000 rows for 5,000 relays) and tests `created_at` against the spans and the `failed` windows; it never scans `sessions`. An event whose second is in `holes` is tested against `sessions` directly. `relays_collected(M)` reads `sessions` and the `checks` rows of collect since the start of M. Coverage at an earlier cut, and so the denominators of a count with `as_of`, is computed again from `sessions` with `ended` before the cut: sessions are never pruned. Test `coverage_tables_equal_sessions` (v0.4, [code.md#release-tests](code.md#release-tests)) compares both tables, the `failed` windows and the presence reasons with a computation from `sessions`.
 
-**The SQL of the denominators.** One query (`denominators.sql`) gives the denominators of one month at one cut. Parameters: `{M}`, the month (YYYYMM); `{K}`, the kind, or `NULL` for the kind-less form; `{T}`, the cut, an insert day. Three more come from `config_log` at the cut: `{since}`, the oldest `created_at` that history asks for, in Unix seconds (0 for `all`), `{cfg_skipped}`, the kinds at level `skip`, as `Array(UInt16)`, and `{cfg_kept}`, 0; with `default = "skip"` `{cfg_skipped}` holds the kinds at another level and `{cfg_kept}` is 1 (the form of `sessions.filter`, [collect.md#sessions](collect.md#sessions)). At the current cut, `{T}` is the `done_ins` of `coverage_month`, and `cov` reads that table. At an earlier cut, `cov` is computed again from `sessions` with `ended` before the cut (the second block); the rest of the query does not change.
+**The SQL of the denominators.** One query, the job file `crates/jobs/sql/denominators.sql`, gives the denominators of one month at one cut. Parameters: `{month}` (YYYYMM); `{kind}`, or `{any}` for the kind-less form; `{cut}`, an insert day. Two more come from the last row of `config_log` before the end of that day: `{since}`, its `since`, and `{skipped}`, the runs of the kinds that history does not ask for, those at level `skip` and the ephemeral ones. At the current cut the query reads `coverage_month`. At a cut before the newest `as_of` of that table, and while the table is empty, it computes the same rows from the closed `req` and `neg` sessions with `ended` before the end of the cut; the rest of the query does not change. It gives `relays_collected`, `relays_covered`, `weighted_ratio` and `low_coverage`.
 
-```sql
-WITH
-  makeDate(intDiv({M}, 100), {M} % 100, 1)            AS m_day,    -- first day of M
-  addMonths(m_day, 1)                                  AS m_next,   -- first day after M
-  toUInt64(toUnixTimestamp(toDateTime(m_day, 'UTC')))  AS m_from,
-  toUInt64(toUnixTimestamp(toDateTime(m_next, 'UTC'))) AS m_to,     -- M is [m_from, m_to)
-  toDateTime64(toDate({T}) + 1, 3, 'UTC')              AS cut,      -- the end of insert day T
-  greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut)))) - toInt64(greatest(m_from, {since}))) AS window_s,
-  collected AS (   -- relays_collected(M): a session started, or a collect check, from the start of M to the cut
-    SELECT DISTINCT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(addr), addr) AS relay
-    FROM (SELECT relay AS addr FROM bigbrotr.sessions
-          WHERE started >= toDateTime64(m_day, 3, 'UTC') AND started < cut
-          UNION ALL
-          SELECT relay AS addr FROM bigbrotr.checks
-          WHERE method = 128 AND relay != 0 AND at >= toDateTime64(m_day, 3, 'UTC') AND at < cut)),
-  cov AS (         -- one row per (relay, access, method) for M; {T} = done_ins of coverage_month
-    SELECT relay, covered_s, kinds_skipped, kinds_kept FROM bigbrotr.coverage_month FINAL WHERE month = {M}),
-  covered AS (     -- relays_covered(M, K)
-    SELECT DISTINCT relay FROM cov
-    WHERE window_s > 0 AND covered_s >= 0.9 * window_s
-      AND if({K} IS NULL,
-             multiIf(kinds_kept = 0 AND {cfg_kept} = 0, hasAll({cfg_skipped}, kinds_skipped),
-                     kinds_kept = 0, NOT hasAny({cfg_skipped}, kinds_skipped),
-                     {cfg_kept} = 1, hasAll(kinds_skipped, {cfg_skipped}),
-                     length(arrayDistinct(arrayConcat(kinds_skipped, {cfg_skipped}))) = 65536),
-             has(kinds_skipped, {K}) = kinds_kept)
-      AND relay IN (SELECT relay FROM collected)
-      AND relay IN (SELECT relay FROM bigbrotr.relay_day FINAL         -- an event of M or older, at the cut
-                    WHERE ins <= {T} AND day < m_next AND n > 0)
-      AND relay NOT IN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)
-                        FROM bigbrotr.retention                        -- a horizon that meets M, at the cut
-                        WHERE at < cut AND t_from < t_min AND t_from < m_to AND t_min > m_from)),
-  weight AS (      -- events per relay in the 3 created_at months before M
-    SELECT relay, sum(n) AS w FROM bigbrotr.relay_day FINAL
-    WHERE ins <= {T} AND day >= addMonths(m_day, -3) AND day < m_day
-    GROUP BY relay)
-SELECT {M} AS month, window_s,
-       count() AS relays_collected,
-       countIf(c.relay IN covered) AS relays_covered,
-       relays_covered / nullIf(relays_collected, 0) AS ratio,
-       sumIf(weight.w, c.relay IN covered) / nullIf(sum(weight.w), 0) AS weighted_ratio,
-       ifNull(ratio < 0.8, 1) OR ifNull(weighted_ratio < 0.8, 0) AS low_coverage
-FROM collected AS c
-LEFT JOIN weight ON weight.relay = c.relay
-HAVING window_s > 0;    -- no row: M is outside the configured time window, so it has no denominator
-```
-
-```sql
--- cov at an earlier cut: replaces the cov above. Same rows, from the sessions
-  cov AS (         -- the same rows, from the closed req and neg sessions that ended before the cut
-    SELECT r AS relay, sum(greatest(0, toInt64(b) - toInt64(greatest(a, prev_b)))) AS covered_s,  -- union length
-           maxIf(kept, b > a) AS kinds_kept,                           -- of the sessions that covered part of M
-           if(kinds_kept = 1,
-              arrayFilter(x -> NOT has(groupUniqArrayArrayIf(skipped, b > a AND kept = 0), x),
-                          groupArrayIntersectIf(skipped, b > a AND kept = 1)),
-              groupUniqArrayArrayIf(skipped, b > a)) AS kinds_skipped
-    FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, access, method,
-                 greatest(t_from, m_from) AS a, least(t_to, m_to) AS b,    -- the written window, cut to M
-                 JSONHas(filter, 'kept') AS kept,
-                 arrayFlatten(arrayMap(run -> arrayMap(k -> toUInt16(k), range(run[1], run[2] + 1)),  -- the closed runs
-                     JSONExtract(filter, if(kept, 'kept', 'skipped'), 'Array(Array(UInt32))'))) AS skipped,  -- as kinds
-                 max(b) OVER (PARTITION BY r, access, method ORDER BY a, b
-                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_b
-          FROM bigbrotr.sessions FINAL
-          WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
-            AND t_from < m_to AND t_to > m_from)
-    GROUP BY r, access, method),
-```
-
-What the SQL fixes, where the words above leave a choice:
-
-- **The note holds closed runs.** A session row writes its skipped or kept kinds as closed runs `[[first,last],...]` ([collect.md#sessions](collect.md#sessions), `filter`). The query reads them as runs and expands each into its kinds; read as `Array(UInt16)`, ClickHouse gives `[]` for every row, so no kind would ever be skipped. The step of the job that writes `spans` reads the note the same way.
+What the query fixes, where the words above leave a choice:
 
 - **One row passes alone.** The relay is covered when one of its (access, method) rows passes both tests: `covered_s ≥ 0.9 × window_s` (start value) and the kind test. Rows are not added. A relay that covered half of M by `req` and the other half by `neg` is not covered.
-- **"Could have held events of M" reads `relay_day`.** The relay has a pair whose `created_at` day is before the first day after M, with `ins ≤ T` and `n > 0`. At the current cut this is the same fact as `relay_span.first_ca` at or before the end of M: both tables read the pairs with `readded = 0`, and a month ends at a day boundary. At an earlier cut only `relay_day` has the insert day; `relay_span` has none. After a removal of whole months, `relay_day` keeps the months and `relay_span` does not ([#rules](#rules), rule 10).
-- **`window_s`** is the seconds of M inside `[since, end of day T)`, computed once from the configuration at the cut, for both forms. So the month that is still running is judged up to the cut. `covered_s` is the seconds of M inside the union of the written windows. Saturated seconds (`holes`) are not taken out: a few seconds in a month never change the 0.9 test.
-- **An earlier cut.** A session counts for coverage when its final row is closed and `ended` is before the end of day T. A session still open at the cut covers nothing at that cut, but its relay is collected (`started` is before the cut). The filter is correct before or after `FINAL`: the open row fails `status != 'open'` and the final row fails `ended < cut`. The session form writes no row for a relay that covered nothing of M; such a row never passes the test, so the result is the same.
-- **The kind-less form.** No stored kind is in `kinds_skipped` when every kind in `kinds_skipped` is also at level `skip` in the configuration at the cut (`hasAll`). A kind that was skipped then and is stored now makes the relay not covered for counts with no kind.
-- **The kept form.** With `default = "skip"` the skipped kinds are nearly every kind, so a session row, the spans and `coverage_month` hold the kept kinds and a flag instead (`kept`, `kinds_kept`): a kind is skipped when it is not in the list. Over several sessions the skipped kinds are a union, so the kept kinds are the kinds every kept list holds, less the kinds that a session without one skipped. The four branches of the kind-less test are the four pairs of forms; the last is true when the kinds of the month and the kept kinds of the configuration together are all 65,536 kinds.
+- **"Could have held events of M" reads `relay_day`.** The relay has a pair whose `created_at` day is before the first day after M, with an insert day up to the cut and `n > 0`. At the current cut this is the same fact as `relay_span.first_ca` at or before the end of M: both tables read the pairs with `readded = 0`, and a month ends at a day boundary. At an earlier cut only `relay_day` has the insert day; `relay_span` has none. After a removal of whole months, `relay_day` keeps the months and `relay_span` does not ([#rules](#rules), rule 10).
+- **`window_s`** is the seconds of M inside `[since, end of the cut)`, computed once from the configuration at the cut, for both forms; `since = "none"` is after every month, so it leaves none. So the month that is still running is judged up to the cut. `covered_s` is the seconds of M inside the union of the written windows. Saturated seconds (`holes`) are not taken out: a few seconds in a month never change the 0.9 test.
+- **An earlier cut.** A session counts for coverage when its final row is closed and `ended` is before the end of the cut. A session still open at the cut covers nothing at that cut, but its relay is collected (`started` is before the cut). The session form writes no row for a relay that covered nothing of M; such a row never passes the test, so the result is the same.
+- **The kind-less form.** Each run of `kinds_skipped` lies inside a run of `{skipped}`. A kind that was skipped then and is stored now makes the relay not covered for counts with no kind.
 - **Retention.** Any access. A row counts when its `at` is before the cut, and when `[t_from, t_min)` is not empty and meets M.
-- **Weights.** `n` of `relay_day` (never `readded`), `ins ≤ T`, for the days of the 3 months before M (start value). A collected relay with no row has weight 0.
+- **Weights.** `n` of `relay_day` (never `readded`), with an insert day up to the cut, for the days of the 3 months before M (start value). A collected relay with no row has weight 0.
 - **Empty cases.** With no collected relay, the ratio is `null` and the month is low coverage. With `weighted_ratio` `null`, only the relay ratio decides. With `window_s = 0` the query returns no row: the month has no denominator.
 - **Relays are canonical.** `sessions`, `checks` and `retention` hold addresses, so the query maps them through the loaded relay map ([data.md#canonical](data.md#canonical)). `coverage_month` and `relay_day` are already canonical.
 
-The query was run on ClickHouse 26.8.59.11 on the DDL of this specification, with a fixture of the cases of `coverage_tables_equal_sessions` (40 collected relays: a large relay that refused M, 30 small relays that covered it, a relay whose first event is younger than M, a relay with a horizon inside M, a relay with only a collect check, a live-only relay, an alias address): at the current cut 40 collected, 34 covered, ratio 0.85, `weighted_ratio` 0.142, low coverage set by the weighted ratio only; both forms gave the same values; at an earlier cut another set of 34 relays; every value equalled the count by hand (measured). This shows what the query computes, not its cost at size. The kept form was run the same way (ClickHouse 26.8.59.11) on four relays: a kept list, a skipped list, a kept half and a skipped half of M, no skipped kind; for kinds 1, 3, 7 and the kind-less form under a kept and a skipped configuration, both forms gave the same counts, each equal to the count by hand.
-
-Questions: q-58, q-59, q-60. Needs: any level, any provenance. Not measured: the size (relays × months × 4 rows, small), the read of the event coverage line, the read of `relays_collected(M)`, and the cost of the denominators at an earlier cut; all are measured before v0.4.
+Questions: q-58, q-59, q-60. Needs: any level, any provenance. Measured on a synthetic record, because the test corpus has no session (ClickHouse 26.8.59.11, 4 threads, a host at a load of 90): 5,000 relays with 400 closed sessions each over 84 months, 2 M `checks` rows of collect in one year, 12.5 M `relay_day` rows. The step of one day 1.8 s (`coverage_span`) and 1.2 s (`coverage_month`), 255 MB at most; a build from all sessions 2.9 s and 2.8 s; 10,500 rows in 2.8 MB and 818,903 rows in 3.6 MB. The coverage line of one event, over every relay: 24 ms. `relays_collected(M)` of a month one year back: 62 ms. The denominators of a month: 0.5 s at the current cut and 0.6 s at an earlier one, most of it the read of `relay_day`; both forms gave the same values.
 
 Release: v0.4 (first set)
 
@@ -3095,7 +3021,7 @@ Release: v0.1 to v0.10
 - The direct pair count for the top 1,000 relays over all months (one month measured).
 - Month-by-month rebuilds at 10 G events.
 - The reads marked "not measured" in the question map.
-- `coverage_span` and `coverage_month`: size, step time, and the read of the event coverage line.
+- `coverage_span` and `coverage_month` on real sessions: the numbers of [#coverage](#coverage) are of a synthetic record.
 - `relay_removal_month`, the removal causes, `transitions` and `retention`: no live audit data yet.
 - The tables of v0.8 and v0.10: sizes and step times; each was run only on a fixture of the design pass (ClickHouse 26.8.59.11), where it equalled its direct query. The `samples` bytes per row on real rows.
 - Replay tests r4 to r8, the rebuild with `EXCHANGE TABLES` and the kept months of removed data, the roll-up under the day-job lock.

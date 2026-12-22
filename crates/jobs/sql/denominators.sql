@@ -7,10 +7,11 @@ WITH
   toUInt64(toUInt16(m_day)) * 86400 AS m_from,
   toUInt64(toUInt16(m_next)) * 86400 AS m_to,
   toDateTime64(toDate({cut:UInt16}) + 1, 3, 'UTC') AS cut,
-  greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut)))) - toInt64(least(greatest(m_from, {since:UInt64}), m_to))) AS window_s,
+  greatest(0, toInt64(least(m_to, toUInt64(toUnixTimestamp(cut))))
+              - toInt64(least(greatest(m_from, {since:UInt64}), m_to))) AS window_s,
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
-  -- an earlier cut than the one of the table is computed from the sessions
-  (SELECT max(as_of) FROM coverage_month) <= {cut:UInt16} AS stored,
+  -- an earlier cut than the one of the table is computed from the sessions, and so is any cut while the table is empty
+  (SELECT max(as_of) FROM coverage_month) BETWEEN 1 AND {cut:UInt16} AS stored,
   -- a session started, or collect tried the relay, from the start of the month to the cut
   collected AS (
     SELECT DISTINCT r FROM (
@@ -40,12 +41,14 @@ WITH
     SELECT DISTINCT r FROM cov
     WHERE window_s > 0 AND covered_s >= 0.9 * window_s
       AND if({any:Bool},
-             arrayAll(k -> arrayExists(s -> s[1] <= k.1 AND k.2 <= s[2], {skipped:Array(Array(UInt16))}), kinds_skipped),
+             arrayAll(k -> arrayExists(s -> s[1] <= k.1 AND k.2 <= s[2], {skipped:Array(Array(UInt16))}),
+                      kinds_skipped),
              NOT arrayExists(k -> k.1 <= {kind:UInt16} AND {kind:UInt16} <= k.2, kinds_skipped))
       -- the relay had an event of the month or an older one
       AND r IN (SELECT relay FROM relay_day FINAL WHERE ins <= {cut:UInt16} AND day < m_next AND n > 0)
       -- no horizon that an audit found meets the month
-      AND r NOT IN (SELECT canonical FROM retention WHERE at < cut AND t_from < t_min AND t_from < m_to AND t_min > m_from)),
+      AND r NOT IN (SELECT canonical FROM retention
+                    WHERE at < cut AND t_from < t_min AND t_from < m_to AND t_min > m_from)),
   weight AS (
     SELECT relay AS r, sum(n) AS w FROM relay_day FINAL
     WHERE ins <= {cut:UInt16} AND day >= addMonths(m_day, -3) AND day < m_day
