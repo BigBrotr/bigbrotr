@@ -279,6 +279,7 @@ async fn open_row_fields() {
             hot: Hot::Every,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
+            stage: Arc::new(store_chain::Wall),
             checks: false,
             table: Some(Table::with_cdn(clock, &NetMetrics::default(), cdn)),
         },
