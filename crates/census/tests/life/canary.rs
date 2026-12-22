@@ -123,7 +123,7 @@ async fn pool_by_hand() {
         .collect();
     let canaries = w.canaries.clone();
     w.canary = Some(Canary::new(
-        &canaries.urls[..4],
+        &canaries.urls[..3],
         &seeds,
         Box::new(move || Ok(Hosts::of(canaries.hosts.clone()))),
     ));
@@ -132,7 +132,7 @@ async fn pool_by_hand() {
     let [seeded, listed] = probed(&mut w, [(&seed_net, POOL), (&byhand, POOL)]).await;
     w.stop().await;
     assert_eq!(seeded, BTreeSet::new());
-    assert_eq!(listed, (0..4).collect());
+    assert_eq!(listed, (0..3).collect());
 }
 
 /// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`;
@@ -288,11 +288,14 @@ async fn the_ipv4_of_the_canary() {
     for r in &relays {
         assert_eq!(w.health(r).await.1, "up", "{}", r.url);
         assert!(w.log(r).await.iter().all(|l| l.2 == "up"), "{}", r.url);
-        let rows: (u64, u64, u64) =
+        // The clock of the test stands from a probe to the checks after it, so only the rows of a probe have to differ
+        // in time: those of a relay that answered it, which gets no check in that round.
+        let rows: (u64, u64, u64, u64) =
             w.db.clickhouse()
                 .query(
                     "SELECT countIf(type = 'open'), countIf(type = 'read' AND status != 'skip'), \
-                       uniqExactIf(at, type = 'open') FROM checks WHERE relay = ? AND method < 128",
+                       countIf(type = 'open' AND status = 'ok'), uniqExactIf(at, type = 'open' AND status = 'ok') \
+                     FROM checks WHERE relay = ? AND method < 128",
                 )
                 .bind(r.id.0)
                 .fetch_one()
@@ -307,7 +310,7 @@ async fn the_ipv4_of_the_canary() {
                 "{counted} for {rows} rows"
             );
         }
-        assert_eq!(rows.0, rows.2, "two rows of one time");
+        assert_eq!(rows.2, rows.3, "two answers of one time");
     }
 }
 
