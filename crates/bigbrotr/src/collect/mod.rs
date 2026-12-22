@@ -165,10 +165,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         derived.collect.cold_total,
     );
     let setup = history::Setup {
-        listed: urls
-            .iter()
-            .map(|u| u.as_str().to_owned())
-            .collect::<BTreeSet<_>>(),
+        listed: Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
         networks: config.networks.clone(),
         since: match derived.since {
             config::Window::All => Some(0),
@@ -1557,7 +1554,7 @@ mod tests {
                 derived.collect.cold_total,
             ),
             setup: history::Setup {
-                listed: BTreeSet::new(),
+                listed: Some(BTreeSet::new()),
                 networks: config.networks.clone(),
                 since: None,
                 provenance: true,

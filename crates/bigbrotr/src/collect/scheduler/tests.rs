@@ -100,6 +100,7 @@ async fn overflow_window_covers() {
                 probed_at: None,
                 refused: Vec::new(),
                 recovered: Vec::new(),
+                walks_history: true,
             });
         }
         let steps = plan::next(&Inputs {

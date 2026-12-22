@@ -1,0 +1,296 @@
+//! The tables that read authors: `author_kind`, `author_day`, `active_authors`, `follows`, `relay_list`, `author_relay`.
+
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, Rig, T, hex32};
+
+const AUTHOR_KIND: &str = "SELECT lower(hex(pubkey)), kind, sum(n), min(first_ca), max(last_ca), min(first_ins) \
+                           FROM author_kind GROUP BY pubkey, kind ORDER BY pubkey, kind";
+const AUTHOR_KIND_DIRECT: &str = "SELECT lower(hex(pubkey)), kind, count(), min(created_at), max(created_at), min(ins) \
+                                  FROM events FINAL GROUP BY pubkey, kind ORDER BY pubkey, kind";
+
+const AUTHOR_DAY: &str = "SELECT day, lower(hex(pk8)) FROM author_day FINAL ORDER BY day, pk8";
+const AUTHOR_DAY_DIRECT: &str = "SELECT DISTINCT toDate(toDateTime(least(created_at, 4294967295))) AS day, \
+                                 lower(hex(substring(pubkey, 1, 8))) AS author \
+                                 FROM events FINAL WHERE kind != 1059 ORDER BY day, author";
+
+const ACTIVE: &str = "SELECT period, start, n FROM active_authors FINAL ORDER BY period, start";
+const ACTIVE_DIRECT: &str = "\
+WITH a AS (SELECT DISTINCT toDate(toDateTime(least(created_at, 4294967295))) AS day, pubkey
+           FROM events FINAL WHERE kind != 1059)
+SELECT p, start, n FROM (
+  SELECT 1 AS o, 'day' AS p, day AS start, uniqExact(pubkey) AS n FROM a GROUP BY start
+  UNION ALL SELECT 2, 'week', toMonday(day) AS start, uniqExact(pubkey) FROM a GROUP BY start
+  UNION ALL SELECT 3, 'month', toStartOfMonth(day) AS start, uniqExact(pubkey) FROM a GROUP BY start)
+ORDER BY o, start";
+
+const AUTHOR_RELAY: &str =
+    "SELECT lower(hex(pk8)), relay, ins, n FROM author_relay FINAL ORDER BY pk8, relay, ins";
+/// Relay 3 is an alias of 1, and 4 a pseudo relay.
+const AUTHOR_RELAY_DIRECT: &str = "\
+SELECT lower(hex(substring(e.pubkey, 1, 8))) AS author, p.r, p.mi, count()
+FROM (SELECT created_at, id, if(relay = 3, 1, relay) AS r, min(ins) AS mi
+      FROM sightings WHERE relay != 4 GROUP BY created_at, id, r) AS p
+INNER JOIN (SELECT DISTINCT kind, pubkey, created_at, id FROM events) AS e
+  ON e.created_at = p.created_at AND e.id = p.id
+WHERE e.kind != 1059
+GROUP BY author, p.r, p.mi ORDER BY author, p.r, p.mi";
+
+/// Three insert days of eight authors: on each day events of six kinds, with times at the first and the last second of
+/// a day, before 2020, after 2039 and at the last second that a relay can send; a second sighting on another relay, on
+/// an alias, on a later day and on a pseudo relay; an event with no sighting; and a copy of an event of the first day on
+/// each later one.
+fn three_days() -> Vec<Ev> {
+    let times = [
+        T,
+        T + DAY - 1,
+        T - DAY - 1,
+        T - 70 * DAY,
+        1_500_000_000,
+        2_300_000_000,
+        u64::MAX,
+    ];
+    let mut events = Vec::new();
+    for day in 0..3_u8 {
+        for n in 0..42_u8 {
+            let kind = [1, 7, 1059, 0, 5, 30_023][usize::from(n % 6)];
+            let author = hex32((n % 8) * 36, u64::from(n % 8) + 1);
+            let at = times[usize::from(n % 7)];
+            let id = hex32(n, u64::from(day) * 1_000 + 7);
+            let ins = D + i32::from(day);
+            let mut e = Ev::new(kind, &author, at, &id, ins);
+            if n % 3 == 0 {
+                e = e.seen(2, "req", T, ins);
+            }
+            if n % 4 == 0 {
+                e = e.seen(3, "live", T, ins + 1);
+            }
+            if n % 5 == 0 {
+                e = e.seen(4, "import", 1, ins).seen(2, "neg", T, D + 2);
+            }
+            events.push(if n == 41 { e.unseen() } else { e });
+        }
+    }
+    events
+}
+
+// Property: after the job over three insert days, `author_kind` holds the events of each key and kind, kind 1059 too,
+// with the first and the last `created_at` and the first insert day; a second run leaves its rows as they are. Source of
+// truth: the direct query over `events`.
+#[tokio::test]
+async fn author_kind_equals_direct() {
+    let rig = Rig::new().await;
+    rig.write(&three_days()).await;
+    let direct = rig.read(AUTHOR_KIND_DIRECT).await;
+    assert!(direct.len() > 20, "{direct:?}");
+    assert_eq!(rig.run(D + 2).await.days.len(), 3);
+    assert_eq!(rig.read(AUTHOR_KIND).await, direct);
+    assert!(rig.run(D + 2).await.days.is_empty());
+    assert_eq!(rig.read(AUTHOR_KIND).await, direct);
+}
+
+// Property: after the same three days `author_day` holds each author on each day of `created_at` with an event that is
+// no gift wrap, and `active_authors` the number of them per day, week from Monday and month; `author_relay` holds the
+// new pairs of each author and canonical relay per insert day. Source of truth: the direct queries over `events` and
+// `sightings`, and the edges of 2026-12-09, a Wednesday.
+#[tokio::test]
+async fn author_day_equals_direct() {
+    let rig = Rig::new().await;
+    rig.write(&three_days()).await;
+    rig.run(D + 2).await;
+    let days = rig.read(AUTHOR_DAY_DIRECT).await;
+    assert!(days.iter().any(|d| d.starts_with("2106-02-07")), "{days:?}");
+    assert_eq!(rig.read(AUTHOR_DAY).await, days);
+    let active = rig.read(ACTIVE_DIRECT).await;
+    let starts = |line: &str| active.iter().any(|a| a.starts_with(line));
+    assert!(starts("week 2026-12-07") && starts("month 2026-12-01"));
+    assert_eq!(rig.read(ACTIVE).await, active);
+    let pairs = rig.read(AUTHOR_RELAY_DIRECT).await;
+    assert!(pairs.len() > 20, "{pairs:?}");
+    assert_eq!(rig.read(AUTHOR_RELAY).await, pairs);
+}
+
+// Property: a key whose every stored event is a gift wrap is the one key of the gift-wrap read and no author: it is in
+// no row of `author_day`, `active_authors`, `author_relay` or the new authors; a key with a gift wrap and a note is an
+// author counted by its note only. Source of truth: docs/spec/statistics.md#claim-tests, the two reads of its section
+// #author-kind, and the rows written here.
+#[tokio::test]
+async fn authors_exclude_gift_wrap_keys() {
+    let rig = Rig::new().await;
+    let [wrap, both] = [hex32(1, 1), hex32(2, 2)];
+    let old = T - 40 * DAY;
+    rig.write(&[
+        Ev::new(1059, &wrap, T, &hex32(1, 1), D),
+        Ev::new(1059, &wrap, T + 1, &hex32(2, 2), D).seen(2, "req", T, D),
+        Ev::new(1059, &both, old, &hex32(3, 3), D),
+        Ev::new(1, &both, T, &hex32(4, 4), D),
+    ])
+    .await;
+    rig.run(D).await;
+    let kinds = [
+        format!("{wrap} 1059 2 {T} {} {D}", T + 1),
+        format!("{both} 1 1 {T} {T} {D}"),
+        format!("{both} 1059 1 {old} {old} {D}"),
+    ];
+    assert_eq!(rig.read(AUTHOR_KIND).await, kinds);
+    let wraps = "SELECT count() AS gift_wrap_keys \
+                 FROM (SELECT pubkey FROM author_kind GROUP BY pubkey HAVING min(kind) = 1059 AND max(kind) = 1059)";
+    assert_eq!(rig.read(wraps).await, ["1"]);
+    let new = "SELECT toYYYYMM(toDateTime(least(first_ca, 4294967295))) AS month, count() AS new_authors \
+               FROM (SELECT pubkey, min(first_ca) AS first_ca FROM author_kind WHERE kind != 1059 GROUP BY pubkey) \
+               GROUP BY month";
+    assert_eq!(rig.read(new).await, ["202612 1"]);
+    let author = &both[..16];
+    let day = [format!("2026-12-09 {author}")];
+    assert_eq!(rig.read(AUTHOR_DAY).await, day);
+    let active = [
+        "day 2026-12-09 1",
+        "week 2026-12-07 1",
+        "month 2026-12-01 1",
+    ];
+    assert_eq!(rig.read(ACTIVE).await, active);
+    assert_eq!(rig.read(AUTHOR_RELAY).await, [format!("{author} 1 {D} 1")]);
+}
+
+const FOLLOWS: &str = "SELECT lower(hex(src)), lower(hex(dst)) FROM follows ORDER BY src, dst";
+
+// Property: `follows` holds the edges of the current kind 3 of each author only: each valid key once, no self-follow, no
+// key of 32 zero bytes, no key in upper case, too short or no hex, and no follow of an older version; a version that
+// comes later replaces the edges of its author and leaves those of the others. Source of truth: the edges written here.
+#[tokio::test]
+async fn follows_equals_direct() {
+    let rig = Rig::new().await;
+    let [a, b] = [hex32(1, 1), hex32(0xff, 2)];
+    let to = |n: u64| hex32(0xab, n);
+    rig.write(&[
+        Ev::new(3, &a, T + 1, &hex32(1, 1), D).tag(&["p", &to(9)]),
+        Ev::new(3, &a, T + 2, &hex32(1, 2), D)
+            .tag(&["p", &to(1), "wss://hint.example", "name"])
+            .tag(&["p", &to(2)])
+            .tag(&["p", &to(1)])
+            .tag(&["p", &a])
+            .tag(&["p", &to(3).to_uppercase()])
+            .tag(&["p", &to(4)[..62]])
+            .tag(&["p", &"g".repeat(64)])
+            .tag(&["p", &"0".repeat(64)])
+            .tag(&["p"])
+            .tag(&["e", &to(5)]),
+        Ev::new(3, &b, T + 1, &hex32(1, 3), D).tag(&["p", &a]),
+        Ev::new(1, &b, T + 9, &hex32(1, 4), D).tag(&["p", &to(6)]),
+    ])
+    .await;
+    rig.run(D).await;
+    let edge = |from: &str, to: &str| format!("{from} {to}");
+    let first = [edge(&a, &to(1)), edge(&a, &to(2)), edge(&b, &a)];
+    assert_eq!(rig.read(FOLLOWS).await, first);
+
+    rig.write(&[
+        Ev::new(3, &a, T + DAY, &hex32(1, 5), D + 1).tag(&["p", &to(7)]),
+        // An older version of the other author comes late.
+        Ev::new(3, &b, T, &hex32(1, 6), D + 1).tag(&["p", &to(8)]),
+    ])
+    .await;
+    rig.run(D + 1).await;
+    let second = [edge(&a, &to(7)), edge(&b, &a)];
+    assert_eq!(rig.read(FOLLOWS).await, second);
+}
+
+const LISTS: &str =
+    "SELECT lower(hex(pubkey)), url, marker FROM relay_list ORDER BY pubkey, url, marker";
+
+// Property: `relay_list` holds the relays of the current kind 10002 of each author in canonical form: a URL that the
+// rules refuse is left out, two forms of one URL are one row, one URL as `read` and as `write` two, an alias keeps its
+// own address, which joins `relays`, and a marker other than `read` and `write` is ''. An author with an empty newest
+// list has no row. Source of truth: the rows written here from docs/spec/census.md#url-rules.
+#[tokio::test]
+async fn relay_list_equals_direct() {
+    let rig = Rig::new().await;
+    let [a, b, c] = [hex32(1, 1), hex32(2, 2), hex32(3, 3)];
+    let list = |author: &str, at: u64, n: u64| Ev::new(10_002, author, at, &hex32(1, n), D);
+    rig.write(&[
+        list(&a, T + 1, 1).tag(&["r", "wss://old.example"]),
+        list(&a, T + 2, 2)
+            .tag(&["r", "WSS://A.Example:443/", "write"])
+            .tag(&["r", A, "write"])
+            .tag(&["r", A, "read"])
+            .tag(&["r", ALIAS, "both"])
+            .tag(&["r", B])
+            .tag(&["r", "https://b.example"])
+            .tag(&["r", "wss://it's \\ no relay"])
+            .tag(&["r", ""])
+            .tag(&["r"])
+            .tag(&["relay", "wss://other.example"]),
+        list(&b, T + 1, 3).tag(&["r", A]),
+        list(&b, T + 2, 4),
+        // `{b:UInt8}` and `?` in a URL are text for every statement that carries it.
+        list(&c, T + 1, 5).tag(&["r", "wss://c.example/x?y={b:UInt8}"]),
+    ])
+    .await;
+    rig.run(D).await;
+    let row = |author: &str, url: &str, marker: &str| format!("{author} {url} {marker}");
+    let c_url = bigbrotr_core::url::canonical("wss://c.example/x?y={b:UInt8}").unwrap();
+    let rows = [
+        row(&a, A, "read"),
+        row(&a, A, "write"),
+        row(&a, ALIAS, ""),
+        row(&a, B, ""),
+        row(&c, c_url.as_str(), ""),
+    ];
+    assert_eq!(rig.read(LISTS).await, rows);
+    let joined = "SELECT count() FROM relay_list WHERE url IN (SELECT url FROM relays)";
+    assert_eq!(rig.read(joined).await, ["4"]);
+}
+
+// Property: `follows` and `relay_list` made in chunks by the first byte of the author equal the tables that one
+// statement makes over all winners, with authors at the first and the last key of a chunk, at 0x00 and at 0xff; each
+// table took one statement per first byte with a winner. Source of truth: the test's own statement over all winners
+// (each URL here is canonical already), and `system.query_log`.
+#[tokio::test]
+async fn follows_in_chunks() {
+    let rig = Rig::new().await;
+    let mut events = Vec::new();
+    let mut n = 0;
+    for first in [0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff_u8] {
+        for rest in ["00", "ff"] {
+            let author = format!("{first:02x}{}", rest.repeat(31));
+            n += 1;
+            events.push(
+                Ev::new(3, &author, T + n, &hex32(3, n), D)
+                    .tag(&["p", &hex32(5, 1)])
+                    .tag(&["p", &hex32(6, n)]),
+            );
+            events.push(Ev::new(3, &author, T, &hex32(4, n), D).tag(&["p", &hex32(7, 1)]));
+            events.push(
+                Ev::new(10_002, &author, T + n, &hex32(5, n), D)
+                    .tag(&["r", A, "read"])
+                    .tag(&["r", B]),
+            );
+        }
+    }
+    rig.write(&events).await;
+    rig.run(D).await;
+    let one = |kind: u16, columns: &str, name: &str| {
+        format!(
+            "SELECT DISTINCT lower(hex(pubkey)) AS author, {columns} \
+             FROM (SELECT * FROM events WHERE kind = {kind} ORDER BY created_at DESC, id ASC LIMIT 1 BY pubkey) \
+             ARRAY JOIN tags AS t WHERE t[1] = '{name}' ORDER BY ALL"
+        )
+    };
+    let follows = rig.read(&one(3, "t[2]", "p")).await;
+    assert_eq!(follows.len(), 24);
+    assert_eq!(rig.read(FOLLOWS).await, follows);
+    let lists = rig.read(&one(10_002, "t[2], t[3]", "r")).await;
+    assert_eq!(lists.len(), 24);
+    assert_eq!(rig.read(LISTS).await, lists);
+    let kinds: Vec<(String, u64)> = rig
+        .db
+        .query_log(
+            "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, count() FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('follows', 'relay_list') \
+             GROUP BY k HAVING count() >= 6 ORDER BY k",
+            2,
+        )
+        .await;
+    assert_eq!(
+        kinds,
+        [("follows".to_owned(), 6), ("relay_list".to_owned(), 6)]
+    );
+}

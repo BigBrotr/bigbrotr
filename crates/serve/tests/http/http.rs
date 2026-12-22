@@ -370,12 +370,18 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // the query core still gives the two refusals of a well-formed filter the type `invalid-filter`, with the status of
-    // the table: docs/spec/api.md#names has the row of the cut, the list of names of docs/spec/web.md that of the search
+    // no answer has these types yet: the query core still gives the refusals of a cut and of a search the type
+    // `invalid-filter`, with the status of the table, and there is no token scope, no text index and no ranking
     let mut documented = documented_types();
-    for later in ["cut-not-kept", "search-unavailable"] {
+    for (later, status) in [
+        ("cut-not-kept", 422),
+        ("search-unavailable", 422),
+        ("token-scope", 403),
+        ("search-building", 503),
+        ("rank-unavailable", 503),
+    ] {
         assert!(
-            documented.remove(&(later.to_owned(), 422)),
+            documented.remove(&(later.to_owned(), status)),
             "{later} has no row"
         );
     }
