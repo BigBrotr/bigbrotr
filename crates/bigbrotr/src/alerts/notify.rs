@@ -356,7 +356,6 @@ impl Courier {
         let targets = Arc::clone(&self.targets);
         let client = self.client.clone();
         let tx = self.answers.0.clone();
-        let user_agent = crate::config::relays_see();
         tokio::spawn(async move {
             let request = match &sent {
                 Sent::Notify { doc, .. } => targets.notify.as_ref().map(|t| {
@@ -365,14 +364,14 @@ impl Courier {
                         .method(Method::POST)
                         .uri(t.url.clone())
                         .header(hyper::header::CONTENT_TYPE, "application/json")
-                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
                         .body(Full::new(Bytes::from(body)))
                 }),
                 Sent::Heartbeat => targets.heartbeat.as_ref().map(|t| {
                     Request::builder()
                         .method(Method::GET)
                         .uri(t.url.clone())
-                        .header(hyper::header::USER_AGENT, &user_agent)
+                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
                         .body(Full::new(Bytes::new()))
                 }),
             };
