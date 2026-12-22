@@ -43,9 +43,12 @@ def power(nodes, edges, seeds, below=1e-8, most=256):
     for seed in seeds:
         before[seed] = 1.0 / len(seeds)
     dangling = 0.0
-    for seed in seeds:
-        if degree[seed] == 0:
-            dangling += before[seed]
+    for first in range(0, nodes, CHUNK):
+        lost = 0.0
+        for node in range(first, min(first + CHUNK, nodes)):
+            if degree[node] == 0:
+                lost += before[node]
+        dangling += lost
     for passes in range(1, most + 1):
         restart = ((1.0 - ALPHA) + ALPHA * dangling) / len(seeds)
         after = []
@@ -98,6 +101,9 @@ def main():
     scores, passes, change = power(nodes, random_edges(1, nodes, 1_000_000), [7, 70_000, 519_999])
     print("threads_same_bytes: passes", passes, "l1 bits", struct.pack(">d", change).hex())
     print("  sha256 of the scores", hashlib.sha256(struct.pack(f"<{nodes}d", *scores)).hexdigest())
+
+    seeds_only = [n for n in range(1, 41) if max(power(n, [], list(range(n)))[0]) > 1.0 / n]
+    print("uniform_scores_are_not_above: a step above 1/n with", seeds_only, "nodes")
 
     small = random_edges(3, 12, 24)
     print("walks_equal_reference:", walks(12, small, 8, SOURCE, 412, 1_000))

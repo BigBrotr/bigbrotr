@@ -387,20 +387,72 @@ mod rank {
         assert_eq!(scale(MAX.next_down(), N, MAX), 99);
         // The logarithms of these two scores are one f64, so their quotient is 1.
         assert_eq!(scale(0.01_f64.next_down(), N, 0.01), 99);
-        // A graph whose largest score is 1/n: every key is as close as one picked at random.
-        assert_eq!(scale(0.5, 2, 0.5), 0);
-        assert_eq!(scale(1.0, 1, 1.0), 0);
-        assert_eq!(scale(0.5_f64.next_up(), 2, 0.5_f64.next_up()), 100);
+        // Above 1/n is n × s > 1.000000001, also for the largest score.
+        for nodes in [1, 2, 4] {
+            let limit = 1.000_000_001 / f64::from(nodes);
+            assert_eq!(scale(limit, nodes, limit), 0, "{nodes} nodes");
+            assert_eq!(scale(limit.next_up(), nodes, limit.next_up()), 100);
+        }
+        // The least that a score of seeds alone can be above 1/n: every node but one is a seed and none has an edge.
+        for nodes in [2, 40, N, 900_000_000] {
+            let score = 1.0 / f64::from(nodes - 1);
+            assert_eq!(scale(score, nodes, score), 100, "{nodes} nodes");
+        }
+    }
+
+    /// Every node is a seed and each node gets back what it gives, so each score is 1/n: with no edge, and with a
+    /// circle of follows in which each node follows the next ones. The scores of `power` are then 1/n up to rounding,
+    /// some of them a step above it, and no key is above 1/n: the floor set is empty and every rank is 0. With one
+    /// node that is no seed the others are above 1/n. The graphs with a step above are those of
+    /// tests/data/rank_reference.py.
+    #[test]
+    fn uniform_scores_are_not_above() {
+        // Checks a graph and says whether its largest score is a step above 1/n.
+        let step_above = |nodes: u32, follows: u32, n: usize| {
+            let pairs: Vec<(u32, u32)> = (0..nodes)
+                .flat_map(|a| (1..=follows).map(move |k| (a, (a + k) % nodes)))
+                .collect();
+            let seeds: Vec<u32> = (0..nodes).collect();
+            let run = power(&graph(nodes, &pairs, &seeds), Stop::RUN, threads(n)).unwrap();
+            let what = format!("{nodes} nodes, {follows} follows, {n} threads");
+            let max = run.scores.iter().copied().fold(0.0, f64::max);
+            assert_eq!(run.floor(), 0, "{what}");
+            assert!(
+                run.scores.iter().all(|&s| scale(s, nodes, max) == 0),
+                "{what}: {max}"
+            );
+            max > 1.0 / f64::from(nodes)
+        };
+        // One chunk of nodes: 8 threads are more than the chunks.
+        for n in [1, 8] {
+            let above: Vec<u32> = (1..=40).filter(|&nodes| step_above(nodes, 0, n)).collect();
+            assert_eq!(above, [9, 11, 18, 20, 21, 25, 35, 36, 39, 40]);
+            for nodes in 1..=40 {
+                step_above(nodes, nodes.min(3), n);
+            }
+        }
+        // Long sums: 4 chunks of nodes with no edge, and 400 in-edges for each node.
+        step_above(200_000, 0, 2);
+        step_above(401, 400, 2);
+
+        for nodes in 2..=40 {
+            let seeds: Vec<u32> = (1..nodes).collect();
+            let run = power(&graph(nodes, &[], &seeds), Stop::RUN, threads(1)).unwrap();
+            assert_eq!(run.floor(), nodes - 1, "{nodes} nodes");
+            assert_eq!(scale(run.scores[0], nodes, run.scores[1]), 0);
+            assert_eq!(scale(run.scores[1], nodes, run.scores[1]), 100);
+        }
     }
 
     /// The floor of a run counts the scores above 1/n: with node 2 of the graph by hand above, 17/37 and 20/37 are
-    /// above 1/3 and 0 is not; and a score of exactly 1/n is not above it.
+    /// above 1/3 and 0 is not; above 1/n is n × s > 1.000000001.
     #[test]
     fn floor_counts_above_uniform() {
         let run = power(&graph(3, &[(0, 2), (1, 2)], &[0]), Stop::RUN, threads(1)).unwrap();
         assert_eq!(run.floor(), 2);
+        let limit = 0.25 * 1.000_000_001;
         let even = Scores {
-            scores: vec![0.25, 0.25_f64.next_up(), 0.25, 0.25_f64.next_down()],
+            scores: vec![0.25, 0.25_f64.next_up(), limit, limit.next_up()],
             passes: 1,
             l1: 0.0,
         };

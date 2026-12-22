@@ -14,7 +14,7 @@ format_word!(RelayReachFormat, "bigbrotr.stats.relay_reach/1");
 
 sentence!(
     RelayReachMeaning,
-    "Two numbers per relay, each from this installation, never combined into one score: availability, the reachable time over the judged time, and latency, the median of the census open and read times of the window."
+    "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window."
 );
 
 /// A page of the reach of the relays, as given; `RelayReachDoc::try_from` checks each `availability` against its

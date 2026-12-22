@@ -1675,7 +1675,7 @@ Release: v0.10
 <a id="relay-reach"></a>
 ### relay_reach
 
-Two numbers per relay, each from this installation, never combined into one score: availability, the reachable time over the judged time, and latency, the median of the census open and read times of the window.
+Two numbers per relay, each "from this installation", never combined into one score:
 
 - **Availability**: reachable time over judged time, `reachable_s / (reachable_s + unreachable_s)`, from the intervals of `relay_state_log`, which both writers feed (the census rounds and collect's own connections, [census.md#life-cycle](census.md#life-cycle)). Time with health `unknown`, before the first health, in a census round with status `unknown`, outside every `rounds` slice (a census gap: the census did not run, so nothing was judged, [census.md#canary](census.md#canary)), and while the host was paused for a refusal, is left out of both terms and printed beside the share.
 - **Latency**: the median of the census `open` and `read` times of the window, the clock of [census.md#checks](census.md#checks). It is compared only between relays of one network (clearnet, Tor): a Tor circuit adds seconds that say nothing about the relay.
@@ -1890,13 +1890,15 @@ WHERE f.target != toFixedString(unhex(repeat('00', 32)), 32)
 
 **The computation.** s is the uniform vector over the seeds; r₀ = s; r_{t+1} = α · M · r_t + ((1 − α) + α · D_t) · s, where α = 0.85, M moves the score of each node evenly to its out-edges, and D_t is the score of the dangling nodes in r_t. The scores sum to 1. It stops when the L1 change ‖r_{t+1} − r_t‖₁ is below 10⁻⁸, or after 256 passes. Without convergence the run row says so (`converged = 0`, `passes = 256`) and no `rank` row is written: the newest converged run stays in force on every surface, and with no converged run at all the state is `no converged run`. `status` prints the last run with its number, `passes` and `converged: false` (`roles.maintain.rank` of [api.md#res-status](api.md#res-status)); no alert fires for it, because the next run starts from a newer cut ([api.md#res-rank](api.md#res-rank)). A pass takes the L1 change times α or less, so the change of pass t is at most 2 × 0.85ᵗ and every graph converges by pass 118: the limit of 256 passes ends a run whose arithmetic is wrong, never one of a hard graph. A run that stops at the change l₁ leaves each score at most α / (1 − α) × l₁ from the exact solution: 5.7 × 10⁻⁸ at 10⁻⁸ (2.7 × 10⁻⁸ the largest on 400 random graphs, measured). So a reference that the scores must equal to 10⁻¹² stops at the same pass. Each pass is a pull over the in-edges of each node in source order, and every sum is taken in chunks of 65,536 nodes whose sums are added in chunk order, so the result is the same bytes for any number of threads.
 
-**The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run:
+**The scale.** The scaled rank of a key with score s, with n the nodes and s_max the largest score of the run, is the first line that holds:
 
 ```
-rank = 0                                          when s ≤ 1/n
+rank = 0                                          when s is not above 1/n: n × s ≤ 1.000000001
 rank = 100                                        when s = s_max
-rank = ⌊100 × ln(n × s) / ln(n × s_max)⌋          otherwise
+rank = min(99, ⌊100 × ln(n × s) / ln(n × s_max)⌋) otherwise
 ```
+
+"Above 1/n" is one comparison of `Float64` values, `n × s > 1.000000001`, for this scale, for `floor` and in the SQL of the job. The margin of 10⁻⁹ is there because a score can be 1/n by the rule and be computed a step above it: every score of a graph with no edge and only seeds, which is the first run of an installation that stored no follow list yet. The rounding of such a score is below 1.3 × 10⁻¹⁰ of 1/n on any graph of fewer than 2³² nodes and 2³² edges (a bound: sums of at most 65,536 terms and 65,536 chunks, carried over the passes). The margin hides no score that a run can tell from 1/n: at n = 6,728,225 it is 1.5 × 10⁻¹⁶, and for every n at most 10⁻⁹, while the stop alone leaves a score up to 5.7 × 10⁻⁸ from the exact solution. A graph with no edge has no such error, and there the seeds are above 1/n by at least one part in n − 1, which is more than the margin up to n = 9 × 10⁸, a graph far past the memory bound of the job. In an estimate by walks a score above 1/n is above it by at least one part in the visits of the answer, about 1.5 × 10⁻⁷. The limit of 99 keeps 100 for the largest score, when the quotient of a score next to it rounds to 1.
 
 0 means "no closer than a key picked at random", 100 the closest key of the run, and each step is the same factor of score. Worked values, run of the test corpus graph with 10 seeds (n = 6,728,225, s_max = 1.902 × 10⁻², ln(n × s_max) = 11.760, measured):
 

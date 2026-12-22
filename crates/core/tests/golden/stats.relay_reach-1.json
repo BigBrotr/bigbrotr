@@ -58,7 +58,7 @@
       "latency_values": 0
     }
   ],
-  "meaning": "Two numbers per relay, each from this installation, never combined into one score: availability, the reachable time over the judged time, and latency, the median of the census open and read times of the window.",
+  "meaning": "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window.",
   "params": {
     "days": 30,
     "min_checks": 5,

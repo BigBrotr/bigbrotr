@@ -236,10 +236,13 @@ pub struct Scores {
 }
 
 impl Scores {
-    /// The floor of the run: the number of keys with a score above 1/n.
+    /// The floor of the run: the number of keys with a score above 1/n, by the comparison of [`scale`].
     pub fn floor(&self) -> u32 {
-        let uniform = 1.0 / float(self.scores.len());
-        self.scores.iter().map(|&s| u32::from(s > uniform)).sum()
+        let n = float(self.scores.len());
+        self.scores
+            .iter()
+            .map(|&score| u32::from(above_uniform(score, n)))
+            .sum()
     }
 }
 
@@ -268,12 +271,18 @@ pub fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores,
     for &seed in &graph.seeds {
         before[index(seed)] = 1.0 / float(graph.seeds.len());
     }
-    let mut dangling = graph
-        .seeds
-        .iter()
-        .map(|&seed| index(seed))
-        .filter(|&seed| graph.out_degrees[seed] == 0)
-        .fold(0.0, |sum, seed| sum + before[seed]);
+    // In chunks as each later sum: one sum over millions of seeds would drift.
+    let mut dangling = before
+        .chunks(CHUNK)
+        .zip(graph.out_degrees.chunks(CHUNK))
+        .map(|(scores, degrees)| {
+            let lost = scores
+                .iter()
+                .zip(degrees)
+                .filter(|(_, degree)| **degree == 0);
+            lost.fold(0.0, |sum, (score, _)| sum + score)
+        })
+        .fold(0.0, |sum, chunk| sum + chunk);
     let mut after = vec![0.0; before.len()];
     let mut l1 = f64::INFINITY;
     for passes in 1..=stop.passes {
@@ -294,12 +303,22 @@ pub fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores,
     })
 }
 
-/// The scaled rank of a key with `score`, in a run or an answer of `nodes` nodes whose largest score is `max`: 0 at
-/// or below 1/n, 100 at `max` and only there, a logarithmic scale between.
+/// n times a score that is 1/n up to rounding is at most this. The rounding of a run is below 1.3 × 10⁻¹⁰ of 1/n; the
+/// margin is far below the error that the stop leaves (docs/spec/statistics.md#rank, "The scale").
+const UNIFORM: f64 = 1.000_000_001;
+
+/// Whether `score` is above 1/n. When every node is a seed and gets back what it gives, as in a graph with no edge,
+/// each score is 1/n and can be computed a step above it.
+fn above_uniform(score: f64, n: f64) -> bool {
+    n * score > UNIFORM
+}
+
+/// The scaled rank of a key with `score`, in a run or an answer of `nodes` nodes whose largest score is `max`: 0 for a
+/// score that is not above 1/n, 100 at `max` and only there, a logarithmic scale between.
 #[allow(clippy::as_conversions)] // a float to u8 has no TryFrom; `as` saturates, and NaN is 0
 pub fn scale(score: f64, nodes: u32, max: f64) -> u8 {
     let n = f64::from(nodes);
-    if score <= 1.0 / n {
+    if !above_uniform(score, n) {
         0
     } else if score == max {
         100

@@ -4154,8 +4154,9 @@ fn ranking_setup_gap() {
     assert_eq!(schema_errors("status", &doc), Vec::<String>::new());
 }
 
-/// Property: `meaning` of each v0.10 document is a sentence of the section of its table, and the receipts read
-/// "unverified". Source of truth: the text of docs/spec/statistics.md, and api.md#res-stats for the word.
+/// Property: `meaning` of each v0.10 document has only the words of the section of its table (for the relay reach the
+/// opening line and the start of its two list items, without their markup), and the receipts read "unverified". Source
+/// of truth: the text of docs/spec/statistics.md, and api.md#res-stats for the word.
 #[test]
 fn v010_words_of_their_sections() {
     for (name, anchor) in [
@@ -4164,8 +4165,10 @@ fn v010_words_of_their_sections() {
     ] {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         let meaning = doc["meaning"].as_str().unwrap();
-        let text = without_links(&section("statistics.md", anchor));
-        assert!(text.contains(meaning), "{name}: {meaning}");
+        let text = without_links(&section("statistics.md", anchor)).replace(['*', '`'], "");
+        for sentence in meaning.trim_end_matches('.').split(". ") {
+            assert!(text.contains(sentence), "{name}: {sentence}");
+        }
     }
     assert!(section("api.md", "res-stats").contains("`zaps` says \"unverified\""));
     let zaps: Value = serde_json::from_str(&golden("stats.zaps")).unwrap();
