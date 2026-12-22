@@ -64,6 +64,9 @@ tokio-postgres = "=0.7.19"
 # No default features: they would add aws-lc-rs; the TLS of a relay socket uses the ring provider of rustls
 # (DECISIONS.md, "TLS of a relay socket").
 tokio-rustls = { version = "=0.26.6", default-features = false }
+# The SOCKS5 client of an overlay relay, over the socket that the dial guard opened (DECISIONS.md). Without the feature
+# tor, which asks the proxy to resolve a name.
+tokio-socks = { version = "=0.5.3", default-features = false, features = ["tokio"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false }
 toml = "=1.2.3"
 tracing = "=0.1.44"

@@ -723,7 +723,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
-        if silence_at(c).is_some_and(|at| now >= at) {
+        if silence_at(c, self.ctx.silent()).is_some_and(|at| now >= at) {
             self.answered(c, FirstAnswer::Silence, now).await;
         }
         if let Some(done) = self.delivered.ended(now_ms) {
@@ -770,7 +770,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         });
         let times = [
             bucket_end,
-            silence_at(c),
+            silence_at(c, self.ctx.silent()),
             nip42::auth_due(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
@@ -789,14 +789,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 }
 
-/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had 30 s of
-/// reading with none, the silence limit. Reading that stopped is no silence of the relay: an answer can wait unread.
-fn silence_at(c: &Conn) -> Option<Duration> {
+/// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had `silent`
+/// (`Ctx::silent`) of reading with none. Reading that stopped is no silence of the relay: an answer can wait unread.
+fn silence_at(c: &Conn, silent: Duration) -> Option<Duration> {
     let a = c.live.awaits?;
     c.pauses
         .stopped_ms()
         .is_none()
-        .then(|| c.live.asked_at + a.unread + EOSE_WAIT)
+        .then(|| c.live.asked_at + a.unread + silent)
 }
 
 /// Reading stops at `now`, when it ran.

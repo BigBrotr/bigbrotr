@@ -942,12 +942,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The clock time by which the answer to the request just sent must come: `silent_s` from now. Frames that are
+    /// The clock time by which the answer to the request just sent must come: `Ctx::silent` from now. Frames that are
     /// not that answer do not move it, so a relay that sends other frames cannot hold a request open
     /// (docs/spec/collect.md#req-walk, rule 8).
     fn deadline(&self) -> Duration {
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
-        self.ctx.shared.clock.now() + silent
+        self.ctx.shared.clock.now() + self.ctx.silent()
     }
 
     /// The next text frame before `deadline`, with the permit of its bytes out of `reserve` (`Ctx::carve`), for a REQ
@@ -964,7 +963,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) -> Read {
         let clock = self.ctx.shared.clock.clone();
         self.credit(reserve);
-        let silent = Duration::from_secs(u64::from(self.ctx.shared.limits.silent_s));
+        let silent = self.ctx.silent();
         let (text, at) = loop {
             let wait = deadline.saturating_sub(clock.now());
             let starved = socket.ws.get_ref().starved();
