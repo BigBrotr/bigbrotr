@@ -15,7 +15,7 @@ const MOST_BYTES: u64 = 4096;
 /// `O_NONBLOCK` of Linux on x86_64 and aarch64, the platforms of docs/spec/deploy.md (`asm-generic/fcntl.h`). std names
 /// no open flag, and the workspace takes no `libc` for one constant. On a FIFO put in place of the checked file after
 /// the check, the open returns at once instead of waiting for a writer; a regular file reads the same with it.
-const O_NONBLOCK: i32 = 0o4000;
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
 
 /// A secret file as read. Its bytes have no `Display`, and `Debug` never shows them.
 pub struct Secret {

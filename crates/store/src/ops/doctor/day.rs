@@ -4,8 +4,11 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use clickhouse::query::Query;
+
 use crate::calendar;
 use crate::ops::OFF_DAYS;
+use crate::ops::bulk::Ids;
 use crate::ops::prune::Run;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -152,9 +155,10 @@ fn pack(span: Span, buckets: &[(u64, u64)], most: u64) -> (Vec<(u64, u64)>, Vec<
 /// whose keys it reads, so each read stays under its limit at any number of open days (docs/spec/data.md#write-chain).
 /// A key has one part, and each fault belongs to one key, so the parts give the same keys as one read. The rows are
 /// counted per bucket of the first 8 bytes of the id with the limit `memory`; a bucket over the parts' rows is counted
-/// again by smaller buckets. `[days]` when all its rows fit in one part. `at`: what the read is called in an error.
+/// again by smaller buckets. `[days]` when all its rows fit in one part. `read`: the query of a text; `at`: what the
+/// read is called in an error.
 pub(super) async fn parts(
-    ch: &clickhouse::Client,
+    read: impl Fn(&str) -> Query,
     check: Invariant,
     days: Days,
     memory: u64,
@@ -169,19 +173,18 @@ pub(super) async fn parts(
     let mut todo = vec![Span::ALL];
     while let Some(span) = todo.pop() {
         let keys = (span != Span::ALL).then(|| (span.lo, span.hi()));
-        let buckets: Vec<(u64, u64)> = ch
-            .query(&limited(
-                &format!(
-                    "SELECT bitShiftRight(reinterpretAsUInt64(id), {}) AS b, count() FROM {table} WHERE {} \
-                     GROUP BY b ORDER BY b",
-                    span.shift,
-                    read_rows(check, Days { keys, ..days })
-                ),
-                memory,
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error(at))?;
+        let buckets: Vec<(u64, u64)> = read(&limited(
+            &format!(
+                "SELECT bitShiftRight(reinterpretAsUInt64(id), {}) AS b, count() FROM {table} WHERE {} \
+                 GROUP BY b ORDER BY b",
+                span.shift,
+                read_rows(check, Days { keys, ..days })
+            ),
+            memory,
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error(at))?;
         if span == Span::ALL && buckets.iter().map(|b| b.1).sum::<u64>() <= most {
             return Ok(vec![days]);
         }
@@ -269,8 +272,10 @@ pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error>
 /// Collect stopped without a clean stop and has not started since (docs/spec/cli.md#doctor, `collect-unclean-stop`):
 /// the first insert day that it keeps open, which is before `today`, and the W of its last `batch` row,
 /// `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with no `batch`
-/// row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), or when its
-/// last batch is of today. One statement, so one snapshot of the mark, the lock and the rows.
+/// row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), when its last
+/// batch is of today, or while a session holds `prune_pause`: a collect that starts in the pause of a prune clears the
+/// mark, frees its lock and waits (docs/spec/collect.md#prune-pause, step 4). One statement, so one snapshot of the
+/// mark, the locks and the rows.
 pub(super) async fn unclean_stop(
     pg: &tokio_postgres::Client,
     today: Day,
@@ -280,8 +285,9 @@ pub(super) async fn unclean_stop(
             &format!(
                 "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
                    (SELECT ins, w FROM batch WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1) AS last \
-                 WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {}",
-                Key::COLLECT.held_sql()
+                 WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {} AND NOT {}",
+                Key::COLLECT.held_sql(),
+                Key::PRUNE_PAUSE.held_sql()
             ),
             &[&today],
         )
@@ -334,7 +340,8 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
 /// the ClickHouse share of the file of the caller; a read over it is the error of the call, and no row is written.
 /// `None`, and no row, while a `prune` or `keep` action is `running` before or after the reads: between its steps the
 /// two checks can count what the action removes in part (docs/spec/data.md#prune-restart), and a stored count is never
-/// read again.
+/// read again. Each read carries a bulk id of the kind `check`, so `bulk::cancel` stops it when a `migrate` is
+/// announced: the engine's code 394 is then the error of the call, and no row is written.
 pub async fn check_day(
     store: &Store,
     d: Day,
@@ -347,23 +354,24 @@ pub async fn check_day(
     let memory = memory(Some(share));
     let mut checks = Vec::with_capacity(CHECKS.len());
     let ch = store.clickhouse();
+    let ids = Ids::of(ch).await?;
+    let read = |sql: &str| ids.tag(ch.query(sql), "check");
     for name in CHECKS {
         let start = Instant::now();
-        let read = format!(
+        let at_read = format!(
             "check {} of {} with a memory limit of {memory} B",
             name.as_str(),
             date(d)
         );
         let mut value = 0;
-        for part in parts(ch, name, Days::one(d), memory, &read).await? {
-            value += ch
-                .query(&limited(
-                    &format!("SELECT count() FROM ({})", keys_sql(name, part)),
-                    memory,
-                ))
-                .fetch_one::<u64>()
-                .await
-                .map_err(ch_error(&read))?;
+        for part in parts(read, name, Days::one(d), memory, &at_read).await? {
+            value += read(&limited(
+                &format!("SELECT count() FROM ({})", keys_sql(name, part)),
+                memory,
+            ))
+            .fetch_one::<u64>()
+            .await
+            .map_err(ch_error(&at_read))?;
         }
         checks.push(Check {
             ins: d,
