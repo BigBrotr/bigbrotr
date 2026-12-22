@@ -237,7 +237,7 @@ A level says how much of an event of a kind is stored. Verification always happe
 |---|---|---|
 | `full` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, plus `content_len` | nothing |
 | `lean` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `sig`, plus `content_len` | `content` (stored as `''`) |
-| `meta` | `id`, `pubkey`, `created_at`, `kind`, plus `content_len` | `tags` (stored as `[]`), `content`, `sig` (stored as zeros) |
+| `meta` | `id`, `pubkey`, `created_at`, `kind`, the tags `d` (addressable kinds) and `expiration`, plus `content_len` | the other `tags`, `content`, `sig` (stored as zeros) |
 | `skip` | nothing; the event is counted per kind in its session | everything |
 
 `content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` always keeps the richest row and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
@@ -252,8 +252,8 @@ What each level still allows:
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
 | Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
-| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | no | no |
-| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | replaceable yes; addressable no (no `d` tag) | no |
+| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` of addressable kinds | no |
+| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
 | Text search (v0.9) | yes | no | no | no |
 | Serve the event back (API, archive relay, JSONL) | yes, a valid signed event | API: partial object, `"level": "lean"`, `content` null; never on the archive relay or in JSONL | API: partial object, `"level": "meta"`, `content`, `tags` and `sig` null | no |
@@ -936,15 +936,16 @@ changes against the running configuration
         bigbrotr refetch --kind 30023
       it asks the relays that served each id; an id that no relay
       serves any more stays lean
-      derived tables: none to rebuild (lean already has tags)
-  collect.kinds."30078"     meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 30078 are stored with tags
-      and signature
+      then maintain rebuilds facet_month, which counts the events of
+      each level (time not measured)
+  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and
+      signature
       rows already stored stay meta until this has run:
-        bigbrotr refetch --kind 30078
-      then maintain rebuilds current: about 55 min at 1.4 G stored
-      events (estimate: 389 s on the test corpus × 8.4, one pass;
-      the sliced form is not measured)
+        bigbrotr refetch --kind 5
+      then maintain rebuilds deletion: about 3 min at 1.4 G stored
+      events (estimate: 20 s on the test corpus × 8.4), and
+      facet_month (time not measured)
   collect.kinds.encrypted   full → lean              line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
       17375, 30024, 31234 are stored without content
@@ -1067,7 +1068,7 @@ Release: v0.1 (a change applies at a start); v0.3 (the one way, one file for eac
 ## Changing a level
 
 - Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kind K [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
-- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`current` for kinds 30000–39999, `deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
+- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
 - `skip` → a stored level: past sessions had the kind in their filter, so past absence stays unknown until the audit (v0.5) covers it again.
@@ -1094,7 +1095,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
-| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, signature and tags but `d` and `expiration` (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
 | `--id <id>` | one event and its sightings | when maintain compacts each partition it touched | v0.5 |
 

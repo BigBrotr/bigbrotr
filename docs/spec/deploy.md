@@ -474,7 +474,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
 | Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.9 B with millisecond live times; 67 B per event at r = 9.69 | measured, whole test corpus; +1.53 B per row measured on the live staging record ([data.md#codecs](data.md#codecs)) |
 | r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured; 23.08 per address |
-| Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
+| Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (of the tags only the `d` of an addressable event) | measured and estimate |
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
 
