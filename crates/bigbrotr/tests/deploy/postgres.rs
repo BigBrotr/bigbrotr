@@ -65,6 +65,51 @@ fn health_state(id: &str) -> serde_json::Value {
     serde_json::from_str(&ok(&out, "inspect")).unwrap()
 }
 
+/// The part of an override file that holds the first server of `postgres` with an init script, until `end_hold`.
+const HOLD: &str = "
+    configs: [{source: hold, target: /docker-entrypoint-initdb.d/hold.sh}]
+configs:
+  hold:
+    content: |
+      mkfifo /tmp/hold
+      read -r _ < /tmp/hold
+";
+
+/// The container of `postgres` and its health state after two more checks by Docker while `HOLD` holds the first
+/// server, or once a check passed: of the two, the second started on that server.
+fn checked_on_the_first_server(project: &Project) -> (String, serde_json::Value) {
+    until("the init script holds the first server", || {
+        project
+            .exec(&["postgres", "test", "-p", "/tmp/hold"])
+            .status
+            .success()
+    });
+    let id = ok(&project.compose(&["ps", "-q", "postgres"]), "ps");
+    let id = id.trim().to_owned();
+    let streak = |h: &serde_json::Value| h["FailingStreak"].as_u64().unwrap();
+    let held = streak(&health_state(&id));
+    let mut state = serde_json::Value::Null;
+    until("two health checks on the first server", || {
+        state = health_state(&id);
+        streak(&state) >= held + 2 || state["Status"] == "healthy"
+    });
+    (id, state)
+}
+
+/// Ends `HOLD`: the entrypoint stops the first server and starts the real one. As the owner of the FIFO: in /tmp the
+/// kernel refuses root the open of a FIFO of another user (fs.protected_fifos, 1 on the development host).
+fn end_hold(project: &Project) {
+    let end = [
+        "--user",
+        "postgres",
+        "postgres",
+        "sh",
+        "-c",
+        "echo > /tmp/hold",
+    ];
+    ok(&project.exec(&end), "end the hold");
+}
+
 // Property: on a new volume, while the entrypoint's first server runs (socket only), every health check of
 // compose.yaml fails with "no response" and the container is not healthy, though pg_isready on the socket passes on
 // that server. An init script holds that server for as long as the test needs, so any slow init is in the case. The
@@ -96,34 +141,14 @@ fn health_fails_on_the_init_server() {
     let check = health[1..].join(" ");
 
     // No published port: the check runs in the container, as on the release stack, which publishes none.
-    let project = Project::new(
+    let project = Project::new(&format!(
         "services:
   postgres:
-    ports: !override []
-    configs: [{source: hold, target: /docker-entrypoint-initdb.d/hold.sh}]
-configs:
-  hold:
-    content: |
-      mkfifo /tmp/hold
-      read -r _ < /tmp/hold
-",
-    );
+    ports: !override []{HOLD}"
+    ));
     let exec = |script: &str| project.exec(&["postgres", "sh", "-c", script]);
     ok(&project.compose(&["up", "-d", "postgres"]), "up");
-    let id = ok(&project.compose(&["ps", "-q", "postgres"]), "ps");
-    let id = id.trim();
-    until("the init script holds the first server", || {
-        exec("test -p /tmp/hold").status.success()
-    });
-
-    // Two more checks by Docker, or one that passes: the second started while the first server held.
-    let streak = |h: &serde_json::Value| h["FailingStreak"].as_u64().unwrap();
-    let held = streak(&health_state(id));
-    let mut state = serde_json::Value::Null;
-    until("two health checks on the first server", || {
-        state = health_state(id);
-        streak(&state) >= held + 2 || state["Status"] == "healthy"
-    });
+    let (id, state) = checked_on_the_first_server(&project);
     assert_eq!(state["Status"], "starting", "{state}");
     for entry in state["Log"].as_array().unwrap() {
         assert_eq!(entry["ExitCode"], 2, "{entry}");
@@ -148,17 +173,7 @@ configs:
         until("a failed check in the loop", || {
             exec("test -e /tmp/tried").status.success()
         });
-        // As the owner of the FIFO: in /tmp the kernel refuses root the open of a FIFO of another user
-        // (fs.protected_fifos, 1 on the development host).
-        let end = [
-            "--user",
-            "postgres",
-            "postgres",
-            "sh",
-            "-c",
-            "echo > /tmp/hold",
-        ];
-        ok(&project.exec(&end), "end the hold");
+        end_hold(&project);
         listen.join().unwrap()
     });
     assert_eq!(
@@ -171,7 +186,7 @@ configs:
         &project.compose(&["up", "-d", "--wait", "postgres"]),
         "up --wait",
     );
-    let state = health_state(id);
+    let state = health_state(&id);
     assert_eq!(state["Status"], "healthy");
     for entry in state["Log"].as_array().unwrap() {
         let output = entry["Output"].as_str().unwrap();
@@ -198,70 +213,61 @@ configs:
     );
 }
 
-fn docker(args: &[&str]) -> Output {
-    Command::new("docker").args(args).output().unwrap()
-}
-
 // Property: on a new volume, up --wait returns only when PostgreSQL takes TCP connections: the one-try connect of the
-// product (Coordination::connect, as migrate opens PostgreSQL) right after it succeeds, 20 times in a row on each of 6
-// stacks that start at once. The check of compose.yaml runs every 100 ms here, so that it meets the first server: at
-// its own 2 s that server had ended before the first check on the development host, and the check on the socket failed
-// 0 of 120 connects (measured); here it fails 107 of 120. 1,200 retries keep its 120 s before unhealthy. initdb does
-// not sync its files: that wait comes before the first server, where no check can pass, and made a round 3 times
-// slower on the busy disk (measured). Source of truth: the answer of the server to that connect, at the address that
-// Compose published.
+// product (Coordination::connect, as migrate opens PostgreSQL) right after it succeeds, on each of 6 stacks that start
+// at once. An init script holds the first server until Docker has checked it, so each start is the hard case: a check
+// that passes on that server (the socket form) ends up --wait there, where no connect can pass. With no hold that
+// form failed 21 of 48 connects on the busy development host (measured), so only many starts would find it. The check
+// runs every 100 ms here, for a short hold; 1,200 retries keep its 120 s before unhealthy. initdb does not sync its
+// files: that wait comes before the first server, where no check can pass. Source of truth: the answer of the server
+// to that connect, at the address that Compose published.
 #[test]
 fn tcp_answers_right_after_up_wait() {
     const STACKS: usize = 6;
-    const ROUNDS: usize = 20;
     let failed: Vec<String> = std::thread::scope(|s| {
         let stacks: Vec<_> = (0..STACKS)
-            .map(|stack| {
-                s.spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .unwrap();
-                    let project = Project::new(
-                        "services:
-  postgres:
-    ports: !override ['127.0.0.1::5432']
-    environment: {POSTGRES_INITDB_ARGS: --no-sync}
-    healthcheck: {interval: 100ms, retries: 1200}
-",
-                    );
-                    let mut failed = Vec::new();
-                    for round in 0..ROUNDS {
-                        ok(
-                            &project.compose(&["up", "-d", "--wait", "postgres"]),
-                            "up --wait",
-                        );
-                        let url = format!(
-                            "postgres://bigbrotr:bigbrotr@{}/bigbrotr",
-                            project.published("postgres", "5432")
-                        );
-                        if let Err(e) = rt.block_on(Coordination::connect(&url)) {
-                            failed.push(format!("stack {stack}, round {round}: {e}"));
-                        }
-                        // The container and its volume go, so the next round starts on a new volume; the network of
-                        // the project stays (a down of each round took about 2 s more under the 6 stacks, measured).
-                        ok(
-                            &project.compose(&["rm", "--stop", "--force", "postgres"]),
-                            "rm",
-                        );
-                        let volume = format!("{}_postgres", project.name);
-                        ok(&docker(&["volume", "rm", &volume]), "volume rm");
-                    }
-                    failed
-                })
-            })
+            .map(|stack| s.spawn(move || connect_after_up_wait().err().map(|e| (stack, e))))
             .collect();
-        stacks.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        stacks
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .map(|(stack, e)| format!("stack {stack}: {e}"))
+            .collect()
     });
     assert!(
         failed.is_empty(),
-        "{} of {} connects failed: {failed:#?}",
-        failed.len(),
-        STACKS * ROUNDS
+        "{} of {STACKS} connects failed: {failed:#?}",
+        failed.len()
     );
+}
+
+/// The connect of the product right after `up --wait` of a stack of its own returns, on a new volume.
+fn connect_after_up_wait() -> Result<(), String> {
+    let project = Project::new(&format!(
+        "services:
+  postgres:
+    ports: !override ['127.0.0.1::5432']
+    environment: {{POSTGRES_INITDB_ARGS: --no-sync}}
+    healthcheck: {{interval: 100ms, retries: 1200}}{HOLD}"
+    ));
+    std::thread::scope(|s| {
+        let up = s.spawn(|| project.compose(&["up", "-d", "--wait", "postgres"]));
+        let (_, state) = checked_on_the_first_server(&project);
+        // A check that passed on the first server: up --wait returns with the hold on.
+        if state["Status"] != "healthy" {
+            end_hold(&project);
+        }
+        ok(&up.join().unwrap(), "up --wait");
+    });
+    let url = format!(
+        "postgres://bigbrotr:bigbrotr@{}/bigbrotr",
+        project.published("postgres", "5432")
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(Coordination::connect(&url))
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
