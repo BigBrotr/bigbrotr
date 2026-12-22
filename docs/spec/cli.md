@@ -94,7 +94,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `restore <id> [--from URL]` · `restore --list [--from URL]` | restore into empty engines | v0.3 |
 | `prune --before YYYY-MM` | drop whole months of the record ([prune](#prune)) | v0.3 |
 | `prune --import <N>` | remove every row of one import | v0.4 |
-| `prune --provenance` · `--kind` · `--author` · `--id` | the other prune forms | v0.5 |
+| `prune --provenance` · `--kind` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
 | `refetch --kind N [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
@@ -149,7 +149,7 @@ Data in and out:
 Maintenance:
   backup     run | list | verify
   restore    Restore a backup into empty engines (<id> · --list)
-  prune      Delete data explicitly: by month, import, provenance, kind, author or id
+  prune      Delete data explicitly: by month, import, provenance, kind, mark, author or id
   refetch    Fetch richer bodies of a kind after a level raise
   reconcile  Rebuild cursors and identities from the record
   scrub      Compute ids and verify signatures of stored events again
@@ -435,6 +435,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# marked = "full"                    # highest level of a deleted, vanished or expired event: "full", "lean", "meta"; lowered for good
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -804,7 +805,7 @@ $ echo $?
 
 ```
 $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --json | jq -c '{provenance, sightings, presence}'
-{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
+{"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
 Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
@@ -1232,14 +1233,15 @@ bigbrotr prune --before YYYY-MM                       (v0.3)
 bigbrotr prune --import <N>                           (v0.4)
 bigbrotr prune --provenance --before YYYY-MM          (v0.5)
 bigbrotr prune --kind N [--to lean|meta] [--before YYYY-MM]   (v0.5)
+bigbrotr prune --marked --to lean|meta                (v0.5)
 bigbrotr prune --author <hex|npub>                    (v0.5)
 bigbrotr prune --id <ref>                             (v0.5)
-        [--dry-run] [--confirm=<name>]       name: the month, the import number, the kind, the npub or the id
+        [--dry-run] [--confirm=<name>]       name: the month, the import number, the kind, "marked", the npub or the id
 ```
 
 Three rules hold for every form:
 
-- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--import`, `--provenance`, `--kind`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
+- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--kind N --to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--marked` writes a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); `--import`, `--provenance`, `--kind`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
 - **Pruned periods answer `unknown`, reason `removed`.** Each prune leaves a `removed` marker that the presence rule and the coverage read: a pruned window answers `unknown` with the reason `removed`, never "covered, 0 events" or `absent` ([data.md#presence](data.md#presence)). Sessions and census checks are never pruned.
 - **Statistics keep what was observed.** `prune` and `keep` remove rows from the record and the locators, not from the statistics tables. `prune` prints this; `bigbrotr maintain rebuild <table> --drop-removed` removes them from a table on request ([rebuild](#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of every statistics table without the rows of import N, and the cut of later answers no longer lists N ([statistics.md#rules](statistics.md#rules)).
 
@@ -1265,6 +1267,13 @@ frees    about 9.8 GB (estimate), as maintain compacts the 61 partitions at its 
 check    bigbrotr.toml stores kind 4 as lean ✓
 Type the kind to confirm: 4
 ✓ rewrote 12,804,117 rows to lean · queued 61 partitions · progress: bigbrotr status
+$ ./bigbrotr prune --marked --to lean
+plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
+         content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
+frees    as maintain compacts the 61 partitions; backups made before keep the content until 2027-06-22
+after    collect.marked = full: events that become marked from now on keep the level of their kind
+Type marked to confirm: marked
+✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
 $ ./bigbrotr prune --import 2
 plan     import 2 (archive-2024, 2027-05-20) · 3,103,208 events only from it · 9,879,959 sightings with src = 2
          events also seen by this installation or another import stay; only their src = 2 sightings go
@@ -1273,7 +1282,7 @@ Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
 
-A rewrite (`--kind`, `--author`, `--id`, `--to`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+A rewrite (`--kind`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
@@ -1282,7 +1291,7 @@ Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
 A level raise (for example `"30023" = "full"` after a year of `lean`) applies to new events and imports at once. Rows already stored become richer only by a refetch, because NIP-77 never lists an id the installation already holds, and a live copy of a known id is only a sighting. Until v0.5 there is no refetch, and `config check` says exactly that, with no promised row count ([config.md#change-level](config.md#change-level)).
 
-`bigbrotr refetch --kind N [--since D] [--dry-run]` reads the ids of kind N stored below the level the file now asks for, asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
+`bigbrotr refetch --kind N [--since D] [--dry-run]` reads the ids of kind N stored below the level the file now asks for, but not those of the marked events that were lowered ([data.md#marked-level](data.md#marked-level)), asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
 
 ```
 $ ./bigbrotr refetch --kind 30023 --since 2024-01

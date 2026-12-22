@@ -45,6 +45,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] keep` | `"off"` | the file never deletes unless the user writes it | — |
 | `[collect] provenance` | `"all"` | 52 B per event against 368 to 646 B for the rest; without it history loses its per-relay NIP-77 sets | measured (whole test corpus); totals estimate |
 | `[collect] default` | `"full"` | every byte an analysis can read stays, and an event can be served back as it was signed | — |
+| `[collect] marked` | `"full"` | the file takes nothing from a stored event unless the user writes it | — |
 | `[collect] max_event_size` | `"512KiB"` | 73 of 167.4 M test corpus events (0.00004%) are above 512 KiB; no kind with 1,000 events or more has 0.2% of its events above it; at 1 MiB one small kind is still above 1% of its events, so 1 MiB fixes nothing | start value; shares measured (test corpus, #522) |
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
@@ -221,6 +222,7 @@ Defaults and their reasons: [Defaults](#defaults).
 | `keep` | `"off"`, a duration in months or years, or a size | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
 | `provenance` | `"all"` or `"off"` | write sightings or not ([Provenance](#provenance)) | v0.3 |
 | `default` | level | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
+| `marked` | `"full"`, `"lean"` or `"meta"` | the highest level at which an event that is deleted, vanished or expired is kept ([Marked events](#marked)) | v0.5 |
 | `max_event_size` | size, `"1KiB"` to `"512KiB"` | an event whose canonical size is larger than this is rejected and counted; the WebSocket message limit is this value + 1 KiB ([Event size](#event-size)) | v0.1 |
 | `auth` | `"off"` or `"on"` | `"on"`: answer NIP-42 challenges with the identity key after a relay refuses a read ([AUTH](#auth)) | v0.5 |
 | `[collect.kinds]` | table: rule → level | level per kind, range, the `encrypted` group or NIP-01 class ([Kinds](#kinds)) | v0.3 |
@@ -236,10 +238,10 @@ A level says how much of an event of a kind is stored. Verification always happe
 |---|---|---|
 | `full` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, plus `content_len` | nothing |
 | `lean` | `id`, `pubkey`, `created_at`, `kind`, `tags`, `sig`, plus `content_len` | `content` (stored as `''`) |
-| `meta` | `id`, `pubkey`, `created_at`, `kind`, plus `content_len` | `tags` (stored as `[]`), `content`, `sig` (stored as zeros) |
+| `meta` | `id`, `pubkey`, `created_at`, `kind`, the tags `d` (addressable kinds) and `expiration`, plus `content_len` | the other `tags`, `content`, `sig` (stored as zeros) |
 | `skip` | nothing; the event is counted per kind in its session | everything |
 
-`content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` always keeps the richest row and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
+`content_len` is the byte length of the received content. It is not signed; it keeps byte statistics exact at every stored level. The levels are ordered: `full` > `lean` > `meta` > `skip`. In the schema they are `meta = 10`, `lean = 20`, `full = 30`, so the version rule of `events` keeps the richest row, except of a marked event that was lowered ([Marked events](#marked)), and a future level can sit between two of them ([data.md#events](data.md#events)). The same three names are the answers of the `init` store question: one vocabulary.
 
 Why the signature stays at `lean` and not at `meta`: the id is the sha256 of six fields and the signature signs the id. At `lean` the id, the tags and the signature stay, so if the content comes back later from another source, the id and the signature can be checked without trust. At `meta` the fields that the id covers are gone, so a signature would only prove "key P signed hash E"; `meta` is for counting and dating.
 
@@ -251,8 +253,8 @@ What each level still allows:
 | Check the signature again later | yes | yes (on the id) | no | — |
 | Prove that the id matches the fields | yes | no | no | — |
 | Provenance and NIP-77 sets (need id and `created_at`) | yes | yes | yes | no |
-| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | no | no |
-| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | replaceable yes; addressable no (no `d` tag) | no |
+| Queries by tag (`#e`, `#p`, `#t`, `#d`) | yes | yes | only `#d` | no |
+| Current state of replaceable events | yes | yes (a `lean` kind 0 has no profile fields) | yes | no |
 | Deletion and vanish marks (kinds 5 and 62) | yes | yes | no: the `e`, `a` and `relay` tags are gone | no |
 | Text search (v0.9) | yes | no | no | no |
 | Serve the event back (API, archive relay, JSONL) | yes, a valid signed event | API: partial object, `"level": "lean"`, `content` null; never on the archive relay or in JSONL | API: partial object, `"level": "meta"`, `content`, `tags` and `sig` null | no |
@@ -409,6 +411,25 @@ One grammar for durations in `since` and `keep`: a whole number, a space, a unit
 | `since` older than `keep` | warning: history would fetch months that maintain then removes | no error: an import or a republished event can still arrive |
 
 Release: v0.2 (`since`), v0.4 (`keep`)
+
+<a id="marked"></a>
+### Marked events
+
+An event is **marked** when its author deleted it (a kind 5) or vanished (a kind 62 with `ALL_RELAYS`), or when its `expiration` passed. `[collect] marked` is the highest level at which the record keeps such an event:
+
+| Value | A marked event keeps |
+|---|---|
+| `"full"` (default) | what the level of its kind keeps |
+| `"lean"` | at most its tags and its signature: the content goes |
+| `"meta"` | at most id, author, kind, time and the tags `d` and `expiration` |
+
+- The lower of the two levels holds: with `"7" = "meta"` a marked kind 7 stays at `meta`.
+- The marks, and where and when the event was seen, always stay, so the answers about deletion do not change. The requests themselves (kinds 5 and 62) are never lowered.
+- `maintain` lowers an event when the insert day closes on which it became marked, also an event that was marked already when its first copy came in ([data.md#marked-level](data.md#marked-level)).
+- It is for good: no later copy, import, `refetch` or raised level brings the rest back. Another value of the key acts on the events that become marked from then on; for those marked before there is `bigbrotr prune --marked --to lean|meta` ([Prune](#prune)).
+- An import takes the value of the installation that imports. An operator who wants the whole record and a public face without the content of marked events runs two installations.
+
+Release: v0.5
 
 <a id="event-size"></a>
 ## Event size limit
@@ -639,7 +660,7 @@ The peer address is never a security boundary. Every operator resource needs a t
 | Mode | Token | What is served without a token | Listen address |
 |---|---|---|---|
 | `private` (default) | required on every request, from the file named by `BIGBROTR_TOKENS_FILE`; `init` writes one operator token, and `bigbrotr open` prints a login URL that sets a signed cookie | nothing | any; the release `compose.yaml` publishes the port on `127.0.0.1:7070` only |
-| `public` | required for the operator resources | the web pages and the read API under `/v1`, read-only, through their own reader user, with a budget per request and a rate limit per address. Never without a token: SQL, `/metrics`, `/status`, `/config` | any; TLS from a reverse proxy, for example the `proxy` Compose profile ([deploy.md#compose-override](deploy.md#compose-override)) |
+| `public` | required for operator resources and credentials only ([api.md#access](api.md#access)) | every other page and route, the record as it is stored, read-only, through their own reader user, with a budget per request and a rate limit per address | any; TLS from a reverse proxy, for example the `proxy` Compose profile ([deploy.md#compose-override](deploy.md#compose-override)) |
 
 serve refuses to start without a tokens file. The budgets, quotas and error forms are in [api.md](api.md); the threat model and its tests are in [security.md](security.md).
 
@@ -801,6 +822,7 @@ It prints:
 - the hash of the file, and the hash each running role logged at start;
 - every value used, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed: <inputs>` for `connections` and `disk_free_min`;
 - what is collected: relays and their count, networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
+- from v0.6, with `access = "public"`: what a reader with no token gets, the marked events included, and the value of `[collect] marked`;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; from v0.9 the `search` line ([What the index costs](#search-cost));
@@ -822,6 +844,7 @@ collect.since                         all                                       
 collect.keep                          off                                                default
 collect.provenance                    all                                                default
 collect.default                       full                                               default
+collect.marked                        full: a marked event keeps the level of its kind   default
 collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
 ephemeral kinds                       skip → 20000-29999                                 default
 collect.auth                          off                                                default
@@ -860,10 +883,10 @@ changes against the running configuration
       rows already stored stay lean. To make them full: bigbrotr refetch --kind 30023
         it asks the relays that served each id; an id that no relay serves any more stays lean
       derived tables: none to rebuild (lean already has tags)
-  collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
-      new and imported events of kind 30078 are stored with tags and signature
-      rows already stored stay meta until bigbrotr refetch --kind 30078 has run
-      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
+  collect.kinds."5"  meta → lean                                   bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta until bigbrotr refetch --kind 5 has run
+      then maintain rebuilds deletion: about 3 min at 1.4 G stored events (estimate: 20 s on the test corpus × 8.4)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
@@ -871,8 +894,20 @@ changes against the running configuration
   collect.kinds."7"  full → skip                                   bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-apply   restart collect: docker compose restart collect
+  collect.marked  full → lean                                      bigbrotr.toml:12
+      an event that becomes deleted, vanished or expired from now on loses its content, for good
+      events marked before stay as stored. To lower them: bigbrotr prune --marked --to lean (--dry-run counts them)
+apply   restart collect, maintain: docker compose restart collect maintain
         live sockets close for a few seconds; the gap is fetched again as req
+```
+
+A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`.
+
+Example, what a public installation serves (v0.6):
+
+```
+public    a reader with no token gets every page and route but status, config and SQL, and the record as it is stored
+          events marked deleted, vanished or expired are served with their marks · collect.marked = full: whole
 ```
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
@@ -903,6 +938,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back | maintain |
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
+| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain |
 | `max_event_size`, `auth` | from now on | collect |
 | `[identity]` | the `User-Agent` and the kind 0 | collect, census |
 | `memory` | new limits for every service | `config env`, then `docker compose up -d` |
@@ -929,7 +965,7 @@ Release: v0.1
 ## Changing a level
 
 - Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kind K [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
-- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`current` for kinds 30000–39999, `deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. `config check` prints each table and its estimated rebuild time.
+- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. `config check` prints each table and its estimated rebuild time.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
 - `skip` → a stored level: past sessions had the kind in their filter, so past absence stays unknown until the audit (v0.5) covers it again.
@@ -941,7 +977,7 @@ Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
 <a id="prune-keep"></a>
 ## Freeing space: prune and keep
 
-The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. There is one automatic form, `keep`, and it is off by default.
+The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. Two keys act on stored rows, and both are off by default: `keep` removes the oldest months, and `marked` lowers the level of marked events ([Marked events](#marked)).
 
 Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr maintain rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
 
@@ -956,13 +992,14 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 |---|---|---|---|
 | `--before YYYY-MM` | events, sightings and transitions of whole `created_at` months before that month, and the `samples` of the `asked_at` months before it | at once: whole partitions are dropped | v0.3 |
 | `--provenance --before YYYY-MM` | sightings of whole months before that month; events stay | at once: whole partitions are dropped | v0.5 |
-| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, tags and signature (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--kind N [--to lean\|meta] [--before YYYY-MM]` | the stored rows of kind N, or only their content (`--to lean`) or their content, signature and tags but `d` and `expiration` (`--to meta`) | when maintain compacts each partition it touched | v0.5 |
+| `--marked --to lean\|meta` | of every event that is deleted, vanished or expired up to the last closed insert day: its content (`--to lean`), or its content, signature and tags but `d` and `expiration` (`--to meta`), for good; not of kinds 5 and 62 | when maintain compacts each partition it touched | v0.5 |
 | `--author <pubkey>` | every stored event of one author, with its sightings | when maintain compacts each partition it touched | v0.5 |
 | `--id <id>` | one event and its sightings | when maintain compacts each partition it touched | v0.5 |
 
-The rewriting forms delete rows with a lightweight delete, which frees no space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
+The rewriting forms delete rows with a lightweight delete, or with `--marked` write a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); neither frees space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
 
-`--to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
+`--kind N --to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
 
 `prune` stops (exit 2) when the file still collects what it would delete:
 
@@ -970,7 +1007,7 @@ The rewriting forms delete rows with a lightweight delete, which frees no space 
 - `--before M` while `since` asks history for months before M (move `since` forward first);
 - `--provenance --before M` while `provenance = "all"` and `since` asks for months before M.
 
-The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks.
+The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks. `--marked` is refused by no value of the file: it says before it asks what `[collect] marked` does with the events that become marked later.
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
@@ -981,7 +1018,7 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 <a id="keep"></a>
 ### keep
 
-`keep` is the one automatic form. Two shapes:
+`keep` is the one automatic form that removes rows. Two shapes:
 
 - **A duration** (`keep = "18 months"`): once a day maintain removes whole `created_at` months older than the duration.
 - **A size** (`keep = "390GB"`): once a day maintain removes the oldest whole `created_at` month while all ClickHouse data of the installation on disk (record, locators and statistics tables, as `system.parts` counts them) is above the size. So the size maps to the disk the user knows. The statistics tables are never removed and keep growing slowly (about 41 B per event, estimate, [data.md#prune](data.md#prune)), so over the years the same size holds a little fewer months of record. Bitcoin Core states pruning as a size the same way.
@@ -1009,7 +1046,7 @@ An error stops: `config check` exits 2 and a role does not start. A warning flag
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
 | an empty `relays` list; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; short duration form; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size at which the free space falls below the history guard |
-| unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept with kind 5 or 62 below `lean` |
+| unknown level; `marked = "skip"` (the file removes no single event: `prune --author`, `--id`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept, or `marked` below `"full"`, with kind 5 or 62 below `lean` |
 | every kind `skip` before v0.5 | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing or `auth = "on"` without the identity key file (or `key_file`); a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
@@ -1109,6 +1146,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# marked = "full"                    # highest level of a deleted, vanished or expired event: "full", "lean", "meta"; lowered for good
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

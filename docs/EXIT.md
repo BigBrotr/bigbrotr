@@ -158,6 +158,7 @@ The physical layout is settled at the tag `0.10.0` and freezes at v1.0. Install,
 | 7 | Security exit tests of v0.5 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full` | gate |
 | 8 | Own events, pushed ([nip66.md](spec/nip66.md#own-events)) | on replay relays: `own_events::one_per_address` (a newer 30166 of a relay replaces the stored one and drops its undelivered sends), `own_events::retry_same_bytes`, `own_events::send_gives_up_event_stays` (a NIP-66 send gives up after 28,800 s and the event stays in `own_events`), `own_events::expired_removed`; the write probe writes no row of `own_events` | gate |
 | 9 | The census tables, `transitions` and `retention` settled ([data.md](spec/data.md#freeze)) | `schema::tables_match_data_md` passes with these tables; `schema::frozen_ddl_hash` passes with their hash, pinned by the tag `0.10.0` | `v0.5-settled.sh` |
+| 10 | The level of marked events ([data.md](spec/data.md#marked-level)) | `marked::selects_like_direct`, `marked::each_case_of_first_copy`, `writer::lowered_row_wins`, `prune::marked_form` and `prune::marked_twice_writes_nothing` pass | gate |
 
 <a id="v0.6"></a>
 ## v0.6 surfaces

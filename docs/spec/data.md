@@ -84,7 +84,7 @@ Release: v0.1
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
 | `collect_fence` | PostgreSQL | coordination | the token that a writer of collect compares when it takes its lock again ([collect.md#collect-fence](collect.md#collect-fence)) | 1 row | — | v0.3 |
 | `collect_stop` | PostgreSQL | coordination | the clean-stop mark of collect that the day closure reads ([statistics.md#clean-stop](statistics.md#clean-stop)) | 1 row | — | v0.3 |
-| `invariant_day`, `repeats` | PostgreSQL | coordination | the invariant checks of one closed insert day ([#write-chain](#write-chain)); the harm counters of one record partition: rows known to repeat a stored key, and the last prune since its last compaction ([#compaction](#compaction)) | — | — | v0.3 |
+| `invariant_day`, `repeats` | PostgreSQL | coordination | the invariant checks of one closed insert day ([#write-chain](#write-chain)); the harm counters of one record partition: rows known to repeat a stored key, the last prune and the first lowered row since its last compaction ([#compaction](#compaction)) | — | — | v0.3 |
 | `migration_announce`, `part_snapshot`, `backup_proof` | PostgreSQL | coordination | a migration that waits for the schema lock; one active part of a record table, as maintain saw it at its last daily snapshot; the last proof of one backed-up table partition ([#postgresql](#postgresql)) | — | — | v0.3 |
 | `own_events`, `own_event_send` | PostgreSQL | coordination | an event that this installation signed, pushed and served ([nip66.md#own-events](nip66.md#own-events)); its delivery to one listed relay | 1 per signing key and address | — | v0.5 |
 | `governor`, `relay_status` | PostgreSQL | coordination | the flow state of collect; the socket, flow, connection and refusal state of one relay, with its day counters (the connection and refusal counters written from v0.3) | 1 row; 1 per relay | — | v0.2 |
@@ -95,7 +95,7 @@ Release: v0.1
 <a id="events"></a>
 ## events: the signed events
 
-One row is one Nostr event. Its id was recomputed and its signature verified at intake ([collect.md#verification](collect.md#verification)). The row is kept at the storage level of its kind ([#levels](#levels)). After a merge, one row per id stays: the richest level, and at equal level the earliest insert.
+One row is one Nostr event. Its id was recomputed and its signature verified at intake ([collect.md#verification](collect.md#verification)). The row is kept at the storage level of its kind ([#levels](#levels)). After a merge, one row per id stays: the richest level, and at equal level the earliest insert; the lowered row of a marked event wins over both ([#marked-level](#marked-level)).
 
 ```sql
 CREATE TABLE bigbrotr.events (
@@ -104,12 +104,13 @@ CREATE TABLE bigbrotr.events (
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
   id          FixedString(32)      CODEC(NONE),      -- sha256: does not compress
   sig         FixedString(64)      CODEC(ZSTD(1)),   -- zeros at meta
-  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- [] at meta
+  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- at meta only d and expiration (#levels)
   content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
   ins         UInt16               CODEC(ZSTD(3)),   -- insert day of the first body row of this id
-  ver         UInt32 MATERIALIZED 65536 * toUInt8(level) + (65535 - ins) CODEC(ZSTD(1)),
+  lowered     UInt8 DEFAULT 0      CODEC(ZSTD(1)),   -- 1: a marked event, kept at this level for good (#marked-level); v0.5
+  ver         UInt32 MATERIALIZED 65536 * toUInt8(level) + (65535 - ins) CODEC(ZSTD(1)),   -- with `lowered` (v0.5): #marked-level
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ver)
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
@@ -131,20 +132,21 @@ From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = '
 | `created_at` | 64 bits, so any signed value enters. `Delta` because it grows inside an author. |
 | `id` | The full id is the event key. There is no sequence number. |
 | `sig` | Kept at `full` and `lean`. Zeros at `meta`: `ZSTD(1)` makes them almost free and costs nothing on real signatures. |
-| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. |
+| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. At `meta` two tags stay ([#levels](#levels)). |
 | `content` | The heaviest column. |
 | `content_len` | Byte statistics per kind stay exact at every level. |
 | `level` | The storage level of the row. Surfaces show it under the same name. |
 | `ins` | Rebuilds, statistics and exports select by `ins`, never by `created_at`. |
+| `lowered` | 1 for a row that `[collect] marked` or `prune --marked` wrote ([#marked-level](#marked-level)). No view shows it: the level and the marks say what a reader needs. |
 | `ver` | Computed, never written. It decides which row survives a merge. |
 
-**The version rule.** `ver = 65536 × level + (65535 − ins)`, with `meta = 10`, `lean = 20`, `full = 30`. The richest level always wins. At equal level the earliest insert wins. The gaps of 10 leave room for a level between two levels (for example a `lean` without signature) without a change of the rule. Example: `ins` 20796 is 2026-12-09. A `full` row inserted on day 20830 replaces a `lean` row of day 20796 (2,010,785 > 1,355,459). Of two `full` rows of days 20796 and 20830, the earlier stays (2,010,819 > 2,010,785). Measured on bucket 00 (with the rule's earlier numbers 1, 2, 3; the order is the same): after a second insert of all events with a later `ins` and `OPTIMIZE FINAL`, all 10,466,541 rows kept the first `ins`.
+**The version rule.** Of a row that is not lowered: `ver = 65536 × level + (65535 − ins)`, with `meta = 10`, `lean = 20`, `full = 30`. The richest level always wins. At equal level the earliest insert wins. The gaps of 10 leave room for a level between two levels (for example a `lean` without signature) without a change of the rule. Example: `ins` 20796 is 2026-12-09. A `full` row inserted on day 20830 replaces a `lean` row of day 20796 (2,010,785 > 1,355,459). Of two `full` rows of days 20796 and 20830, the earlier stays (2,010,819 > 2,010,785). Measured on bucket 00 (with the rule's earlier numbers 1, 2, 3; the order is the same): after a second insert of all events with a later `ins` and `OPTIMIZE FINAL`, all 10,466,541 rows kept the first `ins`. Of a lowered row: `ver = 16777216 + 65536 × (255 − level) + (65535 − ins)`, above every row that is not lowered; of two lowered rows the poorer wins. Measured (ClickHouse 26.8.59.11): with a `full` row, its lowered `lean` row and two later `full` rows, one of them with an earlier `ins`, the `lean` row stayed after `FINAL` and after `OPTIMIZE`; without the flag a `full` row stayed.
 
-**`ver` cannot be updated.** `level` feeds `ver`, a key column of the engine, so `ALTER TABLE ... UPDATE level` is refused (code 420, measured, engine checks); an update of `content` alone leaves rows marked `full` with empty content, a false `level`. A row changes level only by a new row: a richer row wins by the rule above; a poorer row replaces a richer one by insert-then-delete ([#prune](#prune)).
+**`ver` cannot be updated.** `level` feeds `ver`, a key column of the engine, so `ALTER TABLE ... UPDATE level` is refused (code 420, measured, engine checks); an update of `content` alone leaves rows marked `full` with empty content, a false `level`. A row changes level only by a new row: a richer row wins by the rule above; a poorer row replaces a richer one by insert-then-delete ([#prune](#prune)), or as a lowered row ([#marked-level](#marked-level)).
 
 **`ins` of a stored id.** A body row for an id that is already stored carries the `ins` of the stored id, not today. The writer has it: the dedupe map entry, or the fallback read on the `events` key `(kind, pubkey, created_at, id)`, which the body in hand fills completely and which returns the stored key with `min(ins)` ([collect.md#dedupe-map](collect.md#dedupe-map)). The fallback read does not use `id_index`: that locator is derived and may lag the record. The fallback read never asks `sightings`: an event can be stored without sightings (provenance `off`, a pruned provenance month, a crash between two steps), and a read on `sightings` would call it new and write it again with today's `ins`. So `events.ins` is always the insert day of the first body of the id, after any merge. Why: the statistics job decides "new event" by `events.ins` ([statistics.md#new](statistics.md#new)).
 
-**How a stored row becomes richer.** Only a new body row of the same id at a higher level: `bigbrotr refetch` (from v0.5; it asks the relays that hold the id by `ids`, [cli.md#refetch](cli.md#refetch)) or an import of full events ([#import](#import)). A live or history copy of a stored id writes only its sighting: the dedupe map entry and the fallback read do not carry the level, and the NIP-77 local set already holds the id, so the audit never asks for it again ([collect.md#dedupe-map](collect.md#dedupe-map)).
+**How a stored row becomes richer.** Only a new body row of the same id at a higher level: `bigbrotr refetch` (from v0.5; it asks the relays that hold the id by `ids`, [cli.md#refetch](cli.md#refetch)) or an import of full events ([#import](#import)). A live or history copy of a stored id writes only its sighting: the dedupe map entry and the fallback read do not carry the level, and the NIP-77 local set already holds the id, so the audit never asks for it again ([collect.md#dedupe-map](collect.md#dedupe-map)). A lowered row never becomes richer.
 
 **Key.** `(kind, pubkey, created_at, id)`. Measured on bucket 00: 472.5 B per event, 7.0% smaller than the time order `(created_at, id)` at 507.8 B. Reads by id go through `id_index` ([#locators](#locators)); feeds by time and by author through `by_time` and `by_author`.
 
@@ -165,17 +167,26 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 |---|---|---|---|---|---|---|
 | `full` | 30 | kept | kept | kept | yes, yes | 447.1 (measured, test corpus) |
 | `lean` | 20 | `''` | kept | kept | yes, yes | about 169 (estimate: 447.1 measured minus the 278.4 of `content`) |
-| `meta` | 10 | `''` | `[]` | zeros | no, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7) |
+| `meta` | 10 | `''` | only `d` (addressable kinds) and `expiration` | zeros | only `d`, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7), and the `d` of an addressable event: 40 B on average before compression (measured, 109,954 events of bucket 00) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
 
 The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
 
 Why `lean` keeps the signature: if the content comes back later from another source, the id and the signature can be checked without trust. The signature is not stored a second time anywhere: the dedupe map in RAM keeps only its fingerprint, the first 8 bytes of SHA-256 over the 64 signature bytes, so a later copy with another signature gets a full check ([collect.md#dedupe-map](collect.md#dedupe-map), [collect.md#verification](collect.md#verification)).
 
+Why `meta` keeps two tags: the first `d` tag of an addressable event is a part of its address, and the first `expiration` tag is its mark `expired`; each stays as `[name, value]`. Without them a `meta` row shows an expired event, or one deleted by its address, with no mark, and the current version of the address falls back to an older one. In SQL:
+
+```sql
+arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2),
+         arrayFilter(n -> has(arrayMap(t -> t[1], tags), n),
+                     if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration'])))
+```
+
 What a level change does to stored rows:
 
 - A raised level applies to new events and to imports. Stored rows become richer only through `bigbrotr refetch` (v0.5) or an import of full events ([#events](#events)), with the stored `ins`; nothing is deleted. Before v0.5, `config check` says exactly this and prints no count of rows that will become richer ([config.md#config-check](config.md#config-check)). A raise from `meta` marks the derived tables that read tags for a rebuild, in `level_raise` ([statistics.md#level-raise](statistics.md#level-raise)).
 - A lowered level changes only new rows. Old rows stay until `bigbrotr prune --kind K --to lean|meta` rewrites them ([#prune](#prune)).
+- The level of marked events (`[collect] marked`, v0.5) changes stored rows: [#marked-level](#marked-level).
 
 Release: v0.1 (levels); v0.3 (`encrypted` group and its default); v0.5 (`refetch`)
 
@@ -567,7 +578,8 @@ CREATE TABLE bigbrotr.prune_log (
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes, written before any delete (#prune-restart)
+-- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart);
+-- from v0.5 with kind and pubkey (#marked-level)
 CREATE TABLE bigbrotr.prune_keys (
   run        UInt64,                       -- prune_log.id
   created_at UInt64           CODEC(Delta, ZSTD(3)),
@@ -595,7 +607,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 **The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, as `{"7":"full","default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file; `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
 
-**The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months` and `provenance` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings. A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` for `provenance`, `sightings` and `events` for `kind`, `author` and `id`, `events` for `level`. Test: `prune::removed_marker`.
+**The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months` and `provenance` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `level` for the marked events `{"marked":true,"to":"lean"}`, with `"day":20808` when the day job wrote it ([#marked-level](#marked-level)); `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings. A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` for `provenance`, `sightings` and `events` for `kind`, `author` and `id`, `events` for `level`, which removes no window. Test: `prune::removed_marker`.
 
 `config_log` lets every surface tell "this kind was `skip`" or "provenance was off" from "nothing was there". `prune_log` lets `doctor`, the presence rule and the views tell removed data from missing data ([#presence](#presence)); readers read it with `FINAL`, and a `running` row already marks its windows removed. `prune_keys` is a working table: a run deletes its rows when it ends. `imports.id` is a `UInt16` because it is the `src` of the import's sightings: an installation has at most 65,535 import runs.
 
@@ -819,7 +831,7 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 Rules:
 
 - **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`; `maintain` rebuilds that day from `events` with `ins = d`. While a mark is open, an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
-- **Levels.** `tags` has no rows for `meta` events (their tags are `[]`). The other three cover every level.
+- **Levels.** `tags` holds the single-letter tags that the row keeps: of a `meta` event only the `d` of an addressable kind. The other three cover every level.
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide.
 
@@ -1050,8 +1062,8 @@ CREATE TABLE repeats (                   -- harm counters per record partition (
   tbl   text,                            -- 'events' | 'sightings' | 'transitions'
   part  integer,                         -- the partition value: YYYYMM, 0 or 1
   rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
-  pruned_at timestamptz,                 -- last prune action with lightweight deletes on the partition; NULL when none
-  PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
+  pruned_at timestamptz,                 -- last prune action whose space returns with a rewrite of the partition; NULL when none
+  PRIMARY KEY (tbl, part)                -- rows and pruned_at (and from v0.5 lowered_at, #marked-level) are reset when the partition is compacted
 );
 
 CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
@@ -1465,9 +1477,10 @@ Collection is at least once ([flow.md#epoch](flow.md#epoch)). A crash, a retry o
 2. **`maintain` runs `OPTIMIZE TABLE ... PARTITION ... FINAL` only on harm.** Once a day, at the hour for heavy jobs, on each partition of `events`, `sightings` and `transitions` that meets one of these (start values):
    - more than 30 active parts (also a month above the merge limit: `OPTIMIZE ... FINAL` is not bound by it and makes one part; 1,985 s and 1.07 × the partition free for the full-density month, measured);
    - known repeated rows above 5% of the partition's rows: the writer adds, in the epoch transaction, the rows it knows to repeat a stored key (every row of an epoch replayed after a crash, a body of an id it found stored, a `req` page of a window already covered) to `repeats.rows` for that partition;
-   - a prune action with lightweight deletes on the partition since its last compaction: `prune` sets `repeats.pruned_at` for each partition it touched ([#prune](#prune)). Deleted rows keep their space until the partition is rewritten, so without this rule `prune --kind 4 --to lean` would free nothing until a partition passed 30 parts.
+   - a prune action with lightweight deletes on the partition since its last compaction: `prune` sets `repeats.pruned_at` for each partition it touched ([#prune](#prune)). Deleted rows keep their space until the partition is rewritten, so without this rule `prune --kind 4 --to lean` would free nothing until a partition passed 30 parts;
+   - from v0.5, a marked event that the day job lowered more than 90 days ago (start value) in the partition, with no compaction since (`repeats.lowered_at`, [#marked-level](#marked-level)): so its old row leaves the disk within a known time. At most four rewrites of `events` a year, 18 TB at 10 G events (estimate).
 
-   Both counters are reset when the partition is compacted: the reset takes off the `rows` and the `pruned_at` that maintain read before the `OPTIMIZE`, in one statement, so the repeats that the writer adds and a prune mark written while the rewrite runs stay for the next day (their rows can be in parts that the rewrite did not take; test `compact::writes_during_rewrite_stay`).
+   The counters are reset when the partition is compacted: the reset takes off the `rows`, the `pruned_at` and the `lowered_at` that maintain read before the `OPTIMIZE`, in one statement, so the repeats that the writer adds and a prune mark written while the rewrite runs stay for the next day (their rows can be in parts that the rewrite did not take; test `compact::writes_during_rewrite_stay`).
 
 Order: the partition with the most harm first (a pruned partition counts as harm above any repeat share; else the harm is the larger of active parts / 30 and the repeat share / 5%, an exact fraction); one partition at a time per table; only when free disk minus 1.4 × the size of the partition stays above the history guard (an `OPTIMIZE` took up to 1.34 × the size of the partition free on the full-density month: 1.07 × for `events`, 1.34 × for `sightings`, measured; so the check reserves 1.4 × the partition size); never under the history guard ([flow.md#disk](flow.md#disk)). The current month is left to background merges.
 
@@ -1503,7 +1516,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 
 | View | Type | Columns | Rules |
 |---|---|---|---|
-| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
+| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; at `meta` `tags` holds the two tags that the level keeps ([#levels](#levels)); the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
 | `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
@@ -1573,7 +1586,7 @@ COMMENT 'One row per event, canonical relay, method, access and source; first_se
 
 CREATE VIEW bb.current_profile AS
 SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
-       (toString(e.id), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+       (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')   -- toString drops trailing zero bytes
          OR (a.target != '' AND a.del_ca >= e.created_at) AS deleted,
        if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
 FROM bigbrotr.events AS e FINAL
@@ -1611,7 +1624,7 @@ Every version is kept and marked. The views show the current version.
 | Vanish (kind 62) | NIP-62: the request names the relays it is for in `relay` tags, or `ALL_RELAYS`. With `ALL_RELAYS` it marks every event of that author with `created_at` at or before the request (`vanished`). With a list of relays it marks those events only in the reads about those relays (presence and deletion compliance), never for the whole archive. A request with no `relay` tag is invalid (NIP-62: it "MUST include at least one `relay` value") and marks nothing. `deletion` keeps the scope of each request ([statistics.md#deletion](statistics.md#deletion)). |
 | Expiration (NIP-40) | Marks the event when its `expiration` tag is in the past at read time. A huge value never wraps: it is read as `UInt64`, saturated. |
 | Order | Winner first, then deletion and expiration marks. Marks are computed at read time; nothing is deleted. |
-| Levels | Replaceable coordinates work at every level. Addressable coordinates need `d`, so they need `lean` or `full`. Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
+| Levels | Coordinates and the mark `expired` work at every level: `meta` keeps the tags `d` and `expiration` ([#levels](#levels)). Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
 | Where marks show | `bb.event`, `bb.event_by_id` and every export carry `deleted`, `expired` and `vanished` (v0.4). |
 
 Two paths:
@@ -1634,9 +1647,10 @@ The configuration file never deletes. `bigbrotr prune` deletes; its grammar is i
 | Provenance of a period (whole months) | `DROP PARTITION` on `sightings` and `transitions` only | at once | v0.5 |
 | By kind, by author, by id | the keys into `prune_keys`; lightweight `DELETE FROM ... WHERE (created_at, id) IN` the keys on `sightings` and `transitions`, then on `events` | rows are hidden at once; space returns when maintain compacts the partition ([#compaction](#compaction)) | v0.5 |
 | A kind to a poorer level (`--kind K --to lean\|meta`) | per partition: `INSERT ... SELECT` of the poorer copy of each row of kind K (same `ins`; [code.md#level-copy](code.md#level-copy)), then lightweight `DELETE ... WHERE kind = K AND level > '<target>'` | when maintain compacts the partition | v0.5 |
+| The marked events to a poorer level (`--marked --to lean\|meta`) | the keys into `prune_keys`; per partition the lowered row of each ([#marked-level](#marked-level)); no delete, because a lowered row wins | when maintain compacts the partition | v0.5 |
 | One import run (`prune --import <N>`, [cli.md#prune](cli.md#prune)) | the keys of the events whose every sighting has `src = N` into `prune_keys`, per partition; `DELETE FROM sightings WHERE src = N`; then the events of the keys; then a rebuild of every statistics table | when maintain compacts the partition | v0.4 |
 
-Every form with a lightweight delete sets `repeats.pruned_at` for each partition it touched, so the next daily compaction rewrites them ([#compaction](#compaction)).
+Every form with a lightweight delete, and `--marked`, sets `repeats.pruned_at` for each partition it touched, so the next daily compaction rewrites them ([#compaction](#compaction)).
 
 <a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month passes the limit too (85 GB for 300 M events, about 114 GiB at full density, estimates). `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the roll-up swap, the `follows` swap, the `TRUNCATE` of `absence_pairs`, the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
 
@@ -1645,9 +1659,9 @@ Every form with a lightweight delete sets `repeats.pruned_at` for each partition
 | Step | What it does | `prune_log` after it |
 |---|---|---|
 | 0 | take the lock; a form that removes events takes the pause of collect and waits until its writer has stopped ([collect.md#prune-pause](collect.md#prune-pause)); write the row: a new `id`, one above every `id` of `prune_log` (the lock makes it unique: no sequence), the arguments, `state = 'running'` | `running`, step 0 |
-| 1 | the forms that remove events by key (`kind`, `author`, `id`, `import`): write the keys into `prune_keys` with `run` = the `id`; the other forms skip it | `running`, step 1 |
-| 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies | `running`, step 2 |
-| 3 | remove the events (by partition or by the keys); for `--to`, delete the richer rows | `running`, step 3 |
+| 1 | the forms that name events by key (`kind`, `author`, `id`, `import`, and `level` for the marked events): write the keys into `prune_keys` with `run` = the `id`; the other forms skip it | `running`, step 1 |
+| 2 | remove the rows that point to an event: `sightings`, `transitions`, `samples` (by partition or by the keys); for `--to`, insert the poorer copies; for the marked events at `meta`, first their rows of `tags` that go | `running`, step 2 |
+| 3 | remove the events (by partition or by the keys); for `--to`, delete the richer rows (nothing for the marked events) | `running`, step 3 |
 | end | the forms by partition: remove with a lightweight delete the sightings of the removed partitions whose event is gone; the forms by key: delete the sightings of the keys again, as a run that stopped after step 2 freed its pause and collect could write one; delete the run's rows of `prune_keys`; set `repeats.pruned_at`; a form that removes events frees the pause with `pg_advisory_unlock` on the session that took it, and only the answer true goes on (false or a session error: exit 1, the row stays `running` at step 3, [collect.md#prune-pause](collect.md#prune-pause) step 4); write `state = 'done'` with `rows`; free the lock | `done`, step 3 |
 
 - **Each step is idempotent.** Its statements name the rows by the arguments of the row and by `prune_keys`, never by what an earlier step left: a `DROP PARTITION` of a dropped partition and a `DELETE` of deleted rows change nothing. So a step that ran in part runs again whole. collect is paused while the steps run, but an action that stopped in the middle, or whose pause session ended, has freed its pause, and collect writes into every month until the next run pauses it again (a drop runs under every guard, [flow.md#disk](flow.md#disk)), so a step that runs again also removes the rows that collect wrote into its months since the first run of the step. The row takes step 3 right after the drop of the events, before the wait of the end: only a crash between a drop and the log of its step makes the restart drop again (test `prune::killed_between_drop_and_log`).
@@ -1674,6 +1688,53 @@ Test (v0.5): after `prune --before`, `prune --provenance` and one `keep` round, 
 
 Release: v0.3 (`--before`), v0.4 (`keep`, `--import`), v0.5 (the other forms)
 
+<a id="marked-level"></a>
+## The level of marked events
+
+A **marked event** has the mark `deleted`, `vanished` or `expired` ([#current-state](#current-state)); `replaced` makes none. `[collect] marked` ([config.md#marked](config.md#marked)) is the highest level at which the record keeps it, and `maintain` lowers it with the level copy ([code.md#level-copy](code.md#level-copy)). The id, author, kind, time, marks and sightings stay, so every answer about deletion stays. Kinds 5 and 62 are never lowered, because the marks of other events are computed from their tags (of 102,597 kind 5 events of bucket 00, 763 have an `expiration`, all of them passed, measured).
+
+**When.** The step `marked` is the last step of an insert day *x* in the day job ([statistics.md#day-job](statistics.md#day-job)). It takes the events whose mark holds since *x*, the first closed insert day with the event and its reason both in the record:
+
+1. a stored event that a request new on *x* names: `e` by id, `a` by coordinate, a kind 62 with `ALL_RELAYS` by author;
+2. an event new on *x* that a stored request names, or whose `expiration` is before the end of *x*;
+3. a stored event whose `expiration` falls on *x* ([statistics.md#expiration](statistics.md#expiration)).
+
+So an event that is already expired, or whose request is already stored, when its first copy comes in is written at the level of its kind and lowered when that day closes; admission looks nothing up. On a fixture of 2.0 M events the three selections held each of the 3,496 events that a direct query gives as marked since *x*, and 26 that an earlier reason had marked before (measured). With `marked = "full"` the step selects nothing and its checkpoint moves on: a new value of the key acts on the days that close after it, and `prune --marked` on the events marked before.
+
+**The lowered row** has the lower of the stored level and the key, the stored `ins`, and `lowered = 1`. By the version rule ([#events](#events)) it wins over every other row of its id, so nothing raises it again: not a body that the chain repeats ([collect.md#dedupe-map](collect.md#dedupe-map)), not an import, not a raised level; `refetch` does not ask for it. For this reason an event that is stored at or below the key gets its lowered row too, at its own level. A key set back to `"full"` brings nothing back.
+
+What it adds to the tables, inside their `CREATE` statements ([#fold](#fold)):
+
+```sql
+-- events: the version rule
+ver UInt32 MATERIALIZED if(lowered = 1, 16777216 + 65536 * (255 - toUInt8(level)), 65536 * toUInt8(level))
+                        + (65535 - ins) CODEC(ZSTD(1))
+-- prune_keys: the full key of events, so a statement on events reads only the granules of the keys
+kind UInt16 CODEC(ZSTD(3)), pubkey FixedString(32) CODEC(ZSTD(3))
+-- repeats (PostgreSQL): the first row that the step `marked` lowered in the partition since its last compaction
+lowered_at timestamptz
+```
+
+**The action** has the lock, the log, the room rule and the restart of every prune ([#prune-restart](#prune-restart)), and takes no pause of collect. Step 1 writes the keys; with no key there is no `prune_log` row. Step 2 at `meta` first deletes from `tags`, by their full key, the rows of the tags that go; then it writes the lowered rows, one partition at a time. Step 3 has no work: the old row loses at every read and leaves at the merge. A step that runs again writes only the rows still missing, and a second run writes nothing. The end adds the rows to `repeats.rows` and sets `repeats.lowered_at` where it is NULL. Why no delete: a lightweight delete took a median of 3.8 s per partition, the copy 0.2 s (3,522 events in 25 partitions on a busy development disk, measured), and one day marks events of every month.
+
+`prune --marked --to lean|meta` makes selection 2 over every stored event, one partition at a time, with the marks as of the last closed insert day; it sets `repeats.pruned_at` in place of `lowered_at`. The rows of `prune_log` with `"marked":true` say which days were lowered, and to which level.
+
+What follows the lowered row:
+
+| Where a body or its tags are | After it |
+|---|---|
+| `events` | every read gives the lowered row at once (`FINAL`); the old row leaves the disk at a merge, at the latest with the compaction after 90 days (start value, [#compaction](#compaction)), or after a `prune --marked` with the next daily one |
+| the text index (v0.9) | a search reads the lowered row at once ([api.md#sql-limits](api.md#sql-limits), `use_skip_indexes_if_final_exact_mode`); the index data leaves with the old row |
+| `tags` | `lean`: nothing changes; `meta`: only the `d` of an addressable event stays |
+| the other locators, `sightings`, `samples`, `transitions` | hold no body and no tag: nothing changes |
+| the statistics | keep their counts, as after `prune --to` ([#prune](#prune)). A later build reads the lowered row: at `lean` no table changes; at `meta` each table that reads tags ([statistics.md#level-raise](statistics.md#level-raise)) loses what those tags gave, `follows`, `relay_list` and `write_relay_span` at their next step |
+| backups | a backup made before holds the old row until its retention ends, 35 days (start value, [deploy.md#backup](deploy.md#backup)) |
+| export folders made before | do not change |
+
+Tests: `marked::selects_like_direct`, `marked::each_case_of_first_copy`, `writer::lowered_row_wins`, `prune::marked_form`, `prune::marked_twice_writes_nothing`.
+
+Release: v0.5
+
 <a id="import"></a>
 ## Import
 
@@ -1681,7 +1742,7 @@ Two formats, one rule: the provenance never lies. Every import run takes an id f
 
 | Source | `events` | `sightings` |
 |---|---|---|
-| BigBrotr export folder ([#export](#export)) | all rows, with their levels; a richer row of a stored id keeps the stored `ins`; a `full` row is verified (id and signature), a `lean` or `meta` row cannot be and is imported as the folder states it, counted in `imports.not_verifiable` | the exported rows, `method` kept, each on the address the folder names, `src = N` |
+| BigBrotr export folder ([#export](#export)) | all rows, with their levels; a richer row of a stored id keeps the stored `ins`, and loses against a lowered row; a `full` row is verified (id and signature), a `lean` or `meta` row cannot be and is imported as the folder states it, counted in `imports.not_verifiable` | the exported rows, `method` kept, each on the address the folder names, `src = N` |
 | JSONL dump | full events only | one row per event on the pseudo relay `import:<source>` (network `import`), `method = 'import'`, `src = N` |
 
 **Addresses.** A row names the address the source names, never a relay it is thought to copy. An address the installation does not know enters as a `relay` row with `discovered_source = 'import:<id>'` and a starting state: `active` when the source shows a successful `open` in its last 30 days, else `dormant`. Alias decisions that the folder carries (the `state` and `alias_of_url` of its relays file) become registry rows only for addresses new to the installation, and reach the reads through the relay map; an import that changed the map triggers the reload at its end ([#canonical](#canonical)). For an address the installation already knows, its own registry row wins: the import changes nothing there and lists each conflict (address, state here, state in the folder) in its report. Every later change of an imported state is the census's ([#postgresql](#postgresql)).
@@ -1736,7 +1797,7 @@ Rules:
 
 - The manifest is written last: if it is there, the export is complete.
 - Each record table that a view of `views.sql` reads is exported, so every DuckDB view answers over the folder: `transitions` and `retention` (v0.5) for `bb.transition`, `bb.retention` and `bb.presence`.
-- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`, and from v0.6 `protected` (the event carries the tag `["-"]` of NIP-70, [api.md#archive-relay](api.md#archive-relay)). Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
+- Columns are as in the `bb.*` views: ids in hex, `level`, `content` NULL unless `full`, and the marks `deleted`, `expired`, `vanished`. Three exceptions keep an export importable without loss: `events` files also hold `sig` (lower-case hex; zeros at `meta`); `sightings` files hold one row per address (`relay_url` is the address, as in the record) with `method`, `access` and `src`; the `relays` file holds `state`, `alias_of_url` and `canonical_url`, so the alias decisions travel with the rows ([#import](#import)).
 - The manifest names its source: `name` (the name of the installation, [config.md#identity](config.md#identity)) and `npub`, the public part of the identity key, the installation's one name on the network ([census.md#keys](census.md#keys)); it is the identity key also when `[census.publish] key_file` signs the NIP-66 events. Why: without `source` two folders of two installations look the same, and an import cannot say whose evidence it holds.
 - The manifest is signed when the identity key file exists (`init` makes it from v0.3): `MANIFEST.sig` holds one line, the BIP-340 signature in hex, by the identity key, of the SHA-256 of the bytes of `MANIFEST.json`, made with 32 zero bytes as the auxiliary data of BIP-340, so one manifest has one signature. A reader checks it against `source.npub`, the key that also signs the NIP-66 events of the installation. No option turns it on or off.
 - The manifest names its cut: `ins_max`, the last insert day (a day number) that the files hold; `as_of_ms`, the time of the cut in milliseconds; `canon`, the relay map version that the relay URLs follow. `filter.ins_after` is the `ins_max` of the manifest given to `--after`, else `null`. This is the one example of `MANIFEST.json`; [api.md#export](api.md#export) links it.
