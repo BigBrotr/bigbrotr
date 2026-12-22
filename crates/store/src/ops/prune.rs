@@ -1794,8 +1794,8 @@ mod tests {
         Action::Before { month: m, since }
     }
 
-    // Property: the plan and the result of `prune --before` name the command that removes the statistics rows too. Source
-    // of truth: the line of the example of docs/spec/cli.md#prune, read here.
+    // Property: the plan and the result of `prune --before` name the command that removes the statistics rows too.
+    // Source of truth: the line of the example of docs/spec/cli.md#prune, read here.
     #[test]
     fn text_names_rebuild() {
         let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/cli.md");

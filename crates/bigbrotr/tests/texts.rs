@@ -111,3 +111,16 @@ fn no_old_relay_check_name() {
     );
     no_form(form, &sources_and(&["docs/spec", "deploy"]));
 }
+
+#[test]
+fn no_old_migrate_flag() {
+    let form = "migrate --plan";
+    let old = "/// `bigbrotr migrate\n/// --plan` prints";
+    assert_eq!(places(old, form).len(), 1);
+    assert_eq!(places("migrate --dry-run", form), Vec::<String>::new());
+    no_form(form, &sources_and(&["docs/spec"]));
+    let spec = std::fs::read_to_string(root().join("docs/spec/cli.md")).unwrap();
+    let from = spec.find("<a id=\"migrate\"></a>").unwrap();
+    let to = from + spec[from..].find("\nRelease: ").unwrap();
+    assert!(!spec[from..to].contains("Built today:"));
+}

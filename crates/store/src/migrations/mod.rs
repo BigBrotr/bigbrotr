@@ -56,7 +56,7 @@ pub enum Kind {
 const REWRITE: &str = "-- rewrite";
 
 impl Migration {
-    /// `NNNN_<name>`: the name that `--plan` prints and `--confirm` takes.
+    /// `NNNN_<name>`: the name that `--dry-run` prints and `--confirm` takes.
     pub fn full_name(&self) -> String {
         format!("{:04}_{}", self.version, self.name)
     }
@@ -185,8 +185,8 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
-    /// `--plan`: read what is pending and print it; write nothing.
-    pub plan: bool,
+    /// `--dry-run`: read what is pending and print it; write nothing.
+    pub dry_run: bool,
     /// `--confirm=<migration>`: consent to the rewrite of this heavy migration.
     pub confirm: Option<&'a str>,
     /// The target of `BIGBROTR_BACKUP_URL`, read only when the backup check needs it, so a target that cannot be read
@@ -207,7 +207,7 @@ impl Options<'static> {
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
-            plan: false,
+            dry_run: false,
             confirm: None,
             backup: None,
             no_backup: false,
@@ -243,7 +243,7 @@ pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
 
 /// One run of `migrate` with its options: the document that the command prints.
 pub async fn run(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
-    if o.plan {
+    if o.dry_run {
         return cmd::plan(store, o).await;
     }
     let done = run_locked(store, o).await?;

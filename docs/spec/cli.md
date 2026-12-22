@@ -212,7 +212,7 @@ Release: v0.1 (0 to 3), v0.3 (4)
 
 By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 
-<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the progress lines of `#rebuild`, the stage table and the relay example of `flow.md#status`, the text of `census.md#reading`) takes the shape in the pull request that changes its renderer:
+<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the stage table and the relay example of `flow.md#status`, the text of `census.md#reading`) takes the shape in the pull request that changes its renderer:
 
 1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A long value is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
 2. **A mark has two places, and no other.** First on its line, after the label, when it is the state or the result of the whole line (`✓ engines …`, `collect   ● running`, `✗ cursors beyond acknowledged: …`). Last on its line, when it flags one value of that line: `!` and `✗` for a value past its threshold (`backup    s3 · last ok 31 h ago !`), `✓` for one fact that the line proves (`release   0.4.0 → 0.5.0 · the next release ✓`). A mark never stands in the middle of a line: a line with two facts to mark is two lines.
@@ -1549,18 +1549,18 @@ Release: v0.3 (the command with no argument, with `<version>` and with `--from <
 ```
 $ ./bigbrotr rebuild relay_day
 relay_day · epoch 3 → 4 · up to insert day 2027-05-11 · 41 months
-  2023-01 ✓  1.2 s
+  ✓ 2023-01      1.2 s
   …
-  2027-05 ✓  9.8 s
-relay_day rebuilt · 19,812,334 rows · 6 min 29 s
+  ✓ 2027-05      9.8 s
+✓ relay_day rebuilt · 19,812,334 rows · 6 min 29 s
 daily job continues at 2027-05-12
 $ ./bigbrotr rebuild id_index
 id_index · from events, one created_at month at a time
-  before 2020 ✓  0.4 s
-  2023-01 ✓  1.2 s
+  ✓ before 2020  0.4 s
+  ✓ 2023-01      1.2 s
   …
-  from 2040 ✓  0.1 s
-id_index rebuilt · 43 months · 2 min 11 s
+  ✓ from 2040    0.1 s
+✓ id_index rebuilt · 43 months · 2 min 11 s
 ```
 
 A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table; `null` for a locator), each month with `took_s`, and `elapsed_s`.
@@ -1572,21 +1572,23 @@ Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, 
 
 Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
-Built today: #2438 replaces the text below, which a gate test reads (`render::migrate`).
-
 ```
-$ ./bigbrotr migrate --plan
+$ ./bigbrotr migrate --dry-run
 schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
   ch 0013_checks_profile  online  < 1 s
-  ch 0014_tags_codec      heavy   88 partitions, 1,412,000,000 rows, 310.00 GB, about 51 min 40 s
-                          needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ✓
+  ch 0014_tags_codec      heavy   about 51 min 40 s
+     88 partitions · 1,412,000,000 rows · 310.00 GB
+     needs 6.00 GB free at most, one partition at a time
+     free now 2.30 TB ✓
   pg 0009_own_events      online  < 1 s
 config  new keys: [identity] · removed keys: none
 backup  pre-0.5.0 of 2027-05-18T0911Z ✓
-at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec
-          while collection runs on the new schema
+at start: online migrations
+the rewrite of 0014 waits while collection runs on the new schema:
+  bigbrotr migrate --confirm=0014_tags_codec
 $ ./bigbrotr migrate --confirm=0014_tags_codec
-rewrite 0014_tags_codec queued · maintain rewrites it under the governor · progress: bigbrotr status
+rewrite 0014_tags_codec queued · maintain rewrites it under the governor
+  progress: bigbrotr status
 ✓ nothing to apply · schema clickhouse 0014 · postgres 0009
 $ ./bigbrotr status      # an old binary after the new migrate ran
 error: schema is newer than this binary: clickhouse 0014, postgres 0009

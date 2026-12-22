@@ -223,7 +223,7 @@ async fn refuses_what_is_no_locator() {
     ] {
         let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
-        let reason = bigbrotr_store::ops::rebuild::locator(args[2]).unwrap_err();
+        let reason = bigbrotr_store::ops::rebuild::locator(args[1]).unwrap_err();
         assert!(stderr(&out).contains(&reason), "{args:?}: {}", stderr(&out));
         assert_eq!(state(&db).await, before, "{args:?}");
     }

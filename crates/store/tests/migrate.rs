@@ -753,8 +753,9 @@ async fn waits_for_shared_holders() {
 }
 
 // Property: with nothing pending, migrate returns at once, also while a role holds the schema lock, reads no backup
-// target, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes. `--plan` writes nothing
-// either. Source of truth: a trigger of PostgreSQL that refuses the insert, and the ledgers read by SQL.
+// target, and writes no announcement: PostgreSQL refuses every insert into migration_announce, and the run passes.
+// `--dry-run` writes nothing either. Source of truth: a trigger of PostgreSQL that refuses the insert, and the ledgers
+// read by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_pending_writes_nothing() {
     let db = TempDb::new().await;
@@ -789,11 +790,11 @@ async fn nothing_pending_writes_nothing() {
     );
     assert_eq!(*clock.deadline().borrow(), None, "no wait for the lock");
 
-    // --plan with a file pending: it lists the file, takes no lock and writes nothing.
+    // --dry-run with a file pending: it lists the file, takes no lock and writes nothing.
     let chain = with(&[after(1, "probe", PROBE)]);
     let o = Options {
         files: files(&chain),
-        plan: true,
+        dry_run: true,
         clock: &clock,
         ..Options::new()
     };
@@ -1276,12 +1277,12 @@ async fn pre_backup_required() {
         after(3, "probe_three", PROBE_THREE),
     ];
     let chain = with(&extra);
-    let run = async |n: usize, no_backup: bool, plan: bool| -> Result<MigrateDoc, Error> {
+    let run = async |n: usize, no_backup: bool, dry_run: bool| -> Result<MigrateDoc, Error> {
         let o = Options {
             files: files(&chain[..CLICKHOUSE.len() + n]),
             backup: Some(&target),
             no_backup,
-            plan,
+            dry_run,
             ..Options::new()
         };
         migrations::run(db.store(), &o).await
@@ -1330,7 +1331,7 @@ async fn pre_backup_required() {
     assert_eq!(
         doc.backup.result,
         BackupResult::Missing,
-        "--plan says it and goes on"
+        "--dry-run says it and goes on"
     );
     assert_eq!(ch_versions(&db).await, ledger);
     assert!(!has_table(&db, "probe_two").await);
@@ -1375,10 +1376,9 @@ async fn announce_rows(db: &TempDb) -> Vec<String> {
 // `upgrade` takes: `0.2.0-next` needs `pre-0.2.0`, and so does `0.2.0-rc-1` (the part before the first `-`). Hostile:
 // a complete backup tagged with the suffix, `pre-0.2.0-next`, is not that backup: the pending migration exits 2, names
 // `bigbrotr backup run --tag pre-0.2.0`, and leaves the ledgers, the tables and the announcement as they were. With a
-// backup tagged `pre-0.2.0`, `--plan` finds it and the migration applies; a newer backup tagged `pre-0.2.0-rc` is not
-// the one of `0.2.0-rc-1`. Sources of truth: docs/spec/deploy.md#upgrade and docs/spec/cli.md#upgrade (the tag
-// without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this
-// test.
+// backup tagged `pre-0.2.0`, `--dry-run` finds it and the migration applies; a newer backup tagged `pre-0.2.0-rc` is
+// not the one of `0.2.0-rc-1`. Sources of truth: docs/spec/deploy.md#upgrade and docs/spec/cli.md#upgrade (the tag
+// without the suffix), the manifests written here, and the ledgers, tables and announcement read with SQL of this test.
 #[tokio::test]
 async fn pre_backup_suffix() {
     let db = TempDb::new().await;
@@ -1386,12 +1386,12 @@ async fn pre_backup_suffix() {
     let target = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
     let extra = [after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)];
     let chain = with(&extra);
-    let run = async |release: &'static str, n: usize, plan: bool| -> Result<MigrateDoc, Error> {
+    let run = async |release: &'static str, n: usize, dry_run: bool| -> Result<MigrateDoc, Error> {
         let o = Options {
             files: files(&chain[..CLICKHOUSE.len() + n]),
             backup: Some(&target),
             release,
-            plan,
+            dry_run,
             ..Options::new()
         };
         migrations::run(db.store(), &o).await
@@ -1448,7 +1448,7 @@ async fn pre_backup_suffix() {
         ),
         (BackupResult::Found, "pre-0.2.0", Some("2026-12-18T1000Z"))
     );
-    assert_eq!(state().await, before, "--plan writes nothing");
+    assert_eq!(state().await, before, "--dry-run writes nothing");
     let doc = run("0.2.0-next", 1, false).await.unwrap();
     assert_eq!(doc.backup.result, BackupResult::Found);
     assert_eq!(
@@ -1601,8 +1601,8 @@ async fn mutations(db: &TempDb) -> u64 {
         .unwrap()
 }
 
-// Property: `--plan` prints a heavy file with its tables and the size of its rewrite; migrate applies the schema part
-// of a heavy file and runs no rewrite; the rewrite waits until `--confirm=<full name>` queues one job row for
+// Property: `--dry-run` prints a heavy file with its tables and the size of its rewrite; migrate applies the schema
+// part of a heavy file and runs no rewrite; the rewrite waits until `--confirm=<full name>` queues one job row for
 // maintain, and a second confirm adds none; a confirm of an unknown or online name is exit 2 and writes nothing; a
 // confirm of a heavy file still pending applies it and queues it in one run. Sources of truth: system.parts and
 // system.mutations of ClickHouse, the job table read by SQL, and the rewrite run here by hand.
@@ -1623,7 +1623,7 @@ async fn heavy_waits_for_confirm() {
     let one = &chain[..chain.len() - 1];
     let name = heavy.full_name();
 
-    // --plan: the size of the rewrite.
+    // --dry-run: the size of the rewrite.
     let (partitions, rows, bytes, largest): (u64, u64, u64, u64) = db
         .clickhouse()
         .query(
@@ -1637,7 +1637,7 @@ async fn heavy_waits_for_confirm() {
     assert_eq!(rows, 3);
     let o = Options {
         files: files(one),
-        plan: true,
+        dry_run: true,
         ..Options::new()
     };
     let doc = migrations::run(db.store(), &o).await.unwrap();

@@ -964,8 +964,8 @@ mod tests {
 
     // Property: the text is a rendering of the document: on a terminal the URL line and the class line of the
     // example of docs/spec/collect.md#class (no step lines), with no number for a URL that is no relay; in a pipe
-    // tab-separated words and bare numbers, `-` for not measured; with `-q` the class only. Source of truth: the "Terminal", "Pipe" and `-q` rows
-    // of docs/spec/cli.md#output.
+    // tab-separated words and bare numbers, `-` for not measured; with `-q` the class only. Source of truth: the
+    // "Terminal", "Pipe" and `-q` rows of docs/spec/cli.md#output.
     #[test]
     fn text_on_terminal_pipe_and_quiet() {
         use crate::cli::Style;

@@ -305,8 +305,9 @@ async fn reads_equal_store() {
 // relay that `Store::relay_id` registered and no tick has written a row for, and `Row` with the row once a tick wrote
 // it. Hostile URLs: spellings that differ by case, a trailing slash or the default port find the same relay through
 // the canonical form; another path or port is another URL, so `NoRelay`. The number of the relay gives its URL, and a
-// number of no relay, of the pseudo relay of an import, or past the range of the column gives none. A `relay_status` row of no relay cannot be
-// written (the foreign key). Restricted: a read-only session. Source of truth: the rows written here and read by SQL.
+// number of no relay, of the pseudo relay of an import, or past the range of the column gives none. A `relay_status`
+// row of no relay cannot be written (the foreign key). Restricted: a read-only session. Source of truth: the rows
+// written here and read by SQL.
 #[tokio::test]
 async fn relay_lookup_three_answers() {
     let db = TempDb::new().await;

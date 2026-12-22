@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_store::migrations::users::USERS;
+use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -168,7 +169,88 @@ async fn schema_docs_prints_schema_md() {
     );
 }
 
-/// Property: on empty engines the text of `migrate --plan` in a pipe names the first migration of each engine as
+// Property: with one pending migration, that of ClickHouse, `migrate --dry-run` prints the schema of each engine now
+// and after, the migration with its type and estimate, the backup and what a start does, and exits 0; `--json` has it
+// as `pending` and nothing as `applied`. The ledgers of both engines, their tables and the announcement stay as they
+// were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2, and so does `--dry-run`
+// beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file of
+// migrations/clickhouse/, the ledgers and the tables read by SQL.
+#[tokio::test]
+async fn migrate_dry_run_applies_nothing() {
+    let db = TempDb::unmigrated().await;
+    let postgres_alone = Options {
+        files: Files {
+            clickhouse: &[],
+            ..Files::BINARY
+        },
+        ..Options::new()
+    };
+    bigbrotr_store::migrations::run(db.store(), &postgres_alone)
+        .await
+        .unwrap();
+    let state = async || {
+        let tables: Vec<String> = db
+            .clickhouse()
+            .query(
+                "SELECT concat(name, ' ', toString(ifNull(total_rows, 0))) FROM system.tables \
+                 WHERE database = currentDatabase()",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        let ledger = db
+            .postgres()
+            .query(
+                "SELECT version || ' ' || applied || ' ' || (SELECT count(*) FROM migration_announce) \
+                   || ' ' || (SELECT count(*) FROM pg_class) FROM schema_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .unwrap();
+        let ledger: Vec<String> = ledger.iter().map(|r| r.get(0)).collect();
+        (tables, ledger)
+    };
+    let before = state().await;
+    let (ch, pg) = urls(&db);
+    let secrets = Secrets::of(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_SECRETS_DIR", secrets.dir()),
+    ];
+    let out = bigbrotr(&["migrate", "--dry-run"], &env);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "schema  clickhouse 0000 → 0001 · postgres 0001\n\
+             \x20 ch 0001_record  online  < 1 s\n\
+             backup  pre-{} not checked: no backup target is set\n\
+             at start: online migrations\n",
+            env!("CARGO_PKG_VERSION").split('-').next().unwrap()
+        )
+    );
+    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["pending"][0]["name"], "0001_record", "{doc}");
+    assert_eq!(doc["applied"], serde_json::json!([]), "{doc}");
+    assert_eq!(state().await, before);
+    for refused in [
+        &["migrate", "--plan"][..],
+        &["migrate", "--dry-run", "--confirm=0014_tags_codec"],
+    ] {
+        let out = bigbrotr(refused, &env);
+        assert_eq!(out.status.code(), Some(2), "{refused:?}");
+        assert_eq!(state().await, before, "{refused:?}");
+    }
+    let out = bigbrotr(&["migrate", "--json"], &env);
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["applied"].as_array().unwrap().len(), 1, "{doc}");
+    assert_ne!(state().await, before);
+}
+
+/// Property: on empty engines the text of `migrate --dry-run` in a pipe names the first migration of each engine as
 /// pending, with its type, and applies nothing, so `migrate` then applies every migration of this binary and exits 0;
 /// a second run applies nothing and says so; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the
 /// files of migrations/ and their first lines (the type), read here, and the line of a pending migration of
@@ -183,7 +265,7 @@ async fn migrate_applies_once() {
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
-    let plan = bigbrotr(&["migrate", "--plan"], &env);
+    let plan = bigbrotr(&["migrate", "--dry-run"], &env);
     assert_eq!(
         plan.status.code(),
         Some(0),
@@ -318,7 +400,7 @@ fn maintain_takes_no_subcommand() {
     refuses(&["maintain", "rebuild", "id_index"], "usage");
 }
 
-// Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
+// Property: `migrate` runs the user step after its migrations, at every start but `--dry-run`, which writes nothing and
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
 // that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
@@ -370,8 +452,8 @@ async fn migrate_sets_each_user_from_its_file() {
 
     let census = format!("{}/ch_census", secrets.dir());
     std::fs::remove_file(&census).unwrap();
-    // --plan writes nothing, so it runs no user step and reads no secret file.
-    let plan = bigbrotr(&["migrate", "--plan", "--json"], &env);
+    // --dry-run writes nothing, so it runs no user step and reads no secret file.
+    let plan = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
     assert_eq!(
         plan.status.code(),
         Some(0),
@@ -1573,9 +1655,10 @@ fn v02_commands_print_their_flags() {
 }
 
 /// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5), a missing engine URL (the dial guard
-/// refuses the engine addresses, so it needs them); and no byte of the input reaches the output as a control byte.
-/// Source of truth: docs/spec/cli.md#exit-codes (2), docs/spec/census.md#url-rules and #dial-guard (step 8).
+/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5),
+/// a missing engine URL (the dial guard refuses the engine addresses, so it needs them); and no byte of the input
+/// reaches the output as a control byte. Source of truth: docs/spec/cli.md#exit-codes (2),
+/// docs/spec/census.md#url-rules and #dial-guard (step 8).
 #[test]
 fn relay_check_refuses_before_any_dial() {
     let onion = format!("ws://{}.onion", "a".repeat(56));

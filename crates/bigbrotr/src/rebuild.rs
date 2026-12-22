@@ -40,7 +40,8 @@ pub(crate) enum RebuildFormat {
 pub(crate) struct Statistics {
     /// The epoch of the table after the rebuild, one more than before it.
     pub(crate) epoch: u32,
-    /// The last closed insert day at the start, `YYYY-MM-DD`: the last one in the table. The daily job goes on after it.
+    /// The last closed insert day at the start, `YYYY-MM-DD`: the last one in the table. The daily job goes on after
+    /// it.
     pub(crate) insert_day: String,
     pub(crate) rows: u64,
 }
@@ -150,10 +151,11 @@ pub(crate) fn first_line(table: &str, statistics: Option<(&Statistics, usize)>) 
     }
 }
 
-/// The line of one month: on a terminal `  2023-01 ✓  1.2 s`, in a pipe `2023-01\tok\t1.2`.
+/// The line of one month: on a terminal `  ✓ 2023-01      1.2 s`, as wide as `before 2020`; in a pipe
+/// `2023-01\tok\t1.2`.
 pub(crate) fn month_line(month: &str, ms: u64, style: &Style) -> String {
     if style.tty {
-        format!("  {month} {}  {}\n", style.ok(), span(ms))
+        format!("  {} {month:<11}  {}\n", style.ok(), span(ms))
     } else {
         format!("{month}\t{}\t{}\n", style.ok(), seconds(ms))
     }
@@ -178,7 +180,12 @@ pub(crate) fn rebuilt_text(doc: &RebuildDoc, style: &Style) -> String {
         || format!("{months} months"),
         |of| format!("{} rows", thousands(of.rows)),
     );
-    let _ = writeln!(s, "{table} rebuilt{DOT}{size}{DOT}{}", span(ms));
+    let _ = writeln!(
+        s,
+        "{} {table} rebuilt{DOT}{size}{DOT}{}",
+        style.ok(),
+        span(ms)
+    );
     if let Some(day) = doc.statistics.as_ref().and_then(next_day) {
         let _ = writeln!(s, "daily job continues at {day}");
     }

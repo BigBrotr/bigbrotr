@@ -1,5 +1,5 @@
-//! The command `migrate` and its document `bigbrotr.migrate/1` (docs/spec/cli.md#migrate): `--plan`, the check of the
-//! backup before a migration, and `--confirm` of the rewrite of a heavy migration (docs/spec/deploy.md#upgrade).
+//! The command `migrate` and its document `bigbrotr.migrate/1` (docs/spec/cli.md#migrate): `--dry-run`, the check of
+//! the backup before a migration, and `--confirm` of the rewrite of a heavy migration (docs/spec/deploy.md#upgrade).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, state
 use crate::ops::backup::manifest::{Manifest, ManifestFormat};
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
-/// The rate of a rewrite in the estimate of `--plan`, bytes on disk per second (start value: the example of
+/// The rate of a rewrite in the estimate of `--dry-run`, bytes on disk per second (start value: the example of
 /// docs/spec/cli.md#migrate, 0.31 TB in about 50 min).
 const REWRITE_BYTES_PER_S: u64 = 100_000_000;
 
@@ -17,8 +17,8 @@ const REWRITE_BYTES_PER_S: u64 = 100_000_000;
 pub struct MigrateCmd {
     /// Print each pending migration with its type, rows, disk needed and an estimate; apply nothing
     #[arg(long, conflicts_with = "confirm")]
-    pub plan: bool,
-    /// Consent to the rewrite of a heavy migration, by the full name that --plan prints (NNNN_<name>)
+    pub dry_run: bool,
+    /// Consent to the rewrite of a heavy migration, by the full name that --dry-run prints (NNNN_<name>)
     #[arg(long, value_name = "MIGRATION")]
     pub confirm: Option<String>,
     /// Apply without the backup pre-<version>; a rollback is then impossible
@@ -33,7 +33,7 @@ impl MigrateCmd {
         let url = std::env::var("BIGBROTR_BACKUP_URL").unwrap_or_default();
         let target: &TargetOf = &|| BackupTarget::parse(&url, crate::ops::backup::credentials);
         let o = Options {
-            plan: self.plan,
+            dry_run: self.dry_run,
             confirm: self.confirm.as_deref(),
             backup: (!url.is_empty()).then_some(target),
             no_backup: self.no_backup,
@@ -47,15 +47,16 @@ impl MigrateCmd {
     }
 }
 
-/// `bigbrotr.migrate/1`: what one `migrate` applied, or with `--plan` what it would apply (docs/spec/cli.md#migrate).
+/// `bigbrotr.migrate/1`: what one `migrate` applied, or with `--dry-run` what it would apply
+/// (docs/spec/cli.md#migrate).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MigrateDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: MigrateFormat,
     pub ok: bool,
-    /// The migrations this run applied, in order; empty when nothing was pending, and with `--plan`.
+    /// The migrations this run applied, in order; empty when nothing was pending, and with `--dry-run`.
     pub applied: Vec<Applied>,
-    /// With `--plan`: each pending migration, in the order of application; else empty.
+    /// With `--dry-run`: each pending migration, in the order of application; else empty.
     pub pending: Vec<Planned>,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,
@@ -86,7 +87,7 @@ pub struct SchemaAfter {
     pub postgres: u32,
 }
 
-/// One pending migration as `--plan` prints it. An online one has no rewrite: every count is 0.
+/// One pending migration as `--dry-run` prints it. An online one has no rewrite: every count is 0.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Planned {
     /// `clickhouse` or `postgres`.
@@ -130,7 +131,7 @@ pub enum BackupResult {
     /// `--no-backup`: a rollback is then impossible.
     Skipped,
     Found,
-    /// Only with `--plan`: a run without the flag exits 2.
+    /// Only with `--dry-run`: a run without the flag exits 2.
     Missing,
 }
 
@@ -143,7 +144,7 @@ pub struct Rewrite {
     pub state: String,
 }
 
-/// `--plan`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
+/// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let pending = super::pending(store, o.files, super::On::Any).await?;
     let backup = backup_check(store, o, &pending.todo).await?;
@@ -261,8 +262,8 @@ fn tables(rewrite: &str) -> Vec<String> {
 }
 
 /// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
-/// row, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with `--plan`
-/// it is `Missing`.
+/// row, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with
+/// `--dry-run` it is `Missing`.
 pub(super) async fn backup_check(
     store: &Store,
     o: &Options<'_>,
@@ -281,7 +282,7 @@ pub(super) async fn backup_check(
             let target = target()?;
             match tagged(&target, &tag).await? {
                 Some(id) => (BackupResult::Found, Some(id)),
-                None if o.plan => (BackupResult::Missing, None),
+                None if o.dry_run => (BackupResult::Missing, None),
                 None => {
                     let shown = target.shown();
                     return Err(Error::MigrateRefused {
@@ -352,7 +353,7 @@ pub(super) fn confirmed<'a>(files: Files<'a>, name: &str) -> Result<&'a Migratio
         .ok_or_else(|| Error::MigrateRefused {
             reason: format!("--confirm={name} names no heavy migration of this binary"),
             fix:
-                "bigbrotr migrate --plan prints each pending migration with its full name and type"
+                "bigbrotr migrate --dry-run prints each pending migration with its full name and type"
                     .to_owned(),
         })
 }

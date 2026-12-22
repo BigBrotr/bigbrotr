@@ -76,8 +76,8 @@ fn usage(mut e: clap::Error) -> u8 {
     2
 }
 
-/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap suggests
-/// only names that are near to it at the same place, so this adds that command as its suggestion.
+/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap
+/// suggests only names that are near to it at the same place, so this adds that command as its suggestion.
 fn suggest_command(e: &mut clap::Error) {
     let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
         return;
@@ -270,10 +270,10 @@ fn file_of_store(
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
 /// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
-/// `--plan`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
+/// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
 /// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
-    let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.plan);
+    let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,

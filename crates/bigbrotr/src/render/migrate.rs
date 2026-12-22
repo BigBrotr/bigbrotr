@@ -1,5 +1,6 @@
-//! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--plan` each pending one with its type and the
-//! size of its rewrite; the check of the backup; the rewrite of each heavy migration in the ledger; then the schema.
+//! `migrate` (docs/spec/cli.md#migrate): the migrations applied; with `--dry-run` each pending one with its type and
+//! the size of its rewrite; the check of the backup; the rewrite of each heavy migration in the ledger; then the
+//! schema.
 
 use std::fmt::Write;
 
@@ -10,11 +11,11 @@ use super::form::{DASH, DOT, count, size, span, word};
 use super::inert::inert_line;
 use crate::cli::Style;
 
-/// With `--plan` the schema of each engine now and after, one line per pending migration, the backup, the rewrites,
+/// With `--dry-run` the schema of each engine now and after, one line per pending migration, the backup, the rewrites,
 /// then what runs at start; else one line per migration applied, the backup, the rewrites, then the result. A pipe or
-/// a file gets the same lines, with the words of the symbols and bare counts: `migrate --plan > plan.txt` is a plan to
-/// read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines from such a file. `-q` leaves out the lines
-/// of the migrations applied.
+/// a file gets the same lines, with the words of the symbols and bare counts: `migrate --dry-run > plan.txt` is a plan
+/// to read, and the upgrade check of docs/EXIT.md#v0.3 (row 3) reads its lines from such a file. `-q` leaves out the
+/// lines of the migrations applied.
 pub(crate) fn migrate(doc: &MigrateDoc, style: &Style) -> String {
     let mut s = String::new();
     if !style.quiet {
@@ -95,9 +96,10 @@ fn pending(s: &mut String, pending: &[Planned], style: &Style) {
             let _ = writeln!(s, "{head}{kind:<6}  {estimate}");
             continue;
         }
+        let _ = writeln!(s, "{head}{kind:<6}  {estimate}");
         let _ = writeln!(
             s,
-            "{head}{kind:<6}  {} partitions, {} rows, {}, {estimate}",
+            "     {} partitions{DOT}{} rows{DOT}{}",
             count(style, p.partitions),
             count(style, p.rows),
             size(p.bytes)
@@ -115,10 +117,8 @@ fn pending(s: &mut String, pending: &[Planned], style: &Style) {
         );
         let _ = writeln!(
             s,
-            "{:indent$}needs {} free at most, one partition at a time{DOT}free now {free}",
-            "",
-            size(p.needs_free_bytes),
-            indent = head.chars().count()
+            "     needs {} free at most, one partition at a time\n     free now {free}",
+            size(p.needs_free_bytes)
         );
     }
 }
@@ -135,11 +135,11 @@ fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
             style.ok()
         ),
         BackupResult::Missing => format!(
-            "{tag} missing {} migrate refuses without it: run bigbrotr backup run --tag {tag} first",
+            "{} {tag} missing: migrate refuses without it\n  bigbrotr backup run --tag {tag}",
             style.fail()
         ),
         BackupResult::Skipped => format!(
-            "{tag} skipped {} --no-backup: a rollback is impossible",
+            "{} {tag} skipped: with --no-backup a rollback is impossible",
             style.attention()
         ),
         BackupResult::NoTarget => format!("{tag} not checked: no backup target is set"),
@@ -151,32 +151,27 @@ fn backup(s: &mut String, b: &BackupCheck, style: &Style) {
 /// The rewrite of one heavy migration in the ledger, with its state and the command that goes on from it.
 fn rewrite(s: &mut String, r: &Rewrite) {
     let next = match r.state.as_str() {
-        "waiting" => format!("{DOT}bigbrotr migrate --confirm={}", r.name),
+        "waiting" => format!("\n  bigbrotr migrate --confirm={}", r.name),
         "queued" => {
-            format!("{DOT}maintain rewrites it under the governor{DOT}progress: bigbrotr status")
+            format!("{DOT}maintain rewrites it under the governor\n  progress: bigbrotr status")
         }
-        "running" => format!("{DOT}progress: bigbrotr status"),
+        "running" => "\n  progress: bigbrotr status".to_owned(),
         _ => String::new(),
     };
     let _ = writeln!(s, "rewrite {} {}{next}", r.name, r.state);
 }
 
-/// What a run without `--plan` does: the online migrations, and the schema part of each heavy one, at once; the
+/// What a run without `--dry-run` does: the online migrations, and the schema part of each heavy one, at once; the
 /// rewrite of each heavy one waits for its `--confirm`.
 fn at_start(s: &mut String, pending: &[Planned]) {
-    let mut text = "at start: online migrations".to_owned();
-    let heavy: Vec<&Planned> = pending.iter().filter(|p| p.kind == Kind::Heavy).collect();
-    for p in &heavy {
-        let _ = write!(
-            text,
-            "; the rewrite of {} waits for bigbrotr migrate --confirm={}",
+    s.push_str("at start: online migrations\n");
+    for p in pending.iter().filter(|p| p.kind == Kind::Heavy) {
+        let _ = writeln!(
+            s,
+            "the rewrite of {} waits while collection runs on the new schema:\n  bigbrotr migrate --confirm={}",
             number(p),
             p.name
         );
-    }
-    let _ = writeln!(s, "{text}");
-    if !heavy.is_empty() {
-        let _ = writeln!(s, "          while collection runs on the new schema");
     }
 }
 
@@ -263,7 +258,7 @@ mod tests {
         }
     }
 
-    /// The `--plan` of the example: two pending ClickHouse migrations, one online and one heavy, one pending
+    /// The `--dry-run` of the example: two pending ClickHouse migrations, one online and one heavy, one pending
     /// PostgreSQL migration, and the backup `pre-0.5.0` found.
     fn example_plan() -> MigrateDoc {
         doc(
@@ -277,20 +272,23 @@ mod tests {
         )
     }
 
-    // Property: the documents of `migrate --plan` and of `migrate --confirm` in the example of docs/spec/cli.md#migrate
-    // render to the text of that example, line by line, but the `config` line of `--plan`. Source of truth: the
-    // example, read from the spec at test time.
+    // Property: the documents of `migrate --dry-run` and of `migrate --confirm` in the example of
+    // docs/spec/cli.md#migrate render to the text of that example, line by line, but the `config` line of `--dry-run`.
+    // Source of truth: the example, read from the spec at test time.
     #[test]
     fn examples_of_cli_md() {
         let plan = migrate(&example_plan(), &TERMINAL);
-        // `bigbrotr.migrate/1` has no `config` field yet: plan PR #2182, the migrate --plan config line, builds it, and
-        // its issue takes this filter out.
-        let want: String = output("cli.md", "migrate", "$ ./bigbrotr migrate --plan")
+        // `bigbrotr.migrate/1` has no `config` field yet: plan PR #2182, the migrate --dry-run config line, builds it,
+        // and its issue takes this filter out.
+        let want: String = output("cli.md", "migrate", "$ ./bigbrotr migrate --dry-run")
             .lines()
             .filter(|l| !l.starts_with("config  "))
             .map(|l| format!("{l}\n"))
             .collect();
         assert_eq!(plan, want);
+        for line in plan.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
         let mut confirmed = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
         confirmed.rewrites = vec![Rewrite {
             name: "0014_tags_codec".to_owned(),
@@ -306,9 +304,9 @@ mod tests {
         );
     }
 
-    // Property: a `--plan` with two pending migrations and no backup at the target names each migration and says the
+    // Property: a `--dry-run` with two pending migrations and no backup at the target names each migration and says the
     // backup is missing, on a terminal and in a pipe (the same lines, the symbols as words, the counts bare), and never
-    // says "nothing to apply"; `-q` keeps them. Source of truth: docs/spec/cli.md#migrate ("`--plan` prints what is
+    // says "nothing to apply"; `-q` keeps them. Source of truth: docs/spec/cli.md#migrate ("`--dry-run` prints what is
     // pending, its type, rows, disk needed and an estimate"; the refusal without the `pre-<version>` backup), the
     // symbols and counts of docs/spec/cli.md#output, and the lines that the upgrade check of docs/EXIT.md#v0.3 (row 3)
     // reads from a file: `^ +(ch|pg) +NNNN_<name> ` with the word `online`.
@@ -324,11 +322,15 @@ mod tests {
             terminal,
             "schema  clickhouse 0012 → 0014 · postgres 0008\n\
              \x20 ch 0013_checks_profile  online  < 1 s\n\
-             \x20 ch 0014_tags_codec      heavy   88 partitions, 1,412,000,000 rows, 310.00 GB, about 51 min 40 s\n\
-             \x20                         needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ✓\n\
-             backup  pre-0.5.0 missing ✗ migrate refuses without it: run bigbrotr backup run --tag pre-0.5.0 first\n\
-             at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec\n\
-             \x20         while collection runs on the new schema\n"
+             \x20 ch 0014_tags_codec      heavy   about 51 min 40 s\n\
+             \x20    88 partitions · 1,412,000,000 rows · 310.00 GB\n\
+             \x20    needs 6.00 GB free at most, one partition at a time\n\
+             \x20    free now 2.30 TB ✓\n\
+             backup  ✗ pre-0.5.0 missing: migrate refuses without it\n\
+             \x20 bigbrotr backup run --tag pre-0.5.0\n\
+             at start: online migrations\n\
+             the rewrite of 0014 waits while collection runs on the new schema:\n\
+             \x20 bigbrotr migrate --confirm=0014_tags_codec\n"
         );
         assert_eq!(migrate(&plan, &quiet(TERMINAL)), terminal);
         let pipe = migrate(&plan, &PIPE);
@@ -336,11 +338,15 @@ mod tests {
             pipe,
             "schema  clickhouse 0012 → 0014 · postgres 0008\n\
              \x20 ch 0013_checks_profile  online  < 1 s\n\
-             \x20 ch 0014_tags_codec      heavy   88 partitions, 1412000000 rows, 310.00 GB, about 51 min 40 s\n\
-             \x20                         needs 6.00 GB free at most, one partition at a time · free now 2.30 TB ok\n\
-             backup  pre-0.5.0 missing error: migrate refuses without it: run bigbrotr backup run --tag pre-0.5.0 first\n\
-             at start: online migrations; the rewrite of 0014 waits for bigbrotr migrate --confirm=0014_tags_codec\n\
-             \x20         while collection runs on the new schema\n"
+             \x20 ch 0014_tags_codec      heavy   about 51 min 40 s\n\
+             \x20    88 partitions · 1412000000 rows · 310.00 GB\n\
+             \x20    needs 6.00 GB free at most, one partition at a time\n\
+             \x20    free now 2.30 TB ok\n\
+             backup  error: pre-0.5.0 missing: migrate refuses without it\n\
+             \x20 bigbrotr backup run --tag pre-0.5.0\n\
+             at start: online migrations\n\
+             the rewrite of 0014 waits while collection runs on the new schema:\n\
+             \x20 bigbrotr migrate --confirm=0014_tags_codec\n"
         );
         assert_eq!(migrate(&plan, &quiet(PIPE)), pipe);
         for text in [&terminal, &pipe] {
@@ -389,8 +395,10 @@ mod tests {
             terminal,
             "✓ clickhouse 0014_tags_codec applied\n\
              backup  pre-0.5.0 of 2027-05-18T0911Z\\u{202e}\\u{001b}[2J ✓\n\
-             rewrite 0014_tags_codec waiting · bigbrotr migrate --confirm=0014_tags_codec\n\
-             rewrite 0014_tags_codec running · progress: bigbrotr status\n\
+             rewrite 0014_tags_codec waiting\n\
+             \x20 bigbrotr migrate --confirm=0014_tags_codec\n\
+             rewrite 0014_tags_codec running\n\
+             \x20 progress: bigbrotr status\n\
              rewrite 0014_tags_codec done\n\
              rewrite 0014_tags_codec failed\n\
              ✓ applied · schema clickhouse 0014 · postgres 0009\n"
@@ -399,8 +407,10 @@ mod tests {
             migrate(&run, &PIPE),
             "ok clickhouse 0014_tags_codec applied\n\
              backup  pre-0.5.0 of 2027-05-18T0911Z\\u{202e}\\u{001b}[2J ok\n\
-             rewrite 0014_tags_codec waiting · bigbrotr migrate --confirm=0014_tags_codec\n\
-             rewrite 0014_tags_codec running · progress: bigbrotr status\n\
+             rewrite 0014_tags_codec waiting\n\
+             \x20 bigbrotr migrate --confirm=0014_tags_codec\n\
+             rewrite 0014_tags_codec running\n\
+             \x20 progress: bigbrotr status\n\
              rewrite 0014_tags_codec done\n\
              rewrite 0014_tags_codec failed\n\
              ok applied · schema clickhouse 0014 · postgres 0009\n"
@@ -414,7 +424,7 @@ mod tests {
         for (result, line) in [
             (
                 BackupResult::Skipped,
-                "backup  pre-0.5.0 skipped ! --no-backup: a rollback is impossible",
+                "backup  ! pre-0.5.0 skipped: with --no-backup a rollback is impossible",
             ),
             (
                 BackupResult::NoTarget,
