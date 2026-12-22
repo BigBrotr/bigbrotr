@@ -3,7 +3,7 @@
 //! writes the PostgreSQL copies, the config files and the manifest, lists and deletes. Paths are relative to the target
 //! and use `/`.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,43 +39,34 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const FIX_TARGET: &str =
     "check BIGBROTR_BACKUP_URL in .env and secrets/backup_credentials (docs/spec/deploy.md#backup)";
 
-pub enum Target {
-    File { root: PathBuf, url: String },
-    S3(Box<S3>),
+/// What `BIGBROTR_BACKUP_URL` names, read by the rules of the target and with no credential: those rules give a user,
+/// a password and any other query key no place, so its text can be shown and hashed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Address {
+    /// `file://<folder>`, an absolute folder of the host.
+    File { folder: String },
+    /// `s3://<bucket>[/<prefix>][?endpoint=<http(s)://host[:port]>&region=<region>]`; with no endpoint it is AWS S3 at
+    /// `https://s3.<region>.amazonaws.com`, region `us-east-1` by default.
+    S3 {
+        bucket: String,
+        /// Without a `/` at its ends; empty for the whole bucket.
+        prefix: String,
+        endpoint: ::url::Url,
+        region: String,
+    },
 }
 
-pub struct S3 {
-    bucket: Bucket,
-    credentials: Credentials,
-    /// The folder of this target in the bucket: empty, or ending in `/`.
-    prefix: String,
-    /// `s3://bucket/prefix`, without the query: the form that a document prints.
-    shown: String,
-    /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
-    /// collection of a test step that needs another content (`Target::in_collection`).
-    collection: String,
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
-}
-
-impl Target {
-    /// `url`: the value of `BIGBROTR_BACKUP_URL`. `credentials`: the text of `secrets/backup_credentials`, read only for
-    /// an `s3://` target. Every error is a refusal: a retry without a change fails again.
-    ///
-    /// The `s3://` form is `s3://<bucket>[/<prefix>][?endpoint=<http(s) URL>&region=<region>]`; with no endpoint it is
-    /// AWS S3 at `https://s3.<region>.amazonaws.com`, region `us-east-1` by default. Requests use the path style.
-    pub fn parse(
-        url: &str,
-        credentials: impl FnOnce() -> Result<String, Error>,
-    ) -> Result<Target, Error> {
-        if let Some(path) = url.strip_prefix("file://") {
-            if !path.starts_with('/') || path.len() < 2 {
+impl Address {
+    /// `url`: the value of `BIGBROTR_BACKUP_URL`. Every error is a refusal that names the rule, never the value.
+    pub fn parse(url: &str) -> Result<Address, Error> {
+        if let Some(folder) = url.strip_prefix("file://") {
+            if !folder.starts_with('/') || folder.len() < 2 {
                 return Err(refused(
                     "BIGBROTR_BACKUP_URL: a file:// target names an absolute folder, file:///mnt/usb/backups",
                 ));
             }
-            return Ok(Target::File {
-                root: PathBuf::from(FILE_MOUNT),
-                url: url.to_owned(),
+            return Ok(Address::File {
+                folder: folder.to_owned(),
             });
         }
         let Some(rest) = url.strip_prefix("s3://") else {
@@ -114,19 +105,91 @@ impl Target {
             }
         }
         let endpoint = endpoint.unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
-        let parsed = ::url::Url::parse(&endpoint).ok().filter(|u| {
+        let endpoint = ::url::Url::parse(&endpoint).ok().filter(|u| {
             matches!(u.scheme(), "http" | "https")
                 && u.username().is_empty()
                 && u.password().is_none()
                 && u.query().is_none()
                 && u.path() == "/"
         });
-        let Some(parsed) = parsed else {
+        let Some(endpoint) = endpoint else {
             return Err(refused(
                 "BIGBROTR_BACKUP_URL: endpoint= is http(s)://<host>[:<port>], with no user, path or query",
             ));
         };
-        let bucket = Bucket::new(parsed, UrlStyle::Path, bucket.to_owned(), region)
+        Ok(Address::S3 {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+            endpoint,
+            region,
+        })
+    }
+
+    /// `s3://bucket/prefix` or `file:///folder`: the form that a document prints.
+    fn shown(&self) -> String {
+        match self {
+            Address::File { folder } => format!("file://{folder}"),
+            Address::S3 { bucket, prefix, .. } if prefix.is_empty() => format!("s3://{bucket}"),
+            Address::S3 { bucket, prefix, .. } => format!("s3://{bucket}/{prefix}"),
+        }
+    }
+}
+
+/// The whole target in one form, so two lines that name one place have one text.
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.shown())?;
+        match self {
+            Address::File { .. } => Ok(()),
+            Address::S3 {
+                endpoint, region, ..
+            } => write!(f, "?endpoint={endpoint}&region={region}"),
+        }
+    }
+}
+
+pub enum Target {
+    File { root: PathBuf, url: String },
+    S3(Box<S3>),
+}
+
+pub struct S3 {
+    bucket: Bucket,
+    credentials: Credentials,
+    /// The folder of this target in the bucket: empty, or ending in `/`.
+    prefix: String,
+    /// `s3://bucket/prefix`, without the query: the form that a document prints.
+    shown: String,
+    /// The named collection that the write fills and every `BACKUP` and `RESTORE` names: `COLLECTION`, or the
+    /// collection of a test step that needs another content (`Target::in_collection`).
+    collection: String,
+    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+}
+
+impl Target {
+    /// `url`: the value of `BIGBROTR_BACKUP_URL`. `credentials`: the text of `secrets/backup_credentials`, read only for
+    /// an `s3://` target. Every error is a refusal: a retry without a change fails again.
+    ///
+    /// The rules of the value are those of `Address`. Requests use the path style.
+    pub fn parse(
+        url: &str,
+        credentials: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<Target, Error> {
+        let address = Address::parse(url)?;
+        let shown = address.shown();
+        let Address::S3 {
+            bucket,
+            prefix,
+            endpoint,
+            region,
+        } = address
+        else {
+            return Ok(Target::File {
+                root: PathBuf::from(FILE_MOUNT),
+                url: shown,
+            });
+        };
+        let bucket = Bucket::new(endpoint, UrlStyle::Path, bucket, region)
             .map_err(|e| refused(&format!("BIGBROTR_BACKUP_URL: {e}")))?;
         let text = credentials()?;
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -156,11 +219,7 @@ impl Target {
             } else {
                 format!("{prefix}/")
             },
-            shown: format!(
-                "s3://{}{}{prefix}",
-                path.split('/').next().unwrap_or_default(),
-                if prefix.is_empty() { "" } else { "/" }
-            ),
+            shown,
             collection: COLLECTION.to_owned(),
             client: Client::builder(hyper_util::rt::TokioExecutor::new()).build(https),
         })))
@@ -644,6 +703,32 @@ mod tests {
         );
     }
 
+    // Property: the text of an address is one per place: the folder, or the bucket, the prefix, the endpoint and the
+    // region, with their defaults written out and the order and the case of the line gone. Source of truth: the forms
+    // and the defaults of docs/spec/deploy.md#backup, by hand.
+    #[test]
+    fn address_has_one_text_per_place() {
+        let text = |url: &str| Address::parse(url).unwrap().to_string();
+        assert_eq!(text("file:///mnt/usb/backups"), "file:///mnt/usb/backups");
+        let aws = "s3://bucket?endpoint=https://s3.us-east-1.amazonaws.com/&region=us-east-1";
+        for url in [
+            "s3://bucket",
+            "s3://bucket/",
+            "s3://bucket?region=us-east-1",
+        ] {
+            assert_eq!(text(url), aws);
+        }
+        for url in [
+            "s3://bucket/a/b?endpoint=http://h.example:80&region=x",
+            "s3://bucket/a/b/?region=x&endpoint=HTTP://H.example",
+        ] {
+            assert_eq!(
+                text(url),
+                "s3://bucket/a/b?endpoint=http://h.example/&region=x"
+            );
+        }
+    }
+
     // Property: every malformed target or credential file is refused (exit 2) and no message holds the secret.
     // Source of truth: the rules of Target::parse, case by case.
     #[test]
@@ -661,6 +746,7 @@ mod tests {
         ] {
             let e = Target::parse(url, creds).err().unwrap();
             assert_eq!(e.exit_code(), 2, "{url}");
+            assert_eq!(Address::parse(url).unwrap_err().to_string(), e.to_string());
         }
         for text in ["", "SECRET1", "k SECRET1 x", "k SECRET1\nk SECRET2\n"] {
             let e = Target::parse("s3://bucket/x", || Ok(text.to_owned()))

@@ -1,0 +1,496 @@
+//! What each service takes from the configuration (docs/spec/config.md#reload): the table of the keys against the
+//! configuration type and against the table of the specification, the start of a role, its file and its hash. The
+//! module `role_tests` of `crates/bigbrotr/src/config/mod.rs`; the exit codes and the log lines of a start are the
+//! process tests of `tests/config.rs`.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use sha2::{Digest, Sha256};
+
+use super::check_tests::seed_list;
+use super::keys::{self, KEYS};
+use super::role::{Given, for_role, role_file, role_hash};
+use super::{Config, File, Finding, RELEASE, Service, kinds};
+use crate::date::Date;
+
+const SERVICES: [(Service, &str); 4] = [
+    (Service::Migrate, "migrate"),
+    (Service::Collect, "collect"),
+    (Service::Census, "census"),
+    (Service::Maintain, "maintain"),
+];
+
+/// A value of each key that is not its default, as the file writes it. `networks` has one value in this build, its
+/// default: `"tor"` is an error until v0.5 (`role_files_follow_the_table` checks that it still is).
+const SET: [(&str, &str); 13] = [
+    (
+        "collect.relays",
+        "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
+    ),
+    ("collect.since", "\"180 days\""),
+    ("collect.provenance", "\"off\""),
+    ("collect.default", "\"meta\""),
+    (
+        "collect.kinds",
+        "{ \"9\" = \"meta\", \"10002\" = \"full\", \"30000-30099\" = \"skip\", replaceable = \"full\", encrypted = \"skip\" }",
+    ),
+    ("collect.max_event_size", "\"256KiB\""),
+    ("resources.memory", "\"12500MB\""),
+    ("resources.connections", "64"),
+    ("resources.disk_free_min", "\"15%\""),
+    ("resources.bandwidth", "\"0\""),
+    ("resources.transfer_per_month", "\"10TB\""),
+    ("resources.new_connections_per_second", "7"),
+    ("census.canary", "[\"wss://c.example.com\"]"),
+];
+
+/// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
+/// here, and then a key must set it.
+fn fields(config: &Config) -> BTreeMap<&'static str, String> {
+    let Config {
+        relays,
+        networks,
+        since,
+        provenance,
+        kinds: levels,
+        max_event_size,
+        canary,
+        memory,
+        disk_free_min,
+        bandwidth,
+        transfer_per_month,
+        connections,
+        new_connections_per_second,
+    } = config;
+    // The line of a rule is where it stands, not what it says.
+    let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
+    rules.sort();
+    rules.push(kinds::text(&levels.encrypted));
+    BTreeMap::from([
+        ("relays", format!("{relays:?}")),
+        ("networks", format!("{networks:?}")),
+        ("since", format!("{since:?}")),
+        ("provenance", format!("{provenance:?}")),
+        ("default", kinds::text(&levels.default)),
+        ("kinds", rules.join(", ")),
+        ("max_event_size", format!("{max_event_size:?}")),
+        ("canary", format!("{canary:?}")),
+        ("memory", format!("{memory:?}")),
+        ("disk_free_min", format!("{disk_free_min:?}")),
+        ("bandwidth", format!("{bandwidth:?}")),
+        ("transfer_per_month", format!("{transfer_per_month:?}")),
+        ("connections", format!("{connections:?}")),
+        (
+            "new_connections_per_second",
+            format!("{new_connections_per_second:?}"),
+        ),
+    ])
+}
+
+/// The fields of `config` that are not at their default.
+fn changed(config: &Config) -> BTreeSet<&'static str> {
+    let default = fields(&Config::default());
+    let differs = |(name, value): &(&'static str, String)| default[name] != *value;
+    let now = fields(config).into_iter();
+    now.filter(differs).map(|(name, _)| name).collect()
+}
+
+fn write(name: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bigbrotr-role-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.toml"));
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// `for_role` with the seed list fixture at 3.0 M events a day.
+fn start(service: Service, name: &str, text: &str) -> Result<super::Start, Vec<Finding>> {
+    let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
+    for_role(&write(name, text), service, Date::today(), Some(Ok(seeds)))
+}
+
+/// The configuration of a whole file, with no check across keys.
+fn whole(name: &str, text: &str) -> Config {
+    let mut file = File::read(&write(name, text), Date::today(), None);
+    let config = file.config();
+    config.unwrap_or_else(|| panic!("{name}: {:?}", file.errors))
+}
+
+/// The one key with no default.
+const MEMORY: (&str, &str) = ("resources.memory", "\"13GB\"");
+
+/// The configuration of a file whose one key is `path`; a whole file needs `memory` too, which is then taken away.
+fn alone(path: &str, value: &str) -> Config {
+    if path == MEMORY.0 {
+        return whole("alone", &toml(&[(path, value)]));
+    }
+    let config = whole("alone", &toml(&[(path, value), MEMORY]));
+    Config {
+        memory: None,
+        ..config
+    }
+}
+
+/// A file with the lines `set`, each under its table.
+fn toml(set: &[(&str, &str)]) -> String {
+    let mut text = String::new();
+    for table in keys::tables() {
+        text.push_str(&format!("[{table}]\n"));
+        for (path, value) in set {
+            if let Some(name) = path.strip_prefix(&format!("{table}.")) {
+                text.push_str(&format!("{name} = {value}\n"));
+            }
+        }
+    }
+    text
+}
+
+/// `v0.10` as (0, 10).
+fn release(text: &str) -> (u32, u32) {
+    let (major, minor) = text.trim_start_matches('v').split_once('.').unwrap();
+    (major.parse().unwrap(), minor.parse().unwrap())
+}
+
+/// The table of docs/spec/config.md#reload: for each key the services that read it in this release. A key is its path
+/// (`collect.relays`), or its table alone (`[census]`) for a row of the whole table.
+fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/config.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let part = text.split("| Key | Effect | Read by |").nth(1).unwrap();
+    let mut rows = Vec::new();
+    for line in part.lines().skip(2).take_while(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let readers: BTreeSet<String> = cells[3]
+            .split(", ")
+            .filter(|reader| *reader != "—")
+            .filter_map(|reader| match reader.split_once(" (from ") {
+                Some((name, from)) => {
+                    let from = release(from.trim_end_matches(')'));
+                    (from <= release(RELEASE)).then_some(name)
+                }
+                None => Some(reader),
+            })
+            .map(str::to_owned)
+            .collect();
+        let mut table = String::new();
+        for name in cells[1].split('`').skip(1).step_by(2) {
+            let key = match name.strip_prefix('[').map(|n| n.split_once(']').unwrap()) {
+                // `[collect.kinds]` is a key of `[collect]`, `[census]` a table.
+                Some((path, "")) => path.to_owned(),
+                Some((of, name)) => {
+                    of.clone_into(&mut table);
+                    format!("{of}.{}", name.trim())
+                }
+                // `contact` after `[identity] name`: the same table; else the one table that has the name.
+                None if !table.is_empty() => format!("{table}.{name}"),
+                None => {
+                    let known = KEYS.iter().map(|k| k.path());
+                    let later = keys::LATER.iter().map(|(path, _)| (*path).to_owned());
+                    let mut paths = known
+                        .chain(later)
+                        .filter(|p| p.ends_with(&format!(".{name}")));
+                    paths
+                        .next()
+                        .unwrap_or_else(|| panic!("no table holds the key {name}"))
+                }
+            };
+            rows.push((key, readers.clone()));
+        }
+    }
+    assert!(rows.len() >= 25, "{rows:?}");
+    rows
+}
+
+/// Property: every field of the configuration type is set by a key of the table, and the table in the code equals the
+/// one of the specification: each key of this build has the readers of its row, each other row is a key of a later
+/// release. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
+/// another spelling of a value and a default that is written out change none. Source of truth: the fields of `Config`,
+/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text.
+#[test]
+fn role_files_follow_the_table() {
+    let mut set_by_a_key = BTreeSet::new();
+    for (path, value) in SET {
+        let fields = changed(&alone(path, value));
+        assert_eq!(fields.len(), 1, "{path} sets {fields:?}");
+        set_by_a_key.extend(fields);
+    }
+    let every: BTreeSet<&str> = fields(&Config::default()).into_keys().collect();
+    let left: Vec<&&str> = every.difference(&set_by_a_key).collect();
+    assert_eq!(left, [&"networks"], "a field that no key sets");
+    let tor = toml(&[("collect.networks", "[\"tor\"]"), MEMORY]);
+    let refused = start(Service::Collect, "tor", &tor).unwrap_err();
+    assert_eq!(refused[0].rule, "later-release");
+    let sampled: BTreeSet<String> = SET.iter().map(|(path, _)| (*path).to_owned()).collect();
+    let known: BTreeSet<String> = KEYS.iter().map(keys::Key::path).collect();
+    let left: Vec<&String> = known.difference(&sampled).collect();
+    assert_eq!(left, ["collect.networks"], "a key that the parser accepts");
+
+    let spec = table_of_the_spec();
+    for key in KEYS {
+        let path = key.path();
+        let readers: BTreeSet<String> = SERVICES
+            .iter()
+            .filter(|(service, _)| key.readers.contains(service))
+            .map(|(_, name)| (*name).to_owned())
+            .collect();
+        let rows: Vec<_> = spec
+            .iter()
+            .filter(|(p, _)| *p == path || (p == key.table && p != "collect"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{path} has one row: {rows:?}");
+        assert_eq!(rows[0].1, readers, "{path}");
+    }
+    let later: Vec<&str> = keys::LATER.iter().map(|(p, _)| *p).collect();
+    for (path, _) in &spec {
+        let now = KEYS.iter().any(|k| k.path() == *path || k.table == path);
+        let table = path.split('.').next().unwrap();
+        let is_later = [path.clone(), format!("[{path}]"), format!("[{table}]")]
+            .iter()
+            .any(|p| later.contains(&p.as_str()));
+        assert!(now != is_later, "{path}: now {now}, later {is_later}");
+    }
+
+    let files = |config: &Config| SERVICES.map(|(service, _)| role_file(config, service));
+    let default = files(&Config::default());
+    assert_eq!(default, ["", "", "", ""], "no key at its default");
+    for (path, value) in SET {
+        let config = alone(path, value);
+        let key = KEYS.iter().find(|k| k.path() == path).unwrap();
+        for ((service, name), (file, before)) in
+            SERVICES.iter().zip(files(&config).iter().zip(&default))
+        {
+            assert_eq!(
+                file != before,
+                key.readers.contains(service),
+                "{path}: {name}"
+            );
+        }
+    }
+    let one = "[collect]\nrelays = [\"wss://a.example.com\"]\nsince = \"1 year\"\n[resources]\nmemory = \"6GB\"\n";
+    let same = "# another day\n[resources] # the host\nmemory = \"6000MB\"\nbandwidth = \"5000KB/s\"\n\
+                connections = \"auto\"\n[census]\ncanary = []\n[collect]\nsince = \"1 years\"\nprovenance = \"all\"\n\
+                networks = [\"clearnet\", \"clearnet\"]\nrelays = [\"WSS://A.example.com:443/\"]\n[collect.kinds]\n\
+                encrypted = \"lean\"\n";
+    assert_eq!(files(&whole("one", one)), files(&whole("same", same)));
+}
+
+/// Property: with every key at a value that is not its default, each service starts from the value of the file for each
+/// key of its rows and from the default for every other one, the same from its own file and from the whole file; the
+/// file of the census has no `memory`; a value that a service does not read may be wrong, and a key that no service
+/// reads stops each. Source of truth: the values of `SET`, read with no service, and `Config::default`, compared field by
+/// field with the readers of the table of docs/spec/config.md#reload.
+#[test]
+fn role_starts_from_its_keys() {
+    let text = toml(&SET);
+    let whole = whole("every-key", &text);
+    let default = Config::default();
+    assert_eq!(changed(&whole).len(), 13, "every key but networks is set");
+    let spec = table_of_the_spec();
+    for (service, name) in SERVICES {
+        let own = role_file(&whole, service);
+        for (from, text) in [("its own file", &own), ("the whole file", &text)] {
+            let start = start(service, &format!("start-{name}"), text)
+                .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
+            let got = fields(&start.config);
+            for (field, value) in &got {
+                let row = spec.iter().find(|(path, _)| {
+                    path.rsplit('.').next() == Some(*field)
+                        || (path == "census" && *field == "canary")
+                });
+                let reads = row.unwrap().1.contains(name);
+                let want = fields(if reads { &whole } else { &default });
+                assert_eq!(*value, want[field], "{name} from {from}: {field}");
+            }
+            let sized = matches!(service, Service::Collect | Service::Maintain);
+            assert_eq!(start.derived.is_some(), sized, "{name} from {from}");
+        }
+    }
+    assert!(!role_file(&whole, Service::Census).contains("memory"));
+
+    let relays = "[collect]\nrelays = [\"wss://a.example.com\"]\n";
+    for (service, name) in SERVICES {
+        // No `memory`: an error for each service whose row names it.
+        let no_memory = start(service, &format!("no-memory-{name}"), relays);
+        if service == Service::Census {
+            assert!(no_memory.is_ok());
+        } else {
+            let errors = no_memory.unwrap_err();
+            assert_eq!(
+                (errors.len(), errors[0].rule.as_str()),
+                (1, "required"),
+                "{name}"
+            );
+        }
+        // An empty file: the census runs on its defaults.
+        let empty = start(service, &format!("empty-{name}"), "");
+        assert_eq!(empty.is_ok(), service == Service::Census, "{name}");
+        // A key that nobody reads, a type that its reader refuses, one that another service reads.
+        let file = |line: &str| format!("{relays}{line}[resources]\nmemory = \"6GB\"\n");
+        let unknown = start(service, &format!("unknown-{name}"), &file("relay = 1\n"));
+        assert_eq!(unknown.unwrap_err()[0].rule, "unknown-key", "{name}");
+        let since = start(service, &format!("since-{name}"), &file("since = 5\n"));
+        assert_eq!(since.is_ok(), service != Service::Collect, "{name}");
+        let canary = format!("{}[census]\ncanary = 5\n", file(""));
+        let canary = start(service, &format!("canary-{name}"), &canary);
+        assert_eq!(canary.is_ok(), service != Service::Census, "{name}");
+        // The login of a URL is in no message, which a role logs.
+        let login = "[collect]\nrelays = \"wss://user:hunter2@relay.example.com\"\n[resources]\nmemory = \"6GB\"\n";
+        if let Err(errors) = start(service, &format!("login-{name}"), login) {
+            assert!(!format!("{errors:?}").contains("hunter2"), "{errors:?}");
+            assert!(errors[0].message.contains("wss://…@relay.example.com"));
+        } else {
+            assert_eq!(service, Service::Migrate, "it does not read relays");
+        }
+    }
+}
+
+/// Property: the file of each service, read by `for_role` and written again, has the same bytes, and so has the one
+/// that comes from the whole file, with every key set, with 200 listed relays and with no key set but `memory`; 200
+/// relays make about 6 KB. Source of truth: the bytes of the first writing; the size of docs/spec/config.md#reload ("The
+/// files stay").
+#[test]
+fn role_file_is_a_fixpoint() {
+    let relays: Vec<String> = (0..200)
+        .map(|i| format!("\"wss://relay-{i}.example.com\""))
+        .collect();
+    let relays = format!("[{}]", relays.join(", "));
+    for (case, set) in [
+        ("every", SET.to_vec()),
+        (
+            "relays",
+            vec![
+                ("collect.relays", relays.as_str()),
+                ("resources.memory", "\"16GB\""),
+            ],
+        ),
+        (
+            "bare",
+            vec![("collect.relays", "[\"wss://a.example.com\"]"), MEMORY],
+        ),
+        ("memory", vec![MEMORY]),
+    ] {
+        let text = toml(&set);
+        let config = whole(case, &text);
+        for (service, name) in SERVICES {
+            if case == "memory" && service == Service::Collect {
+                continue; // collect of this build refuses "discovered"
+            }
+            let first = role_file(&config, service);
+            for text in [&first, &text] {
+                let start = start(service, &format!("fixpoint-{case}-{name}"), text)
+                    .unwrap_or_else(|e| panic!("{case} {name}: {e:?}"));
+                assert_eq!(role_file(&start.config, service), first, "{case} {name}");
+            }
+            if case == "relays" && service == Service::Maintain {
+                assert!((6_000..8_000).contains(&first.len()), "{} B", first.len());
+            }
+            if case == "memory" {
+                let want = if service == Service::Census {
+                    ""
+                } else {
+                    "[resources]\nmemory = \"13GB\"\n"
+                };
+                assert_eq!(first, want, "{name}");
+            }
+        }
+    }
+}
+
+/// Property: each input changes the hash of the services that get it and of no other, and a login in the endpoint of the
+/// backup target changes none, because the whole line then counts as `refused`; the hash of a service with no input
+/// beside its file is the SHA-256 of that file. Source of truth: "The hash of a role" of docs/spec/config.md#reload and
+/// the optional secret files of maintain in docs/spec/deploy.md#secrets; the digest is computed here.
+#[test]
+fn role_hash_inputs() {
+    let config = whole("hash", &toml(&SET));
+    let hashes =
+        |given: &Given<'_>| SERVICES.map(|(service, _)| role_hash(&config, service, given));
+    let moved = |a: &Given<'_>, b: &Given<'_>| -> Vec<&'static str> {
+        let (a, b) = (hashes(a), hashes(b));
+        let names = SERVICES.iter().map(|(_, name)| *name);
+        let pairs = names.zip(a.iter().zip(&b));
+        pairs.filter(|(_, (a, b))| a != b).map(|(n, _)| n).collect()
+    };
+    let none = Given::default();
+    for (hash, (service, name)) in hashes(&none).iter().zip(SERVICES) {
+        let digest = Sha256::digest(role_file(&config, service));
+        assert_eq!(*hash, hex::encode(digest), "{name}");
+    }
+
+    let instance = |name| Given {
+        instance: Some(name),
+        ..none
+    };
+    assert_eq!(moved(&none, &instance("a")), ["maintain"]);
+    assert_eq!(moved(&instance("a"), &instance("b")), ["maintain"]);
+    let backup = |url| Given {
+        backup_url: Some(url),
+        ..none
+    };
+    let both = ["migrate", "maintain"];
+    assert_eq!(moved(&none, &backup("file:///mnt/a")), both);
+    for (a, b) in [
+        ("file:///mnt/a", "file:///mnt/b"),
+        ("s3://bucket/a", "s3://bucket/b"),
+        ("s3://bucket/a", "s3://bucket/a?region=eu-west-1"),
+        (
+            "s3://bucket/a",
+            "s3://bucket/a?endpoint=https://s3.example.com",
+        ),
+    ] {
+        assert_eq!(moved(&backup(a), &backup(b)), both, "{a} {b}");
+    }
+    fn secrets<'a>(secrets: &'a [&'a str]) -> Given<'a> {
+        Given {
+            secrets,
+            ..Given::default()
+        }
+    }
+    for name in ["notify_url", "heartbeat_url", "backup_credentials"] {
+        assert_eq!(moved(&none, &secrets(&[name])), ["maintain"], "{name}");
+    }
+
+    // What changes none: a blank line, another spelling of one target, the order of the names, a secret that every
+    // installation has or that a later release reads, and the login.
+    let nothing: [&str; 0] = [];
+    assert_eq!(moved(&none, &instance(" ")), nothing);
+    assert_eq!(moved(&none, &backup("")), nothing);
+    assert_eq!(
+        moved(
+            &backup("s3://bucket/a/"),
+            &backup("s3://bucket/a?region=us-east-1")
+        ),
+        nothing
+    );
+    assert_eq!(
+        moved(
+            &secrets(&["notify_url", "heartbeat_url"]),
+            &secrets(&["heartbeat_url", "notify_url"])
+        ),
+        nothing
+    );
+    assert_eq!(
+        moved(&none, &secrets(&["ch_admin", "identity_key"])),
+        nothing
+    );
+    let login =
+        |password: &str| format!("s3://bucket/a?endpoint=https://key:{password}@s3.example.com");
+    assert_eq!(
+        moved(&backup(&login("one")), &backup(&login("two"))),
+        nothing
+    );
+
+    // No value reads as the next input.
+    let joined = Given {
+        instance: Some("a\nsecret notify_url"),
+        ..none
+    };
+    let apart = Given {
+        instance: Some("a"),
+        secrets: &["notify_url"],
+        ..none
+    };
+    assert_eq!(moved(&joined, &apart), ["maintain"]);
+}

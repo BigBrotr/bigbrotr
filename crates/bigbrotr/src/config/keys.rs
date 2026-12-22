@@ -1,0 +1,313 @@
+//! The one table of the keys of `bigbrotr.toml` that this build reads (docs/spec/config.md#reload): for each key the
+//! services that read it, how the file gives its value and how a file writes it. The parser, the start of a role, the
+//! file and the hash of a role and `config check` take the keys from here, so a key without a row exists for none of
+//! them.
+
+use bigbrotr_core::Level;
+use bigbrotr_core::url::RelayUrl;
+
+use super::kinds::{self, Rule};
+use super::{Config, Connections, DiskFreeMin, File, Item, Quantity, Relays, size};
+
+/// A service that runs on keys of the file. `serve` joins with its release (v0.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Service {
+    Migrate,
+    Collect,
+    Census,
+    Maintain,
+}
+
+/// One key of the file.
+pub(crate) struct Key {
+    pub(super) table: &'static str,
+    pub(super) name: &'static str,
+    /// The column "Read by" of docs/spec/config.md#reload in this release. A service that is not here runs on the
+    /// default, whatever the file says.
+    pub(super) readers: &'static [Service],
+    /// Takes the value of the file. A value that it refuses is an error of the file.
+    pub(super) read: fn(&mut File, &Item<'_>, &mut Config),
+    /// The value as TOML, one text for one value; `None` for `memory` when the file gives none.
+    pub(super) write: fn(&Config) -> Option<String>,
+}
+
+impl Key {
+    /// `collect.relays`, as an origin and a finding name it.
+    pub(super) fn path(&self) -> String {
+        format!("{}.{}", self.table, self.name)
+    }
+}
+
+use Service::{Census, Collect, Maintain, Migrate};
+
+/// In the order of docs/spec/config.md#reload, the order of the file of a role.
+pub(crate) const KEYS: &[Key] = &[
+    Key {
+        table: "collect",
+        name: "relays",
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| {
+            if let Some(list) = file.relay_list("collect.relays", item, true) {
+                config.relays = list.map_or(Relays::Discovered, Relays::Listed);
+            }
+        },
+        write: |c| {
+            Some(match &c.relays {
+                Relays::Discovered => string("discovered"),
+                Relays::Listed(list) => urls(list),
+            })
+        },
+    },
+    Key {
+        table: "collect",
+        name: "networks",
+        readers: &[Collect, Census],
+        read: |file, item, config| {
+            if let Some(networks) = file.networks(item) {
+                config.networks = networks;
+            }
+        },
+        write: |c| Some(list(c.networks.iter().map(|n| n.as_str()))),
+    },
+    Key {
+        table: "collect",
+        name: "since",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(since) = file.since(item) {
+                config.since = since;
+            }
+        },
+        write: |c| Some(string(&c.since.to_string())),
+    },
+    Key {
+        table: "collect",
+        name: "provenance",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(provenance) = file.provenance(item) {
+                config.provenance = provenance;
+            }
+        },
+        write: |c| Some(string(if c.provenance { "all" } else { "off" })),
+    },
+    Key {
+        table: "collect",
+        name: "default",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(level) = file.level("collect.default", "default", item) {
+                config.kinds.default.level = level;
+                config.kinds.default.line = Some(file.line_of(item.span().start));
+            }
+        },
+        write: |c| Some(string(kinds::level_name(c.kinds.default.level))),
+    },
+    Key {
+        table: "collect",
+        name: "kinds",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(rules) = file.table("collect.kinds", item) {
+                file.kind_rules(rules, &mut config.kinds);
+            }
+        },
+        write: |c| Some(kind_rules(&c.kinds)),
+    },
+    Key {
+        table: "collect",
+        name: "max_event_size",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(bytes) = file.event_size(item) {
+                config.max_event_size = bytes;
+            }
+        },
+        write: |c| Some(string(&size::text(c.max_event_size))),
+    },
+    Key {
+        table: "resources",
+        name: "memory",
+        readers: &[Collect, Maintain, Migrate],
+        read: |file, item, config| config.memory = file.memory(item),
+        write: |c| c.memory.map(|bytes| string(&size::text(bytes))),
+    },
+    Key {
+        table: "resources",
+        name: "connections",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(connections) = file.connections(item) {
+                config.connections = connections;
+            }
+        },
+        write: |c| {
+            Some(match c.connections {
+                Connections::Auto => string("auto"),
+                Connections::Fixed(n) => n.to_string(),
+            })
+        },
+    },
+    Key {
+        table: "resources",
+        name: "disk_free_min",
+        readers: &[Collect, Maintain],
+        read: |file, item, config| {
+            if let Some(min) = file.disk_free_min(item) {
+                config.disk_free_min = min;
+            }
+        },
+        write: |c| {
+            Some(string(&match c.disk_free_min {
+                DiskFreeMin::Auto => "auto".to_owned(),
+                DiskFreeMin::Bytes(bytes) => size::text(bytes),
+                DiskFreeMin::Percent(percent) => format!("{percent}%"),
+            }))
+        },
+    },
+    Key {
+        table: "resources",
+        name: "bandwidth",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(limit) = file.limit("resources.bandwidth", item, Quantity::Rate) {
+                config.bandwidth = limit;
+            }
+        },
+        write: |c| {
+            Some(string(&c.bandwidth.map_or_else(
+                || "0".to_owned(),
+                |bytes| format!("{}/s", size::text(bytes)),
+            )))
+        },
+    },
+    Key {
+        table: "resources",
+        name: "transfer_per_month",
+        readers: &[Collect],
+        read: |file, item, config| {
+            if let Some(limit) = file.limit("resources.transfer_per_month", item, Quantity::Size) {
+                config.transfer_per_month = limit;
+            }
+        },
+        write: |c| {
+            Some(string(
+                &c.transfer_per_month
+                    .map_or_else(|| "0".to_owned(), size::text),
+            ))
+        },
+    },
+    Key {
+        table: "resources",
+        name: "new_connections_per_second",
+        readers: &[Collect, Census],
+        read: |file, item, config| {
+            if let Some(n) = file.new_connections(item) {
+                config.new_connections_per_second = n;
+            }
+        },
+        write: |c| Some(c.new_connections_per_second.to_string()),
+    },
+    Key {
+        table: "census",
+        name: "canary",
+        readers: &[Census],
+        read: |file, item, config| {
+            if let Some(list) = file.relay_list("census.canary", item, false) {
+                config.canary = list.unwrap_or_default();
+            }
+        },
+        write: |c| Some(urls(&c.canary)),
+    },
+];
+
+/// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
+/// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
+/// writes it with commented keys only.
+pub(super) const LATER: &[(&str, &str)] = &[
+    ("collect.keep", "v0.4"),
+    ("collect.marked", "v0.5"),
+    ("collect.auth", "v0.5"),
+    ("census.directories", "v0.5"),
+    ("census.write_probe", "v0.5"),
+    ("census.geo_database", "v0.5"),
+    ("census.asn_database", "v0.5"),
+    ("census.geohash_precision", "v0.5"),
+    ("[census.publish]", "v0.5"),
+    ("[identity]", "v0.5"),
+    ("[rank]", "v0.10"),
+    ("[serve]", "v0.6"),
+    ("[search]", "v0.9"),
+];
+
+/// The tables that hold a key of this build, each once, in the order of `KEYS`.
+pub(super) fn tables() -> Vec<&'static str> {
+    let mut tables: Vec<&str> = KEYS.iter().map(|k| k.table).collect();
+    tables.dedup();
+    tables
+}
+
+/// The row of the key `name` of `table`.
+pub(super) fn find(table: &str, name: &str) -> Option<&'static Key> {
+    KEYS.iter().find(|k| k.table == table && k.name == name)
+}
+
+/// The names that `table` can hold, now or in a later release, for "did you mean".
+pub(super) fn names(table: &str) -> Vec<&'static str> {
+    let now = KEYS.iter().filter(|k| k.table == table).map(|k| k.name);
+    let later = LATER.iter().filter_map(|(path, _)| {
+        let (t, name) = path.trim_matches(['[', ']']).split_once('.')?;
+        (t == table).then_some(name)
+    });
+    now.chain(later).collect()
+}
+
+/// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
+/// and for `memory`, which has no default.
+pub(super) fn default_text(path: &str) -> Option<String> {
+    let key = KEYS.iter().find(|k| k.path() == path)?;
+    let text = (key.write)(&Config::default())?;
+    Some(text.trim_matches('"').to_owned())
+}
+
+/// Whether the service `service` reads the key at `path`; the whole file (`None`) reads every key.
+pub(super) fn reads(service: Option<Service>, path: &str) -> bool {
+    service.is_none_or(|s| {
+        KEYS.iter()
+            .any(|k| k.path() == path && k.readers.contains(&s))
+    })
+}
+
+/// A string of TOML. JSON writes a subset of its basic strings for every text without the character DEL, which no value
+/// of a checked file holds.
+fn string(text: &str) -> String {
+    serde_json::Value::from(text).to_string()
+}
+
+fn list<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let items: Vec<String> = items.map(string).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn urls(relays: &[RelayUrl]) -> String {
+    list(relays.iter().map(RelayUrl::as_str))
+}
+
+/// `[collect.kinds]` as an inline table, so that every key is one line under the header of its table: the numbers and
+/// the ranges by their first kind, then the classes, then `encrypted` when it is not at its default.
+fn kind_rules(k: &kinds::Kinds) -> String {
+    let mut rules: Vec<&Rule> = k.rules.iter().collect();
+    rules.sort_by_key(|r| (r.left.span().is_none(), r.left.span(), r.left.key()));
+    if k.encrypted.level != Level::Lean {
+        rules.push(&k.encrypted);
+    }
+    let rules: Vec<String> = rules
+        .iter()
+        .map(|r| format!("{} = {}", r.left.key(), string(kinds::level_name(r.level))))
+        .collect();
+    if rules.is_empty() {
+        "{}".to_owned()
+    } else {
+        format!("{{ {} }}", rules.join(", "))
+    }
+}

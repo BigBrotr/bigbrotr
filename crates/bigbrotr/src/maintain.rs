@@ -19,8 +19,8 @@ use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Class, Failure, Global, Out, Style};
 use crate::collect::{Signals, Stopped};
+use crate::config;
 use crate::render::form::{DOT, span};
-use crate::{config, date};
 use tick::Maintain;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
@@ -40,27 +40,15 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         )
         .print(out);
     }
-    let checked = config::check(
-        &global.config,
-        date::Date::today(),
-        config::seeds::Seeds::load(),
-    );
-    let Some((config, derived)) = checked.valid.or(checked.unbuilt) else {
-        return Failure::config(
-            format!(
-                "{} has an error, so maintain does not start",
-                global.config.display()
-            ),
-            checked
-                .errors
-                .first()
-                .map_or_else(String::new, |f| f.message.clone()),
-            vec![format!(
-                "bigbrotr config check -c {}",
-                global.config.display()
-            )],
-        )
-        .print(out);
+    let seeds = config::seeds::Seeds::load();
+    let config::Start { config, derived } =
+        match config::start(&global.config, config::Service::Maintain, seeds, out) {
+            Ok(start) => start,
+            Err(code) => return code,
+        };
+    // maintain reads `relays` and `memory`, so the `else` never runs.
+    let Some(derived) = derived else {
+        return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,

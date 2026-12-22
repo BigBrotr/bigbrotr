@@ -50,12 +50,7 @@ fn file(
     out: &Out,
     command: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
-    crate::checked_file(
-        global,
-        config::seeds::Seeds::load(),
-        out,
-        &format!("{command} does not run"),
-    )
+    crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
 /// `relay list`: one page of `bigbrotr.relays/1` (docs/spec/api.md#res-relays). The flags that this command

@@ -1,17 +1,20 @@
 //! `bigbrotr.toml` (docs/spec/config.md): the v0.3 keys read into `Config` (phase one: syntax, keys, types, units),
 //! then `Derived`, the limits that `memory`, the relays, `bandwidth` and `disk_free_min` give and the filters that the
-//! levels give (phase two: checks across keys). `config check` and every role run this one code, so a role never
-//! starts with a file that `config check` refuses.
+//! levels give (phase two: checks across keys). `config check` and the commands read every key; a role and `migrate`
+//! run the same code on the keys of their rows of the one table (`keys`, `role`).
 
 pub(crate) mod build;
 mod derived;
 pub(crate) mod filters;
+mod keys;
 pub(crate) mod kinds;
 mod phase_two;
+mod role;
 pub(crate) mod seeds;
 mod size;
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -21,6 +24,7 @@ use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -28,12 +32,14 @@ use crate::date::Date;
 use derived::Load;
 pub(crate) use derived::{
     AUTO_FLOOR, COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR,
-    MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY,
+    MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY, census_gap,
 };
 use filters::Filters;
+pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
+pub(crate) use role::{Start, for_role, start};
 use seeds::Seeds;
-pub(crate) use size::GB;
+pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
 
 /// The release whose keys this binary reads.
@@ -57,7 +63,7 @@ pub(crate) enum Relays {
     Listed(Vec<RelayUrl>),
 }
 
-/// The v0.3 keys, each as the file holds it or as its default.
+/// The keys of the file, each with its value or its default. Every field is the value of a row of `keys::KEYS`.
 #[derive(Debug)]
 pub(crate) struct Config {
     pub(crate) relays: Relays,
@@ -70,7 +76,8 @@ pub(crate) struct Config {
     pub(crate) max_event_size: u64,
     /// `[census] canary`; empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
-    pub(crate) memory: u64,
+    /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
+    pub(crate) memory: Option<u64>,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
     pub(crate) bandwidth: Option<u64>,
@@ -79,6 +86,26 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            relays: Relays::Discovered,
+            networks: vec![Network::Clearnet],
+            since: Since::All,
+            provenance: true,
+            kinds: Kinds::default(),
+            max_event_size: MAX_EVENT_SIZE,
+            canary: Vec::new(),
+            memory: None,
+            disk_free_min: DiskFreeMin::Auto,
+            bandwidth: Some(BANDWIDTH),
+            transfer_per_month: None,
+            connections: Connections::Auto,
+            new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+        }
+    }
 }
 
 /// `since` as written (docs/spec/config.md#time-window).
@@ -108,6 +135,25 @@ pub(crate) enum Window {
     From(Date),
 }
 
+/// As the file writes it: `all`, `none`, a day, or a duration in its long form, singular for 1.
+impl fmt::Display for Since {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Since::All => f.write_str("all"),
+            Since::None => f.write_str("none"),
+            Since::Day(day) => write!(f, "{day}"),
+            Since::Back(n, unit) => {
+                let unit = match unit {
+                    Unit::Days => "day",
+                    Unit::Months => "month",
+                    Unit::Years => "year",
+                };
+                write!(f, "{n} {unit}{}", if *n == 1 { "" } else { "s" })
+            }
+        }
+    }
+}
+
 impl Since {
     pub(crate) fn resolve(self, today: Date) -> Window {
         match self {
@@ -124,6 +170,7 @@ impl Since {
 /// What the keys give, in bytes and sockets.
 #[derive(Debug)]
 pub(crate) struct Derived {
+    pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
     /// What the relays bring, from the seed list.
@@ -146,13 +193,14 @@ pub(crate) struct Derived {
 }
 
 impl Derived {
-    fn of(config: &Config, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(config.memory);
+    fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
+        let split = Split::of(memory);
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
         };
         Derived {
+            memory,
             split,
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             load,
@@ -192,7 +240,7 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `toml`, `file`, `this-build`, `secret-file`.
+    /// `deletions`, `toml`, `file`, `no-file`, `this-build`, `secret-file`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -205,6 +253,13 @@ pub(crate) struct Setting {
     pub(crate) origin: String,
     /// Why collect of this build does not apply the value yet; `null` when it does.
     pub(crate) not_applied: Option<String>,
+    /// The value as the file writes it, or as it would write the default: the text for people keeps its unit. Empty for
+    /// a list and a table.
+    #[serde(skip)]
+    pub(crate) written: String,
+    /// The file has a line of the key, also one that says `"auto"` or the default.
+    #[serde(skip)]
+    pub(crate) set: bool,
 }
 
 /// What `check` found. `valid` is set when there is no error.
@@ -218,79 +273,28 @@ pub(crate) struct Checked {
     /// A file that only collect of this build refuses (`this-build`): what it gives, for the output and for the roles
     /// other than collect (the census validates candidates with `"discovered"`).
     pub(crate) unbuilt: Option<(Config, Derived)>,
+    /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
+    pub(crate) hash: Option<String>,
 }
+
+/// The rule of the error of a path with no file.
+pub(crate) const NO_FILE: &str = "no-file";
 
 /// Reads and checks the file at `path` on the day `today` (UTC), with the seed list `seeds` (`Seeds::load`): phase
 /// two runs only when phase one found no error, and all errors of a phase come out together
 /// (docs/spec/config.md#errors).
 pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String>>) -> Checked {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    let mut file = File {
-        name,
-        text: String::new(),
-        errors: Vec::new(),
-        warnings: Vec::new(),
-        notes: Vec::new(),
-        origins: HashMap::new(),
-        today,
-    };
-    match std::fs::read_to_string(path) {
-        Ok(text) => file.text = text,
-        Err(e) => {
-            file.errors.push(Finding {
-                key: String::new(),
-                line: None,
-                column: None,
-                rule: "file".into(),
-                message: format!("cannot read {}: {e}", path.display()),
-            });
-            return file.finish(None, None);
-        }
-    }
-    let text = file.text.clone();
-    let config = match DeTable::parse(&text) {
-        Ok(root) => file.phase_one(root.get_ref()),
-        Err(e) => {
-            let at = e.span().map_or(0, |s| s.start);
-            file.error_at("", at, "toml", e.message().trim_end().to_owned());
-            None
-        }
-    };
-    let config = config.filter(|_| file.errors.is_empty());
-    let seeds = match (config.is_some(), seeds) {
-        (false, _) => None,
-        (true, Some(Ok(s))) => Some(s),
-        (true, None) => {
-            file.no_seeds(format!(
-                "this build ships no seed list (config/seeds.txt) and {} names none",
-                seeds::ENV
-            ));
-            None
-        }
-        (true, Some(Err(e))) => {
-            file.no_seeds(e);
-            None
-        }
-    };
-    let valid = config.zip(seeds).and_then(|(c, s)| {
-        let derived = Derived::of(&c, today, &s);
-        file.phase_two(&c, &derived, &s);
-        file.errors.is_empty().then_some((c, derived))
+    let mut file = File::read(path, today, None);
+    let valid = file.config().and_then(|config| {
+        let derived = file.derived(&config, seeds)?;
+        file.errors.is_empty().then_some((config, derived))
     });
-    // Phase three: a file that the spec takes but collect of this build does not run is refused here, so that
-    // collect, which starts with this check, never refuses a file that `config check` passes.
-    let refusal = valid.as_ref().and_then(|(c, _)| build::refusal(c));
-    match refusal {
-        Some(message) => {
-            let at = file.origins.get("collect.relays").copied();
-            let f = file.finding("collect.relays", at, "this-build", message.to_owned());
-            file.errors.push(f);
-            file.finish(None, valid)
-        }
-        None => file.finish(valid, None),
+    // Phase three: a file that the spec takes but collect of this build does not run is refused here as at the start of
+    // collect (`for_role`), so collect never refuses a file that `config check` passes.
+    if valid.as_ref().is_some_and(|(c, _)| file.this_build(c)) {
+        file.finish(None, valid)
+    } else {
+        file.finish(valid, None)
     }
 }
 
@@ -347,52 +351,43 @@ struct File {
     /// The file name, as an origin names it (`bigbrotr.toml:9`).
     name: String,
     text: String,
+    hash: Option<String>,
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     notes: Vec<String>,
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
-    origins: HashMap<String, usize>,
+    origins: HashMap<String, Origin>,
     /// A `since` after it is an error.
     today: Date,
+    /// The service that starts from the file: it takes the keys of its rows and no other, and runs the checks whose
+    /// keys it all reads (docs/spec/config.md#reload). `None`: every key, for `config check` and the commands.
+    service: Option<Service>,
 }
 
-/// Tables of later releases: an error that names the release, not an unknown key (docs/spec/config.md#errors). An
-/// empty one sets nothing, so it is no error: `init` of a later release writes them with commented keys only.
-const LATER_TABLES: &[(&str, &str)] = &[
-    ("identity", "v0.5"),
-    ("rank", "v0.10"),
-    ("serve", "v0.6"),
-    ("search", "v0.9"),
-];
-const COLLECT_KEYS: &[&str] = &[
-    "relays",
-    "networks",
-    "since",
-    "provenance",
-    "default",
-    "max_event_size",
-    "kinds",
-];
-const COLLECT_LATER: &[(&str, &str)] = &[("keep", "v0.4"), ("auth", "v0.5")];
-const CENSUS_KEYS: &[&str] = &["canary"];
-const CENSUS_LATER: &[(&str, &str)] = &[
-    ("directories", "v0.5"),
-    ("write_probe", "v0.5"),
-    ("geo_database", "v0.5"),
-    ("asn_database", "v0.5"),
-    ("geohash_precision", "v0.5"),
-    ("publish", "v0.5"),
-];
+/// Where the file gives a value, and the value as written: the text of a string, the digits of a number; empty for a
+/// list and a table.
+struct Origin {
+    at: usize,
+    written: String,
+}
+
+impl Origin {
+    fn of(item: &Item<'_>, text: &str) -> Origin {
+        let at = item.span();
+        let written = match item.get_ref() {
+            DeValue::String(s) => s.to_string(),
+            DeValue::Integer(_) => text.get(at.clone()).unwrap_or_default().to_owned(),
+            _ => String::new(),
+        };
+        Origin {
+            at: at.start,
+            written,
+        }
+    }
+}
+
 const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
-const RESOURCES_KEYS: &[&str] = &[
-    "memory",
-    "disk_free_min",
-    "bandwidth",
-    "transfer_per_month",
-    "connections",
-    "new_connections_per_second",
-];
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
@@ -413,47 +408,130 @@ fn holds_alert_target(value: &DeValue<'_>) -> bool {
     }
 }
 
-/// The keys of `[collect]` as written, before the levels are put together.
-struct CollectKeys {
-    relays: Option<Relays>,
-    networks: Vec<Network>,
-    since: Since,
-    provenance: bool,
-    default: Rule,
-    encrypted: Rule,
-    rules: Vec<Rule>,
-    max_event_size: u64,
-}
-
-/// The keys of `[resources]` as written; `memory` is `None` when it is missing or refused.
-struct ResourceKeys {
-    memory: Option<u64>,
-    disk_free_min: DiskFreeMin,
-    bandwidth: Option<u64>,
-    transfer_per_month: Option<u64>,
-    connections: Connections,
-    new_connections_per_second: usize,
-}
-
 impl File {
+    /// The file at `path` for `service`. One that cannot be read is its one error.
+    fn read(path: &Path, today: Date, service: Option<Service>) -> File {
+        let mut file = File {
+            name: path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            text: String::new(),
+            hash: None,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            notes: Vec::new(),
+            origins: HashMap::new(),
+            today,
+            service,
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let digest = Sha256::digest(text.as_bytes());
+                file.hash = Some(digest.iter().take(4).map(|b| format!("{b:02x}")).collect());
+                file.text = text;
+            }
+            Err(e) => {
+                let (rule, message) = if e.kind() == std::io::ErrorKind::NotFound {
+                    (
+                        NO_FILE,
+                        format!("no configuration file at {}", path.display()),
+                    )
+                } else {
+                    ("file", format!("cannot read {}: {e}", path.display()))
+                };
+                let f = file.finding("", None, rule, message);
+                file.errors.push(f);
+            }
+        }
+        file
+    }
+
+    /// Phase one: the keys of the file; `None` when it has an error.
+    fn config(&mut self) -> Option<Config> {
+        if !self.errors.is_empty() {
+            return None;
+        }
+        let text = self.text.clone();
+        match DeTable::parse(&text) {
+            Ok(root) => self.phase_one(root.get_ref()),
+            Err(e) => {
+                let at = e.span().map_or(0, |s| s.start);
+                self.error_at("", at, "toml", e.message().trim_end().to_owned());
+                None
+            }
+        }
+    }
+
+    /// Phase two: what the keys give, checked across keys. `None` when the seed list cannot be read, and for a service
+    /// that does not read both of its inputs: what the relays bring is an estimate of the seed list, the rest a share
+    /// of `memory`.
+    fn derived(
+        &mut self,
+        config: &Config,
+        seeds: Option<Result<Seeds, String>>,
+    ) -> Option<Derived> {
+        if !self.reads(&["collect.relays"]) {
+            return None;
+        }
+        let why = match seeds {
+            Some(Ok(seeds)) => {
+                let derived = Derived::of(config, config.memory?, self.today, &seeds);
+                self.phase_two(config, &derived, &seeds);
+                return Some(derived);
+            }
+            Some(Err(why)) => why,
+            None => format!(
+                "this build ships no seed list (config/seeds.txt) and {} names none",
+                seeds::ENV
+            ),
+        };
+        self.no_seeds(why);
+        None
+    }
+
+    /// Whether collect of this build refuses `config`; then its error is in the file.
+    fn this_build(&mut self, config: &Config) -> bool {
+        let Some(message) = build::refusal(config) else {
+            return false;
+        };
+        let at = self.at("collect.relays");
+        let f = self.finding("collect.relays", at, "this-build", message.to_owned());
+        self.errors.push(f);
+        true
+    }
+
+    /// Whether every key of `paths` is read here: a check across keys runs only then.
+    fn reads(&self, paths: &[&str]) -> bool {
+        paths.iter().all(|path| keys::reads(self.service, path))
+    }
+
+    /// The byte offset of the value of `key`; `None` when the file does not hold it.
+    fn at(&self, key: &str) -> Option<usize> {
+        self.origins.get(key).map(|o| o.at)
+    }
+
+    /// The errors in the order of the file; a missing key (no line) last.
+    fn sorted(mut findings: Vec<Finding>) -> Vec<Finding> {
+        findings.sort_by_key(|f| (f.line.is_none(), f.line, f.column));
+        findings
+    }
+
     fn finish(
-        mut self,
+        self,
         valid: Option<(Config, Derived)>,
         unbuilt: Option<(Config, Derived)>,
     ) -> Checked {
-        // In the order of the file; a missing key (no line) last.
-        let order = |f: &Finding| (f.line.is_none(), f.line, f.column);
-        self.errors.sort_by_key(order);
-        self.warnings.sort_by_key(order);
         let values = valid
             .as_ref()
             .or(unbuilt.as_ref())
             .map(|(c, d)| self.values(c, d))
             .unwrap_or_default();
         Checked {
+            hash: self.hash,
             values,
-            errors: self.errors,
-            warnings: self.warnings,
+            errors: File::sorted(self.errors),
+            warnings: File::sorted(self.warnings),
             notes: self.notes,
             valid,
             unbuilt,
@@ -488,7 +566,7 @@ impl File {
     }
 
     fn warn(&mut self, key: &str, rule: &str, message: String) {
-        let at = self.origins.get(key).copied();
+        let at = self.at(key);
         let f = self.finding(key, at, rule, message);
         self.warnings.push(f);
     }
@@ -497,7 +575,7 @@ impl File {
     fn no_seeds(&mut self, why: String) {
         let f = self.finding(
             "collect.relays",
-            self.origins.get("collect.relays").copied(),
+            self.at("collect.relays"),
             "seeds",
             format!(
                 "{why}; the memory need and the estimates read its header (docs/spec/census.md#seeds): set {} to a \
@@ -508,14 +586,21 @@ impl File {
         self.errors.push(f);
     }
 
-    /// The value as written in the file, for a message. A value that holds an alert target is never shown: its
-    /// `alert-target` error names the key (docs/spec/config.md#errors).
+    /// The value as written in the file, for a message, which a role also logs. A value that holds an alert target is
+    /// never shown: its `alert-target` error names the key (docs/spec/config.md#errors). Of a value with an `@`, all from
+    /// the first `//` to the last `@` is left out: the user and the password of a URL, also of one that no rule can
+    /// split.
     fn written(&self, item: &Item<'_>) -> String {
         if holds_alert_target(item.get_ref()) {
             return "(a value with an alert target, not shown)".to_owned();
         }
-        let span = item.span();
-        self.text.get(span).unwrap_or("").trim().to_owned()
+        let text = self.text.get(item.span()).unwrap_or("").trim();
+        let Some((login, host)) = text.rsplit_once('@') else {
+            return text.to_owned();
+        };
+        let scheme = login.split_once("//").map_or("", |(scheme, _)| scheme);
+        let slashes = if login.contains("//") { "//" } else { "" };
+        format!("{scheme}{slashes}…@{host}")
     }
 
     fn line_of(&self, at: usize) -> u32 {
@@ -524,164 +609,23 @@ impl File {
 
     fn phase_one(&mut self, root: &Table<'_>) -> Option<Config> {
         self.alert_targets(root, "");
-        let mut collect = None;
-        let mut census = None;
-        let mut resources = None;
+        let mut config = Config::default();
+        let tables = keys::tables();
         for (key, item) in root.iter() {
-            let at = key.span().start;
             match key.get_ref().as_ref() {
-                "collect" => collect = self.table("collect", item),
-                "census" => census = self.table("census", item),
-                "resources" => resources = self.table("resources", item),
                 "alerts" => {} // alert_targets reported it
-                k => match LATER_TABLES.iter().find(|(t, _)| *t == k) {
-                    Some(_) if is_empty_table(item) => {}
-                    Some((t, release)) => self.later(&format!("[{t}]"), at, release),
-                    None => {
-                        self.unknown(k, "the top level", &["collect", "census", "resources"], at)
+                name if tables.contains(&name) => {
+                    if let Some(table) = self.table(name, item) {
+                        self.keys(name, table, &mut config);
                     }
-                },
+                }
+                name => self.other_key("", name, key.span().start, item, &tables),
             }
         }
-        let collect = self.collect(collect);
-        let canary = census.map_or_else(|| Some(Vec::new()), |t| self.census(t));
-        let resources = self.resources(resources);
-        let kinds = self.kinds(&collect);
-        Some(Config {
-            relays: collect.relays?,
-            networks: collect.networks,
-            since: collect.since,
-            provenance: collect.provenance,
-            kinds: kinds?,
-            max_event_size: collect.max_event_size,
-            canary: canary?,
-            memory: resources.memory?,
-            disk_free_min: resources.disk_free_min,
-            bandwidth: resources.bandwidth,
-            transfer_per_month: resources.transfer_per_month,
-            connections: resources.connections,
-            new_connections_per_second: resources.new_connections_per_second,
-        })
-    }
-
-    fn collect(&mut self, table: Option<&Table<'_>>) -> CollectKeys {
-        let mut keys = CollectKeys {
-            relays: Some(Relays::Discovered),
-            networks: vec![Network::Clearnet],
-            since: Since::All,
-            provenance: true,
-            default: Rule {
-                left: Left::Default,
-                level: Level::Full,
-                line: None,
-            },
-            encrypted: Rule {
-                left: Left::Encrypted,
-                level: Level::Lean,
-                line: None,
-            },
-            rules: Vec::new(),
-            max_event_size: MAX_EVENT_SIZE,
-        };
-        let Some(table) = table else {
-            return keys;
-        };
-        for (key, item) in table.iter() {
-            let at = key.span().start;
-            let name = key.get_ref().as_ref();
-            if COLLECT_KEYS.contains(&name) {
-                self.origins
-                    .insert(format!("collect.{name}"), item.span().start);
-            }
-            match name {
-                "relays" => {
-                    keys.relays = self
-                        .relay_list("collect.relays", item, true)
-                        .map(|l| l.map_or(Relays::Discovered, Relays::Listed));
-                }
-                "networks" => keys.networks = self.networks(item).unwrap_or(keys.networks),
-                "since" => keys.since = self.since(item).unwrap_or(keys.since),
-                "provenance" => keys.provenance = self.provenance(item).unwrap_or(true),
-                "default" => {
-                    if let Some(level) = self.level("collect.default", "default", item) {
-                        keys.default.level = level;
-                        keys.default.line = Some(self.line_of(at));
-                    }
-                }
-                "max_event_size" => {
-                    keys.max_event_size = self.event_size(item).unwrap_or(keys.max_event_size);
-                }
-                "kinds" => {
-                    if let Some(t) = self.table("collect.kinds", item) {
-                        self.kind_rules(t, &mut keys);
-                    }
-                }
-                k => self.other_key(k, "collect", COLLECT_KEYS, COLLECT_LATER, at),
-            }
-        }
-        keys
-    }
-
-    fn census(&mut self, table: &Table<'_>) -> Option<Vec<RelayUrl>> {
-        let mut canary = Some(Vec::new());
-        for (key, item) in table.iter() {
-            let at = key.span().start;
-            match key.get_ref().as_ref() {
-                "canary" => {
-                    self.origins
-                        .insert("census.canary".into(), item.span().start);
-                    canary = self
-                        .relay_list("census.canary", item, false)
-                        .map(Option::unwrap_or_default);
-                }
-                "publish" if is_empty_table(item) => {}
-                k => self.other_key(k, "census", CENSUS_KEYS, CENSUS_LATER, at),
-            }
-        }
-        canary
-    }
-
-    fn resources(&mut self, table: Option<&Table<'_>>) -> ResourceKeys {
-        let mut memory = None;
-        let mut disk_free_min = DiskFreeMin::Auto;
-        let mut bandwidth = Some(BANDWIDTH);
-        let mut transfer_per_month = None;
-        let mut connections = Connections::Auto;
-        let mut new_connections_per_second = bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND;
-        if let Some(table) = table {
-            for (key, item) in table.iter() {
-                let at = key.span().start;
-                let name = key.get_ref().as_ref();
-                if RESOURCES_KEYS.contains(&name) {
-                    self.origins
-                        .insert(format!("resources.{name}"), item.span().start);
-                }
-                match name {
-                    "memory" => memory = self.memory(item),
-                    "disk_free_min" => {
-                        disk_free_min = self.disk_free_min(item).unwrap_or(disk_free_min);
-                    }
-                    "bandwidth" => {
-                        bandwidth = self
-                            .limit("resources.bandwidth", item, Quantity::Rate)
-                            .unwrap_or(bandwidth);
-                    }
-                    "transfer_per_month" => {
-                        transfer_per_month = self
-                            .limit("resources.transfer_per_month", item, Quantity::Size)
-                            .unwrap_or(transfer_per_month);
-                    }
-                    "connections" => connections = self.connections(item).unwrap_or(connections),
-                    "new_connections_per_second" => {
-                        new_connections_per_second = self
-                            .new_connections(item)
-                            .unwrap_or(new_connections_per_second);
-                    }
-                    k => self.other_key(k, "resources", RESOURCES_KEYS, &[], at),
-                }
-            }
-        }
-        if !self.origins.contains_key("resources.memory") {
+        if config.memory.is_none()
+            && self.reads(&["resources.memory"])
+            && self.at("resources.memory").is_none()
+        {
             let f = self.finding(
                 "resources.memory",
                 None,
@@ -692,13 +636,24 @@ impl File {
             );
             self.errors.push(f);
         }
-        ResourceKeys {
-            memory,
-            disk_free_min,
-            bandwidth,
-            transfer_per_month,
-            connections,
-            new_connections_per_second,
+        config.kinds = self.kinds(config.kinds)?;
+        Some(config)
+    }
+
+    /// Takes each key of `table`, a table of `keys::KEYS`. The value of a key that the service does not read is not
+    /// looked at.
+    fn keys(&mut self, table: &str, values: &Table<'_>, config: &mut Config) {
+        for (key, item) in values.iter() {
+            let name = key.get_ref().as_ref();
+            let Some(row) = keys::find(table, name) else {
+                self.other_key(table, name, key.span().start, item, &keys::names(table));
+                continue;
+            };
+            if self.reads(&[&row.path()]) {
+                let origin = Origin::of(item, &self.text);
+                self.origins.insert(row.path(), origin);
+                (row.read)(self, item, config);
+            }
         }
     }
 
@@ -713,24 +668,36 @@ impl File {
         }
     }
 
+    /// A key or, with `table` empty, a table that this build does not read: one of a later release, or an unknown one.
     fn other_key(
         &mut self,
-        key: &str,
         table: &str,
-        known: &[&str],
-        later: &[(&str, &str)],
+        name: &str,
         at: usize,
+        item: &Item<'_>,
+        candidates: &[&str],
     ) {
-        if ALERT_KEYS.contains(&key) {
+        if ALERT_KEYS.contains(&name) {
             return; // alert_targets reported it
         }
-        match later.iter().find(|(k, _)| *k == key) {
-            Some((k, release)) => self.later(&format!("{k} in [{table}]"), at, release),
-            None => {
-                let mut candidates: Vec<&str> = known.to_vec();
-                candidates.extend(later.iter().map(|(k, _)| *k));
-                self.unknown(key, &format!("[{table}]"), &candidates, at);
+        let path = if table.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{table}.{name}")
+        };
+        let release = |path: &str| {
+            let later = keys::LATER.iter().find(|(p, _)| *p == path);
+            later.map(|(_, release)| *release)
+        };
+        let whole = format!("[{path}]");
+        match (release(&whole), release(&path)) {
+            (Some(_), _) if is_empty_table(item) => {}
+            (Some(release), _) => self.later(&whole, at, release),
+            (None, Some(release)) => self.later(&format!("{name} in [{table}]"), at, release),
+            (None, None) if table.is_empty() => {
+                self.unknown(name, "the top level", candidates, at);
             }
+            (None, None) => self.unknown(name, &format!("[{table}]"), candidates, at),
         }
     }
 
@@ -907,6 +874,8 @@ impl File {
             let key = format!("collect.networks[{i}]");
             let at = entry.span().start;
             match entry.get_ref() {
+                // A network written twice is one network, so it does not change the file of a role.
+                DeValue::String(s) if s == "clearnet" && out.contains(&Network::Clearnet) => {}
                 DeValue::String(s) if s == "clearnet" => out.push(Network::Clearnet),
                 DeValue::String(s) if s == "tor" => self.later(&key, at, "v0.5"),
                 _ => {
@@ -963,7 +932,7 @@ impl File {
 
     /// The rules of `[collect.kinds]` (docs/spec/config.md#kinds): each left side and its level, then the ranges
     /// that overlap without one containing the other.
-    fn kind_rules(&mut self, table: &Table<'_>, keys: &mut CollectKeys) {
+    fn kind_rules(&mut self, table: &Table<'_>, kinds: &mut Kinds) {
         for (key, item) in table.iter() {
             let at = key.span().start;
             let name = key.get_ref().as_ref();
@@ -997,7 +966,8 @@ impl File {
                     continue;
                 }
             };
-            self.origins.insert(path.clone(), item.span().start);
+            let origin = Origin::of(item, &self.text);
+            self.origins.insert(path.clone(), origin);
             let Some(level) = self.level(&path, &shown, item) else {
                 continue;
             };
@@ -1023,12 +993,12 @@ impl File {
                 line: Some(self.line_of(at)),
             };
             if left == Left::Encrypted {
-                keys.encrypted = rule;
+                kinds.encrypted = rule;
             } else {
-                keys.rules.push(rule);
+                kinds.rules.push(rule);
             }
         }
-        let ranges: Vec<(u16, u16, u32)> = keys
+        let ranges: Vec<(u16, u16, u32)> = kinds
             .rules
             .iter()
             .filter_map(|r| match r.left {
@@ -1065,17 +1035,18 @@ impl File {
         }
     }
 
-    /// The levels of every kind, once the rules are valid; every kind `skip` is refused before v0.5.
-    fn kinds(&mut self, collect: &CollectKeys) -> Option<Kinds> {
+    /// The levels of every kind, once every rule of `read` is there and valid; every kind `skip` is refused before
+    /// v0.5.
+    fn kinds(&mut self, read: Kinds) -> Option<Kinds> {
         if !self.errors.is_empty() {
             return None;
         }
-        let kinds = match Kinds::new(collect.default, collect.encrypted, collect.rules.clone()) {
+        let kinds = match Kinds::new(read.default, read.encrypted, read.rules) {
             Ok(k) => k,
             Err(e) => {
                 let f = self.finding(
                     "collect.kinds",
-                    self.origins.get("collect.kinds").copied(),
+                    self.at("collect.kinds"),
                     "kind",
                     format!("the rules of [collect.kinds] give no single level to some kind ({e}); remove the rule"),
                 );
@@ -1086,7 +1057,7 @@ impl File {
         if kinds.kept().next().is_none() {
             let f = self.finding(
                 "collect.default",
-                self.origins.get("collect.default").copied(),
+                self.at("collect.default"),
                 "all-skip",
                 "every kind is skip, so nothing is stored; an installation that only measures relays is read from \
                  v0.5; keep at least one kind, for example \"0\" = \"full\" in [collect.kinds]"
@@ -1461,19 +1432,11 @@ fn duration(text: &str) -> Result<Since, Option<String>> {
         "w" | "week" | "weeks" => return Err(Some(format!("{} days", n.saturating_mul(7)))),
         _ => return Err(None),
     };
-    let name = match unit {
-        Unit::Days => "day",
-        Unit::Months => "month",
-        Unit::Years => "year",
-    };
-    let long = if n == 1 {
-        format!("1 {name}")
-    } else {
-        format!("{n} {name}s")
-    };
+    let since = Since::Back(n, unit);
+    let long = since.to_string();
     // The singular is accepted for 1 only; one space, no other form.
-    if text == long || text == format!("{n} {name}s") {
-        Ok(Since::Back(n, unit))
+    if text == long || (n == 1 && text == format!("{long}s")) {
+        Ok(since)
     } else {
         Err(Some(long))
     }
@@ -1501,6 +1464,10 @@ fn distance(a: &str, b: &str) -> usize {
 #[cfg(test)]
 #[path = "../../tests/config/check.rs"]
 mod check_tests;
+
+#[cfg(test)]
+#[path = "../../tests/config/role.rs"]
+mod role_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1556,6 +1523,24 @@ mod tests {
             (got - want).abs() <= half,
             "{what}: {got} against the table's {cell}"
         );
+    }
+
+    /// Property: `since` prints in the long form of the file, singular for 1, and that text gives the same value.
+    /// Source of truth: docs/spec/config.md#time-window (`"all"`, `"none"`, a date, `"180 days"`), by hand.
+    #[test]
+    fn since_as_the_file_writes_it() {
+        for (text, since) in [
+            ("180 days", Since::Back(180, Unit::Days)),
+            ("1 month", Since::Back(1, Unit::Months)),
+            ("2 years", Since::Back(2, Unit::Years)),
+        ] {
+            assert_eq!(since.to_string(), text);
+            assert_eq!(duration(text), Ok(since));
+        }
+        assert_eq!(Since::All.to_string(), "all");
+        assert_eq!(Since::None.to_string(), "none");
+        let day = Date::parse_day("2025-01-01").unwrap();
+        assert_eq!(Since::Day(day).to_string(), "2025-01-01");
     }
 
     /// Property (#1828): the cold quota of one relay is 1/8 of the cold total, so at a small memory one relay with old
