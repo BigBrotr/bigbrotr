@@ -380,7 +380,7 @@ impl View {
     }
 }
 
-/// `bigbrotr.status.relay/1`: the status row of one relay, as `status relay <url>` prints it.
+/// `bigbrotr.status.relay/1`: the status row of one relay, as `status relay <relay>` prints it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RelayDoc {
     pub(crate) format: RelayFormat,
@@ -411,7 +411,9 @@ pub(crate) struct RelayDoc {
     /// Counts by reject reason today.
     pub(crate) invalid: Option<serde_json::Value>,
     pub(crate) silence_closes: Option<i32>,
-    pub(crate) sole_source_ratio: Option<f32>,
+    /// The share of the bodies that live made new in the last 24 h and that no other relay gave
+    /// (docs/spec/flow.md#seen-on-no-other); `null`: the sample holds fewer than 1,000 ids.
+    pub(crate) seen_on_no_other: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -446,7 +448,7 @@ impl RelayDoc {
             wanted: t.wanted,
             invalid: t.invalid.clone(),
             silence_closes: t.silence_closes,
-            sole_source_ratio: t.sole_source,
+            seen_on_no_other: t.seen_on_no_other,
         }
     }
 }
@@ -509,23 +511,15 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
         (true, None) => Variant::Stages,
         (false, None) => Variant::Lines,
     };
-    let Ok(pg) = std::env::var("BIGBROTR_POSTGRES_URL") else {
-        return Failure::new(
-            Class::Usage,
-            "engine-url",
-            "BIGBROTR_POSTGRES_URL not set".into(),
-            400,
-            "status reads the status rows in PostgreSQL; the address comes from the environment"
-                .into(),
-            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
-        )
-        .print(out);
+    let pg = match crate::postgres_url("status reads the status rows in PostgreSQL") {
+        Ok(pg) => pg,
+        Err(failure) => return failure.print(out),
     };
     let result = match &args.relay {
-        Some(StatusCmd::Relay { url }) => {
-            let url = match crate::cli::relay_url(url) {
+        Some(StatusCmd::Relay { relay: named }) => {
+            let url = match crate::cli::relay_reference(named, out) {
                 Ok(url) => url,
-                Err(failure) => return failure.print(out),
+                Err(code) => return code,
             };
             // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
             let derived = match crate::derived(

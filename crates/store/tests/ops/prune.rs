@@ -402,7 +402,7 @@ async fn presence(db: &TempDb, e: &Event, at_ms: i64) -> Vec<(String, String, St
     };
     db.clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
-            "SELECT relay_url, presence, reason FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay_url",
+            "SELECT relay, presence, ifNull(reason, '') FROM bb.presence_of(id = '{}', at = {at_ms}) ORDER BY relay",
             hex::encode(e.id.0)
         )))
         .fetch_all()

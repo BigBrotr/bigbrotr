@@ -622,7 +622,7 @@ impl Run {
         self.beside_parts(at, relay, Parts::Both(None))
     }
 
-    /// The history part alone of an actor of the relay at `at` beside this one, as `bigbrotr relay probe` beside a
+    /// The history part alone of an actor of the relay at `at` beside this one, as `bigbrotr relay check` beside a
     /// running actor of the same relay: same table and clock.
     pub(crate) fn beside_probe(&self, at: SocketAddr) -> Run {
         self.beside_parts(at, bigbrotr_core::RelayId(8), Parts::Probe)

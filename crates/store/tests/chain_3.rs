@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, Level, RelayId, SessionId};
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -167,79 +168,133 @@ mod chain {
         epoch
     }
 
-    /// The record of the v0.3 tables: every row after the merge, `checks` row for row (a plain `MergeTree`), the
-    /// `batch` rows and the cursors; and the rows of every table before any merge.
-    async fn dump_v03(db: &TempDb) -> Vec<(String, Vec<u8>)> {
-        let mut out = dump(db).await;
-        for (table, sql) in [
-            ("hosts", "SELECT * FROM hosts FINAL ORDER BY ALL"),
-            ("checks", "SELECT * FROM checks ORDER BY ALL"),
-            ("by_time", "SELECT * FROM by_time FINAL ORDER BY ALL"),
-            ("by_author", "SELECT * FROM by_author FINAL ORDER BY ALL"),
-            ("samples", "SELECT * FROM samples FINAL ORDER BY ALL"),
-        ] {
+    /// Every row that the inserts of the v0.3 chain left, before any merge, and the `batch` and `cursor` rows: the
+    /// lines of each table. The discovery time of a relay is the time of `relay_id` and the chain time a measure, so
+    /// neither is compared.
+    async fn rows_v03(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
+        let mut out = Vec::new();
+        for table in V03_TABLES {
+            let columns = if table == "relays" {
+                "* EXCEPT (discovered_at)"
+            } else {
+                "*"
+            };
             let text = db
                 .clickhouse()
-                .query(sql)
+                .query(&format!("SELECT {columns} FROM {table} ORDER BY ALL"))
                 .fetch_bytes("TSV")
                 .unwrap()
                 .collect()
                 .await
                 .unwrap();
-            out.push((table.to_owned(), text.to_vec()));
+            // The bytes of an id as escapes, so that no two of them read the same.
+            let lines = text
+                .split(|b| *b == b'\n')
+                .map(|l| l.escape_ascii().to_string());
+            out.push((table, lines.collect()));
         }
-        for table in V03_TABLES {
-            let n = ch_count(db, &format!("SELECT count() FROM {table}")).await;
-            out.push((format!("{table} rows"), n.to_string().into_bytes()));
+        for (table, sql) in [
+            (
+                "batch",
+                "SELECT concat_ws(' ', epoch, writer, w, ins, rows) FROM batch ORDER BY epoch",
+            ),
+            (
+                "cursor",
+                "SELECT concat_ws(' ', relay, stream, pos, 'pinned', pinned) FROM cursor ORDER BY relay, stream",
+            ),
+        ] {
+            let rows = db.postgres().query(sql, &[]).await.unwrap();
+            out.push((table, rows.iter().map(|r| r.get(0)).collect()));
         }
         out
+    }
+
+    /// The lines of `now` that `before` lacks: what one epoch left in a table. A line that is there twice counts twice.
+    fn added(before: &[String], now: &[String]) -> Vec<String> {
+        let mut old: HashMap<&String, usize> = HashMap::new();
+        for line in before {
+            *old.entry(line).or_default() += 1;
+        }
+        now.iter()
+            .filter(|line| match old.get_mut(line) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    false
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect()
     }
 
     // Property: a commit stopped at any step of the v0.3 chain (the right to insert into the table of that step
     // revoked for real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no
     // cursor, no sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
-    // `checks` row for row and every table with the rows of one insert: a step that the engine acknowledged is not
-    // sent again. Source of truth: a database that ran the epoch with no fault, and the invariant queries of
+    // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
+    // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
+    // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
+    // truth: a twin pair that ran the same epochs with no fault, and the invariant queries of
     // docs/spec/data.md#write-chain.
     #[tokio::test]
     async fn failure_at_each_step_acknowledges_nothing() {
-        let events = synthetic(40);
-        let want = {
-            let db = TempDb::without_fsync().await;
-            let relays = relays(&db, 3).await;
-            let hosts = hosts_of(&db, &relays).await;
-            let ack = db
-                .writer()
-                .await
-                .commit(&walk_v03(1, &events, &relays, &hosts, 1_000))
-                .await
-                .unwrap();
-            assert_eq!(ack.rows, 40 + 40 * 3 + 3 + 3 * 2 + 3 * 2);
-            dump_v03(&db).await
-        };
-        for step in V03_STEPS {
-            let db = TempDb::without_fsync().await;
-            let relays = relays(&db, 3).await;
-            let hosts = hosts_of(&db, &relays).await;
-            let epoch = walk_v03(1, &events, &relays, &hosts, 1_000);
-            let mut w = db.writer().await;
+        const EVENTS: usize = 40;
+        const RELAYS: usize = 3;
+        let (db, twin) = tokio::join!(TempDb::without_fsync(), TempDb::without_fsync());
+        for pair in [&db, &twin] {
+            for table in V03_TABLES {
+                let sql = format!("SYSTEM STOP MERGES {table}");
+                pair.clickhouse().query(&sql).execute().await.unwrap();
+            }
+        }
+        let (mut w, mut whole) = (db.writer().await, twin.writer().await);
+        let (mut before, mut before_twin) = (rows_v03(&db).await, rows_v03(&twin).await);
+        let mut t = Cases::default();
+        let events = synthetic(EVENTS * V03_STEPS.len());
+        for (n, (step, events)) in (1..).zip(V03_STEPS.into_iter().zip(events.chunks(EVENTS))) {
+            t.case(step);
+            let mut epochs = Vec::new();
+            for pair in [&db, &twin] {
+                let relays = relays_of(pair, &format!("step{n}.example.com"), RELAYS).await;
+                let hosts = hosts_of(pair, &relays).await;
+                epochs.push(walk_v03(n, events, &relays, &hosts, n * 1_000));
+            }
+            let clean = whole.commit(&epochs.remove(1)).await.unwrap();
+            let epoch = epochs.remove(0);
+
             refuse(&db, step).await;
-            assert!(w.commit(&epoch).await.is_err(), "{step}: commit passed");
-            assert_eq!(
-                pg_count(&db, "SELECT count(*) FROM batch").await,
-                0,
-                "{step}: W moved"
+            t.ok(w.commit(&epoch).await.is_err(), "the commit passed");
+            let batches = pg_count(&db, "SELECT count(*) FROM batch").await;
+            let cursors = pg_count(&db, "SELECT count(*) FROM cursor").await;
+            let done = i64::try_from(n - 1).unwrap();
+            t.ok(batches == done, "W moved");
+            t.ok(
+                cursors == done * i64::try_from(RELAYS).unwrap(),
+                "a cursor moved",
             );
-            assert_eq!(
-                pg_count(&db, "SELECT count(*) FROM cursor").await,
-                0,
-                "{step}"
-            );
-            assert_eq!(sightings_without_event(&db).await, 0, "{step}");
+            t.eq(sightings_without_event(&db).await, 0);
             allow(&db, step).await;
             let ack = w.commit(&epoch).await.unwrap();
-            assert_eq!((ack.epoch, ack.w_ms), (1, W_MS), "{step}");
-            assert_eq!(dump_v03(&db).await, want, "{step}");
+            let rows = u64::try_from(EVENTS + (EVENTS + 1 + 2 + 2) * RELAYS).unwrap();
+            t.eq((ack.epoch, ack.w_ms, ack.rows), (n, W_MS, rows));
+            t.eq((clean.epoch, clean.w_ms, clean.rows), (n, W_MS, rows));
+
+            let (now, now_twin) = tokio::join!(rows_v03(&db), rows_v03(&twin));
+            for (k, (table, lines)) in now.iter().enumerate() {
+                let got = added(&before[k].1, lines);
+                let want = added(&before_twin[k].1, &now_twin[k].1);
+                let first = |lines: Vec<String>| lines.into_iter().next().unwrap_or_default();
+                t.ok(
+                    got == want && !want.is_empty(),
+                    format!(
+                        "{table}: {} rows, {} with no fault\n  one too much: {}\n  one missing: {}",
+                        got.len(),
+                        want.len(),
+                        first(added(&want, &got)),
+                        first(added(&got, &want))
+                    ),
+                );
+            }
+            (before, before_twin) = (now, now_twin);
         }
     }
 

@@ -94,7 +94,7 @@ pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> Strin
         reads_threads: 1,
     }
     .statement(&format!(
-        "SELECT presence FROM bb.presence(relay_url = '{}', id = '{}', at = {at})",
+        "SELECT presence FROM bb.presence(relay = '{}', id = '{}', at = {at})",
         url.as_str(),
         hex::encode(id.0)
     ));
@@ -1592,7 +1592,7 @@ async fn sweep_reads_at_steps() {
 // cut leaves). Restricted: the role starts at credit 0 and stays there for 4 plan steps. Race: the credit comes back
 // and the first 2 pages are read; the tap holds the end of the first request, so the pass stands in its middle with
 // one request out; the test sets the credit to 0 and releases that end, so the next request meets credit 0 in the
-// actor and comes back unsent (`budget`). After 4 more plan steps the credit comes back in the middle of the pass.
+// actor and comes back unsent (`no_credit`). After 4 more plan steps the credit comes back in the middle of the pass.
 // Hostile: every id is one that the relay never serves. The host table runs on the plan clock, so its request
 // ceiling does not hold the 33 requests back. Oracles: the `sweep page` events of the runner; the request log of A
 // (one request while the credit is 0, the one sent before; at the end each id once); the fetch ends that the tap saw;

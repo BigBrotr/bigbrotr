@@ -7,7 +7,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use bigbrotr_census::cycle::{self, SLICE_MS};
+use bigbrotr_census::canary::Canary;
+use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::addr::TokioClock;
 use bigbrotr_net::dial::{Dns, Resolve};
@@ -156,6 +157,8 @@ async fn a_tick_refused_or_hung_ends_no_round() {
             held,
             &net,
             Some(&[]),
+            // It has no relay to ask: the rounds are `unknown`, and stored as any other.
+            Canary::new(&[], &[], Box::new(|| Ok(NoName))),
             &of_run,
             &CensusMetrics::default(),
             bigbrotr_store::governor::Every::new(),
@@ -171,7 +174,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
             *clock.deadline().borrow() == Some(end)
         })
         .await;
-        clock.set(end);
+        clock.set(end + EVIDENCE_WAIT_MS);
         until("the round is stored", async || {
             let sql = "SELECT count() FROM rounds";
             let rounds: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();

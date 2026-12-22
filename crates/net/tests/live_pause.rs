@@ -6,7 +6,7 @@
 //! Source of truth: the replay server's counts of requests, closes and skipped events, with the time of each request;
 //! the times at which the test itself stalls, holds and frees the reads on the paused clock; the generated corpus;
 //! the kernel's queue of the actor's socket in `/proc/net/tcp`; and the rule of the token bucket, written here as
-//! arithmetic on its start values.
+//! arithmetic on its start values, or on a tenth of them (`tenth_bucket`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -139,6 +139,16 @@ mod live {
         (!rows.is_empty()).then(|| rows.iter().sum())
     }
 
+    /// A tenth of the start values of the bucket, for a relay at a tenth of the rate that meets those: every time of
+    /// the pause rules stays (`limits_start_values` holds the start values, `bucket_and_renewal` runs a relay on them).
+    fn tenth_bucket() -> Limits {
+        Limits {
+            live_per_s: 50,
+            burst: 500,
+            ..limits()
+        }
+    }
+
     /// A bucket that never brakes: in these tests the permit or the hold alone stops the reads.
     fn no_bucket() -> Limits {
         Limits {
@@ -148,7 +158,7 @@ mod live {
         }
     }
 
-    /// The box of #588: a relay that keeps 16,384 unread events per connection and drops the rest; the chain stalls
+    /// The box of #588: a relay that keeps 2,048 unread events per connection and drops the rest; the chain stalls
     /// 60 s, so no live permit is free. Reading stops at once: the kernel queue of the actor's socket stays within its
     /// receive buffer and the relay drops what it cannot queue. The live session ends at the stall start; the copies
     /// read after the stall are `live` copies that no session covers; 60 s after the stall the next session starts and
@@ -162,9 +172,9 @@ mod live {
         let mut cfg = config(
             corpus.clone(),
             0,
-            vec![Hostile::DropWhenUnread { buffer: 16_384 }],
+            vec![Hostile::DropWhenUnread { buffer: 2_048 }],
         );
-        cfg.rate = Rate::live(1_000.0);
+        cfg.rate = Rate::live(500.0);
         let net = replay(cfg).await;
         let mut run = spawn_limits(Some(net.addr(0)), None, no_bucket());
         let live = run.open().await;
@@ -184,6 +194,29 @@ mod live {
         assert!(net.counters(0).skipped > 0, "the relay dropped nothing");
         let release_ms = run.clock.unix_ms();
         drop(stall);
+        // Every event that the relay sent is read with the clock held. The full receive buffer can drop a segment, which
+        // the kernel sends again by a timer of the wall clock, up to seconds later: a paused clock that runs on would
+        // pass the restart and the recovery in that time.
+        let c = net.counters(0);
+        let pushed = net.pushed().iter().filter(|p| p.at > c.requests[0]).count();
+        let sent = pushed - usize::try_from(c.skipped).unwrap();
+        let mut read = seen
+            .iter()
+            .filter(|s| matches!(s, Seen::Copy { .. }))
+            .count();
+        // A limit for a hang, on the clock of the system: the held clock ends no wait.
+        let hang = std::time::Instant::now() + Duration::from_secs(180);
+        while read < sent {
+            assert!(
+                std::time::Instant::now() < hang,
+                "{read} of {sent} events read after the release"
+            );
+            turn().await;
+            while let Ok(r) = run.reports.try_recv() {
+                seen.push(self::seen(r));
+                read += usize::from(matches!(seen.last(), Some(Seen::Copy { .. })));
+            }
+        }
         drain_to(
             &mut run,
             &mut seen,
@@ -199,7 +232,7 @@ mod live {
             (ended.session, ended.status),
             (live.session, Status::Interrupted)
         );
-        // The first frame after the stall found no permit: frames come every millisecond.
+        // The first frame after the stall found no permit: frames come every 2 ms.
         assert!(
             (stall_ms..=stall_ms + 2).contains(&ended.ended_ms),
             "ended {} ms after the stall",
@@ -255,7 +288,7 @@ mod live {
         assert_eq!(got, held);
     }
 
-    /// A relay at 600 events a second for an hour, above the bucket of 500: the bucket keeps the reads stopped more
+    /// A relay at 60 events a second for an hour, above the bucket of 50: the bucket keeps the reads stopped more
     /// than 10 s in 60 s once its burst is spent, so the pause limit passes every 10 s; it ends the one live session,
     /// and the third pass sends `CLOSE`. The socket stays; an hour later the relay gets one new live subscription and
     /// one recovery for the whole span, from the end of that session − 120 s.
@@ -263,9 +296,9 @@ mod live {
     async fn no_thrash_above_bucket() {
         let corpus = fixtures::synthetic(100);
         let mut cfg = config(corpus, 1, Vec::new());
-        cfg.rate = Rate::live(600.0);
+        cfg.rate = Rate::live(60.0);
         let net = replay(cfg).await;
-        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        let mut run = spawn_limits(Some(net.addr(0)), None, tenth_bucket());
         let live = run.open().await;
         let mut seen = Vec::new();
         // Up to the `EOSE` of the recovery: the relay has read both requests then.
@@ -287,10 +320,10 @@ mod live {
             (first.session, first.status),
             (live.session, Status::Interrupted)
         );
-        // The burst of 5,000 lasts 50 s at 100 events a second above the bucket; then 10 s unread pass the limit.
+        // The burst of 500 lasts 50 s at 10 events a second above the bucket; then 10 s unread pass the limit.
         let burst_end = live.started_ms + 50_000;
         assert!(
-            (burst_end - 1_000..=burst_end + 1_000).contains(&first.ended_ms),
+            (burst_end - 500..=burst_end + 500).contains(&first.ended_ms),
             "the session ended {} ms after its start",
             first.ended_ms - live.started_ms
         );
@@ -1013,23 +1046,23 @@ mod live {
         }
     }
 
-    /// The hostile rate: a relay at 5,000 events a second, ten times the bucket, that drops what its reader does not
+    /// The hostile rate: a relay at 500 events a second, ten times the bucket, that drops what its reader does not
     /// take, and a reader that stops taking reports for 60 s. The live session ends at the end of its burst, where
-    /// the bucket first held the reads: the burst of 5,000 lasts 5,000 / (5,000 − 500) s; no time after it is covered.
+    /// the bucket first held the reads: the burst of 500 lasts 500 / (500 − 50) s; no time after it is covered.
     /// The full channel is a wait on this side: it passes the limit once. When the reader takes again, the passes of
     /// the bucket in the restart wait close the subscription within 40 s: one `CLOSE`, one socket, and the kernel
-    /// queue of the actor's socket stays within its receive buffer. Source of truth: the bucket rule as arithmetic on its start
-    /// values, the replay relay's counts and `/proc/net/tcp`.
+    /// queue of the actor's socket stays within its receive buffer. Source of truth: the bucket rule as arithmetic on a
+    /// tenth of its start values, the replay relay's counts and `/proc/net/tcp`.
     #[tokio::test(start_paused = true)]
     async fn hostile_rate_slow_reader() {
         let mut cfg = config(
             fixtures::synthetic(100),
             0,
-            vec![Hostile::DropWhenUnread { buffer: 16_384 }],
+            vec![Hostile::DropWhenUnread { buffer: 1_638 }],
         );
-        cfg.rate = Rate::live(5_000.0);
+        cfg.rate = Rate::live(500.0);
         let net = replay(cfg).await;
-        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        let mut run = spawn_limits(Some(net.addr(0)), None, tenth_bucket());
         let live = run.open().await;
         let mut seen = Vec::new();
         drain(&mut run, Instant::now() + 2 * SECOND, &mut seen).await;
@@ -1051,9 +1084,9 @@ mod live {
             (ended.session, ended.status),
             (live.session, Status::Interrupted)
         );
-        let burst_ms = 5_000 * 1_000 / (5_000 - 500);
+        let burst_ms = 500 * 1_000 / (500 - 50);
         assert!(
-            (live.started_ms + burst_ms - 20..=live.started_ms + burst_ms + 20)
+            (live.started_ms + burst_ms - 10..=live.started_ms + burst_ms + 10)
                 .contains(&ended.ended_ms),
             "the session ended {} ms after its start",
             ended.ended_ms - live.started_ms
