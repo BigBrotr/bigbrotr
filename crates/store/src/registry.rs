@@ -367,7 +367,9 @@ async fn candidate_for_update(
 
 /// The id and host of the relay of `url` in the transaction `c`, entered when new (`Store::relay_host`): the URL lock,
 /// then the relay; with none, the host when new and an `active` relay at `at`, with the discovery columns of a
-/// candidate of the URL, `waiting` or `expired`, which goes, else of `source` at `at`.
+/// candidate of the URL, `waiting` or `expired`, which goes, else of `source` at `at`. A relay entered so is a URL of
+/// a `[collect] relays` list, the user's permission: its log row has the round 0 reason `listed`
+/// (docs/spec/data.md#relays, docs/spec/census.md#scope).
 pub(crate) async fn relay_of_url(
     c: &impl GenericClient,
     url: &RelayUrl,
@@ -388,7 +390,10 @@ pub(crate) async fn relay_of_url(
         });
     let host = rows::host(c, url).await?;
     match rows::insert_relay(c, url, host, RelayState::Active, at, &discovery).await? {
-        Some(id) => Ok((id, Some(host))),
+        Some(id) => {
+            relay_state::log(c, id, at, None, RelayState::Active, "listed").await?;
+            Ok((id, Some(host)))
+        }
         // A writer without the URL lock (an import) committed a row of the URL meanwhile: its id and host.
         None => rows::relay_of(c, url)
             .await?

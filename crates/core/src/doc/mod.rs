@@ -59,7 +59,7 @@ pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
     RelayCoverage, Window,
 };
-pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding};
+pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding, thousands};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
@@ -108,7 +108,7 @@ pub use stats::{
     SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit,
     StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
     StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
-    ZapsDocFields, ZapsFormat, ZapsMeaning,
+    ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,

@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::session::Status;
+pub(crate) use bigbrotr_core::unix_ms;
 use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
@@ -428,11 +429,4 @@ impl Store {
             .map(|(relay, bytes)| (RelayId(relay), bytes))
             .collect())
     }
-}
-
-/// `at` in Unix milliseconds; 0 before 1970.
-pub(crate) fn unix_ms(at: SystemTime) -> i64 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }

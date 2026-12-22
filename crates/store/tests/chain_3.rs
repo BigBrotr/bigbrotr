@@ -736,7 +736,14 @@ mod chain {
         });
         until_running(&db, &id, &insert).await;
         let finals = "SELECT count() FROM sessions WHERE status = 'ok'";
-        while ch_count(&db, finals).await == 0 {}
+        // A wait for a fact on either side: an insert that ended before its first row landed fails the test.
+        loop {
+            let ended = insert.is_finished();
+            if ch_count(&db, finals).await > 0 {
+                break;
+            }
+            assert!(!ended, "the insert ended before a final row landed");
+        }
         insert.abort();
         assert!(insert.await.unwrap_err().is_cancelled());
         assert_eq!(earlier_running(&db, &id).await, 1);

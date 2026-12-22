@@ -11,7 +11,7 @@ use bigbrotr_store::lookup::{self, Word};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 
-use crate::fixture::{self, DAY, Ev, HOUR, Rec, S0, Sg, Ss, hex_of, n64};
+use crate::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
 
 /// One answer: word, reason ('' unless unknown), absent_as_of in ms.
 type Answer = (String, String, Option<i64>);
@@ -311,7 +311,7 @@ async fn pages(store: &Store, id: &EventId, t: i64, limit: usize) -> BTreeMap<St
     for word in [Word::Seen, Word::Absent, Word::Unknown] {
         let mut after: Option<String> = None;
         loop {
-            let page = lookup::sightings(store, id, Some(t), word, limit, after.as_deref())
+            let page = lookup::sightings(store, id, Some(t), NOW_MS, word, limit, after.as_deref())
                 .await
                 .unwrap();
             for item in &page.items {
@@ -389,7 +389,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         );
     }
     // the document: its summary counts the words
-    let doc = lookup::event(store, &Input::Event(id), Some(t))
+    let doc = lookup::event(store, &Input::Event(id), Some(t), NOW_MS)
         .await
         .unwrap()
         .doc;
@@ -432,7 +432,11 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
     for (i, (relay, a)) in want.iter().enumerate() {
         if (i + n + 3).is_multiple_of(6) {
             let r = url::canonical(relay).unwrap();
-            let item = fixture::recorded(lookup::presence(store, &id, &r, Some(t)).await.unwrap());
+            let item = fixture::recorded(
+                lookup::presence(store, &id, &r, Some(t), NOW_MS)
+                    .await
+                    .unwrap(),
+            );
             assert_eq!(
                 of_item(&item),
                 (relay.clone(), a.clone()),
@@ -520,8 +524,11 @@ async fn restricted_is_unknown() {
         };
         for relay in [1, 2] {
             let r = url::canonical(&relay_url(relay)).unwrap();
-            let item =
-                fixture::recorded(lookup::presence(&store, &id, &r, Some(at)).await.unwrap());
+            let item = fixture::recorded(
+                lookup::presence(&store, &id, &r, Some(at), NOW_MS)
+                    .await
+                    .unwrap(),
+            );
             assert_eq!(
                 of_item(&item),
                 (relay_url(relay), want.clone()),
@@ -529,7 +536,7 @@ async fn restricted_is_unknown() {
                 e.kind
             );
         }
-        let doc = lookup::event(&store, &Input::Event(id), Some(at))
+        let doc = lookup::event(&store, &Input::Event(id), Some(at), NOW_MS)
             .await
             .unwrap()
             .doc;
