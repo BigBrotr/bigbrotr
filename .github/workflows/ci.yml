@@ -121,6 +121,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
+      # The engines of a job hold test data only, and each table waits for the disk at each write (fsync). Without write
+      # barriers that wait ends in the page cache: 24 test databases took 2.5 s against 20 s on the development host (2026-12-22).
+      - name: Writes of the test engines do not wait for the disk
+        run: sudo mount -o remount,barrier=0 / && findmnt -no FSTYPE,OPTIONS /
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
