@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 use bigbrotr_store::testkit::TempDb;
 
-/// The statistics tables of the first set. Source of truth: the release lines of docs/spec/statistics.md, from
-/// `kind_day` to `coverage_month` and the first set of its section "The tables that read authors, the current state
-/// and time".
-pub(crate) const STATISTICS: [&str; 20] = [
+/// The statistics tables of v0.4 and v0.5. Source of truth: the release lines of docs/spec/statistics.md, from
+/// `kind_day` to `coverage_month`, and the two sets of its section "The tables that read authors, the current state
+/// and time" without `expiration`.
+pub(crate) const STATISTICS: [&str; 23] = [
     "active_authors",
     "author_day",
     "author_kind",
@@ -16,6 +16,7 @@ pub(crate) const STATISTICS: [&str; 20] = [
     "coverage_month",
     "coverage_span",
     "current",
+    "delay_first",
     "deletion",
     "follows",
     "kind_day",
@@ -23,7 +24,9 @@ pub(crate) const STATISTICS: [&str; 20] = [
     "relay_day",
     "relay_declared",
     "relay_kind_month",
+    "relay_lag",
     "relay_list",
+    "relay_removal_month",
     "relay_span",
     "replication",
     "replication_month",
