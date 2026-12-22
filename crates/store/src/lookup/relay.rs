@@ -62,6 +62,7 @@ pub(super) async fn relay(
     Ok(RelayDoc {
         format: RelayFormat::V1,
         url: r.url.clone(),
+        relay_id: r.id,
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),

@@ -6,6 +6,8 @@
 mod common;
 #[path = "common/record.rs"]
 mod record;
+#[path = "read/relay.rs"]
+mod relay;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -163,7 +165,9 @@ async fn exit_codes() {
     }
     let out = bigbrotr(&["relay", "block", url], &env, "");
     assert!(
-        text(&out.stderr).contains("--confirm=spam.example.net"),
+        text(&out.stderr).contains(&format!(
+            "bigbrotr relay block {url} --confirm=spam.example.net"
+        )),
         "{}",
         text(&out.stderr)
     );

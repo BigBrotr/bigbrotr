@@ -725,11 +725,11 @@ $ ./bigbrotr relay list --json | jq -c '{format, n: (.items | length), counts, n
 {"format":"bigbrotr.relays/1","n":100,"counts":{"collected":1482,"known":21604,"paused":9,"refusing":3,"candidates":1184,"aliases":27,"addresses":{"collected":1103,"collected_cdn":58,"known":11870,"known_cdn":476}},"next":"eyJrIjpbMzgyMDQxMTcsIndzczovL3JlbGF5LmV4YW1wbGUuY29tIl0sImYiOiIzYTllNWMxN2QwYjJmODQ2In0"}
 ```
 
-`relay show` gives everything known about one relay. Its header line carries the URL and then the relay number (`relay 17`), the number that logs and notifications print in place of a URL ([security.md#logs](security.md#logs)); the number is also a way to name the relay ([Grammar](#grammar)). It prints the fields of `bigbrotr.relay/1` and nothing else ([api.md#res-relay](api.md#res-relay), content fixed by [census.md#reading](census.md#reading)). The example is the document of [api.md#res-relay](api.md#res-relay), at v0.5:
+`relay show` gives everything known about one relay. Its header line carries the URL and then the relay number (`relay 17`), the number that logs and notifications print in place of a URL ([security.md#logs](security.md#logs)); the number is also a way to name the relay ([Grammar](#grammar)), so it is printed with no thousands separator. It prints the fields of `bigbrotr.relay/1` and nothing else ([api.md#res-relay](api.md#res-relay), content fixed by [census.md#reading](census.md#reading)). The example is the document of [api.md#res-relay](api.md#res-relay), at v0.5:
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com
-wss://relay.example.com · clearnet · state active · health up · class nip77
+wss://relay.example.com · relay 204 · clearnet · state active · health up · class nip77
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (their sightings count here)
 twin        same host also as ws://relay.example.com
@@ -751,7 +751,7 @@ alerts      none
 
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
-| header | `url`, `network`, `state` (with `alias_of` for an alias), `health`, `class` | v0.3 |
+| header | `url`, `relay_id`, `network`, `state` (with `alias_of` for an alias), `health`, `class` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
@@ -771,19 +771,19 @@ No line says which events reached this installation first from a relay: no table
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com/inbox
-wss://relay.example.com/inbox · clearnet · state alias of wss://relay.example.com
+wss://relay.example.com/inbox · relay 1310 · clearnet · state alias of wss://relay.example.com
 no measurements: while its target is not an alias itself, its sightings count under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
-wss://paid.example.org · clearnet · state active · refuses this installation · class paged
+wss://paid.example.org · relay 2204 · clearnet · state active · refuses this installation · class paged
 refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
 pace      checked every 60 min, not 30: host paid.example.org has 40 active relays (host ceiling 60 new connections an hour)
 …
 $ ./bigbrotr relay show wss://busy.example.net
-wss://busy.example.net · clearnet · state active · health up · class nip77
+wss://busy.example.net · relay 731 · clearnet · state active · health up · class nip77
 limited   12 rounds in 24 h: new connections fail while the sockets of this installation get answers (HTTP 503 without Retry-After)
 …
 $ ./bigbrotr relay show wss://gone.example.com
-wss://gone.example.com · clearnet · state dormant (refused-30d, refused since 2026-10-02) · re-checked daily
+wss://gone.example.com · relay 88 · clearnet · state dormant (refused-30d, refused since 2026-10-02) · re-checked daily
 refused   blocked by the CDN's bot protection since 2026-10-02 (HTTP 403, cf-mitigated challenge; one connection a day)
 …
 ```
@@ -823,20 +823,22 @@ $ echo $?
 
 `relay normalize` prints the canonical form and the URL rules that applied, each in words with its number (`lower case (R2) · no final slash (R7)`); the example is in [census.md#url-rules](census.md#url-rules).
 
-`relay block` stops collection and census checks of a relay at once; its past rows stay. A URL that is not in the registry gets a `blocked` row, so discovery skips it. Only the user blocks and unblocks; `relay unblock` makes the relay `dormant` with the same id and re-checks it at once ([census.md#life-cycle](census.md#life-cycle)). `--confirm` takes the host or the canonical URL of the relay, in `relay block` and in `relay alias` alike; `--dry-run` prints the lines above the question, reads the engines, changes nothing and exits 0.
+`relay block` stops collection and census checks of a relay at once; its past rows stay. A URL that is not in the registry gets a `blocked` row, so discovery skips it. Only the user blocks and unblocks; `relay unblock` makes the relay `dormant` with the same id and re-checks it at once ([census.md#life-cycle](census.md#life-cycle)). `--confirm` takes the host or the canonical URL of the relay, in `relay block` and in `relay alias` alike; `--dry-run` prints the lines above the prompt, reads the engines, changes nothing and exits 0. The sockets and the copies of those lines are the ones that `relay show` prints. A block that `--confirm` names reads and writes PostgreSQL alone, so a relay can be blocked while ClickHouse does not answer. A URL in a command that a text gives to copy is in quotes when a shell would read one of its characters.
 
 ```
 $ ./bigbrotr relay block wss://spam.example.net
-Block wss://spam.example.net (relay 9,114, active, up)?
-collect closes its 2 sockets now; census stops checking it; nothing new is stored from it.
-Its 12,881 past sightings and 4 sessions stay in the record.
+Block wss://spam.example.net (relay 9114, active, up)?
+collect closes its 2 sockets at its next registry read.
+census stops checking it; nothing new is stored from it.
+Its 12,881 copies in all sessions stay in the record.
 Type the host to confirm: spam.example.net
-✓ blocked · collect closed 2 sockets · undo: bigbrotr relay unblock wss://spam.example.net
+✓ wss://spam.example.net · relay 9114 · blocked (was active)
+  collect closes its sockets at its next registry read
+  undo: bigbrotr relay unblock wss://spam.example.net
 $ ./bigbrotr relay block wss://spam2.example.net < /dev/null
-error: relay block changes what is collected and needs a confirmation.
-Not on a terminal, so run:
+error: relay block changes what is collected and needs a confirmation
+nothing was changed; not on a terminal, so run:
   bigbrotr relay block wss://spam2.example.net --confirm=spam2.example.net
-Nothing was changed.
 $ echo $?
 2
 ```
@@ -845,7 +847,7 @@ $ echo $?
 
 ```
 $ ./bigbrotr relay alias wss://nos.lol/inbox --of wss://nos.lol
-Make wss://nos.lol/inbox (relay 9,402, active) an alias of wss://nos.lol (relay 17)?
+Make wss://nos.lol/inbox (relay 9402, active) an alias of wss://nos.lol (relay 17)?
 Its 41,220 sightings stay in the record and count under wss://nos.lol from the next relay map.
 Type the address to confirm: wss://nos.lol/inbox
 ✓ alias of wss://nos.lol · relay map version 15 at the next day pass · undo: bigbrotr relay alias wss://nos.lol/inbox --none

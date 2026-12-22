@@ -482,7 +482,7 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Whether a process holds the collect lock of this database: `relay probe` writes the class of a relay only
+    /// Whether a process holds the collect lock of this database: `relay check` writes the class of a relay only
     /// while no collect uses it (docs/spec/collect.md#class). Any holder of the key counts, also a shared one: a
     /// collect could not take the lock then either.
     pub async fn collect_locked(&self) -> Result<bool, Error> {

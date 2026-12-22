@@ -847,7 +847,13 @@ fn v03_tree() {
         ],
         &["relay", "add", "--file", &file],
         &["relay", "block", url, "--confirm=relay.example.com"],
-        &["relay", "unblock", url],
+        &[
+            "relay",
+            "block",
+            "relay.example.com:8080/inbox",
+            "--dry-run",
+        ],
+        &["relay", "unblock", "17"],
         &["relay", "normalize", url, "https://relay.example.com"],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
@@ -1468,10 +1474,11 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
     }
 }
 
-/// Property: `status`, `relay probe` and `relay sync` print the flags of their row of the command tree, and each
-/// accepted `--window` form parses while a malformed or reversed one is a usage error (exit 2). Source of truth: the
-/// rows of docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3) and the time
-/// arguments of docs/spec/cli.md#grammar.
+/// Property: `status`, `relay check` and `relay sync` print the arguments of their row of the command tree; `relay
+/// sync` takes one window, `--month` or `--since` with `--until`, and a part of one, both, a malformed or a reversed
+/// one is a usage error (exit 2), as is each earlier name, `--window` and `relay probe`. Source of truth: the rows of
+/// docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3), the time arguments of
+/// docs/spec/cli.md#grammar and docs/spec/cli.md#rules ("no name has a second, hidden one").
 #[test]
 fn v02_commands_print_their_flags() {
     for (args, words) in [
@@ -1479,13 +1486,13 @@ fn v02_commands_print_their_flags() {
             &["status", "--help"][..],
             &["--watch", "--stages", "--why", "credit", "disk", "relay"][..],
         ),
-        (&["status", "relay", "--help"][..], &["<URL>"][..]),
-        (&["relay", "probe", "--help"][..], &["<URL>"][..]),
+        (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
+        (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
         (
             &["relay", "sync", "--help"][..],
-            &["<URL>", "--window", "YYYY-MM", "from..to", "--dry-run"][..],
+            &["<RELAY>", "--month", "--since", "--until", "--dry-run"][..],
         ),
-        (&["relay", "--help"][..], &["probe", "sync"][..]),
+        (&["relay", "--help"][..], &["check", "sync"][..]),
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -1495,24 +1502,15 @@ fn v02_commands_print_their_flags() {
         }
     }
     let sync = |window: &str| {
-        bigbrotr(
-            &[
-                "relay",
-                "sync",
-                "wss://relay.example.com",
-                "--window",
-                window,
-                "--json",
-            ],
-            &[],
-        )
+        let mut args = vec!["relay", "sync", "relay.example.com", "--json"];
+        args.extend(window.split_whitespace());
+        bigbrotr(&args, &[])
     };
     for window in [
-        "2026-11",
-        "2026-11-03",
-        "2026-01..2026-03",
-        "2026-01-05..2026-02",
-        "2026-02-01..2026-02-01",
+        "--month 2026-11",
+        "--since 2026-11-03 --until 2026-11-03",
+        "--since 2026-01 --until 2026-03 --dry-run",
+        "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
         // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
@@ -1521,15 +1519,22 @@ fn v02_commands_print_their_flags() {
         assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
     }
     for window in [
-        "2026-13",
-        "11-2026",
-        "2026-03..2026-01",
-        "2026-1",
-        "all",
-        "2026-01..",
+        "",
+        "--month 2026-13",
+        "--month 2026-11-03",
+        "--month all",
+        "--since 2026-01",
+        "--until 2026-01",
+        "--since 2026-03 --until 2026-01",
+        "--since 24h --until 2026-01",
+        "--month 2026-11 --since 2026-11-01 --until 2026-11-30",
+        "--month 2026-11 --until 2026-11-30",
+        "--window 2026-11",
     ] {
         assert_eq!(sync(window).status.code(), Some(2), "{window}");
     }
+    let probe = bigbrotr(&["relay", "probe", "relay.example.com"], &[]);
+    assert_eq!(probe.status.code(), Some(2));
     assert_eq!(
         bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
         Some(2)
@@ -1547,12 +1552,12 @@ fn v02_commands_print_their_flags() {
     );
 }
 
-/// Property: `relay probe` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, an overlay relay (clearnet only before v0.5), a missing engine URL (the dial guard
+/// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
+/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5), a missing engine URL (the dial guard
 /// refuses the engine addresses, so it needs them); and no byte of the input reaches the output as a control byte.
 /// Source of truth: docs/spec/cli.md#exit-codes (2), docs/spec/census.md#url-rules and #dial-guard (step 8).
 #[test]
-fn relay_probe_refuses_before_any_dial() {
+fn relay_check_refuses_before_any_dial() {
     let onion = format!("ws://{}.onion", "a".repeat(56));
     let env = [
         ("BIGBROTR_CLICKHOUSE_URL", CLICKHOUSE),
@@ -1564,8 +1569,9 @@ fn relay_probe_refuses_before_any_dial() {
         ("ws://rel\u{1b}[31may.example.com", &env[..], "relay-url"),
         (onion.as_str(), &env[..], "not-applicable"),
         ("wss://relay.example.com", &[][..], "engine-url"),
+        ("17", &[][..], "engine-url"),
     ] {
-        let out = bigbrotr(&["relay", "probe", url, "--json"], env);
+        let out = bigbrotr(&["relay", "check", url, "--json"], env);
         assert_eq!(out.status.code(), Some(2), "{url}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], format!("/docs/problems#{kind}"), "{url}");
@@ -1855,34 +1861,6 @@ async fn forms(db: &TempDb) -> (Vec<String>, (u64, u64), Vec<String>) {
     (levels, sightings, log)
 }
 
-/// `bigbrotr prune` with `args` on the pseudo-terminal of util-linux `script`, which writes `input` to it: the plan,
-/// the question and the answer come back as one text, with the exit code of the binary (`-e`).
-fn on_a_terminal(args: &[&str], env: &[(&str, &str)], input: &str) -> (Option<i32>, String) {
-    // `script` runs the line with `sh -c`: each argument in single quotes, none of which holds one.
-    let line = std::iter::once(env!("CARGO_BIN_EXE_bigbrotr"))
-        .chain(args.iter().copied())
-        .inspect(|a| assert!(!a.contains('\''), "{a}"))
-        .map(|a| format!("'{a}'"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut script = Command::new("script");
-    script.args(["-qec", &line, "/dev/null"]);
-    only(&mut script, env);
-    let mut child = script
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    // The end of the pipe is the end of the input of the terminal.
-    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
-    let out = child.wait_with_output().unwrap();
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    )
-}
-
 /// Property: `prune` passes the facts of the file of `-c` to the forms of v0.5. `--kind N` reads the level of kind N
 /// by the precedence of `[collect.kinds]`: a number rule `"4" = "lean"` lets `--kind 4 --to lean --dry-run` print
 /// its plan with `check    bigbrotr.toml stores kind 4 as lean`; `"4" = "full"` exits 2 with the fix `"4" =
@@ -2000,17 +1978,19 @@ async fn prune_reads_the_file() {
     assert_eq!(forms(&db).await, dropped);
 
     let kind = ["-c", lean.as_str(), "prune", "--kind", "4", "--to", "lean"];
-    let (code, text) = on_a_terminal(&kind, &env, "");
+    let terminal =
+        |args: &[&str], input| common::terminal::run(args, input, |script| only(script, &env));
+    let (code, text) = terminal(&kind, "");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(check), "{text}");
     assert!(text.contains("Type the kind to confirm: "), "{text}");
     assert!(text.contains("prune needs the kind to go on"), "{text}");
     assert_eq!(forms(&db).await, dropped);
-    let (code, text) = on_a_terminal(&kind, &env, "5\n");
+    let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("--confirm=5 is not the kind 4"), "{text}");
     assert_eq!(forms(&db).await, dropped);
-    let (code, text) = on_a_terminal(&kind, &env, "4\n");
+    let (code, text) = terminal(&kind, "4\n");
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(
         forms(&db).await,
@@ -2327,14 +2307,14 @@ mod host {
         Server::spawn_on(RELAYS_AT, config).await.unwrap()
     }
 
-    /// The exit code and the `--json` document of `bigbrotr relay probe <url>` on the pair of `db`, with PostgreSQL
+    /// The exit code and the `--json` document of `bigbrotr relay check <url>` on the pair of `db`, with PostgreSQL
     /// at `pg` and the name `relay.test` at `RELAYS_AT`. The process runs off the runtime that serves the relay.
     async fn probe(db: &TempDb, pg: &str, url: &str) -> (Option<i32>, Value) {
         let (ch, pg, url) = (urls(db).0, pg.to_owned(), url.to_owned());
         let hosts = format!("relay.test={RELAYS_AT}");
         let out = tokio::task::spawn_blocking(move || {
             bigbrotr(
-                &["relay", "probe", &url, "--json"],
+                &["relay", "check", &url, "--json"],
                 &[
                     ("BIGBROTR_CLICKHOUSE_URL", &ch),
                     ("BIGBROTR_POSTGRES_URL", &pg),
@@ -2355,7 +2335,7 @@ mod host {
         t.duration_since(UNIX_EPOCH).unwrap().as_secs() / 3_600
     }
 
-    // Property: `relay probe` against a replay relay counts its new connection in the `conns_hour` of the relay, not
+    // Property: `relay check` against a replay relay counts its new connection in the `conns_hour` of the relay, not
     // of another relay of its host with a lower id; with the host's 60 connections of the hour already counted, or
     // the host paused, it exits 1 with the wait named and opens no socket; with PostgreSQL unreachable it opens none
     // either: no dial without its count. It writes no `checks` row. Its upgrade carries the `User-Agent` of net. Source

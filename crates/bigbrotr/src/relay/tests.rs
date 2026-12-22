@@ -527,7 +527,7 @@ async fn text_renders_from_document() {
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
     for (sessions, checks) in [(false, false), (true, false), (false, true)] {
         let show = RelayShowArgs {
-            url: url.as_str().to_owned(),
+            relay: url.as_str().to_owned(),
             sessions,
             checks,
             check_type: None,

@@ -88,20 +88,40 @@ pub(crate) fn rejection(e: UrlError) -> String {
     format!("{e} ({rule})")
 }
 
+/// The rule `rule` that changed the URL of `item`, in words with its number: `lower case (R2)`
+/// (docs/spec/cli.md#relay). R7 has two forms: a lone final slash, the common case, and a path with more to resolve.
+fn in_words(rule: &str, item: &Normalized) -> String {
+    let final_slash = || {
+        let canonical = item.url.as_deref().unwrap_or_default();
+        let path = Parts::of(&item.input).path;
+        path.strip_suffix('/')
+            .is_some_and(|p| canonical.ends_with(p))
+    };
+    let words = match rule {
+        "R1" => "no outer spaces",
+        "R2" => "lower case",
+        "R4" => "host in canonical form",
+        "R6" => "no default port",
+        "R7" if final_slash() => "no final slash",
+        "R7" => "path resolved",
+        "R8" => "no query, no fragment",
+        "R11" => "secret path, never published",
+        other => return other.to_owned(),
+    };
+    format!("{words} ({rule})")
+}
+
 /// The rules that changed `input` into `url`, in rule order: R1 spaces, R2 the case of the scheme or the host, R4 the
 /// host form, R6 a default port, R7 the path, R8 a query or a fragment, R11 a secret path.
 pub(crate) fn applied(input: &str, url: &RelayUrl) -> Vec<String> {
-    let trimmed = input.trim_matches(|c: char| c <= ' ');
-    let (scheme, rest) = trimmed.split_once("://").unwrap_or(("", trimmed));
-    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(end);
-    let (host, port) = match authority.rfind(':') {
-        Some(at) if !authority[at..].contains(']') => {
-            (&authority[..at], Some(&authority[at + 1..]))
-        }
-        _ => (authority, None),
-    };
-    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let Parts {
+        trimmed,
+        scheme,
+        host,
+        port,
+        path,
+        tail,
+    } = Parts::of(input);
     let canonical_host = url.host();
     let mut rules = Vec::new();
     let mut rule = |hit: bool, name: &str| {
@@ -125,6 +145,40 @@ pub(crate) fn applied(input: &str, url: &RelayUrl) -> Vec<String> {
     rules
 }
 
+/// The parts of a URL as given, for the comparison with its canonical form.
+struct Parts<'a> {
+    trimmed: &'a str,
+    scheme: &'a str,
+    host: &'a str,
+    port: Option<&'a str>,
+    path: &'a str,
+    /// The path with the query and the fragment.
+    tail: &'a str,
+}
+
+impl Parts<'_> {
+    fn of(input: &str) -> Parts<'_> {
+        let trimmed = input.trim_matches(|c: char| c <= ' ');
+        let (scheme, rest) = trimmed.split_once("://").unwrap_or(("", trimmed));
+        let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(end);
+        let (host, port) = match authority.rfind(':') {
+            Some(at) if !authority[at..].contains(']') => {
+                (&authority[..at], Some(&authority[at + 1..]))
+            }
+            _ => (authority, None),
+        };
+        Parts {
+            trimmed,
+            scheme,
+            host,
+            port,
+            path: tail.split(['?', '#']).next().unwrap_or_default(),
+            tail,
+        }
+    }
+}
+
 fn text(doc: &NormalizeDoc, style: &Style) -> String {
     let mut s = String::new();
     let width = if style.tty {
@@ -141,12 +195,7 @@ fn text(doc: &NormalizeDoc, style: &Style) -> String {
         let line = match (&i.url, &i.rejected) {
             (Some(url), _) => {
                 let mut facts = vec![i.network.clone().unwrap_or_default()];
-                if !i.rules.is_empty() {
-                    facts.push(i.rules.join(" "));
-                }
-                if i.secret_path {
-                    facts.push("secret path: never published".into());
-                }
+                facts.extend(i.rules.iter().map(|rule| in_words(rule, i)));
                 cells(
                     style,
                     &[

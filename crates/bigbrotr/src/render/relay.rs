@@ -275,7 +275,11 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
 /// rounds is 7 days or more shows "refuses this installation" in place of its health word; `down` reads
 /// "unreachable from this installation"; a `dormant` relay shows its reason (docs/spec/cli.md#relay).
 fn header(doc: &RelayDoc) -> Vec<String> {
-    let mut parts = vec![inert_line(&doc.url), word(&doc.network)];
+    let mut parts = vec![
+        inert_line(&doc.url),
+        format!("relay {}", doc.relay_id),
+        word(&doc.network),
+    ];
     let refusing = matches!(
         doc.refused.words,
         Some(Words::Refuses | Words::BotProtection)

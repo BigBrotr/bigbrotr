@@ -402,7 +402,7 @@ fn relay_url_type() {
     }
 }
 
-// Property: `status relay`, `relay probe` and `relay show` give one document and exit code for the same bad relay URL;
+// Property: `status relay`, `relay check` and `relay show` give one document and exit code for the same bad relay URL;
 // the document names the rule, and neither it nor the text on stderr holds the input. Source of truth: the two `relay`
 // commands, and the rules of docs/spec/census.md#url-rules.
 #[test]
@@ -439,7 +439,7 @@ fn relay_url_same_as_relay_commands() {
             "{}",
             status.1
         );
-        assert_eq!(status, run(["relay", "probe"]));
+        assert_eq!(status, run(["relay", "check"]));
         assert_eq!(status, run(["relay", "show"]));
     }
 }

@@ -105,22 +105,19 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         } => collect::health(out),
         Command::Census(cmd) => census::command(&cmd, global, out),
         Command::Health { role: Role::Census } => census::health(out),
-        Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
+        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
         Command::Completions { shell } => ended(deploy::completions(shell), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
-        // `relay sync` goes to the collect scheduler (#1439).
-        Command::Relay(RelayCmd::Sync { .. }) => ended(unbuilt("relay sync"), out),
+        Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
         Command::Event(args) => event::command(&args, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
-        Command::Relay(RelayCmd::Block { url, confirm }) => {
-            relay::block(&url, confirm.as_deref(), out)
-        }
-        Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
+        Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
+        Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
         // #705: the decision and the reload of the relay map.
@@ -210,8 +207,8 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
         None => {
             let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
             Failure::usage(
-                format!("no command \"{}\" prints a JSON document", words.join(" ")),
-                format!("the commands with a document: {}", known.join(", ")),
+                format!("no document has the name \"{}\"", words.join(" ")),
+                format!("the documents: {}", known.join(", ")),
                 vec!["bigbrotr schema json <command>".into()],
             )
             .print(out)
@@ -383,6 +380,20 @@ fn engines(out: &Out) -> Result<(String, String), u8> {
             .print(out))
         }
     }
+}
+
+/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone; `why` says what it reads there.
+fn postgres_url(why: &str) -> Result<String, Failure> {
+    std::env::var("BIGBROTR_POSTGRES_URL").map_err(|_| {
+        Failure::new(
+            Class::Usage,
+            "engine-url",
+            "BIGBROTR_POSTGRES_URL not set".into(),
+            400,
+            format!("{why}; the address comes from the environment"),
+            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
+        )
+    })
 }
 
 /// The async runtime of a command that talks to the engines or the relays.

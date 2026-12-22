@@ -85,11 +85,11 @@ pub(crate) struct Page {
     pub(crate) cursor: Option<String>,
 }
 
-/// `relay show <url> [--sessions] [--checks [--type T] [--since D] [--until D]]`.
+/// `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]]`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct RelayShowArgs {
-    /// The relay URL
-    pub(crate) url: String,
+    /// A URL, a host (read as wss://) or a relay number
+    pub(crate) relay: String,
     /// List the sessions of the relay, newest first
     #[arg(long, conflicts_with = "checks")]
     pub(crate) sessions: bool,
@@ -124,6 +124,48 @@ pub(crate) struct RelayAliasArgs {
     /// The address, in a script
     #[arg(long, value_name = "URL")]
     pub(crate) confirm: Option<String>,
+}
+
+/// `relay block <relay> [--dry-run] [--confirm=<name>]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayBlockArgs {
+    /// A URL, a host (read as wss://) or a relay number
+    pub(crate) relay: String,
+    /// Print what the block ends and change nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// The host or the URL of the relay, in a script
+    #[arg(long, value_name = "NAME")]
+    pub(crate) confirm: Option<String>,
+}
+
+/// `relay sync <relay> --month <M> | --since <D> --until <D> [--dry-run]`.
+#[derive(clap::Args, Debug)]
+#[command(group(ArgGroup::new("window").required(true).args(["month", "since"])))]
+pub(crate) struct RelaySyncArgs {
+    /// A URL, a host (read as wss://) or a relay number
+    pub(crate) relay: String,
+    /// The month of the window, YYYY-MM (UTC)
+    #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with = "until")]
+    pub(crate) month: Option<Date>,
+    /// The first created_at, with --until: a day YYYY-MM-DD or a month YYYY-MM (UTC)
+    #[arg(long, value_name = "D", value_parser = parse_until, requires = "until")]
+    pub(crate) since: Option<Time>,
+    /// The last created_at, with --since: a day or a month, to its end
+    #[arg(long, value_name = "D", value_parser = parse_until, requires = "since")]
+    pub(crate) until: Option<Time>,
+    /// Print the plan and write nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+}
+
+impl RelaySyncArgs {
+    /// The first and the last `created_at` time of the window, both included: `--month M` is `--since M --until M`
+    /// (docs/spec/cli.md#grammar). clap refuses the arguments with neither form.
+    pub(crate) fn window(&self) -> Option<(Time, Time)> {
+        let month = self.month.map(Time::Month);
+        month.map(|m| (m, m)).or(self.since.zip(self.until))
+    }
 }
 
 /// `relay add <url>… [--file F|-]`.
@@ -316,6 +358,11 @@ pub(crate) fn parse_until(text: &str) -> Result<Time, String> {
         .ok_or_else(|| format!("\"{text}\" is not a day YYYY-MM-DD or a month YYYY-MM"))
 }
 
+/// `--month`: one month, YYYY-MM.
+pub(crate) fn parse_month(text: &str) -> Result<Date, String> {
+    Date::parse_month(text).ok_or_else(|| format!("\"{text}\" is not a month YYYY-MM"))
+}
+
 /// `--at`: a day, a month or an RFC 3339 time in UTC.
 pub(crate) fn parse_at(text: &str) -> Result<Time, String> {
     day_or_month(text).or_else(|| instant(text)).ok_or_else(|| {
@@ -427,6 +474,29 @@ fn parse_version(text: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the two forms of the window of `relay sync` give the same first and last time, and the earlier flag
+    // `--window` is a usage error (exit 2). Source of truth: docs/spec/cli.md#grammar ("both ends of a range are
+    // included, and `--month M` equals `--since M --until M`") and #command-tree (`relay sync`).
+    #[test]
+    fn relay_sync_window_flags() {
+        use clap::Parser;
+        let parsed = |flags: &str| {
+            let line = format!("bigbrotr relay sync nos.lol {flags}");
+            crate::cli::Cli::try_parse_from(line.split_whitespace())
+        };
+        let window = |flags: &str| match parsed(flags).unwrap().command {
+            crate::cli::Command::Relay(crate::cli::RelayCmd::Sync(args)) => {
+                let (since, until) = args.window().unwrap();
+                (since.first_ms(0), until.last_ms(0))
+            }
+            other => panic!("not relay sync: {other:?}"),
+        };
+        let month = window("--month 2026-11");
+        assert_eq!(month, window("--since 2026-11-01 --until 2026-11-30"));
+        assert_eq!(month, window("--since 2026-11 --until 2026-11"));
+        assert_eq!(parsed("--window 2026-11").unwrap_err().exit_code(), 2);
+    }
 
     // Property: a day and a month start at their first millisecond and end at their last, on the last day of the
     // calendar too; a duration and an instant are one millisecond at both ends. Source of truth:

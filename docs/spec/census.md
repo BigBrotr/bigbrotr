@@ -205,8 +205,8 @@ Test vectors. Each row is a test in `core::url`. The v0.2 exit requires all of t
 
 ```
 $ bigbrotr relay normalize 'WSS://Relay.Example.COM:443//nostr/?token=abc#x' 'ws://abc.onion'
-wss://relay.example.com/nostr   clearnet · R2 R6 R7 R8
-✗ ws://abc.onion   rejected: onion name must be 56 base32 characters (v3)
+wss://relay.example.com/nostr  clearnet · lower case (R2) · no default port (R6) · path resolved (R7) · no query, no fragment (R8)
+✗ ws://abc.onion                 rejected: onion name must be 56 base32 characters (v3) (R9)
 $ echo $?
 3
 ```

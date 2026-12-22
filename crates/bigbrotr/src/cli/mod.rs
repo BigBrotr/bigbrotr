@@ -12,19 +12,20 @@ use bigbrotr_store::StoreCmd;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::date::Date;
 use crate::render;
 
 pub(crate) mod args;
 mod fail;
 pub(crate) mod read;
+mod reference;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayAliasArgs, RelayListArgs, RelayShowArgs,
-    Shell, Time, UpgradeArgs,
+    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
+    RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
-pub(crate) use fail::{Class, Failure, confirmed, relay_url};
+pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url, shell_word};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
+pub(crate) use reference::relay_reference;
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
@@ -114,7 +115,7 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         role: Role,
     },
-    /// list | show | add | alias | block | unblock | normalize | probe | sync
+    /// list | show | add | alias | block | unblock | normalize | check | sync
     #[command(subcommand)]
     Relay(RelayCmd),
     /// One event with its provenance (hex, note, nevent, naddr, kind:pubkey:d)
@@ -177,8 +178,8 @@ pub(crate) enum Why {
 pub(crate) enum StatusCmd {
     /// What collect does now with one relay
     Relay {
-        /// The relay URL
-        url: String,
+        /// A URL, a host (read as wss://) or a relay number
+        relay: String,
     },
 }
 
@@ -194,17 +195,11 @@ pub(crate) enum RelayCmd {
     /// Make an address an alias of a relay, or a relay of its own again
     Alias(RelayAliasArgs),
     /// Stop collecting and checking a relay; its past rows stay
-    Block {
-        /// The relay URL
-        url: String,
-        /// The host of the relay, in a script
-        #[arg(long, value_name = "HOST")]
-        confirm: Option<String>,
-    },
+    Block(RelayBlockArgs),
     /// Make a blocked relay dormant and check it again now
     Unblock {
-        /// The relay URL
-        url: String,
+        /// A URL, a host (read as wss://) or a relay number
+        relay: String,
     },
     /// Print the canonical form of URLs under URL rules v1; writes nothing
     Normalize {
@@ -212,58 +207,13 @@ pub(crate) enum RelayCmd {
         #[arg(required = true)]
         urls: Vec<String>,
     },
-    /// Find the relay class: nip77, paged or live (docs/spec/collect.md#class)
-    Probe {
-        /// The relay URL
-        url: String,
+    /// Test one relay now: its class, nip77, paged or live (docs/spec/collect.md#class)
+    Check {
+        /// A URL, a host (read as wss://) or a relay number
+        relay: String,
     },
     /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
-    Sync {
-        /// The relay URL
-        url: String,
-        /// A month YYYY-MM, a day YYYY-MM-DD, or a range from..to of days or months (UTC)
-        #[arg(long, value_parser = parse_window)]
-        window: Window,
-        /// Print the plan and write nothing
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-/// A history window of whole UTC days: `from` included, `until` excluded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Window {
-    pub(crate) from: Date,
-    pub(crate) until: Date,
-}
-
-/// `--window` (docs/spec/cli.md#grammar): a day, a month, or `from..to` of days or months, `to` included.
-pub(crate) fn parse_window(text: &str) -> Result<Window, String> {
-    let one = |part: &str| -> Result<Window, String> {
-        if let Some(day) = Date::parse_day(part) {
-            return Ok(Window {
-                from: day,
-                until: day.next_day(),
-            });
-        }
-        Date::parse_month(part)
-            .map(|month| Window {
-                from: month,
-                until: month.next_month(),
-            })
-            .ok_or_else(|| format!("\"{part}\" is not a day YYYY-MM-DD or a month YYYY-MM"))
-    };
-    let window = match text.split_once("..") {
-        Some((from, to)) => Window {
-            from: one(from)?.from,
-            until: one(to)?.until,
-        },
-        None => one(text)?,
-    };
-    if window.from >= window.until {
-        return Err(format!("\"{text}\" ends before it starts"));
-    }
-    Ok(window)
+    Sync(RelaySyncArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -285,9 +235,9 @@ pub(crate) enum ConfigCmd {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum SchemaCmd {
-    /// Print the JSON Schema of the --json document of a command
+    /// Print the JSON Schema of a --json document
     Json {
-        /// The command words, as in `bigbrotr schema json config check`
+        /// The name of the document in words, as `config check` of "bigbrotr.config.check/1"
         #[arg(required = true)]
         command: Vec<String>,
     },
@@ -568,28 +518,6 @@ mod tests {
         let long = vec![b'1'; 10_000];
         let got = answer("", &mut &long[..], &mut Vec::new()).unwrap();
         assert_eq!(got.len(), 1024);
-    }
-
-    // Property: a day is one day, a month its whole month, a range runs from the start of `from` to the end of `to`.
-    // Source of truth: docs/spec/cli.md#grammar (a month means its first day for a start and its end for an end).
-    #[test]
-    fn window_bounds() {
-        let w = |from: &str, until: &str| {
-            Date::parse_day(from)
-                .zip(Date::parse_day(until))
-                .map(|(from, until)| Window { from, until })
-        };
-        assert_eq!(parse_window("2026-11").ok(), w("2026-11-01", "2026-12-01"));
-        assert_eq!(parse_window("2026-12").ok(), w("2026-12-01", "2027-01-01"));
-        assert_eq!(
-            parse_window("2026-11-03").ok(),
-            w("2026-11-03", "2026-11-04")
-        );
-        assert_eq!(
-            parse_window("2026-01-05..2026-02").ok(),
-            w("2026-01-05", "2026-03-01")
-        );
-        assert!(parse_window("2026-02..2026-01-31").is_err());
     }
 
     // Property: a document whose strings, a value and a key, hold every C0 and C1 control, DEL, and each bidirectional

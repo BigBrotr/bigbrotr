@@ -290,7 +290,7 @@ impl Action {
     }
 
     /// The flags of the command, for a fix.
-    fn flags(&self) -> String {
+    pub fn flags(&self) -> String {
         match *self {
             Action::Before { month, .. } => format!("--before {month}"),
             Action::Provenance { month, .. } => format!("--provenance --before {month}"),

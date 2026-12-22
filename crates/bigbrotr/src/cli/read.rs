@@ -7,7 +7,9 @@ use bigbrotr_core::session::Status;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
-use super::args::{Network, Page, State, Time, parse_arrived, parse_arrived_until, parse_until};
+use super::args::{
+    Network, Page, State, Time, parse_arrived, parse_arrived_until, parse_month, parse_until,
+};
 use crate::date::Date;
 
 /// `author <hex|npub|nprofile>`.
@@ -80,10 +82,6 @@ pub(crate) struct Range {
     /// One month YYYY-MM, in place of --since and --until
     #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with_all = ["since", "until"])]
     pub(crate) month: Option<Date>,
-}
-
-fn parse_month(text: &str) -> Result<Date, String> {
-    Date::parse_month(text).ok_or_else(|| format!("\"{text}\" is not a month YYYY-MM"))
 }
 
 /// `query '<NIP-01 filter>'`: one walk of the event list, or its count (docs/spec/api.md#pagination, #counts).

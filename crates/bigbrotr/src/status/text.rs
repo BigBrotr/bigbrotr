@@ -701,7 +701,7 @@ fn disk(view: &View, style: &Style) -> String {
     s
 }
 
-/// `status relay <url>`: the v0.2 lines of one relay (docs/spec/flow.md#status).
+/// `status relay <relay>`: the v0.2 lines of one relay (docs/spec/flow.md#status).
 pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     let mut s = String::new();
     let none = || "—".to_owned();
