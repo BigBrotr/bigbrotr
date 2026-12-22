@@ -289,8 +289,8 @@ mod host {
     }
 
     // Property: a collect that starts in an hour in which other processes opened connections counts them before its
-    // first dial: 11 of another role to one relay leave it 1; 12 leave none; and a relay whose row the table was never
-    // told of gets the ten that a relay gets beside the census. A count that PostgreSQL refused is written at the next
+    // first dial: 11 of another role to one relay leave it 1; 12 leave none; and a relay that comes after the start and
+    // has no row yet gets the ten that a relay gets beside the census. A count that PostgreSQL refused is written at the next
     // read. Source of truth: docs/spec/collect.md#limits (12 an hour, 2 of them the census's); the upgrades of the
     // replay relays; `conns_hour` read back. Restricted: PostgreSQL takes no connection at the count.
     #[tokio::test]
@@ -305,6 +305,10 @@ mod host {
             }
         }
         let (mut budget, table) = budget(&db, &time, &urls[..2]).await;
+        // A relay that comes after the start, as the runner and its `Spawn` add it.
+        budget
+            .board
+            .add(bigbrotr_core::RelayId(3), urls[2].clone(), 0);
         budget.told().tell([&urls[2]]);
         for url in &urls {
             while opened(&table, url).await {}
