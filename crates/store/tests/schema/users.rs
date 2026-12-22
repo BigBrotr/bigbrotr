@@ -18,7 +18,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::{mpsc, watch};
 
-use crate::statistics::STATISTICS;
+use crate::statistics::{STATISTICS, WORKING};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -148,10 +148,7 @@ async fn v04_grants() {
             );
         }
         // The engine checks the grant before it reads: the source needs no row.
-        for table in STATISTICS
-            .into_iter()
-            .chain(["day_events", "day_new", "day_pairs", "imports"])
-        {
+        for table in STATISTICS.into_iter().chain(WORKING).chain(["imports"]) {
             let sql = format!("INSERT INTO {table} SELECT * FROM {table}");
             refused(
                 ch.query(&sql).execute().await.err(),

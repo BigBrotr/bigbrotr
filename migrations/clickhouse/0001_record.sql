@@ -147,8 +147,9 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
 
--- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its dictionary canon, samples, the prune
--- log, the import runs, and the checkpoint of the derived tables (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
+-- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
+-- dictionary canon, samples, the prune log, the import runs, and the checkpoint of the derived tables
+-- (docs/spec/data.md, docs/spec/statistics.md#checkpoint).
 
 CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest first
   kind       UInt16         CODEC(ZSTD(3)),

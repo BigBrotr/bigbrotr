@@ -11,6 +11,8 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
+use crate::statistics::{STATISTICS, WORKING};
+
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
 /// A table added later is not in the list, so it leaves the hash as it is.
 const LOGICAL_TABLES: [&str; 5] = ["config_log", "events", "relays", "sessions", "sightings"];
@@ -389,46 +391,20 @@ const V03: [&str; 14] = [
     "sessions.missing_known",
 ];
 
-/// The tables of v0.4 that the schema files hold. Source of truth: the release lines of docs/spec/statistics.md (the
-/// day job and the first set) and of docs/spec/data.md (#transitions, #small-record, #locators).
-const V04: [&str; 26] = [
-    "active_authors",
-    "author_day",
-    "author_kind",
-    "author_relay",
-    "by_arrival",
-    "coverage_month",
-    "coverage_span",
-    "current",
-    "day_events",
-    "day_new",
-    "day_pairs",
-    "deletion",
-    "follows",
-    "imports",
-    "kind_day",
-    "overlap",
-    "relay_day",
-    "relay_declared",
-    "relay_kind_month",
-    "relay_list",
-    "relay_span",
-    "replication",
-    "replication_month",
-    "retention",
-    "seen_only_here",
-    "write_relay_span",
-];
+/// The tables of v0.4 beside the statistics and working tables. Source of truth: the release lines of
+/// docs/spec/data.md (#transitions, #small-record, #locators).
+const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
 
 // Property: the tables and dictionaries that the migrations build equal their DDL in the spec: engine, keys, partition
 // expression, settings, skipping indexes, every column with its type, enum values, default and codec, and the
-// dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the PostgreSQL block of
-// docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every check, key, foreign
-// key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples columns of
-// epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks
-// of docs/spec/data.md and statistics.md, and the PostgreSQL block, each built by its engine in a database of its own
-// and read from the catalog. A copy of the spec with one type, codec, partition, setting, key, check, default, null
-// rule, sequence or dictionary source changed is found by that item.
+// dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the
+// PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, every
+// check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns, the samples
+// columns of epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the
+// `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the
+// PostgreSQL block, each built by its engine in a database of its own and read from the catalog. A copy of the spec
+// with one type, codec, partition, setting, key, check, default, null rule, sequence or dictionary source changed is
+// found by that item.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
@@ -444,7 +420,8 @@ async fn tables_match_data_md() {
         .fetch_all()
         .await
         .unwrap();
-    for name in V03.iter().chain(&V04) {
+    let built = V03.iter().chain(&V04).chain(&STATISTICS).chain(&WORKING);
+    for name in built {
         assert!(objects.iter().any(|o| o == name), "{name} is not migrated");
     }
 

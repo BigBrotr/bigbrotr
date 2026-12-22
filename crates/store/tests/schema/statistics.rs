@@ -32,7 +32,7 @@ pub(crate) const STATISTICS: [&str; 20] = [
 ];
 
 /// The working tables of the day pass, which a crash makes new (docs/spec/statistics.md#day-job).
-const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
+pub(crate) const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
 
 /// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
 /// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
