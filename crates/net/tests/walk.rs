@@ -1472,6 +1472,7 @@ async fn against_replay() {
     // The first page asks 500; once a page shows the cut, every page asks 300.
     let limits: Vec<&str> = asked
         .iter()
+        .filter(|t| !t.contains(r#""ids":"#))
         .filter_map(|t| t.split(r#""limit":"#).nth(1))
         .collect();
     assert!(limits[0].starts_with("500"));
