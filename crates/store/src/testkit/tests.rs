@@ -2,32 +2,50 @@
 
 use std::time::Duration;
 
-use super::{Names, TempDb, clickhouse_client, fresh_name, leftovers, pair, remove};
+use super::{
+    LEFT_AFTER_S, LOCK, Names, TempDb, Whose, clickhouse_client, fresh_name, leftovers, pair,
+    remove,
+};
 
 /// A guard against a hang only: every wait of these tests ends on a fact long before it.
 const HANG: Duration = Duration::from_secs(300);
 
-/// A name that a test of the year 2001 had: `fresh_name` with an old stamp.
-fn old_name() -> String {
+/// `fresh_name` with the stamp `unix`.
+fn name_at(unix: u64) -> String {
     let new = fresh_name();
     let (_, random) = new.rsplit_once('_').unwrap();
-    format!("t_1000000001_{random}")
+    format!("t_{unix}_{random}")
 }
 
-/// The admin connections of a test, as the drop of a `TempDb` opens them.
+/// The admin connections of a test, as the drop of a `TempDb` opens them, and its clock. Every test on these engines
+/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, two days ahead:
+/// for every other process it is new.
 struct Admin {
     ch: clickhouse::Client,
     pg: tokio_postgres::Client,
+    now_s: u64,
 }
 
 impl Admin {
     async fn of(db: &TempDb) -> Admin {
         let (pg, connection) = db.pg_admin.connect(tokio_postgres::NoTls).await.unwrap();
         tokio::spawn(connection);
+        let made: u64 = db.name().split('_').nth(1).unwrap().parse().unwrap();
         Admin {
             ch: clickhouse_client(&db.ch_admin),
             pg,
+            now_s: made + 2 * LEFT_AFTER_S,
         }
+    }
+
+    /// The name of a pair that is a leftover by this clock, by one second.
+    fn old_name(&self) -> String {
+        name_at(self.now_s - LEFT_AFTER_S - 1)
+    }
+
+    /// The name of the oldest pair that is no leftover by this clock.
+    fn new_name(&self) -> String {
+        name_at(self.now_s - LEFT_AFTER_S)
     }
 
     async fn ch(&self, sql: &str) {
@@ -90,11 +108,17 @@ impl Admin {
         all
     }
 
-    /// One removal of leftovers as every test does it at its end, on those of `names` only.
-    async fn step(&self, names: &[&str]) {
+    /// What the drop of a `TempDb` reads, of `names` only.
+    async fn read(&self, names: &[&str]) -> Names {
         let mine = |n: &str| names.iter().any(|name| n.starts_with(name));
         let there = Names::read(&self.ch, &self.pg).await.unwrap();
-        leftovers(&there.of(mine, mine), &self.ch, &self.pg)
+        there.of(mine, mine)
+    }
+
+    /// One removal of leftovers as every test does it at its end, on those of `names` only.
+    async fn step(&self, names: &[&str]) {
+        let there = self.read(names).await;
+        leftovers(&there, &self.ch, &self.pg, self.now_s)
             .await
             .unwrap();
         // The lock is of the session: a test ends its own here.
@@ -162,14 +186,14 @@ fn only_a_whole_name_has_a_pair() {
 
 // Property: what a killed test left goes once its name is older than a day: the pair, its companions, its users, and the
 // grants of a shared user on each; also where only a user and a grant are left of a database that is gone. All that
-// has another name stays: a name of today, and one that only starts as an old pair. An old pair with a client on its
+// has another name stays: a pair one second younger, and a name that only starts as an old pair. An old pair with a client on its
 // PostgreSQL database stays until that client ends. Race: two processes at once, each on its own connection, both end
-// with no error. Source of truth: the system tables of both engines, read by the names that this test made.
+// with no error; so does one that read the names before the other removed them. Source of truth: the system tables of both engines, read by the names that this test made.
 #[tokio::test]
 async fn left_pairs_go() {
     let db = TempDb::unmigrated().await;
     let (a, b) = (Admin::of(&db).await, Admin::of(&db).await);
-    let (left, gone, at_work, new) = (old_name(), old_name(), old_name(), fresh_name());
+    let (left, gone, at_work, new) = (a.old_name(), a.old_name(), a.old_name(), a.new_name());
     let near = format!("{left}_keep");
     tokio::join!(a.leave(&left), a.leave(&at_work), a.leave(&new));
     a.ch(&format!("CREATE USER {gone}_reader HOST NONE")).await;
@@ -189,6 +213,8 @@ async fn left_pairs_go() {
     assert_eq!((whole.len(), whole_new.len()), (13, 13), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
+    let before = b.read(&[&left, &gone]).await;
+    let before = before.of(|d| d != near, |u| u != near);
     tokio::join!(a.step(&all), b.step(&all));
     let near_only = tokio::time::timeout(HANG, async {
         loop {
@@ -201,12 +227,15 @@ async fn left_pairs_go() {
     })
     .await;
     let stay = (a.holds(&at_work).await, a.holds(&new).await);
+    let late = before.remove(&b.ch, &b.pg, Whose::Left).await;
 
     drop(client);
     let _ = connection.await;
     a.until_gone(&all, &at_work).await;
     for name in [&near, &new] {
-        remove(name, &db.ch_admin, &db.pg_admin).await.unwrap();
+        remove(name, &db.ch_admin, &db.pg_admin, false)
+            .await
+            .unwrap();
     }
     assert_eq!(
         near_only.expect("the leftovers go"),
@@ -218,6 +247,7 @@ async fn left_pairs_go() {
         ]
     );
     assert_eq!(stay, (whole, whole_new));
+    assert_eq!(late, Ok(()));
 }
 
 // Property: a leftover that an engine refuses to drop fails nothing and keeps no other: the step ends with no error and
@@ -228,7 +258,7 @@ async fn left_pairs_go() {
 async fn refused_leftover_fails_nothing() {
     let db = TempDb::unmigrated().await;
     let admin = Admin::of(&db).await;
-    let (refused, other) = (old_name(), old_name());
+    let (refused, other) = (admin.old_name(), admin.old_name());
     let both = [&*refused, &other];
     tokio::join!(admin.leave(&refused), admin.leave(&other));
     let limited = format!("{}_limited", db.name());
@@ -243,7 +273,7 @@ async fn refused_leftover_fails_nothing() {
         .await;
     let user = Admin {
         ch: db.clickhouse_as(&limited),
-        pg: Admin::of(&db).await.pg,
+        ..Admin::of(&db).await
     };
     let e = user.ch.query(&format!("DROP DATABASE {refused}_piece"));
     let e = e.execute().await.unwrap_err().to_string();
@@ -278,8 +308,12 @@ async fn refused_leftover_fails_nothing() {
 async fn each_test_removes_leftovers() {
     let db = TempDb::unmigrated().await;
     let admin = Admin::of(&db).await;
-    let left = old_name();
+    // This one is old for every process: under the lock none removes it before it is whole.
+    let left = name_at(1_000_000_001);
+    let lock = |f: &str| format!("SELECT {f}({LOCK})");
+    admin.pg(&lock("pg_advisory_lock")).await;
     admin.leave(&left).await;
+    admin.pg(&lock("pg_advisory_unlock")).await;
     let drops = tokio::time::timeout(HANG, async {
         while !admin.holds(&left).await.is_empty() {
             let ends = TempDb::unmigrated().await;

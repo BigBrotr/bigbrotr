@@ -58,6 +58,9 @@ pub struct TempDb {
     /// Whether the pair was made with `migrate`: then it has the users of `OWN` for itself, and it can have a reader,
     /// which takes the settings profiles that `migrate` makes.
     migrated: bool,
+    /// Whether both databases are on the servers that all tests share: then its end removes leftovers of killed tests.
+    /// Another PostgreSQL server shows no client of an old pair that is at work, and its lock holds back no other test.
+    shared: bool,
 }
 
 impl TempDb {
@@ -130,10 +133,10 @@ impl TempDb {
 
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
-        TempDb::unmigrated_on(
-            std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned()),
-        )
-        .await
+        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
+        let mut db = TempDb::unmigrated_on(pg_url).await;
+        db.shared = true;
+        db
     }
 
     async fn unmigrated_on(pg_url: String) -> TempDb {
@@ -192,6 +195,7 @@ impl TempDb {
             pg_url,
             reader: tokio::sync::OnceCell::new(),
             migrated: false,
+            shared: false,
         }
     }
 
@@ -554,8 +558,9 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
-        let (name, ch, pg) = (
+        let (name, shared, ch, pg) = (
             self.name.clone(),
+            self.shared,
             self.ch_admin.clone(),
             self.pg_admin.clone(),
         );
@@ -568,7 +573,7 @@ impl Drop for TempDb {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(remove(&name, &ch, &pg))
+                rt.block_on(remove(&name, &ch, &pg, shared))
             })),
         };
         // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
@@ -602,9 +607,14 @@ impl Drop for Removal {
     }
 }
 
-/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, on the connections and
-/// with the names that this took, it removes leftovers of killed tests.
-async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> Result<(), String> {
+/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, when the servers are
+/// the `shared` ones, it removes leftovers of killed tests, on the connections and with the names that this took.
+async fn remove(
+    name: &str,
+    ch: &ClickHouseUrl,
+    pg: &tokio_postgres::Config,
+    shared: bool,
+) -> Result<(), String> {
     let ch = clickhouse_client(ch);
     let (pg, connection) = pg
         .connect(tokio_postgres::NoTls)
@@ -615,7 +625,7 @@ async fn remove(name: &str, ch: &ClickHouseUrl, pg: &tokio_postgres::Config) -> 
         let there = Names::read(&ch, &pg).await?;
         let own = |n: &str| n.starts_with(name);
         there.of(own, own).remove(&ch, &pg, Whose::Own).await?;
-        if let Err(e) = leftovers(&there, &ch, &pg).await {
+        if shared && let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {
             eprintln!("TempDb {name}: the leftovers of killed tests: {e}");
         }
         Ok(())
@@ -739,21 +749,22 @@ const AT_ONCE: usize = 4;
 /// `pg_advisory_lock` key of `leftovers`, "bbtestkt", in the database of the admin URL.
 const LOCK: i64 = 0x6262_7465_7374_6b74;
 
-/// Removes leftovers of killed tests, which had no `Drop`: of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S`,
-/// the pair, its companions, its users and the grants on them. A pair whose PostgreSQL database has a client is at
-/// work, whatever its age, and stays.
+/// Removes leftovers of killed tests, which had no `Drop`: of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S`
+/// at `now_s`, the pair, its companions, its users and the grants on them. A pair whose PostgreSQL database has a client
+/// is at work, whatever its age, and stays.
 ///
-/// Every `TempDb` calls it at its end, on what its own removal read, so with nothing left it does nothing more. One
-/// process at a time removes, under a lock that ends with the connection of `pg`, also when the process is killed; the
-/// others go on. A pair that an engine refuses to drop is printed and passed over: no test fails for it, and the
-/// random start keeps it from standing before the others.
+/// Every `TempDb` on the shared servers calls it at its end, on what its own removal read, so with nothing left it does
+/// nothing more. One process at a time removes, under a lock that ends with the connection of `pg`, also when the
+/// process is killed; the others go on. A pair that an engine refuses to drop is printed and passed over: no test fails
+/// for it, and the random start keeps it from standing before the others.
 async fn leftovers(
     there: &Names,
     ch: &clickhouse::Client,
     pg: &tokio_postgres::Client,
+    now_s: u64,
 ) -> Result<(), String> {
     // A name sorts by its stamp, so `new` is after each that is old enough.
-    let new = format!("t_{:010}_", unix_s().saturating_sub(LEFT_AFTER_S));
+    let new = format!("t_{:010}_", now_s.saturating_sub(LEFT_AFTER_S));
     let databases = there.clickhouse.iter();
     let mut old: BTreeSet<&str> = databases
         .chain(there.postgres.iter().map(|(d, _)| d))

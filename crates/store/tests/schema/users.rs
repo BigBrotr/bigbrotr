@@ -358,7 +358,8 @@ async fn key_file_rules() {
     assert_eq!(logins, [None, None]);
 }
 
-/// A store of the test pair as `user`, with the password of the engine URL, as a role connects with its own URL.
+/// A store of the test pair as `TempDb::user(user)`, with the password of the engine URL, as a role connects with its
+/// own URL.
 async fn store_as(db: &TempDb, user: &str) -> Store {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
     let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
@@ -367,7 +368,11 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
     let password = db.clickhouse_password();
     let pg_base = pg.rsplit_once('/').unwrap().0;
     Store::connect(
-        &format!("{scheme}://{user}:{password}@{host}/{}", db.name()),
+        &format!(
+            "{scheme}://{}:{password}@{host}/{}",
+            db.user(user),
+            db.name()
+        ),
         &format!("{pg_base}/{}", db.name()),
     )
     .await
