@@ -311,8 +311,8 @@ pub(super) async fn backup_check(
 }
 
 /// The backup that `restore` made this installation from, when its mark (the `done` row of the job `restore`) is newer
-/// than each migration in both ledgers. A mark that came with the PostgreSQL files of the backup is older: `restore`
-/// writes the ledgers of the new installation itself. `None` while PostgreSQL has no schema, so no table `job`.
+/// than each migration in both ledgers, whose rows are those of the backup. A mark from before the last migration is
+/// none. `None` while PostgreSQL has no schema, so no table `job`.
 async fn restored(store: &Store, todo: &[(Engine, &Migration)]) -> Result<Option<String>, Error> {
     if todo
         .iter()

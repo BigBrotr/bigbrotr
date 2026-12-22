@@ -14,7 +14,7 @@ The census arrives in two steps. v0.3 ships the minimal loop that every installa
 | URL rules v1 and the dial guard. Relay identity (URL rules v1) is settled with the logical model at the tag `0.10.0`; frozen at v1.0 | v0.1 |
 | The minimal census loop: the registry, the seed list, `relay add` / `block` / `unblock`, validation steps 1 to 3, the `open` + `read` check on a fresh connection every 30 min, collect's connection rows in `checks`, the canary, health and the life cycle with one evidence and one executor, the dormant re-check, the `refused` class, the `User-Agent` and the operators page; the canonical mapping (the identity map until aliases exist) | v0.3 |
 | The alias states that `import export` brings from another installation, as aliases of the canonical mapping ([data.md#import](data.md#import)); `relay alias`, the user's alias decision | v0.4 |
-| The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the `[identity]` table, the monitor-only installation | v0.5 |
+| The full census: discovery from the record and from other monitors, validation step 4 (the alias test) and the re-test per endpoint, the checks `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, the write probe, NIP-66 publication, Tor, the probe key and the use of the identity key, the keys `contact` and `nip05` of the `[identity]` table, the monitor-only installation | v0.5 |
 | I2P and Lokinet | later row (trigger: a relay population on these networks, see [networks](#networks)) |
 
 ```mermaid
@@ -969,7 +969,7 @@ User-Agent: bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:relays@examp
 
 The text is built in `net` ([collect.md#user-agent](collect.md#user-agent)): the software name, the version, the operators page, and the contact when `[identity] contact` is set. Never a browser `User-Agent` and never a random one: an operator who wants to limit or block BigBrotr can do it by this token.
 
-**The `[identity]` table** (optional; keys in [config.md](config.md)): `name`, `contact` (a URI: `https:`, `mailto:` or `nostr:npub1…`), `nip05`.
+**The `[identity]` table** (optional; keys in [config.md#identity](config.md#identity)): `name` and `licence` from v0.4, which the documents and the export folders read; `contact` (a URI: `https:`, `mailto:` or `nostr:npub1…`) and `nip05` from v0.5, which the relays see.
 
 | What the operator sees | Without `[identity]` | With `[identity]` |
 |---|---|---|
@@ -998,7 +998,7 @@ Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 11. **Contact.** The person who runs an installation: the contact in the `User-Agent`, when its user set one. The project cannot reach installations (no telemetry). It takes the report of a build that misbehaves in an issue of the repository, and it takes a relay out of the default seed list on request ([seed list](#seeds-exclude)).
 12. **What BigBrotr never does.** Pay, mine proof of work, publish without its user's setting, change its key per session, hide its `User-Agent`.
 
-Release: v0.3 (`User-Agent` without contact, the operators page), v0.5 (`[identity]`, the contact, the kind 0).
+Release: v0.3 (`User-Agent` without contact, the operators page), v0.4 (`[identity] name` and `licence`, [config.md#identity](config.md#identity)), v0.5 (`[identity] contact` and `nip05`, the kind 0).
 
 <a id="storage"></a>
 ## Where the census writes
@@ -1033,10 +1033,10 @@ Release: v0.3 (`relay`, `candidate`, `host`, `endpoint`, `relay_state_log`, `rel
 
 The same measurements, on four surfaces. This section fixes the content; the look is in [web.md](web.md) and [cli.md](cli.md).
 
-**CLI** (`--json` gives the same fields with `"format": "bigbrotr.census.status/1"`):
+**CLI** (`--json` gives the same fields with `"format": "bigbrotr.status.census/1"`):
 
 ```
-$ bigbrotr census status
+$ bigbrotr status census
 census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + read every 30 min · last 1 min 52 s
   registry   19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
   active      2,183 relays on 1,186 addresses and 64 CDN addresses
@@ -1132,7 +1132,7 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
 
 **Web** (relay page, [web.md](web.md)): URL, health, network, software, discovery date and source; a strip of the last 4 hours of rounds (answered, `limited`, failed, refused, unknown); a strip of 30 days of rounds by outcome, with the daily medians of `open` and `read` (`health_days`, from `relay_health_day`, v0.5); the latest `open`, `read` and `write` values; certificate and DNS (host-level, with the count of relays on the host); what NIP-11 declares; the aliases of the relay and its twin; the collection facts from the record (sightings, events seen only here, history covered, method).
 
-Release: v0.3 (`census status`, `relay show` and `relay show --checks`, `relay list`, `bb.relay_check_latest`, each with `open` and `read`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
+Release: v0.3 (`status census`, `relay show` and `relay show --checks`, `relay list`, `bb.relay_check_latest`, each with `open` and `read`), v0.5 (every check on these surfaces, `bb.relay_health_day`), v0.6 (HTTP and web).
 
 <a id="costs"></a>
 ## What the census costs
@@ -1180,7 +1180,7 @@ Release: v0.3 (`open` + `read`), v0.5 (the rest).
 | v0.3 | `cycle::blocked_403_daily` | a replay relay answers HTTP 403 to every upgrade: after 7 simulated days it gets one connection a day from the installation and none from collect, and `relay show` prints "refuses this installation since <date> (HTTP 403)"; a second one adds `cf-mitigated: challenge` and prints "blocked by the CDN's bot protection"; its first 101 brings collect back. A third relay on the same host keeps its live socket, which delivers, through the whole test |
 | v0.3 | `dial::both_families` | replay mode `BrokenAaaa`: the host name has an AAAA record whose address refuses TCP and an A record that answers: the relay is `up`, every census `open` row has `tcp_v6 = port-closed`, `tcp_v4 = ok`, and `ms` equals `tcp_ms + tls_ms + upgrade_ms` |
 | v0.3 | `cycle::state_log_outcomes` | over the simulated days of the tests above, `relay_state_log` holds one row per change of state, health or round outcome, equal to what `core::relay_state` computes again from `checks` (both writers, `live` rows included) and `rounds`; for each relay and day the intervals of the five outcomes, cut by the `rounds` slices, add up to the judged time of the day |
-| v0.3 | `cycle::address_counts` | 6 replay relays on 2 addresses and 3 on an address in a test CDN ranges file: `census status` and `relay list --json` print 9 relays on 2 addresses and 1 CDN address |
+| v0.3 | `cycle::address_counts` | 6 replay relays on 2 addresses and 3 on an address in a test CDN ranges file: `status census` and `relay list --json` print 9 relays on 2 addresses and 1 CDN address |
 | v0.3 | `cycle::health_needs_answer` | a replay relay that returns 101 and never answers a `REQ` becomes `flaky`, then `down`; one that answers `CLOSED auth-required:` stays `up` |
 | v0.3 | `cycle::collect_rows_by_time` | collect rows (`method = collect-v1`) of a dying relay make it `flaky`, then `down`; 9 failed collect rows inside rounds stored as `unknown` give no failed round; `relay_state_log` equals what `core::relay_state` computes again from the stored `checks` (both writers) and `rounds` |
 | v0.3 | `cycle::outage_drill` | census and collect both run; all egress of the host is dropped for 40 min: the rounds are stored as `unknown`, collect's rows of those 40 min are not evidence, and no relay changes state or health. At v0.5 the same test also proves that nothing is published |

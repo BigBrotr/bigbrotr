@@ -1327,7 +1327,7 @@ async fn pre_backup_required() {
 
 // Property: an installation that `restore` made needs no backup `pre-<version>` before the first migration after it:
 // the mark of the restore is newer than both ledgers, and the document names that backup. After that migration the
-// exception is over. Hostile: a mark that came with the data of the backup (older than the ledgers), a mark with no
+// exception is over. Hostile: a mark older than the ledgers (a restore before the last migration), a mark with no
 // id, and a `restore` row that is not done are no such mark. The target is not read for an installation with the mark
 // (its closure fails here). Source of truth: docs/spec/deploy.md#upgrade, the job rows planted here, and the ledgers.
 #[tokio::test]
