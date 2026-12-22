@@ -1345,11 +1345,11 @@ async fn round_subjects() {
 // a round stored `unknown` with `canary` `fail` keeps the relays of its `open` rows that ran, the `fail` row that the
 // canary stores `unknown` `monitor` too; a relay whose check is made again inside the round counts once; a relay of a
 // paused host, whose rows are `skip` `monitor`, is no subject, nor a row that the epoch refuses (a relay with no
-// registry row: it is not stored). No canary exists before #1759: the test writes the
-// round as the canary of docs/spec/census.md#canary would (its census `fail` rows `unknown` `monitor`, the round
-// `unknown`), through `Held::epoch` and the census writer. Source of truth: docs/spec/data.md#census-tables
-// (`subjects`), docs/spec/census.md#check-result (`skip`: the check did not run; `unknown`: the round failed the
-// canary), #canary; the rows read with SQL.
+// registry row: it is not stored). No canary exists before #1759: the test writes the round as the canary of
+// docs/spec/census.md#canary would (its census `fail` rows `unknown` `monitor`, the round `unknown`), through
+// `Held::epoch` and the census writer. Source of truth: docs/spec/data.md#census-tables (`subjects`),
+// docs/spec/census.md#check-result (`skip`: the check did not run; `unknown`: the round failed the canary), #canary;
+// the rows read with SQL.
 #[tokio::test]
 async fn round_subjects_unknown() {
     let db = TempDb::new().await;
