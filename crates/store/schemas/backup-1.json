@@ -82,12 +82,12 @@
       "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
       "type": "object",
       "properties": {
-        "ins": {
+        "insert_day": {
+          "description": "`YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the\nevents without a sighting of that day unrepaired.",
           "type": [
-            "integer",
+            "string",
             "null"
-          ],
-          "format": "int32"
+          ]
         },
         "last_acked": {
           "type": [

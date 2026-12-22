@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::cli::{Failure, KeyCmd, Out, Style, confirmed};
 use crate::date::{Date, unix_ms};
-use crate::render::form::{DOT, clock, day};
+use crate::render::form::DOT;
 
 /// The one mode of a file that a key command writes.
 const KEY_MODE: u32 = 0o600;
