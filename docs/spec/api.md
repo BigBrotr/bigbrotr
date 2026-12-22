@@ -1445,7 +1445,7 @@ Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
 | | `private` (default) | `public` |
 |---|---|---|
 | Anonymous request | `401 token-required` on every resource and page except `/login`, `/healthz` and the stylesheet | every resource and page but those of the operator |
-| Valid token or session cookie | everything | everything, including the operator view |
+| Valid token or session cookie | what the scope of the token opens: `ops` everything, `read` what the public resources serve | the same |
 | `/v1/status`, `/v1/config`, status and config pages | token | token |
 | Budget per request | operator values | operator values with a token; anonymous values otherwise ([Budget](#budget)) |
 | ClickHouse user of the request | `reader` | `reader` with a token; `reader_public` for anonymous requests |

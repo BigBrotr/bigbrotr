@@ -157,7 +157,7 @@ Care:
   restore      Restore a backup into empty engines
   upgrade      Show the next release, or move this installation to it
   migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kinds, mark, author, id
+  prune        Delete data by month, import, provenance, kinds, mark, author, id
   refetch      Fetch richer bodies of kinds after a level raise
   rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
