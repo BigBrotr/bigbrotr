@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::RelayState;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -19,7 +20,7 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Previous};
 use crate::config::Derived;
 use crate::date::unix_ms;
-use crate::status::{SETUP, setup_gaps};
+use crate::status::{SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -52,6 +53,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) disk_day: Option<i64>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
+    /// The tick that took `lock`, Unix ms.
+    pub(crate) locked_ms: i64,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`).
     pub(crate) lock_wait: Duration,
 }
@@ -64,7 +67,7 @@ impl Maintain<'_> {
     pub(crate) async fn tick(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.status(now, State::Running).await;
-        self.schema().await;
+        self.schema(now_ms).await;
         self.answers();
         if self.lock.is_none() {
             return;
@@ -81,7 +84,7 @@ impl Maintain<'_> {
             }
         }
         let evaluation = match self.evaluate(now).await {
-            Ok(e) => Some(e),
+            Ok(e) => e,
             Err(why) => {
                 tracing::warn!(error = %why, "the alert rules were not evaluated; the next tick evaluates them");
                 None
@@ -130,7 +133,7 @@ impl Maintain<'_> {
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement it lets go at once, and
     /// takes the lock again only once the row is gone (docs/spec/deploy.md#upgrade).
-    async fn schema(&mut self) {
+    async fn schema(&mut self, now_ms: i64) {
         if let Some(lock) = &self.lock {
             match lock.announced().await {
                 Ok(None) => return,
@@ -160,16 +163,14 @@ impl Maintain<'_> {
             }
         }
         match tokio::time::timeout(self.lock_wait, SchemaLock::shared(self.store, ROLE)).await {
-            Ok(Ok(lock)) => self.lock = lock,
+            Ok(Ok(lock)) => (self.lock, self.locked_ms) = (lock, now_ms),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
             }
-            // The statement of a dead migrate can hold the lock with no announcement.
-            Err(_) => {
-                tracing::warn!(
-                    "a migrate holds the schema lock: no alert rule is evaluated; the next tick tries again"
-                )
-            }
+            Err(_) => tracing::warn!(
+                waited = ?self.lock_wait,
+                "PostgreSQL did not give the schema lock in time: no alert rule is evaluated; the next tick takes it"
+            ),
         }
     }
 
@@ -266,8 +267,10 @@ impl Maintain<'_> {
         self.coordination.growth_per_day(now).await
     }
 
-    /// The rules on the rows at `now`.
-    async fn evaluate(&mut self, now: SystemTime) -> Result<Evaluation, String> {
+    /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while a role has not
+    /// ticked since: its row is from before a `migrate` or a stop of the host, and the role starts beside maintain
+    /// (docs/spec/flow.md#alerts).
+    async fn evaluate(&mut self, now: SystemTime) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
         let rows = crate::status::read(&mut self.coordination)
@@ -278,22 +281,26 @@ impl Maintain<'_> {
             .relay_statuses()
             .await
             .map_err(|e| e.to_string())?;
-        let listed = match &self.listed {
-            None => Vec::new(),
-            Some(urls) => self
-                .store
-                .census_relays()
-                .await
-                .map_err(|e| e.to_string())?
-                .relays
-                .into_iter()
-                .filter(|r| urls.contains(r.url.as_str()))
-                .map(|r| (r.id.0, r.health))
-                .collect(),
-        };
+        let mut registry = self
+            .store
+            .census_relays()
+            .await
+            .map_err(|e| e.to_string())?
+            .relays;
+        let mut listed = Vec::new();
+        if let Some(urls) = &self.listed {
+            registry.retain(|r| urls.contains(r.url.as_str()));
+            listed = registry.iter().map(|r| (r.id.0, r.health)).collect();
+        }
+        let collected = registry
+            .iter()
+            .filter(|r| r.state == RelayState::Active)
+            .filter_map(|r| i32::try_from(r.id.0).ok())
+            .collect();
         let beside = Beside {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
+            collected,
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match doctor::broken_parts(self.store).await {
                 Ok(n) => Some(n),
@@ -308,7 +315,11 @@ impl Maintain<'_> {
         };
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
-        Ok(alerts::evaluate(&inputs, &self.previous, now_ms))
+        let held_ms = now_ms - self.locked_ms;
+        if (0..STALE_MS).contains(&held_ms) && inputs.silent_for(held_ms) {
+            return Ok(None);
+        }
+        Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))
     }
 
     /// The status row of maintain at `now`: its heartbeat. A write that fails is written at the next tick.

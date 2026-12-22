@@ -549,6 +549,14 @@ fn insert_rejected_reads_the_column() {
     );
 }
 
+/// What maintain reads beside the rows when collect asks each of `relays`.
+pub(super) fn asked(relays: &[Listed]) -> Beside {
+    Beside {
+        collected: relays.iter().map(|l| l.row.tick.relay).collect(),
+        ..Beside::default()
+    }
+}
+
 /// A relay of the registry with `share` as its seen-on-no-other share.
 async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
     let id = db
@@ -611,7 +619,7 @@ async fn inputs_from_status_rows() {
     let (rows, relays) = got.unwrap();
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
-    let i = inputs(&rows, &relays, &derived(), &Beside::default(), NOW).unwrap();
+    let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
     let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
         (i.seen_on_no_other, ages, i.rejected_total),
@@ -688,7 +696,7 @@ async fn inputs_hostile_and_race() {
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
         );
-        let i = inputs(&rows, &relays, &d, &Beside::default(), NOW).unwrap();
+        let i = inputs(&rows, &relays, &d, &asked(&relays), NOW).unwrap();
         let mut want = vec!["SeenOnNoOtherHigh"];
         if stale {
             want.push("RoleDown");

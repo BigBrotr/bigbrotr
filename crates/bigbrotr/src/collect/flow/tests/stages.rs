@@ -10,7 +10,7 @@ use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
-use crate::status::stages::{Collect, MaintainSeen};
+use crate::status::stages::{Collect, MaintainSeen, NoOther};
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
 async fn part(db: &TempDb) -> Collect {
@@ -535,8 +535,15 @@ async fn collect_judges_maintain() {
     })
     .await;
     role.tick(base).await;
+    let first = part(&db).await;
     let nothing = MaintainSeen::default();
-    assert_eq!(part(&db).await.maintain, nothing, "no row of maintain");
+    assert_eq!(first.maintain, nothing, "no row of maintain");
+    // The sample of the shares counts since the first tick, with no id yet.
+    let sample = Some(NoOther {
+        since_ms: unix_ms(base),
+        enough: false,
+    });
+    assert_eq!(first.no_other, sample);
 
     let at = base + s(10);
     for (age_s, state, down) in [
@@ -546,7 +553,9 @@ async fn collect_judges_maintain() {
     ] {
         put(maintain_row(at - s(age_s), hour_ago, state)).await;
         role.tick(at).await;
-        let seen = part(&db).await.maintain;
+        let p = part(&db).await;
+        assert_eq!(p.no_other, sample, "{age_s} s {state:?}");
+        let seen = p.maintain;
         assert_eq!(
             (seen.down.as_deref(), seen.restarts),
             (down, Some(0)),

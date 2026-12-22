@@ -554,7 +554,7 @@ fn restore_takes_only_rules() {
     let i = Inputs {
         rejected_total: Some(7),
         repeated_bodies: Some(0.02),
-        seen_on_no_other: Some((9, 0.1)),
+        shares_read: true,
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -661,9 +661,9 @@ const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
     ),
     (
         "SeenOnNoOtherHigh",
-        |i| i.seen_on_no_other = Some((9, 0.5)),
-        |i| i.seen_on_no_other = None,
-        |i| i.seen_on_no_other = Some((9, 0.1)),
+        |i| (i.seen_on_no_other, i.shares_read) = (Some((9, 0.5)), true),
+        |i| (i.seen_on_no_other, i.shares_read) = (None, false),
+        |i| (i.seen_on_no_other, i.shares_read) = (None, true),
     ),
     (
         "BackupLate",

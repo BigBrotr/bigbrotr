@@ -115,6 +115,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         undelivered: Vec::new(),
         disk_day: None,
         lock: None,
+        locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
     };
     runtime.block_on(async {

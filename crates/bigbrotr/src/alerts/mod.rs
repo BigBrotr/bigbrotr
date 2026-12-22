@@ -7,7 +7,7 @@ mod eval;
 pub(crate) mod notify;
 mod rules_file;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
@@ -174,6 +174,8 @@ pub(crate) struct Inputs {
     /// The relay with the highest seen-on-no-other share (docs/spec/flow.md#sole-source), and that share; `None` while
     /// no relay has one.
     pub(crate) seen_on_no_other: Option<(i32, f64)>,
+    /// Whether `seen_on_no_other` is an answer: `None` is then "no relay has a share", else "not known yet".
+    pub(crate) shares_read: bool,
     /// The hosts refused more than once on the day of the counters, and the hosts with a status row of that day.
     pub(crate) refused_hosts: (u32, u32),
     /// Each role with a status row: collect from the part of the `governor` row, the others from `role_status`.
@@ -194,6 +196,15 @@ pub(crate) struct Inputs {
     pub(crate) scrub_failed: Option<u64>,
 }
 
+impl Inputs {
+    /// Whether a role other than maintain has not ticked in the last `ms`, and did not stop cleanly.
+    pub(crate) fn silent_for(&self, ms: i64) -> bool {
+        self.roles
+            .iter()
+            .any(|r| r.role != MAINTAIN && !r.stopped && r.age_ms > ms)
+    }
+}
+
 /// What maintain reads beside the status rows, for the rules of v0.3.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Beside {
@@ -201,6 +212,9 @@ pub(crate) struct Beside {
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
     pub(crate) listed: Vec<(u32, Health)>,
+    /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay keeps its
+    /// last share for ever.
+    pub(crate) collected: BTreeSet<i32>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) growth_per_day: Option<u64>,
@@ -327,8 +341,7 @@ pub(crate) const RULES: &[Rule] = &[
         hold_s: 0,
         at_once: None,
         exists: always,
-        // No relay has a share until collect has counted enough ids after its start.
-        read: |i, _| i.seen_on_no_other.is_some(),
+        read: |i, _| i.shares_read,
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
         fix: "`bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so",
@@ -649,6 +662,21 @@ pub(crate) fn inputs(
     {
         (m.restarts, m.restarts_known) = (n, true);
     }
+    // A share that is not a number is no share: it never hides the share of another relay.
+    let seen_on_no_other = relays
+        .iter()
+        .filter(|l| beside.collected.contains(&l.row.tick.relay))
+        .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.sole_source?))))
+        .filter(|(_, share)| share.is_finite())
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let shares_read = collect.and_then(|c| c.no_other).is_some_and(|s| {
+        if s.enough {
+            // With no share at all the rows are newer than the part: the first tick of a new collect writes them first.
+            seen_on_no_other.is_some() || beside.collected.is_empty()
+        } else {
+            now_ms.saturating_sub(s.since_ms) >= DAY_MS
+        }
+    });
     let listed_down = beside
         .listed
         .iter()
@@ -680,12 +708,8 @@ pub(crate) fn inputs(
         history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
         clock_offset_s: None,
-        // A share that is not a number is no share: it never hides the share of another relay.
-        seen_on_no_other: relays
-            .iter()
-            .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.sole_source?))))
-            .filter(|(_, share)| share.is_finite())
-            .max_by(|a, b| a.1.total_cmp(&b.1)),
+        seen_on_no_other,
+        shares_read,
         refused_hosts: refused_hosts(relays, now_ms),
         roles,
         parts: g.parts.filter(|_| fresh),

@@ -551,6 +551,13 @@ fn sole_source_of_the_last_24_hours() {
         shares.above(SOLE_SOURCE_HIGH, start + hour),
         [RelayId(1)].into()
     );
+    // Since its first copy, however far it is; the floor of this sample is 1 id.
+    let sample = |ms: i64| shares.sample(ms);
+    let since = |enough| NoOther {
+        since_ms: start,
+        enough,
+    };
+    assert_eq!(sample(start + hour), since(true));
     // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
         shares.above(SOLE_SOURCE_HIGH, start + 24 * hour),
@@ -559,13 +566,20 @@ fn sole_source_of_the_last_24_hours() {
     // A live body of the next hour drops the ids of the first one from the sample.
     shares.copy(RelayId(5), &id(11), Method::Live, true, start + 24 * hour);
     assert_eq!(shares.0.lock().unwrap().ids.len(), 5);
+    // No live body for a day: under the floor, and still since the same time.
+    assert_eq!(shares.sample(start + 48 * hour), since(false));
     // One of 4 is exactly 25%: not above.
     let even = Shares::new(Sample { every: 1, floor: 1 });
     for r in 1..=4 {
         even.copy(RelayId(r), &id(u64::from(r)), Method::Live, true, start);
     }
     assert!(even.above(SOLE_SOURCE_HIGH, start).is_empty());
-    assert!(Shares::default().above(SOLE_SOURCE_HIGH, start).is_empty());
+    let empty = Shares::default();
+    assert!(empty.above(SOLE_SOURCE_HIGH, start).is_empty());
+    // With no copy, since its first tick.
+    for now in [start, start + hour] {
+        assert_eq!(empty.sample(now), since(false));
+    }
 }
 
 /// Session ids from a counter: no PostgreSQL connection, so an actor opens its sessions while PostgreSQL refuses

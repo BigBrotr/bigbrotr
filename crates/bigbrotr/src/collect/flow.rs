@@ -40,6 +40,7 @@ use crate::config::{self, Derived};
 use crate::date::{now_ms, unix_ms};
 use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
+use crate::status::stages::NoOther;
 
 /// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
 /// subscription first past the history guard (start value).
@@ -101,6 +102,8 @@ impl Default for Shares {
 
 struct Sampled {
     sample: Sample,
+    /// Since when the sample counts, Unix ms: the first copy or the first tick.
+    since_ms: Option<i64>,
     /// The key of the process: a relay cannot choose ids that fall in the sample.
     key: RandomState,
     /// Each sampled id that live made new in the 24 h: the relay of its first copy, its hour, and whether that relay
@@ -128,6 +131,7 @@ impl Shares {
     pub(super) fn new(sample: Sample) -> Shares {
         Shares(Arc::new(Mutex::new(Sampled {
             sample,
+            since_ms: None,
             key: RandomState::new(),
             ids: HashMap::new(),
             hours: VecDeque::new(),
@@ -145,6 +149,7 @@ impl Shares {
         now_ms: i64,
     ) {
         let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        s.since_ms.get_or_insert(now_ms);
         if !s.key.hash_one(id).is_multiple_of(s.sample.every.max(1)) {
             return;
         }
@@ -163,6 +168,16 @@ impl Shares {
             .filter(|&(_, s)| s > share)
             .map(|(relay, _)| relay)
             .collect()
+    }
+
+    /// What the part of collect says of the sample at `now_ms`.
+    pub(super) fn sample(&self, now_ms: i64) -> NoOther {
+        let enough = self.of(now_ms).is_some();
+        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        NoOther {
+            since_ms: *s.since_ms.get_or_insert(now_ms),
+            enough,
+        }
     }
 
     /// The share of each relay alone on a body in the 24 h before `now_ms`; a relay that is not in the map has 0.

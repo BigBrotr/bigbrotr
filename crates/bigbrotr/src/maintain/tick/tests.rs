@@ -7,6 +7,7 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{Role, State};
 use bigbrotr_store::testkit::{self, TempDb};
 
@@ -34,6 +35,7 @@ async fn maintain<'a>(db: &'a TempDb, url: &str, courier: Courier) -> Maintain<'
         undelivered: Vec::new(),
         disk_day: None,
         lock: None,
+        locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
     }
@@ -110,7 +112,7 @@ async fn tick_writes_its_row() {
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     for (now, part_ms, down) in [
-        (NOW, NOW - 1_000, None),
+        (NOW, NOW, None),
         (
             NOW + 40_000,
             NOW + 9_000,
@@ -169,16 +171,18 @@ async fn tick_writes_its_row() {
     unlock(m).await;
 }
 
-// alerts::state_survives_a_restart. Property: over seven runs of maintain on one database, `since` of a rule that fires
+// alerts::state_survives_a_restart. Property: over eight runs of maintain on one database, `since` of a rule that fires
 // through a restart stays, and each change reaches the webhook. Run 1 fires `RepeatedBodies` and dies while the webhook
 // holds the post: run 2 posts it, with the times of run 1. The engine refuses 2 inserts while no maintain runs: run 3
 // fires `InsertRejected` at its first tick, and `RepeatedBodies` ended while it was down. Run 3 dies while the webhook
 // holds both posts: run 4 posts both ends. Run 5 posts nothing. The heartbeat goes in run 1, and not in run 2, 60 s
 // later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Run 6
-// fires `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, posts that collect is down
-// and no end of `RepeatedBodies`, whose `since` stays also once collect ticks. Source of truth: docs/spec/flow.md#alerts
-// (the alert state, one post when an alert starts and when it ends, a value that was not read, the heartbeat every 5
-// min) and #status (`InsertRejected` after a restart), the bodies the receivers read, the rows by SQL.
+// fires `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
+// collect ticks. The host stops again and collect does not come back: run 8 posts `RoleDown` 30 s after its start, and
+// its end when collect ticks. `RepeatedBodies` goes on through both runs with its `since`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, a value that was not read,
+// the 30 s of a role that starts beside maintain, the heartbeat every 5 min) and #status (`InsertRejected` after a
+// restart), the bodies the receivers read, the rows by SQL.
 #[tokio::test]
 async fn state_survives_a_restart() {
     let db = TempDb::new().await;
@@ -300,23 +304,31 @@ async fn state_survives_a_restart() {
     unlock(m).await;
 
     let seventh = sixth + 90_000;
-    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
-    for (now, kind) in [(seventh, Kind::Firing), (seventh + 10_000, Kind::Resolved)] {
-        if kind == Kind::Resolved {
-            put(counting(now, 7, 0.02)).await;
+    let eighth = seventh + 120_000;
+    // The start of the run, the first tick of collect after it, and what each tick of maintain posts.
+    let nothing: [Option<Kind>; 4] = [None; 4];
+    let late = [None, None, None, Some(Kind::Firing), Some(Kind::Resolved)];
+    for (start, back_ms, posts) in [(seventh, 10_000, &nothing[..]), (eighth, 40_000, &late[..])] {
+        let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
+        for (now, post) in (start..).step_by(10_000).zip(posts) {
+            if now >= start + back_ms {
+                put(counting(now, 7, 0.02)).await;
+            }
+            m.tick(at(now)).await;
+            if let Some(kind) = *post {
+                let d = doc(&got.recv().await.unwrap());
+                assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", kind));
+                answered(&mut m).await;
+            }
+            assert!(idle(&m.courier) && got.try_recv().is_err(), "at {now}");
+            let r = stored_row(&db, "RepeatedBodies").await;
+            assert_eq!(
+                (r.state, r.since, r.resolved_at),
+                (alert_state::State::Firing, Some(at(sixth)), None)
+            );
         }
-        m.tick(at(now)).await;
-        let d = doc(&got.recv().await.unwrap());
-        assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", kind));
-        answered(&mut m).await;
-        assert!(idle(&m.courier) && got.try_recv().is_err(), "at {now}");
-        let r = stored_row(&db, "RepeatedBodies").await;
-        assert_eq!(
-            (r.state, r.since, r.resolved_at),
-            (alert_state::State::Firing, Some(at(sixth)), None)
-        );
+        unlock(m).await;
     }
-    unlock(m).await;
 }
 
 // alerts::backup_rules_read_the_jobs. Property: with a backup target and no backup, maintain writes the first sight of
@@ -789,10 +801,10 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
 // write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job` and the repair checkpoint stay as they
 // were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
 // tables keep their engine refusal), and send no post and no heartbeat: not for `DiskLow` that ends, not for
-// `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, each change that still holds is
-// posted once and stored, with the time of the tick that saw it, `RoleDown` never, and the heartbeat goes: by the same
-// maintain when the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source
-// of truth: docs/spec/deploy.md#upgrade (step 2: "with no write but the `role_status` row of its tick") and
+// `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
+// on the old row: it posts nothing yet. With the first tick of collect each change that still holds is posted once and
+// stored, with the time of the tick that saw it, `RoleDown` never, and the heartbeat goes: by the same maintain when
+// the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source of truth: docs/spec/deploy.md#upgrade (step 2: "with no write but the `role_status` row of its tick") and
 // docs/spec/flow.md#alerts (one post when an alert starts and when it ends), the requests the receivers read, the rows
 // read here by SQL.
 #[tokio::test]
@@ -884,7 +896,11 @@ async fn migrate_under(replaced: bool) {
         .await
         .unwrap();
     assert!(!tables.is_empty(), "the engine refusal was written");
-    let after = next + 50_000;
+    m.tick(at(next + 50_000)).await;
+    assert!(m.lock.is_some());
+    assert!(idle(&m.courier), "a post before collect ticked");
+    assert_eq!(firing(&db).await, ["DiskLow"]);
+    let after = next + 60_000;
     put(counting(after, 0, 0.02)).await;
     m.tick(at(after)).await;
     let mut posts = Vec::new();
@@ -965,5 +981,76 @@ async fn no_governor_row_waits() {
         stored_row(&db, "RepeatedBodies").await.since,
         Some(at(NOW - 60_000))
     );
+    unlock(m).await;
+}
+
+// alerts::seen_on_no_other_ends. Property: `SeenOnNoOtherHigh` ends when collect knows that no relay is above 25%, and
+// only then. A NULL share of a sample that is new (a start of collect), and NULL shares beside a part that still says
+// "enough ids" (the first tick of a new collect wrote the rows and not yet its part), keep it, with its `since`; NULL
+// with a sample of 24 h ends it (the flood is over, and a small installation gets too few ids for a share). A relay
+// that collect no longer asks ends it too, though its row keeps the last share: `relay block`, the `fix` of the alert,
+// and a list that lacks the relay. A share of 25% ends it, and one above fires it again. Source of truth:
+// docs/spec/flow.md#sole-source (when a share is known) and #alerts (above 25%), the rows planted here.
+#[tokio::test]
+async fn seen_on_no_other_ends() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let mut ids = Vec::new();
+    for url in ["wss://flood.example.net", "wss://other.example.org"] {
+        let url = canonical(url).unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap();
+        ids.push((url, i32::try_from(id.0).unwrap()));
+    }
+    let [(flood, flood_id), (other, other_id)] = &ids[..] else {
+        panic!("two relays");
+    };
+    let mut now = NOW;
+    let mut tick = async |m: &mut Maintain<'_>, share: Option<f32>, age_h: i64, enough: bool| {
+        now += 10_000;
+        let of = |relay: i32, share: Option<f32>| relay_status::Tick {
+            sole_source: share,
+            ..relay_status::Tick::new(relay)
+        };
+        let rows = [of(*flood_id, share), of(*other_id, share.map(|_| 0.0))];
+        relay_status::upsert_changed(pg, at(now), &rows)
+            .await
+            .unwrap();
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - age_h * HOUR, "enough": enough });
+        row::upsert(pg, &g).await.unwrap();
+        m.tick(at(now)).await;
+        let r = stored_row(&db, "SeenOnNoOtherHigh").await;
+        (r.state, r.since.map(unix_ms), now)
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+
+    // Below the floor and young: nothing starts.
+    assert_eq!(tick(&mut m, None, 1, false).await.0, resolved);
+    let (state, since, at_ms) = tick(&mut m, Some(0.61), 2, true).await;
+    assert_eq!((state, since), (firing, Some(at_ms)));
+    for (age_h, enough) in [(0, false), (23, false), (30, true)] {
+        let r = tick(&mut m, None, age_h, enough).await;
+        assert_eq!((r.0, r.1), (firing, since), "{age_h} h, enough: {enough}");
+    }
+    assert_eq!(tick(&mut m, None, 24, false).await.0, resolved);
+
+    assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, firing);
+    assert_eq!(tick(&mut m, Some(0.25), 30, true).await.0, resolved);
+
+    assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, firing);
+    m.listed = Some(BTreeSet::from([other.as_str().to_owned()]));
+    assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, resolved);
+    m.listed = None;
+
+    assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, firing);
+    let clock = bigbrotr_store::chain::Wall;
+    // The last block leaves no relay to ask, so none is above.
+    for (url, state) in [(other, firing), (flood, resolved)] {
+        m.coordination.relay_block(url, &clock).await.unwrap();
+        let r = tick(&mut m, Some(0.61), 30, true).await;
+        assert_eq!(r.0, state, "after the block of {url:?}");
+    }
     unlock(m).await;
 }

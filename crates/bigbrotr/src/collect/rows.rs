@@ -40,7 +40,7 @@ use super::flow::{Actors, Shares, read_actors};
 use super::stages::States;
 use crate::alerts::{Starts, maintain_seen};
 use crate::date::unix_ms;
-use crate::status::stages::MaintainSeen;
+use crate::status::stages::{MaintainSeen, NoOther};
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -263,6 +263,7 @@ pub(super) struct Seen {
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     pub(super) maintain: MaintainSeen,
+    pub(super) no_other: Option<NoOther>,
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -342,6 +343,7 @@ impl Rows {
             }
         }
         seen.maintain = self.maintain.clone();
+        seen.no_other = Some(self.shares.sample(unix_ms(at)));
         seen
     }
 
