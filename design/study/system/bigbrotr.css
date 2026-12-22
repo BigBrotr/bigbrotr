@@ -1914,7 +1914,9 @@ dl.facts.screen > dd li { max-width: var(--measure); }
 dl.facts.screen > dd li + li { margin-top: var(--s-1); color: var(--ink-2); }
 dl.facts.screen > dd li .d, dl.facts.screen > dd li .q { color: var(--ink); }
 dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-left: var(--s-1); margin-right: 0; }
-@media (max-width: 560px) { dl.facts.screen > dd.role { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); } }
+/* on a phone each label of the first screen stands above its value */
+@media (max-width: 560px) { dl.facts.screen { grid-template-columns: minmax(0, 1fr); }
+  dl.facts.screen > dd.role { grid-template-columns: minmax(0, 1fr); row-gap: var(--s-1); } }
 .block > .screen + .cap { margin-top: var(--s-3); color: var(--ink); font-size: var(--text-md); line-height: var(--lh-md); }
 /* the alerts that fire, under the verdict: the fix of each is its last cell */
 .tbl.firing td code.sel { white-space: nowrap; }
