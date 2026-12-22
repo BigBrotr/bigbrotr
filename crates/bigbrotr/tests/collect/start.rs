@@ -1387,7 +1387,7 @@ async fn stuck(db: &TempDb) -> SchemaLock {
 
 /// The application names of the sessions of the roles that hold an advisory lock in shared mode in this database,
 /// sorted: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
-/// for its `batch` row (0011_batch_fence.sql), on the writer's connection, which has no name: it is no hold of a role.
+/// for its `batch` row (trigger batch_fence), on the writer's connection, which has no name: it is no hold of a role.
 async fn schema_holders(db: &TempDb) -> Vec<String> {
     db.postgres()
         .query(

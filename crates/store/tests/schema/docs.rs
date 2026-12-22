@@ -93,7 +93,7 @@ async fn schema_md_is_fresh() {
 // Property (restricted): the user reader, with only its grants, reads the same views as the admin user, and `bb.` and
 // `bigbrotr.` in a comment read as the migration wrote them, not as the names of the test database. A user that may
 // read the ledger and no view gets the refusal of the engine, never a short reference. Source of truth: the admin
-// read of the same database, the text of migrations/clickhouse/0006_reader.sql, and the grants written here.
+// read of the same database, the text of migrations/clickhouse/0001_record.sql, and the grants written here.
 #[tokio::test]
 async fn reader_reads_what_admin_reads() {
     let db = TempDb::new().await;
@@ -320,25 +320,36 @@ async fn a_running_migration_is_read_whole() {
 }
 
 // Property (race): on a database that a migration left half done, the reference is refused as behind this binary,
-// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file, the
-// state that a file stopped before its row leaves (docs/spec/data.md#migrations).
+// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file and
+// with the mark of that file, the state that a file stopped before its row leaves (docs/spec/data.md#migrations).
 #[tokio::test]
 async fn half_done_migration_is_refused() {
     let db = TempDb::new().await;
     let files = list(Engine::ClickHouse);
-    let [.., before, last] = files else {
-        panic!("two ClickHouse files at least")
+    let [earlier @ .., last] = files else {
+        panic!("no ClickHouse file")
     };
+    // The schema before the last file: 0 with the one schema file.
+    let before = earlier.last().map_or(0, |m| m.version);
     db.clickhouse()
         .query("DELETE FROM schema_migrations WHERE version = ?")
         .bind(last.version)
         .execute()
         .await
         .unwrap();
+    db.clickhouse()
+        .query_raw(&format!(
+            "ALTER TABLE schema_migrations MODIFY COMMENT 'applying {} {}'",
+            last.full_name(),
+            last.sha256()
+        ))
+        .execute()
+        .await
+        .unwrap();
     let e = docs(&db.store_as(&db.reader().await).await)
         .await
         .unwrap_err();
-    let at = format!("the clickhouse schema is at {:04}", before.version);
+    let at = format!("the clickhouse schema is at {before:04}");
     assert!(
         matches!(&e, Error::Behind { details } if details.len() == 1 && details[0].starts_with(&at)),
         "{e}"

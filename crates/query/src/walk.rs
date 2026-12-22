@@ -28,7 +28,7 @@ pub(crate) const COUNT_BATCH: usize = 500;
 /// The most key ranges in one read of `events`: 500 terms keep a statement near 60 KB, under the 256 KiB of
 /// `max_query_size`.
 const TERMS: usize = 500;
-/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0006_reader.sql): with no
+/// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind.
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
