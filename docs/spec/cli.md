@@ -101,7 +101,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `restore <id> [--from URL] [--dry-run]` | restore into empty engines | v0.3 |
 | `prune --before YYYY-MM` | drop whole months of the record ([prune](#prune)) | v0.3 |
 | `prune --import <N>` | remove every row of one import | v0.4 |
-| `prune --provenance` · `--kinds` · `--author` · `--id` | the other prune forms | v0.5 |
+| `prune --provenance` · `--kinds` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
 | `refetch --kinds <list> [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
@@ -157,7 +157,7 @@ Care:
   restore      Restore a backup into empty engines
   upgrade      Show the next release, or move this installation to it
   migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kinds, author or id
+  prune        Delete data: by month, import, provenance, kinds, mark, author, id
   refetch      Fetch richer bodies of kinds after a level raise
   rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
@@ -629,7 +629,7 @@ governor  credit 0 % for 41 min
 
 **The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on): a part of `status` takes the family name `bigbrotr.status.<part>/1`; no other rename of a command renames a document (`rebuild` prints `bigbrotr.maintain.rebuild/1`, `relay check` prints `bigbrotr.relay.probe/1`). [api.md#res-status](api.md#res-status) owns every field, those of the first screen among them: `seen`, `traffic`, `alerts_ended`, the history fields and the role state `paused`.
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (`render::golden_texts::status_of_cli_md`).
+Built today: #2411 replaces the text below, which a gate test reads (`render::golden_texts::status_of_cli_md`).
 
 ```
 $ ./bigbrotr status
@@ -651,7 +651,7 @@ alerts    BackupLate since 2027-05-11 09:52 UTC · fix: bigbrotr backup run · b
 notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 ```
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
+Built today: #2411 replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
 
 ```
 $ ./bigbrotr status --json
@@ -698,7 +698,7 @@ The registry and its rules (URL rules v1, candidates, validation, aliases, state
 
 `relay list` reads the registry (PostgreSQL), the per-relay status row of collect and the statistics tables. Every column and the footer are fields of `bigbrotr.relays/1` ([api.md#res-relays](api.md#res-relays)):
 
-Built today: `v03-app-read-texts` redraws the examples of this section, which a gate test reads (`render::golden_texts`).
+Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
 
 ```
 $ ./bigbrotr relay list
@@ -877,7 +877,7 @@ Release: v0.3 (`status census`), v0.5 (`relay discover`, the full status)
 
 The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then the presence line in the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
-Built today: `v03-app-read-texts` redraws the examples of this section, which a gate test reads (`render::golden_texts`).
+Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
 
 ```
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
@@ -1409,6 +1409,7 @@ config     wrote bigbrotr.toml.restored (the file of the backup); compare, then:
 derived    locators: maintain rebuilds them after start
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
+What a prune removed or lowered after that time is back: run those prunes again.
 NIP-66 publishing stays off until you turn it on again.
 ```
 
@@ -1426,16 +1427,17 @@ bigbrotr prune --before YYYY-MM                       (v0.3)
 bigbrotr prune --import <N>                           (v0.4)
 bigbrotr prune --provenance --before YYYY-MM          (v0.5)
 bigbrotr prune --kinds <list> [--to lean|meta] [--before YYYY-MM]   (v0.5)
+bigbrotr prune --marked --to lean|meta                (v0.5)
 bigbrotr prune --author <hex|npub>                    (v0.5)
 bigbrotr prune --id <ref>                             (v0.5)
         [--dry-run] [--confirm=<name>]
         name: the month, the import number, the kinds as typed,
-        the npub or the id
+        "marked", the npub or the id
 ```
 
 Three rules hold for every form:
 
-- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--import`, `--provenance`, `--kinds`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
+- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--kinds <list> --to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--marked` writes a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); `--import`, `--provenance`, `--kinds`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
 - **Pruned periods answer `unknown`, reason `removed`.** Each prune leaves a `removed` marker that the presence rule and the coverage read: a pruned window answers `unknown` with the reason `removed`, never "covered, 0 events" or `absent` ([data.md#presence](data.md#presence)). Sessions and census checks are never pruned.
 - **Statistics keep what was observed.** `prune` and `keep` remove rows from the record and the locators, not from the statistics tables. `prune` prints this; `bigbrotr rebuild <table> --drop-removed` removes them from a table on request ([rebuild](#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of every statistics table without the rows of import N, and the cut of later answers no longer lists N ([statistics.md#rules](statistics.md#rules)).
 
@@ -1462,6 +1464,14 @@ frees    about 9.8 GB (estimate), as maintain compacts the 61 partitions at its 
 check    bigbrotr.toml stores kind 4 as lean ✓
 Type the kinds to confirm: 4
 ✓ rewrote 12,804,117 rows to lean · queued 61 partitions · progress: bigbrotr status
+$ ./bigbrotr prune --marked --to lean
+plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
+         content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
+gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time; the current month after it has ended)
+         from the backups 35 days after that; a backup with a tag keeps it: bigbrotr backup list
+after    collect.marked = full: events that become marked from now on keep the level of their kind
+Type marked to confirm: marked
+✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
 $ ./bigbrotr prune --import 2
 plan     import 2 (archive-2024, 2027-05-20) · 3,103,208 events only from it · 9,879,959 sightings with src = 2
          events also seen by this installation or another import stay; only their src = 2 sightings go
@@ -1470,7 +1480,7 @@ Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
 
-A rewrite (`--kinds`, `--author`, `--id`, `--to`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+A rewrite (`--kinds`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
@@ -1479,7 +1489,7 @@ Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
 A level raise (for example `"30023" = "full"` after a year of `lean`) applies to new events and imports at once. Rows already stored become richer only by a refetch, because NIP-77 never lists an id the installation already holds, and a live copy of a known id is only a sighting. Until v0.5 there is no refetch, and `config check` says exactly that, with no promised row count ([config.md#change-level](config.md#change-level)).
 
-`bigbrotr refetch --kinds <list> [--since D] [--dry-run]` reads the ids of each kind of the list stored below the level the file now asks for, asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
+`bigbrotr refetch --kinds <list> [--since D] [--dry-run]` reads the ids of each kind of the list stored below the level the file now asks for, but not those of the marked events that were lowered ([data.md#marked-level](data.md#marked-level)), asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
 
 ```
 $ ./bigbrotr refetch --kinds 30023 --since 2024-01
@@ -1500,7 +1510,7 @@ Release: v0.5
 
 The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
-Built today: `v03-app-ops-texts` replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
+Built today: #2423 replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
 
 ```
 $ ./bigbrotr key show                     # v0.3 and v0.4
@@ -1596,7 +1606,7 @@ Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, 
 
 Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
-Built today: `v03-store-schema-migrate-dry-run` replaces the text below, which a gate test reads (`render::migrate`).
+Built today: #2438 replaces the text below, which a gate test reads (`render::migrate`).
 
 ```
 $ ./bigbrotr migrate --plan

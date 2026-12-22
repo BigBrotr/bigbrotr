@@ -436,10 +436,10 @@ A guard resumes when free space is above it by 1/15 of `disk_free_min` (12 GB wi
 
 **Time until the history guard: one rule.** Every estimate of the months or days left (`init`, `config check`, `status`, `DiskLow`) counts down to the history guard at the steady partition size, never to the floor of a new installation: with `auto`, 5/3 × max(10 GB, 1.2 × the largest month of the record at the rate in use). At 3 M events a day that month is 26 GB of bodies (31 days × 282 B per event, estimate), so the guard is 52 GB free ([deploy.md#disk-thresholds](deploy.md#disk-thresholds)). `init` and `config check` use the estimated rate ([#permits](#permits)); `status` and `DiskLow` use the growth of the last 7 days.
 
-**Freeing space under the guards.** There is no automatic deletion except `keep`, which the user writes ([config.md#keep](config.md#keep)); the person decides how to free space (more disk, `bigbrotr prune`, fewer kinds; [cli.md](cli.md)). The guards must not block the way out:
+**Freeing space under the guards.** There is no automatic deletion except `keep` ([config.md#keep](config.md#keep)) and the content of marked events ([config.md#marked](config.md#marked)), both off until the user writes them; the person decides how to free space (more disk, `bigbrotr prune`, fewer kinds; [cli.md](cli.md)). The guards must not block the way out:
 
 - Dropping whole partitions (`prune --before`, `keep`) frees space at once. It runs under every guard, also the collection guard.
-- A prune that rewrites (`prune` by kind, author or id, from v0.5: a lightweight delete or an insert of the poorer copy, freed only when the partition merges) needs room for one partition. It runs under the history guard, never under the collection guard: one partition at a time, smallest first, and only when free space minus the partition's size stays above the engine refusal threshold, so each rewrite returns space before the next starts.
+- A prune that rewrites (`prune` by kind, author or id, from v0.5: a lightweight delete or an insert of the poorer copy, freed only when the partition merges) needs room for one partition; `prune --marked` and the day job, which lower marked events, need room only for the rows they write ([data.md#marked-level](data.md#marked-level)). It runs under the history guard, never under the collection guard: one partition at a time, smallest first, and only when free space minus the partition's size stays above the engine refusal threshold, so each rewrite returns space before the next starts.
 - Compaction, rebuilds and imports stay stopped under both guards.
 
 `bigbrotr status disk` lists the partitions that can be dropped now, with their sizes, and says which prune forms free space now and which only above the history guard ([cli.md#status](cli.md#status)).
@@ -531,7 +531,7 @@ Release: v0.2.
 
 From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the part of the product that each measures and follow the name rule of [code.md#metrics](code.md#metrics).
 
-Built today: `v03-app-metrics-and-verdict` replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+Built today: #2421 replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect` ([#status](#status)).
 
@@ -603,7 +603,7 @@ Each rule is defined once in the code, with its condition, its severity, what it
 
 **Severity and verdict.** Each alert has one severity: `critical` (the record or a role is at risk now) or `warn` (the installation works, a person must act soon). A firing `critical` alert or a stale role makes the status verdict `fail`; any other firing alert or warning makes it `warn`; else it is `ok`. The worst event of normal use is in the first group: at the collection guard collect closes its live subscriptions and its role state is `paused`, `CollectionPaused` fires, the verdict is `fail` and the heartbeat stops, so the operator hears of it when live collection stops, not at the earlier `DiskLow` only ([cli.md#status](cli.md#status), [api.md#res-status](api.md#res-status)). **Setup gaps are not alerts**: no backup target, `notify_url` off, `heartbeat_url` off. `status` shows them on their own line (`setup  backup none · notify off · heartbeat off`), and they never set the verdict. So the default installation, which has none of the three, answers `ok` when it is healthy, and a real `warn` stays visible.
 
-Built today: `v03-app-status-parts` replaces `status --why …` and `status --stages` in the `fix` cells of the table below and of the warnings table, which a gate test reads (`alerts::tests::rules_match_spec`).
+Built today: #2410 replaces `status --why …` and `status --stages` in the `fix` cells of the table below and of the warnings table, which a gate test reads (`alerts::tests::rules_match_spec`).
 
 | Alert | Severity | Condition (start value) | What it says | Fix |
 |---|---|---|---|---|
