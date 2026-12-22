@@ -449,7 +449,7 @@ Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<vers
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
-When NIP-66 publishing is on and `name` is set, the identity key publishes a kind 0 with `name`, `nip05` and an `about` line made from the version and `contact`. Without `[identity]` no kind 0 is published (P12), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
+When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
 Release: v0.3 (the `User-Agent`), v0.5 (the table)
 
@@ -627,6 +627,7 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | origins allowed by CORS, for a third-party page that reads `/v1`; empty: no CORS headers | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode) | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"` | which read surfaces serve opens | v0.6 (`web`, `api`), v0.9 (`relay`) |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it; census and collect keep it out of the registry and of collection ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). `config check` refuses a value that the URL rules refuse, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect: restart each | v0.9 |
 
 Release: v0.6
 
