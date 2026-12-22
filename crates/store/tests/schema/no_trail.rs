@@ -259,7 +259,11 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .iter()
         .filter(|(p, _)| p.ends_with("/0001_record.sql"))
     {
+        // The statements come in the order of the text: each is found after the end of the one before it.
+        let mut end = 0;
         for statement in statements(text) {
+            let start = end + text[end..].find(statement).unwrap_or(0);
+            end = start + statement.len();
             let (words, first) = head(statement);
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             let earlier = match words.as_slice() {
@@ -268,9 +272,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
                 ["RENAME", ..] => "RENAME",
                 _ => continue,
             };
-            // `statement` is a part of `text`: its place there gives the line.
-            let at = statement.as_ptr() as usize - text.as_ptr() as usize + first;
-            let line = text[..at].matches('\n').count() + 1;
+            let line = text[..start + first].matches('\n').count() + 1;
             out.push(format!(
                 "{path}:{line}: rule 1: {earlier} is a statement for an earlier state of the schema"
             ));
