@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{Verdict, VerdictState};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
-use super::{Inputs, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
+use super::{Inputs, MAINTAIN, RESTARTS_MS, RULES, RoleRow, Rule, Severity, rule};
 
 /// The rule that compares an engine counter with its last reading, which its row keeps.
 const COUNTED: &str = "InsertRejected";
@@ -21,21 +21,29 @@ pub(crate) struct Previous {
     /// The column `rejected` of the `governor` row at the last reading that had one.
     rejected: Option<u64>,
     starts: Starts,
-    /// The first evaluation of this process, Unix ms: `starts` holds no start before it.
-    first_ms: Option<i64>,
 }
 
-/// Per role: the start of its run at the last reading, and when each start of the last 10 min was seen.
+/// The starts of the roles as the ticks of this process saw them.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Starts(BTreeMap<&'static str, (i64, VecDeque<i64>)>);
+pub(crate) struct Starts {
+    /// The first reading, Unix ms: no start before it is here.
+    first_ms: Option<i64>,
+    /// Per role: the start of its run at the last reading, and when each start of the last 10 min was seen.
+    roles: BTreeMap<&'static str, (i64, VecDeque<i64>)>,
+}
 
 impl Starts {
     /// Takes the starts of `roles` as read at `now_ms`, and gives each its starts of the last 10 min. The first
     /// reading of a role is no start: nothing tells whether it is one.
-    pub(super) fn count(&mut self, roles: &mut [RoleRow], now_ms: i64) {
+    pub(super) fn count<'a>(
+        &mut self,
+        roles: impl IntoIterator<Item = &'a mut RoleRow>,
+        now_ms: i64,
+    ) {
+        let first = *self.first_ms.get_or_insert(now_ms);
         for r in roles {
             let (since, seen) = self
-                .0
+                .roles
                 .entry(r.role)
                 .or_insert_with(|| (r.since_ms, VecDeque::new()));
             if *since != r.since_ms {
@@ -46,6 +54,7 @@ impl Starts {
                 seen.pop_front();
             }
             r.restarts = seen.len();
+            r.restarts_known |= now_ms - first > RESTARTS_MS;
         }
     }
 }
@@ -172,9 +181,8 @@ impl Previous {
     }
 
     /// The inputs with what only the ticks before tell, and the memory of this tick: the rejected inserts since the
-    /// last reading (a value below it is a server restart: the new value), and the starts of each role in the last 10
-    /// min. The count misses no start once this process has read the roles for 10 min, or when no run is younger than
-    /// that; the run of maintain is not looked at, because it is as young as `first_ms`.
+    /// last reading (a value below it is a server restart: the new value), and the starts of each role but maintain in
+    /// the last 10 min: this process sees one start of maintain, its own.
     fn count(&self, i: &Inputs, now_ms: i64) -> (Inputs, Previous) {
         let mut next = self.clone();
         let mut counted = i.clone();
@@ -184,13 +192,8 @@ impl Previous {
             _ => None,
         };
         next.rejected = i.rejected_total.or(self.rejected);
-        next.starts.count(&mut counted.roles, now_ms);
-        let first = *next.first_ms.get_or_insert(now_ms);
-        counted.restarts_known = now_ms - first > RESTARTS_MS
-            || counted
-                .roles
-                .iter()
-                .all(|r| r.role == "maintain" || now_ms - r.since_ms > RESTARTS_MS);
+        let others = counted.roles.iter_mut().filter(|r| r.role != MAINTAIN);
+        next.starts.count(others, now_ms);
         (counted, next)
     }
 }
@@ -211,9 +214,9 @@ fn severity(r: &Rule) -> alert_state::Severity {
 /// for the hold time of the rule, a clause `at_once` at once; a firing rule ends at the first tick its condition does
 /// not hold. `since` is the instant the rule fired and never moves while it fires; `resolved_at` the instant it ended.
 /// A rule that does not exist here (a backup rule with no target) has no row, and ends when it fired before. A rule
-/// fires on while the reading that can end it is missing. The verdict: `fail` when a
-/// `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning fires, else `ok`; its
-/// reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
+/// that fires goes on, with its row as it was, at a tick that did not read its input (`Rule::read`). The verdict:
+/// `fail` when a `critical` rule fires (a stale role is `RoleDown`), `warn` when any other rule or warning fires, else
+/// `ok`; its reason is the first firing `critical` rule in the order of `RULES`, else the first firing one.
 pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     let (i, mut next) = prev.count(i, now_ms);
     let hold_ms = |r: &Rule| i64::try_from(r.hold_s.saturating_mul(1000)).unwrap_or(i64::MAX);

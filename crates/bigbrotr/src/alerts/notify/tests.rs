@@ -392,6 +392,7 @@ async fn heartbeat_stops_when_unhealthy() {
         stopped: false,
         since_ms: NOW,
         restarts: 0,
+        restarts_known: true,
     }];
     let mut beats = Vec::new();
     let mut prev = Previous::default();

@@ -10,7 +10,7 @@ use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
-use crate::status::stages::Collect;
+use crate::status::stages::{Collect, MaintainSeen};
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
 async fn part(db: &TempDb) -> Collect {
@@ -504,8 +504,9 @@ fn maintain_row(
 // verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old, a row `stopped` a
 // day ago, no row, or only an old row of census, the part names nothing and the verdict is `ok`. The fourth start of
 // maintain that collect sees in 10 min is down too, also while each row is fresh, and 10 min after the last it is not.
-// Race: maintain writes its row while collect reads it; the read sees one of the two rows whole. Restricted: a tick that
-// cannot read the table names nothing and still writes its part. Source of truth: docs/spec/flow.md#alerts (collect
+// The part gives that count once no start can be missing from it, and before that only past the limit. Race: maintain
+// writes its row while collect reads it; the read sees one of the two rows whole. Restricted: a tick that cannot read
+// the table says what the last one said, and still writes its part. Source of truth: docs/spec/flow.md#alerts (collect
 // evaluates only `RoleDown` for maintain; the 30 s, `stopped`, more than 3 restarts in 10 min; the fix), the rows here.
 #[tokio::test]
 async fn collect_judges_maintain() {
@@ -527,7 +528,8 @@ async fn collect_judges_maintain() {
     })
     .await;
     role.tick(base).await;
-    assert_eq!(part(&db).await.maintain_down, None, "no row of maintain");
+    let nothing = MaintainSeen::default();
+    assert_eq!(part(&db).await.maintain, nothing, "no row of maintain");
 
     let at = base + s(10);
     for (age_s, state, down) in [
@@ -537,8 +539,12 @@ async fn collect_judges_maintain() {
     ] {
         put(maintain_row(at - s(age_s), hour_ago, state)).await;
         role.tick(at).await;
-        let carried = part(&db).await.maintain_down;
-        assert_eq!(carried.as_deref(), down, "{age_s} s {state:?}");
+        let seen = part(&db).await.maintain;
+        assert_eq!(
+            (seen.down.as_deref(), seen.restarts),
+            (down, Some(0)),
+            "{age_s} s {state:?}"
+        );
         let rows = status::read(&mut c).await.unwrap();
         let v = status::build(&rows, &derived, unix_ms(at))
             .unwrap()
@@ -560,31 +566,40 @@ async fn collect_judges_maintain() {
         let at = at + s(10 * n);
         put(maintain_row(at, at, State::Running)).await;
         role.tick(at).await;
-        let down = (n == 4).then_some("maintain restarted 4 times in 10 min");
-        assert_eq!(part(&db).await.maintain_down.as_deref(), down, "start {n}");
+        let down = (n == 4).then(|| "maintain restarted 4 times in 10 min".to_owned());
+        let restarts = (n == 4).then_some(4);
+        assert_eq!(
+            part(&db).await.maintain,
+            MaintainSeen { down, restarts },
+            "start {n}"
+        );
     }
     let later = at + s(40 + 601);
     put(maintain_row(later, at + s(40), State::Running)).await;
     role.tick(later).await;
-    assert_eq!(part(&db).await.maintain_down, None);
+    let seen = part(&db).await.maintain;
+    assert_eq!((seen.down, seen.restarts), (None, Some(0)));
 
     let at = later + s(100);
     let ticked = maintain_row(at, hour_ago, State::Running);
     let (wrote, ()) = tokio::join!(upsert(db.postgres(), &ticked), role.tick(at));
     wrote.unwrap();
-    let carried = part(&db).await.maintain_down;
+    let carried = part(&db).await.maintain.down;
     assert!(
         [None, Some("maintain status row 100 s old".to_owned())].contains(&carried),
         "{carried:?}"
     );
 
     put(maintain_row(at - s(31), hour_ago, State::Running)).await;
+    role.tick(at).await;
     db.postgres()
         .batch_execute("ALTER TABLE role_status RENAME TO away")
         .await
         .unwrap();
     role.tick(at + s(10)).await;
     let c = part(&db).await;
-    assert_eq!((c.at_ms, c.maintain_down), (unix_ms(at + s(10)), None));
+    assert_eq!(c.at_ms, unix_ms(at + s(10)));
+    let last = Some("maintain status row 31 s old");
+    assert_eq!(c.maintain.down.as_deref(), last);
     role.stop().await;
 }

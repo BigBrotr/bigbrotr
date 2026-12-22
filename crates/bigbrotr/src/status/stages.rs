@@ -12,10 +12,8 @@ pub(crate) struct Collect {
     pub(crate) at_ms: i64,
     /// The start of this collect, Unix ms.
     pub(crate) since_ms: i64,
-    /// The value of `RoleDown` for maintain at this tick, the one rule that collect evaluates
-    /// (docs/spec/flow.md#alerts); absent while maintain is not down.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) maintain_down: Option<String>,
+    #[serde(default)]
+    pub(crate) maintain: MaintainSeen,
     pub(crate) relays: CollectRelays,
     pub(crate) ingest: Ingest,
     pub(crate) lag: Lag,
@@ -23,6 +21,17 @@ pub(crate) struct Collect {
     pub(crate) memory: Memory,
     pub(crate) history: History,
     pub(crate) stages: Stages,
+}
+
+/// What collect says of maintain, for which it evaluates `RoleDown` (docs/spec/flow.md#alerts).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MaintainSeen {
+    /// The value of the rule; `None` while maintain is not down.
+    pub(crate) down: Option<String>,
+    /// The starts of maintain in the last 10 min, which maintain cannot count itself; `None` while collect can have
+    /// missed one.
+    pub(crate) restarts: Option<usize>,
 }
 
 /// The lags that collect measures, each a p95 of the last minute, in seconds.

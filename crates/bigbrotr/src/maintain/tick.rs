@@ -63,7 +63,9 @@ impl Maintain<'_> {
         let now_ms = unix_ms(now);
         self.status(now, State::Running).await;
         self.schema().await;
-        if let Some(boot_id) = &self.boot_id {
+        if let Some(boot_id) = &self.boot_id
+            && self.may_write()
+        {
             match repair::run(self.store, boot_id, now).await {
                 Ok(c) if c.marked > 0 || !c.queued.is_empty() => {
                     tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
@@ -112,6 +114,9 @@ impl Maintain<'_> {
         }
         self.courier
             .send(verdict.map(|v| (&changes[..], v)), beat, now_ms);
+        if !self.may_write() {
+            return;
+        }
         match disk::apply_engine_setting(self.store, self.disk_free_min).await {
             Ok(tables) if !tables.is_empty() => {
                 tracing::info!(?tables, "engine refusal of disk_free_min written")
@@ -161,6 +166,12 @@ impl Maintain<'_> {
         }
     }
 
+    /// Whether this tick writes more than the status row of maintain: not while a `migrate` waits or applies, for which
+    /// maintain let go of the schema lock (docs/spec/deploy.md#upgrade, step 2).
+    fn may_write(&self) -> bool {
+        self.lock.is_some()
+    }
+
     /// The clean stop at `now`: the answers of the targets that came back go into the alert state, and the status row
     /// says `stopped`. A post still on its way goes again after the next start.
     pub(crate) async fn stop(&mut self, now: SystemTime) {
@@ -179,10 +190,10 @@ impl Maintain<'_> {
         }
     }
 
-    /// Writes the state of the rules and the last heartbeat request into `alert_state`. A write that fails is written
-    /// whole at the next tick.
+    /// Writes the state of the rules and the last heartbeat request into `alert_state`. What a tick did not write, the
+    /// next one writes whole.
     async fn write_alerts(&self) {
-        if !self.loaded {
+        if !self.loaded || !self.may_write() {
             return;
         }
         let rows: Vec<Alert> = self
@@ -214,7 +225,9 @@ impl Maintain<'_> {
         if !self.target {
             return Ok(None);
         }
-        if let Err(e) = self.coordination.backup_target_seen(now).await {
+        if self.may_write()
+            && let Err(e) = self.coordination.backup_target_seen(now).await
+        {
             tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
         }
         let facts = self.coordination.backup_facts().await?;
@@ -228,10 +241,11 @@ impl Maintain<'_> {
         }))
     }
 
-    /// The growth of the last 7 days at `now`, after the first tick of a UTC day wrote the size of the tables.
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC day that may write wrote the size of the
+    /// tables.
     async fn growth(&mut self, now: SystemTime) -> Result<Option<u64>, Error> {
         let today = unix_ms(now).div_euclid(DAY_MS);
-        if self.disk_day != Some(today) {
+        if self.disk_day != Some(today) && self.may_write() {
             let written = match disk::partitions(self.store).await {
                 Ok(parts) => {
                     let bytes = parts

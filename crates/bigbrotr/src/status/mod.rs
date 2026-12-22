@@ -310,7 +310,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     });
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
     // What collect says of maintain is as old as its part: a stale collect says nothing of now.
-    let maintain_down = !stale && collect.as_ref().is_some_and(|c| c.maintain_down.is_some());
+    let maintain_down = !stale && collect.as_ref().is_some_and(|c| c.maintain.down.is_some());
     let setup = setup(&rows.roles);
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);

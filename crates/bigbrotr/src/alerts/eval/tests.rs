@@ -554,6 +554,7 @@ fn restore_takes_only_rules() {
     let i = Inputs {
         rejected_total: Some(7),
         repeated_bodies: Some(0.02),
+        sole_source: Some((9, 0.1)),
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -602,32 +603,166 @@ fn restore_takes_only_rules() {
     }
 }
 
-// alerts::a_reading_that_fails_ends_no_alert. Property: at a tick that could not read the broken parts, a firing
-// `RecordPartBroken` stays as it was, with no change to post, and the verdict stays `fail`; one that does not fire has
-// its row and does not start. At the next tick that reads them the rule follows the count again. Source of truth:
-// docs/spec/flow.md#alerts (the alert state: a reading that failed).
+type Edit = fn(&mut Inputs);
+
+/// The backup facts of a backup of `age_ms`, with `chain_bad` bad chains.
+fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
+    Some(Backup {
+        age_ms,
+        none_done: false,
+        chain_bad,
+    })
+}
+
+/// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
+/// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
+const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
+    (
+        "LiveLagHigh",
+        |i| i.live_lag_p95_s = Some(9.0),
+        |i| i.live_lag_p95_s = None,
+        |i| i.live_lag_p95_s = Some(1.0),
+    ),
+    (
+        "HistoryCreditZero",
+        |i| i.credit = Some(0),
+        |i| i.credit = None,
+        |i| i.credit = Some(1),
+    ),
+    (
+        "InsertRejected",
+        |i| i.rejected_total = Some(2),
+        |i| i.rejected_total = None,
+        |i| i.rejected_total = Some(2),
+    ),
+    (
+        "RepeatedBodies",
+        |i| i.repeated_bodies = Some(0.02),
+        |i| i.repeated_bodies = None,
+        |i| i.repeated_bodies = Some(0.0),
+    ),
+    (
+        "DiskLow",
+        |i| i.disk_free = Some(19_000_000_000),
+        |i| i.disk_free = None,
+        |i| i.disk_free = Some(3_000_000_000_000),
+    ),
+    (
+        "DiskLow",
+        |i| i.growth_per_day = Some(1_000_000_000_000),
+        |i| i.growth_per_day = None,
+        |i| i.growth_per_day = Some(1),
+    ),
+    (
+        "ClockOffset",
+        |i| i.clock_offset_s = Some(0.5),
+        |i| i.clock_offset_s = None,
+        |i| i.clock_offset_s = Some(0.0),
+    ),
+    (
+        "SoleSourceHigh",
+        |i| i.sole_source = Some((9, 0.5)),
+        |i| i.sole_source = None,
+        |i| i.sole_source = Some((9, 0.1)),
+    ),
+    (
+        "BackupLate",
+        |i| i.backup = backup(Some(27 * 3_600_000), Some(0)),
+        |i| i.backup = backup(None, Some(0)),
+        |i| i.backup = backup(Some(0), Some(0)),
+    ),
+    (
+        "BackupVerifyFailed",
+        |i| i.backup = backup(Some(0), Some(1)),
+        |i| i.backup = backup(Some(0), None),
+        |i| i.backup = backup(Some(0), Some(0)),
+    ),
+    (
+        "RecordPartBroken",
+        |i| i.record_parts_broken = Some(2),
+        |i| i.record_parts_broken = None,
+        |i| i.record_parts_broken = Some(0),
+    ),
+    (
+        "ScrubFailed",
+        |i| i.scrub_failed = Some(1),
+        |i| i.scrub_failed = None,
+        |i| i.scrub_failed = Some(0),
+    ),
+    // A fresh row with no key is a reading: no writer uses a limit.
+    (
+        "CommitSlow",
+        |i| i.commit_limit_ms = Some(15_000),
+        |i| (i.fresh, i.commit_limit_ms) = (false, None),
+        |i| (i.fresh, i.commit_limit_ms) = (true, None),
+    ),
+    (
+        "PartsHigh",
+        |i| i.parts = Some(400.0),
+        |i| i.parts = None,
+        |i| i.parts = Some(87.0),
+    ),
+    (
+        "ChainSlow",
+        |i| i.chain = Some(0.6),
+        |i| i.chain = None,
+        |i| i.chain = Some(0.1),
+    ),
+];
+
+// alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
+// its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
+// is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
+// fire starts at no such tick. Every rule is in the table but three: the rows of `RefusedHigh` and `ListedRelayDown`
+// always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert"), the review of these inputs.
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
-    let with = |n: Option<u64>| Inputs {
-        record_parts_broken: n,
-        ..calm()
-    };
-    let blank = evaluate(&with(None), &Previous::default(), NOW);
-    assert_eq!(row(&blank.next, "RecordPartBroken").since, None);
-    let broken = evaluate(&with(Some(2)), &blank.next, NOW + 10_000).next;
-    assert_eq!(firing(&broken), ["RecordPartBroken"]);
-    let unread = evaluate(&with(None), &broken, NOW + 20_000);
-    assert_eq!(
-        row(&unread.next, "RecordPartBroken"),
-        row(&broken, "RecordPartBroken")
-    );
-    assert!(unread.changes.is_empty());
-    assert_eq!(unread.verdict.state, VerdictState::Fail);
-    let ended = evaluate(&with(Some(0)), &unread.next, NOW + 30_000);
-    assert_eq!(
-        row(&ended.next, "RecordPartBroken").resolved_at,
-        Some(at(NOW + 30_000))
-    );
+    let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
+    names.extend(["RefusedHigh", "ListedRelayDown", "RoleDown"]);
+    names.sort_unstable();
+    names.dedup();
+    let mut all: Vec<&str> = RULES.iter().map(|r| r.name).collect();
+    all.sort_unstable();
+    assert_eq!(names, all, "a rule that says nothing of its input");
+
+    for (name, fire, unread, fine) in INPUTS {
+        let mut i = calm();
+        unread(&mut i);
+        let blank = evaluate(&i, &Previous::default(), NOW);
+        assert_eq!(firing(&blank.next), Vec::<&str>::new(), "{name}");
+        let mut i = calm();
+        let mut fired = evaluate(&i, &Previous::default(), NOW);
+        fire(&mut i);
+        let hold_ms = i64::try_from(rule(name).unwrap().hold_s).unwrap() * 1_000;
+        let mut now = NOW + 10_000;
+        fired = evaluate(&i, &fired.next, now);
+        if firing(&fired.next).is_empty() {
+            now += hold_ms;
+            fired = evaluate(&i, &fired.next, now);
+        }
+        assert_eq!(firing(&fired.next), [name]);
+        let before = row(&fired.next, name).clone();
+
+        unread(&mut i);
+        let rows = fired.next.rows().into_iter().cloned().collect();
+        for start in [fired.next.clone(), Previous::restore(rows)] {
+            let mut prev = start;
+            for k in 1..=3 {
+                let e = evaluate(&i, &prev, now + k * 10_000);
+                assert_eq!(row(&e.next, name), &before, "{name}, tick {k}");
+                assert!(e.changes.is_empty(), "{name}, tick {k}");
+                assert_eq!(e.verdict, fired.verdict, "{name}, tick {k}");
+                prev = e.next;
+            }
+            let mut i = i.clone();
+            fine(&mut i);
+            let end = now + 40_000;
+            let e = evaluate(&i, &prev, end);
+            assert_eq!(row(&e.next, name).resolved_at, Some(at(end)), "{name}");
+            assert_eq!(e.changes.len(), 1, "{name}");
+        }
+    }
 }
 
 // alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the

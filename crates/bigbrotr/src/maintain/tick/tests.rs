@@ -84,6 +84,15 @@ async fn firing(db: &TempDb) -> Vec<String> {
         .collect()
 }
 
+/// Waits for the next answer of a target and keeps it as the next tick would.
+async fn answered(m: &mut Maintain<'_>) {
+    let a = m.courier.answer().await;
+    if let Sent::Notify { doc, change_ms, .. } = a.sent {
+        m.previous
+            .delivered(&doc.alert, change_ms, a.at_ms, a.error);
+    }
+}
+
 fn doc(got: &Got) -> NotifyDoc {
     serde_json::from_slice(&got.body).unwrap()
 }
@@ -160,14 +169,16 @@ async fn tick_writes_its_row() {
     unlock(m).await;
 }
 
-// alerts::state_survives_a_restart. Property: over five runs of maintain on one database, `since` of a rule that fires
+// alerts::state_survives_a_restart. Property: over seven runs of maintain on one database, `since` of a rule that fires
 // through a restart stays, and each change reaches the webhook. Run 1 fires `RepeatedBodies` and dies while the webhook
 // holds the post: run 2 posts it, with the times of run 1. The engine refuses 2 inserts while no maintain runs: run 3
 // fires `InsertRejected` at its first tick, and `RepeatedBodies` ended while it was down. Run 3 dies while the webhook
 // holds both posts: run 4 posts both ends. Run 5 posts nothing. The heartbeat goes in run 1, and not in run 2, 60 s
-// later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Source of
-// truth: docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, the heartbeat every
-// 5 min) and #status (`InsertRejected` after a restart), the bodies the receivers read, the rows by SQL.
+// later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Run 6
+// fires `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, posts that collect is down
+// and no end of `RepeatedBodies`, whose `since` stays also once collect ticks. Source of truth: docs/spec/flow.md#alerts
+// (the alert state, one post when an alert starts and when it ends, a value that was not read, the heartbeat every 5
+// min) and #status (`InsertRejected` after a restart), the bodies the receivers read, the rows by SQL.
 #[tokio::test]
 async fn state_survives_a_restart() {
     let db = TempDb::new().await;
@@ -200,9 +211,7 @@ async fn state_survives_a_restart() {
             &"2027-05-12T08:54:03Z".to_owned()
         )
     );
-    let answered = m.courier.answer().await;
-    m.previous
-        .delivered("RepeatedBodies", NOW, answered.at_ms, answered.error);
+    answered(&mut m).await;
     m.stop(at(second + 5_000)).await;
     assert!(beat.try_recv().is_err(), "a heartbeat 60 s after the last");
     let r = stored_row(&db, "RepeatedBodies").await;
@@ -266,23 +275,47 @@ async fn state_survives_a_restart() {
     );
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     for _ in 0..3 {
-        let a = m.courier.answer().await;
-        if let Sent::Notify { doc, change_ms, .. } = a.sent {
-            m.previous
-                .delivered(&doc.alert, change_ms, a.at_ms, a.error);
-        }
+        answered(&mut m).await;
     }
     m.stop(at(fourth + 5_000)).await;
     unlock(m).await;
 
     let fifth = NOW + 310_000;
     put(counting(fifth, 7, 0.0)).await;
-    let mut m = maintain(&db, &url, courier(Some(hook), Some(beats))).await;
+    let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats))).await;
     m.tick(at(fifth)).await;
     assert!(idle(&m.courier), "a change posted twice");
     assert_eq!(firing(&db).await, Vec::<String>::new());
     let r = stored_row(&db, "heartbeat").await;
     assert_eq!((r.notified_at, r.notify_error), (Some(at(fourth)), None));
+    unlock(m).await;
+
+    let sixth = NOW + 320_000;
+    put(counting(sixth, 7, 0.02)).await;
+    let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
+    m.tick(at(sixth)).await;
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    answered(&mut m).await;
+    m.stop(at(sixth + 5_000)).await;
+    unlock(m).await;
+
+    let seventh = sixth + 90_000;
+    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
+    for (now, kind) in [(seventh, Kind::Firing), (seventh + 10_000, Kind::Resolved)] {
+        if kind == Kind::Resolved {
+            put(counting(now, 7, 0.02)).await;
+        }
+        m.tick(at(now)).await;
+        let d = doc(&got.recv().await.unwrap());
+        assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", kind));
+        answered(&mut m).await;
+        assert!(idle(&m.courier) && got.try_recv().is_err(), "at {now}");
+        let r = stored_row(&db, "RepeatedBodies").await;
+        assert_eq!(
+            (r.state, r.since, r.resolved_at),
+            (alert_state::State::Firing, Some(at(sixth)), None)
+        );
+    }
     unlock(m).await;
 }
 
@@ -617,4 +650,254 @@ async fn two_maintains_write_whole_ticks() {
     }
     unlock(a).await;
     unlock(b).await;
+}
+
+// alerts::warnings_wake_nobody. Property: with a webhook on, no change of a warning is posted: `ChainSlow` that an
+// earlier maintain left firing with no post, `PartsHigh` that starts after its 10 min, and the end of both; their rows
+// are written as those of an alert. A tick of a governor whose engine did not answer (P and L are NULL in a fresh row)
+// ends neither. An alert of the next tick is posted, so the webhook was on. Source of truth: docs/spec/flow.md#alerts
+// ("Two warnings wake nobody"; a value that was not read), the requests the receiver read, the rows by SQL.
+#[tokio::test]
+async fn warnings_wake_nobody() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let left = Alert {
+        alert: "ChainSlow".to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW - 60_000)),
+        value: Some("chain 60% of the epoch".to_owned()),
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    };
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
+    m.coordination.put_alerts(&[left]).await.unwrap();
+    let both: &[&str] = &["ChainSlow", "PartsHigh"];
+    for (ms, p, l, fires) in [
+        (NOW, Some(400.0), Some(0.6), &both[..1]),
+        (NOW + 600_000, Some(400.0), Some(0.6), both),
+        (NOW + 610_000, None, None, both),
+        (NOW + 620_000, Some(87.0), Some(0.16), &[]),
+    ] {
+        let mut g = collect(ms, ms);
+        (g.p, g.l) = (p, l);
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(ms)).await;
+        assert_eq!(firing(&db).await, fires, "at {ms}");
+        assert!(idle(&m.courier), "a post of a warning at {ms}");
+    }
+    assert_eq!(
+        stored_row(&db, "ChainSlow").await.since,
+        Some(at(NOW - 60_000))
+    );
+    let last = NOW + 630_000;
+    row::upsert(db.postgres(), &counting(last, 0, 0.02))
+        .await
+        .unwrap();
+    m.tick(at(last)).await;
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    assert!(got.try_recv().is_err());
+    unlock(m).await;
+}
+
+// alerts::restarts_of_maintain_stop_the_heartbeat. Property: when the part of collect counts 4 starts of maintain in 10
+// min, maintain itself fires `RoleDown`, posts it once and sends no heartbeat, as `status` says `fail` on the same
+// part; the next maintain goes on with it while a collect that started again has no count, with no second post and no
+// heartbeat; with a count of 3 it ends, with one post, and the heartbeat goes. What collect said of the age of the row
+// of maintain, and a count in a part older than 30 s, fire nothing for maintain. Source of truth: docs/spec/flow.md
+// #alerts (`RoleDown`; the heartbeat goes "while the status verdict is not `fail`"), the requests the receivers read.
+#[tokio::test]
+async fn restarts_of_maintain_stop_the_heartbeat() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let (beats, mut beat) = receiver(Answering::Status(200)).await;
+    let put = async |ms: i64, part_ms: i64, down: Option<&str>, restarts: Option<u32>| {
+        let mut g = collect(ms, part_ms);
+        g.stages["collect"]["maintain"] = serde_json::json!({ "down": down, "restarts": restarts });
+        row::upsert(db.postgres(), &g).await.unwrap();
+    };
+    let again = Some("maintain restarted 4 times in 10 min");
+
+    put(NOW, NOW, again, Some(4)).await;
+    let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap())
+        .await
+        .unwrap();
+    let view = crate::status::build(&rows, &derived(), NOW).unwrap();
+    assert_eq!(view.doc.verdict.reason.as_deref(), Some("RoleDown"));
+    let targets = || courier(Some(hook.clone()), Some(beats.clone()));
+    let mut m = maintain(&db, &url, targets()).await;
+    m.tick(at(NOW)).await;
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!(
+        (d.alert.as_str(), d.kind, Some(d.value.as_str())),
+        ("RoleDown", Kind::Firing, again)
+    );
+    assert_eq!(d.verdict, bigbrotr_core::doc::VerdictState::Fail);
+    answered(&mut m).await;
+    m.stop(at(NOW + 5_000)).await;
+    unlock(m).await;
+
+    let mut m = maintain(&db, &url, targets()).await;
+    m.since = at(NOW + 110_000);
+    let second = NOW + 120_000;
+    put(second, second, None, None).await;
+    m.tick(at(second)).await;
+    assert_eq!(
+        stored_row(&db, "RoleDown").await.value.as_deref(),
+        again,
+        "a count that nobody made ended it"
+    );
+    assert_eq!(firing(&db).await, ["RoleDown"]);
+    assert!(idle(&m.courier), "a second post");
+    assert!(beat.try_recv().is_err(), "a heartbeat in `fail`");
+
+    let third = NOW + 130_000;
+    put(third, third, None, Some(3)).await;
+    m.tick(at(third)).await;
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Resolved));
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+
+    let fourth = NOW + 140_000;
+    put(
+        fourth,
+        fourth,
+        Some("maintain status row 40 s old"),
+        Some(1),
+    )
+    .await;
+    m.tick(at(fourth)).await;
+    assert_eq!(firing(&db).await, Vec::<String>::new());
+    let fifth = NOW + 180_000;
+    put(fifth, fourth, again, Some(4)).await;
+    m.tick(at(fifth)).await;
+    assert_eq!(
+        stored_row(&db, "RoleDown").await.value.as_deref(),
+        Some("collect status row 40 s old")
+    );
+    unlock(m).await;
+}
+
+// alerts::a_migrate_holds_the_writes. Property: while a `migrate` is announced, a tick of maintain and its clean stop
+// write the `role_status` row and nothing else: `alert_state`, `disk_day`, `job` and the repair checkpoint stay as they
+// were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
+// tables keep their engine refusal; the rules and the posts go on. The first tick after the announcement is gone writes
+// each of them, the state with the `since` of the tick that fired. Source of truth: docs/spec/deploy.md#upgrade (step
+// 2: "with no write but the `role_status` row of its tick"), the rows read here by SQL.
+#[tokio::test]
+async fn a_migrate_holds_the_writes() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let pg = db.postgres();
+    // Every row of these tables, as text.
+    let written = async || -> Vec<String> {
+        let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
+                   UNION ALL SELECT 'disk_day ' || t::text FROM disk_day t \
+                   UNION ALL SELECT 'job ' || t::text FROM job t \
+                   UNION ALL SELECT 'marked_day ' || t::text FROM marked_day t ORDER BY 1";
+        let rows = pg.query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let of = |rows: &[String], table: &str| rows.iter().filter(|r| r.starts_with(table)).count();
+    let refusal = DiskFreeMin::Bytes(20_000_000_000);
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
+    row::upsert(pg, &counting(NOW, 0, 0.0)).await.unwrap();
+    m.tick(at(NOW)).await;
+    let before = written().await;
+    assert_eq!((of(&before, "disk_day"), of(&before, "job")), (1, 0));
+
+    // The key of `migrate` ("bbmigrat") held by a session that began before the row.
+    pg.batch_execute(
+        "SELECT pg_advisory_lock(x'62626d6967726174'::bigint); \
+         INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_next', now())",
+    )
+    .await
+    .unwrap();
+    let next = NOW + DAY_MS;
+    (m.target, m.disk_free_min, m.boot_id) = (true, refusal, Some("another boot".to_owned()));
+    row::upsert(pg, &counting(next, 0, 0.02)).await.unwrap();
+    m.tick(at(next)).await;
+    assert!(m.lock.is_none());
+    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
+    answered(&mut m).await;
+    m.stop(at(next + 5_000)).await;
+    assert_eq!(written().await, before);
+    let mut reader = Coordination::connect(&url).await.unwrap();
+    let own = reader.snapshot(0).await.unwrap().roles.remove(0);
+    assert_eq!((own.at, own.state), (at(next + 5_000), State::Stopped));
+
+    pg.batch_execute(
+        "DELETE FROM migration_announce; SELECT pg_advisory_unlock(x'62626d6967726174'::bigint)",
+    )
+    .await
+    .unwrap();
+    // The refusal that the announced tick did not write is still to write.
+    let tables = disk::apply_engine_setting(db.store(), refusal)
+        .await
+        .unwrap();
+    assert!(!tables.is_empty(), "the engine refusal was written");
+    row::upsert(pg, &counting(next + 10_000, 0, 0.02))
+        .await
+        .unwrap();
+    m.tick(at(next + 10_000)).await;
+    let after = written().await;
+    assert_eq!(of(&after, "disk_day"), 2);
+    assert!(of(&after, "job") > 0);
+    let r = stored_row(&db, "RepeatedBodies").await;
+    assert_eq!((r.since, r.notified_at), (Some(at(next)), Some(at(next))));
+    assert!(idle(&m.courier), "a second post");
+    unlock(m).await;
+}
+
+// alerts::no_governor_row_waits. Property: at the first tick of a maintain on a database with no `governor` row (collect
+// never ran, or its table was made new), no rule is evaluated: nothing is posted, no heartbeat goes and the stored rows
+// stay as they were. When the row comes, the change that an earlier maintain did not deliver is posted with its own
+// `since`, and the heartbeat goes. Source of truth: docs/spec/flow.md#alerts (the alert state; the heartbeat only on a
+// verdict), the rows planted here, the requests the receivers read.
+#[tokio::test]
+async fn no_governor_row_waits() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let (beats, mut beat) = receiver(Answering::Status(200)).await;
+    let left = Alert {
+        alert: "RepeatedBodies".to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW - 60_000)),
+        value: Some("repeated bodies 2.00%".to_owned()),
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    };
+    let mut m = maintain(&db, &url, courier(Some(hook), Some(beats))).await;
+    let left = [left];
+    m.coordination.put_alerts(&left).await.unwrap();
+    m.tick(at(NOW)).await;
+    assert!(idle(&m.courier), "a post with no evaluation");
+    assert!(beat.try_recv().is_err(), "a heartbeat with no verdict");
+    assert_eq!(stored(&db).await, left);
+
+    let next = NOW + 10_000;
+    row::upsert(db.postgres(), &counting(next, 0, 0.02))
+        .await
+        .unwrap();
+    m.tick(at(next)).await;
+    let d = doc(&got.recv().await.unwrap());
+    assert_eq!(
+        (d.alert.as_str(), d.kind, d.since.as_str()),
+        ("RepeatedBodies", Kind::Firing, "2027-05-12T08:53:03Z")
+    );
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+    assert_eq!(
+        stored_row(&db, "RepeatedBodies").await.since,
+        Some(at(NOW - 60_000))
+    );
+    unlock(m).await;
 }

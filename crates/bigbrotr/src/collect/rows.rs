@@ -38,8 +38,9 @@ use tokio::sync::watch;
 use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::stages::States;
-use crate::alerts::{Starts, maintain_down};
+use crate::alerts::{Starts, maintain_seen};
 use crate::date::unix_ms;
+use crate::status::stages::MaintainSeen;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -261,8 +262,7 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
-    /// `RoleDown` for maintain (`alerts::maintain_down`).
-    pub(super) maintain_down: Option<String>,
+    pub(super) maintain: MaintainSeen,
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -273,8 +273,9 @@ pub(super) struct Rows {
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
-    /// The starts of maintain that the ticks saw.
+    /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
     starts: Starts,
+    maintain: MaintainSeen,
 }
 
 impl Rows {
@@ -296,6 +297,7 @@ impl Rows {
             shares,
             cold,
             starts: Starts::default(),
+            maintain: MaintainSeen::default(),
         };
         match rows.coordination.relay_statuses().await {
             Ok(listed) => rows.take_pauses(&listed, SystemTime::now()),
@@ -326,20 +328,20 @@ impl Rows {
     }
 
     /// The 10 s tick at `at`: what it saw of the running relays, and `RoleDown` for maintain, so a dead evaluator
-    /// shows in `status` (docs/spec/flow.md#alerts). A read of its row that fails judges nothing.
+    /// shows in `status` (docs/spec/flow.md#alerts). A tick that cannot read its row says what the last one said.
     pub(super) async fn tick(&mut self, at: SystemTime) -> Seen {
         let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
         let mut seen = self.write(at, running).await;
-        seen.maintain_down = match self.coordination.role_statuses().await {
-            Ok(rows) => maintain_down(&rows, &mut self.starts, unix_ms(at)),
+        match self.coordination.role_statuses().await {
+            Ok(rows) => self.maintain = maintain_seen(&rows, &mut self.starts, unix_ms(at)),
             Err(e) => {
                 tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
-                None
             }
-        };
+        }
+        seen.maintain = self.maintain.clone();
         seen
     }
 

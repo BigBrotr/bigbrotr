@@ -23,8 +23,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::anchor;
 use super::eval::{Change, at};
+use super::{Severity, anchor};
 use crate::date::unix_ms;
 use crate::status::HEARTBEAT;
 
@@ -342,7 +342,7 @@ impl Courier {
     }
 
     /// Lets go what the tick at `now_ms` sends, and never waits for a target: it queues a post for each change of
-    /// `evaluated`, sends each post that is due and has no post of its alert in flight, and one heartbeat with
+    /// `evaluated` but those of a warning, which wakes nobody, sends each post that is due and has no post of its alert in flight, and one heartbeat with
     /// `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
     pub(crate) fn send(
         &mut self,
@@ -351,7 +351,8 @@ impl Courier {
         now_ms: i64,
     ) {
         if let (Some((changes, verdict)), Some(_)) = (evaluated, &self.targets.notify) {
-            for change in changes {
+            let wakes = |c: &&Change| c.rule.severity != Severity::Warning;
+            for change in changes.iter().filter(wakes) {
                 let doc = Box::new(NotifyDoc::of(change, verdict, &self.instance));
                 // The newer change says all that a waiting post of its alert said: that post goes.
                 self.queue

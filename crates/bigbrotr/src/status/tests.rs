@@ -848,7 +848,8 @@ fn maintain_down_printed() {
     let ok = build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
     assert!(text::status(&ok, Variant::Lines, &PIPE).starts_with("collect\t"));
     let mut p = part(NOW - 1_000);
-    p["maintain_down"] = "maintain status row 31 s old\u{1b}[31m wss://hostile.example".into();
+    let down = "maintain status row 31 s old\u{1b}[31m wss://hostile.example";
+    p["maintain"] = json!({ "down": down, "restarts": 0 });
     let view = build(&rows(governor(NOW, Some(p.clone()))), &derived(), NOW).unwrap();
     assert_eq!(text::status(&view, Variant::Lines, &quiet), line);
     let lines = text::status(&view, Variant::Lines, &PIPE);

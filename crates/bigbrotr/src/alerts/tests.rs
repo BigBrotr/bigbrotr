@@ -139,6 +139,7 @@ fn role(role: &'static str, age_ms: i64) -> RoleRow {
         stopped: false,
         since_ms: NOW,
         restarts: 0,
+        restarts_known: true,
     }
 }
 

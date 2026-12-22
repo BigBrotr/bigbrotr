@@ -480,7 +480,7 @@ impl Tally {
         Collect {
             at_ms,
             since_ms: t.since_ms,
-            maintain_down: reading.seen.maintain_down.clone(),
+            maintain: reading.seen.maintain.clone(),
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
