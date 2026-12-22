@@ -5,11 +5,7 @@
 //! manual, and replay counters, never read from the loop.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-#[path = "common/clock.rs"]
-mod clock;
 mod common;
-#[path = "common/wait.rs"]
-mod wait;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -43,7 +39,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use clock::Virtual;
 use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
@@ -109,8 +104,7 @@ impl Chain {
 /// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
 /// the loop waits on `clock`, so the deadline of `clock` is the end of its open round, set once the checks of that
 /// round have ended, then the time of its judgement: the test knows that a round closed, and that the loop started,
-/// from it. The waits of its dialer end at once (`Virtual`): on the wall clock, 2 hours of rounds would wait for the 2
-/// requests a minute of each relay and canary host. No dial of it waits longer than that minute.
+/// from it.
 struct Loop {
     first: u32,
     metrics: CensusMetrics,
@@ -137,8 +131,7 @@ impl Loop {
         let store = db.store_as("census").await;
         let held = cycle::start(&store, clock).await.unwrap();
         let first = held.first();
-        let waits = Virtual::new(clock, Duration::from_secs(60));
-        let net = dialer(db, hosts, Arc::new(waits)).await;
+        let net = dialer(db, hosts).await;
         let metrics = CensusMetrics::default();
         let (stop, stopped) = oneshot::channel();
         let (run, of_run) = (clock.clone(), metrics.clone());
@@ -231,7 +224,7 @@ impl Run {
         let (stop, stopped) = oneshot::channel();
         let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
-        let net = dialer(db, hosts, Arc::new(TokioClock::default())).await;
+        let net = dialer(db, hosts).await;
         let canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let stop = async {
@@ -294,9 +287,10 @@ impl Resolve for Fixed {
     }
 }
 
-/// The dialer of a run with `hosts` and its waits on `clock`, paced at the census gap of the default key (200 ms,
-/// docs/spec/census.md#pace, rule 6).
-async fn dialer(db: &TempDb, hosts: Fixed, clock: Arc<dyn Clock>) -> Net<Fixed> {
+/// The dialer of a run with `hosts`, paced at the census gap of the default key (200 ms, docs/spec/census.md#pace,
+/// rule 6).
+async fn dialer(db: &TempDb, hosts: Fixed) -> Net<Fixed> {
+    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
     Net::new(
         Guard::default(),
         hosts,
@@ -1891,8 +1885,7 @@ async fn round_subjects_unknown() {
     let clock = Manual::new(T0);
     let store = db.store_as("census").await;
     let held = cycle::start(&store, &clock).await.unwrap();
-    let hosts = names(&["r0", "r1", "r2"]);
-    let net = dialer(&db, hosts, Arc::new(TokioClock::default())).await;
+    let net = dialer(&db, names(&["r0", "r1", "r2"])).await;
     let mut rows = Checks::new(&net, None)
         .round(&store, &clock, T0, T0 + SLICE_MS)
         .await
