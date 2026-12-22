@@ -9,6 +9,8 @@ use bigbrotr_store::testkit::TempDb;
 pub(crate) const S0: i64 = 1_796_083_200_000;
 pub(crate) const HOUR: i64 = 3_600_000;
 pub(crate) const DAY: i64 = 24 * HOUR;
+/// The time of the caller of a lookup, 30 days after `S0`: the default instant of a presence before collect gave a W.
+pub(crate) const NOW_MS: i64 = S0 + 30 * DAY;
 /// The insert day of the bodies: 2026-11-28.
 pub(crate) const INS: u16 = 20_785;
 

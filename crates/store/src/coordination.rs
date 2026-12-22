@@ -10,8 +10,9 @@
 //! (`pg::Timeouts`), so no call waits for more than one connect timeout of other calls.
 //!
 //! A read of more than one statement runs in one REPEATABLE READ READ ONLY transaction: its rows come from one
-//! committed state, and it writes nothing. A call cancelled in flight leaves no transaction open: it drops the client,
-//! so the connection closes and the next call opens a new one (`pg::Connection::run`).
+//! committed state, and it writes nothing. A call cancelled in flight drops the client, and the next call opens a new
+//! connection; the old one closes once PostgreSQL has answered the queries already sent, and its open transaction is
+//! rolled back then (`pg::Connection::run`).
 
 use std::future::Future;
 use std::time::SystemTime;
@@ -402,7 +403,15 @@ mod tests {
                 .await
                 .unwrap();
             let alive = "SELECT count(*) FROM pg_stat_activity WHERE pid = $1";
-            while pg.query_one(alive, &[&pid]).await.unwrap().get::<_, i64>(0) > 0 {}
+            loop {
+                // The statistics of the open transaction are a snapshot: clear it, so each round reads them again.
+                pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
+                    .await
+                    .unwrap();
+                if pg.query_one(alive, &[&pid]).await.unwrap().get::<_, i64>(0) == 0 {
+                    break;
+                }
+            }
             pg.batch_execute("ROLLBACK").await.unwrap();
         };
         let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);

@@ -1847,8 +1847,9 @@ mod writer {
 
     // Property: `bb_store_epoch_rows_total{table}` counts the rows of acknowledged epochs once, also when the epoch
     // was sent again after a failed transaction, and `bb_store_chain_seconds{step}` observes each step that ran,
-    // the failed transaction included. Source of truth: the rows counted by ClickHouse, and the attempts the test
-    // made.
+    // the failed transaction included. The read of the `Unsure` keys is the step `unsure` (docs/spec/flow.md#epoch,
+    // step 1): observed for an epoch with an `Unsure` body, never for one with none, which sends no read. Source of
+    // truth: the rows counted by ClickHouse, and the attempts and the `Unsure` copies the test made.
     #[tokio::test]
     async fn metrics_count_acknowledged_rows() {
         let db = TempDb::without_fsync().await;
@@ -1901,6 +1902,19 @@ mod writer {
                 "{step}"
             );
         }
+        assert!(!text.contains("step=\"unsure\""), "{text}");
+
+        let mut unsure = testkit::epoch(2);
+        unsure.push(copy(&synthetic(31)[30], relays[0], 1_000), Seen::Unsure);
+        testkit::seal(&mut unsure, SEAL_MS, W_MS);
+        w.commit(&unsure).await.unwrap();
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+        let unsure_reads = text
+            .lines()
+            .find_map(|l| l.strip_prefix("bb_store_chain_seconds_count{step=\"unsure\"} "))
+            .and_then(|n| n.trim().parse::<u64>().ok());
+        assert_eq!(unsure_reads, Some(1), "{text}");
     }
 
     // Property: `locators_ms` of an acknowledged epoch is the slowest of its locator steps: never above
