@@ -396,8 +396,7 @@ pub(super) async fn stored(
 
 /// `YYYY-MM-DD` of an insert day. An insert day is a `UInt16` of the record, never below 0.
 pub(super) fn date(d: Day) -> String {
-    let (year, month, day) = calendar::civil(u64::try_from(d).unwrap_or(0));
-    format!("{year:04}-{month:02}-{day:02}")
+    calendar::date(u64::try_from(d).unwrap_or(0))
 }
 
 #[cfg(test)]

@@ -116,12 +116,13 @@
       "description": "The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target\n(v0.3).",
       "type": "object",
       "properties": {
-        "last_ok_at": {
-          "description": "The start of the newest complete backup, RFC 3339; `null` with none.",
+        "last_ok_ms": {
+          "description": "The start of the newest complete backup, to the minute of its id; `null` with none.",
           "type": [
-            "string",
+            "integer",
             "null"
-          ]
+          ],
+          "format": "int64"
         },
         "target": {
           "description": "The kind of the target, `file` or `s3`: never its path, bucket or credentials.",
@@ -352,9 +353,10 @@
       "description": "The check of `part_snapshot` against the active parts.",
       "type": "object",
       "properties": {
-        "snapshot_at": {
-          "description": "The time of maintain's last daily snapshot, RFC 3339.",
-          "type": "string"
+        "snapshot_ms": {
+          "description": "The time of maintain's last daily snapshot.",
+          "type": "integer",
+          "format": "int64"
         },
         "uncovered": {
           "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune`\ndropped since the snapshot: a part lost in a move or a restore.",
@@ -364,7 +366,7 @@
         }
       },
       "required": [
-        "snapshot_at",
+        "snapshot_ms",
         "uncovered"
       ]
     },
@@ -495,12 +497,13 @@
           "format": "uint64",
           "minimum": 0
         },
-        "last_failure_at": {
-          "description": "The newest failed proof, RFC 3339; `null` with none.",
+        "last_failure_ms": {
+          "description": "The newest failed proof; `null` with none.",
           "type": [
-            "string",
+            "integer",
             "null"
-          ]
+          ],
+          "format": "int64"
         }
       },
       "required": [
