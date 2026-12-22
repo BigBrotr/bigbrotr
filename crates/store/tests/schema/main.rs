@@ -5,6 +5,7 @@ mod docs;
 mod exact;
 mod fixture;
 mod layout;
+mod no_trail;
 mod overflow;
 mod pg;
 mod presence;

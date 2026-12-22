@@ -1,9 +1,11 @@
 //! `migrate`: the numbered SQL files of `migrations/` applied once each, in order, and recorded in the ledger
 //! `schema_migrations` of each engine (docs/spec/data.md#migrations, docs/spec/cli.md#migrate).
 //!
-//! The binary embeds the files, so an installer needs no source. A file is never edited after it merges: the ledger
-//! keeps the SHA-256 of each applied file, and a ledger that differs from the files of this binary, or that names a
-//! version above the last one it knows, is refused before anything is applied.
+//! The binary embeds the files, so an installer needs no source. Until the tag `0.10.0` each engine has one file,
+//! which a schema change edits in place; from that tag a file is never edited after it merges
+//! (docs/spec/data.md#fold). The ledger keeps the SHA-256 of each applied file, and a ledger that differs from the
+//! files of this binary, or that names a version above the last one it knows, is refused before anything is applied:
+//! so is a database that an earlier content of a file made.
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
@@ -95,128 +97,20 @@ impl Migration {
     }
 }
 
-/// The files of `migrations/clickhouse/`, in order. The test `list_equals_directory` checks it against the folder.
-pub const CLICKHOUSE: &[Migration] = &[
-    Migration {
-        version: 1,
-        name: "record",
-        sql: include_str!("../../../../migrations/clickhouse/0001_record.sql"),
-    },
-    Migration {
-        version: 2,
-        name: "keep",
-        sql: include_str!("../../../../migrations/clickhouse/0002_keep.sql"),
-    },
-    Migration {
-        version: 3,
-        name: "census",
-        sql: include_str!("../../../../migrations/clickhouse/0003_census.sql"),
-    },
-    Migration {
-        version: 4,
-        name: "disk_reads",
-        sql: include_str!("../../../../migrations/clickhouse/0004_disk_reads.sql"),
-    },
-    Migration {
-        version: 5,
-        name: "governor_reads",
-        sql: include_str!("../../../../migrations/clickhouse/0005_governor_reads.sql"),
-    },
-    Migration {
-        version: 6,
-        name: "reader",
-        sql: include_str!("../../../../migrations/clickhouse/0006_reader.sql"),
-    },
-    Migration {
-        version: 7,
-        name: "chain_reads",
-        sql: include_str!("../../../../migrations/clickhouse/0007_chain_reads.sql"),
-    },
-    Migration {
-        version: 8,
-        name: "presence_unserved",
-        sql: include_str!("../../../../migrations/clickhouse/0008_presence_unserved.sql"),
-    },
-    Migration {
-        version: 9,
-        name: "reader_modes",
-        sql: include_str!("../../../../migrations/clickhouse/0009_reader_modes.sql"),
-    },
-    Migration {
-        version: 10,
-        name: "detached_reads",
-        sql: include_str!("../../../../migrations/clickhouse/0010_detached_reads.sql"),
-    },
-    Migration {
-        version: 11,
-        name: "presence_runs",
-        sql: include_str!("../../../../migrations/clickhouse/0011_presence_runs.sql"),
-    },
-    Migration {
-        version: 12,
-        name: "errors_reads",
-        sql: include_str!("../../../../migrations/clickhouse/0012_errors_reads.sql"),
-    },
-];
+/// The files of `migrations/clickhouse/`, in order: until the tag `0.10.0` the one schema file, which a schema change
+/// edits in place (docs/spec/data.md#fold). The test `list_equals_directory` checks it against the folder.
+pub const CLICKHOUSE: &[Migration] = &[Migration {
+    version: 1,
+    name: "record",
+    sql: include_str!("../../../../migrations/clickhouse/0001_record.sql"),
+}];
 
 /// The files of `migrations/postgres/`, in order.
-pub const POSTGRES: &[Migration] = &[
-    Migration {
-        version: 1,
-        name: "record",
-        sql: include_str!("../../../../migrations/postgres/0001_record.sql"),
-    },
-    Migration {
-        version: 2,
-        name: "coordination",
-        sql: include_str!("../../../../migrations/postgres/0002_coordination.sql"),
-    },
-    Migration {
-        version: 3,
-        name: "keep",
-        sql: include_str!("../../../../migrations/postgres/0003_keep.sql"),
-    },
-    Migration {
-        version: 4,
-        name: "chain_token",
-        sql: include_str!("../../../../migrations/postgres/0004_chain_token.sql"),
-    },
-    Migration {
-        version: 5,
-        name: "epoch_journal",
-        sql: include_str!("../../../../migrations/postgres/0005_epoch_journal.sql"),
-    },
-    Migration {
-        version: 6,
-        name: "collect_fence",
-        sql: include_str!("../../../../migrations/postgres/0006_collect_fence.sql"),
-    },
-    Migration {
-        version: 7,
-        name: "collect_stop",
-        sql: include_str!("../../../../migrations/postgres/0007_collect_stop.sql"),
-    },
-    Migration {
-        version: 8,
-        name: "journal_samples",
-        sql: include_str!("../../../../migrations/postgres/0008_journal_samples.sql"),
-    },
-    Migration {
-        version: 9,
-        name: "role_status",
-        sql: include_str!("../../../../migrations/postgres/0009_role_status.sql"),
-    },
-    Migration {
-        version: 10,
-        name: "state_log_copied",
-        sql: include_str!("../../../../migrations/postgres/0010_state_log_copied.sql"),
-    },
-    Migration {
-        version: 11,
-        name: "batch_fence",
-        sql: include_str!("../../../../migrations/postgres/0011_batch_fence.sql"),
-    },
-];
+pub const POSTGRES: &[Migration] = &[Migration {
+    version: 1,
+    name: "record",
+    sql: include_str!("../../../../migrations/postgres/0001_record.sql"),
+}];
 
 /// The migrations that one run knows: the files of this binary, or in a test those and a file of the test after them.
 #[derive(Clone, Copy, Debug)]
@@ -619,9 +513,10 @@ impl Target {
 
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
-/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `ADD COLUMN IF NOT
-/// EXISTS`, `CREATE ... IF NOT EXISTS` of a database, user, profile, resource or workload, `ALTER SETTINGS PROFILE`
-/// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `GRANT`, `REVOKE`), so the next
+/// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `CREATE ... IF NOT
+/// EXISTS` of a database, user or profile, `CREATE OR REPLACE` of a resource or workload, `ALTER SETTINGS PROFILE`
+/// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `ALTER USER ... SETTINGS PROFILE`
+/// to the whole list, `GRANT`, `REVOKE`; docs/spec/data.md#global-objects), so the next
 /// `migrate` runs the file again whole and writes its row (docs/spec/data.md#migrations; the test
 /// `migrate::stopped_file_finishes`).
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
@@ -867,16 +762,5 @@ mod tests {
     fn statements_of_an_empty_file() {
         assert!(statements("").is_empty());
         assert!(statements("-- online\n\n/* x */\n").is_empty());
-    }
-
-    // The ClickHouse file of v0.1 cuts into its statements: 7 tables, the user and the grant. Source of truth: the count of
-    // CREATE and GRANT statements in migrations/clickhouse/0001_record.sql, read by hand.
-    #[test]
-    fn record_file_has_nine_statements() {
-        let s = statements(super::CLICKHOUSE[0].sql);
-        assert_eq!(s.len(), 9);
-        assert!(s.iter().all(|x| x.contains("CREATE TABLE")
-            || x.contains("CREATE USER")
-            || x.contains("GRANT")));
     }
 }

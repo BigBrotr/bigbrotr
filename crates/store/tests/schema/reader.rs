@@ -196,12 +196,11 @@ async fn reader_cannot_raise_limits() {
     assert!(refused(time.as_deref(), "TIMEOUT_EXCEEDED"), "{time:?}");
 }
 
-/// The statements of the file `reader` that make the user, with `user` in place of `reader`. Users are global on the
+/// The statements of the schema file that make the user `reader`, with `user` in place of `reader`. Users are global on the
 /// shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
-    let file = CLICKHOUSE.iter().find(|m| m.name == "reader").unwrap();
-    statements(file.sql)
+    statements(CLICKHOUSE[0].sql)
         .into_iter()
         .map(|s| {
             let code: Vec<&str> = s
@@ -215,12 +214,14 @@ fn user_statements(user: &str) -> Vec<String> {
                 .iter()
                 .any(|p| s.starts_with(p))
         })
-        // the name is a word of its own in each of them, also as the last word
-        .map(|s| format!("{s} ").replace(" reader ", &format!(" {user} ")))
+        // the name is a word of its own in each of them, also as the last word; collect and census are other users
+        .map(|s| format!("{s} "))
+        .filter(|s| s.contains(" reader "))
+        .map(|s| s.replace(" reader ", &format!(" {user} ")))
         .collect()
 }
 
-/// Runs the user statements of the file `reader` for `user`, as migrate runs them: with the password of the URL. An
+/// Runs the user statements of `reader` for `user`, as migrate runs them: with the password of the URL. An
 /// error, never a panic: the caller removes its user before it asserts.
 async fn make_user(db: &TempDb, user: &str) -> Result<(), String> {
     let sqls = user_statements(user);

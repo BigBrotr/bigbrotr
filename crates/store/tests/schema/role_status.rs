@@ -7,7 +7,7 @@ use std::pin::pin;
 use std::time::SystemTime;
 
 use bigbrotr_store::Error;
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Mode, Options, POSTGRES};
+use bigbrotr_store::migrations::{self, CLICKHOUSE, Mode, POSTGRES};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
@@ -372,23 +372,11 @@ async fn waits_on(watch: &Client, pid: i32) -> bool {
 // the migration back: while the migration runs, no backend of the database waits on the backend of the snapshot
 // (`pg_blocking_pids`, read again until the migration ends, so a migration that waited on it fails the test instead of
 // hanging it). The snapshot reads no row, also after a role wrote one; a read after both gives that row. No wall-clock
-// bound: the setup migration is not the property, and a loaded host makes it slow (#2196). Source of truth: the files
-// of the ledger that the test applies, the lock manager of PostgreSQL, and the row written here.
+// bound: a loaded host makes the migration slow (#2196). Source of truth: the files that the test applies to its
+// empty database, the lock manager of PostgreSQL, and the row written here.
 #[tokio::test]
 async fn read_across_the_migration() {
     let db = TempDb::unmigrated().await;
-    let at = POSTGRES
-        .iter()
-        .position(|m| m.name == "role_status")
-        .unwrap();
-    let earlier = Options {
-        files: Files {
-            clickhouse: CLICKHOUSE,
-            postgres: &POSTGRES[..at],
-        },
-        ..Options::new()
-    };
-    migrations::run(db.store(), &earlier).await.unwrap();
 
     let mut reader = second(&db).await;
     let missing = role_status::list(&reader).await;
@@ -400,7 +388,8 @@ async fn read_across_the_migration() {
         .get(0);
 
     let tx = snapshot(&mut reader).await;
-    assert_eq!(governor::read(&tx).await.unwrap(), None);
+    // The first statement takes the snapshot; no table is there to read.
+    tx.query_one("SELECT 1", &[]).await.unwrap();
     let watch = second(&db).await;
     let applied = {
         let mut migration = pin!(migrations::migrate(db.store(), Mode::Apply));
@@ -412,10 +401,13 @@ async fn read_across_the_migration() {
             }
         }
     };
-    // The files from role_status on: those after it in the ledger come with it.
     assert_eq!(
         applied.iter().map(|s| s.name).collect::<Vec<_>>(),
-        POSTGRES[at..].iter().map(|m| m.name).collect::<Vec<_>>()
+        CLICKHOUSE
+            .iter()
+            .chain(POSTGRES)
+            .map(|m| m.name)
+            .collect::<Vec<_>>()
     );
     let maintain = row(
         Role::Maintain,

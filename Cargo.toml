@@ -44,6 +44,9 @@ nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  
 prometheus-client = "=0.26.0"
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 rand = "=0.10.5"
+# The patterns of the test schema::no_trail, which it reads from docs/spec/README.md#no-trail: a dev-dependency of
+# store only (DECISIONS.md).
+regex = "=1.13.2"
 # Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
 # and HMAC of RustCrypto, and the XML of a list.
 rusty-s3 = "=0.12.0"

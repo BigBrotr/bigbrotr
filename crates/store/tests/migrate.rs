@@ -12,7 +12,6 @@ use bigbrotr_store::migrations::{
 };
 use bigbrotr_store::ops::backup::manifest::{Cut, Manifest, ManifestFormat, SchemaVersions};
 use bigbrotr_store::ops::backup::target::Target as BackupTarget;
-use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -401,10 +400,9 @@ async fn collect_fence_once() {
     let first = tokens().await;
     assert_eq!(first.len(), 1);
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "collect_fence").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO collect_fence "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -432,10 +430,9 @@ async fn collect_stop_once() {
         .await
         .unwrap();
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "collect_stop").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO collect_stop "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -462,10 +459,9 @@ async fn chain_token_once_and_query_id_only() {
     let first = tokens().await;
     assert_eq!(first.len(), 1);
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
-    let file = POSTGRES.iter().find(|m| m.name == "chain_token").unwrap();
-    let insert = statements(file.sql)
+    let insert = statements(POSTGRES[0].sql)
         .into_iter()
-        .filter(|s| s.starts_with("INSERT"))
+        .filter(|s| s.starts_with("INSERT INTO chain_token "))
         .collect::<Vec<_>>();
     assert_eq!(insert.len(), 1);
     db.postgres().batch_execute(insert[0]).await.unwrap();
@@ -506,89 +502,6 @@ async fn chain_token_once_and_query_id_only() {
 
 /// A guard against a hang only: every wait of these tests ends on a fact long before it.
 const HANG: Duration = Duration::from_secs(120);
-
-// Property: a journal row that an earlier binary wrote, before the file that adds the samples columns, keeps its
-// sightings through that file and reads with no samples, and the delete by the content that `read` gives takes it.
-// Source of truth: the row written here with SQL in the columns of the earlier files, its 87 bytes laid out by hand
-// as docs/spec/data.md#postgresql gives them, and the defaults of `m` and `samples` there.
-#[tokio::test]
-async fn journal_row_before_samples_reads_none() {
-    let db = TempDb::unmigrated().await;
-    let at = POSTGRES
-        .iter()
-        .position(|m| m.name == "journal_samples")
-        .unwrap();
-    let earlier = Options {
-        files: Files {
-            clickhouse: CLICKHOUSE,
-            postgres: &POSTGRES[..at],
-        },
-        ..Options::new()
-    };
-    timeout(HANG, migrations::run(db.store(), &earlier))
-        .await
-        .unwrap()
-        .unwrap();
-    let mut rows = Vec::new();
-    rows.extend_from_slice(&1u16.to_le_bytes());
-    rows.extend_from_slice(&[0xaa; 32]);
-    rows.extend_from_slice(&1_700_000_000u64.to_le_bytes());
-    rows.extend_from_slice(&[0xbb; 32]);
-    rows.extend_from_slice(&17u32.to_le_bytes());
-    rows.push(2);
-    rows.extend_from_slice(&(-5i64).to_le_bytes());
-    db.postgres()
-        .execute(
-            "INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (12, 20796, 1, $1)",
-            &[&rows],
-        )
-        .await
-        .unwrap();
-
-    let applied = migrate(db.store(), Mode::Apply).await.unwrap();
-    assert!(
-        applied.iter().any(|s| s.name == "journal_samples"),
-        "{applied:?}"
-    );
-    let entry = Entry {
-        kind: 1,
-        pubkey: [0xaa; 32],
-        created_at: 1_700_000_000,
-        id: [0xbb; 32],
-        relay: 17,
-        method: 2,
-        first_seen: -5,
-    };
-    let read = epoch_journal::read(db.postgres()).await.unwrap();
-    assert_eq!(
-        read,
-        [Journal {
-            epoch: 12,
-            ins: 20_796,
-            entries: vec![entry],
-            samples: vec![],
-        }]
-    );
-    let row = &read[0];
-    assert!(
-        epoch_journal::delete(
-            db.postgres(),
-            row.epoch,
-            row.ins,
-            &row.entries,
-            &row.samples
-        )
-        .await
-        .unwrap()
-    );
-    let left: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM epoch_journal", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(left, 0);
-}
 
 /// A ClickHouse file of a test after the files of this binary: `n` after the last one.
 fn after(n: u32, name: &'static str, sql: &'static str) -> Migration {

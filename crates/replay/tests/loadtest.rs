@@ -1817,7 +1817,6 @@ fn row5_reads_the_record() {
     assert_eq!(row5::unserved(ch, name, name, &[8]).unwrap(), 1);
 }
 
-const COORDINATION_DDL: &str = include_str!("../../../migrations/postgres/0002_coordination.sql");
 const PG_RECORD_DDL: &str = include_str!("../../../migrations/postgres/0001_record.sql");
 
 /// The `CREATE TABLE` of `table` in the PostgreSQL migration `ddl`, its comments removed.
@@ -1888,7 +1887,7 @@ impl Drop for TempPg {
 // Property: row 5 reads the `relay_status` table of PostgreSQL as the migration makes it, through the `postgresql()`
 // table function of the harness (`stack::RELAY_STATUS`) on ClickHouse 26.8: `class` (text) as the class, a
 // `depth_limit` (bigint) as set, `broad_filters_refused` (boolean) as true or false, and NULL values and a relay with
-// no row as not set. Source of truth: the rows written here by psql into the table of 0002_coordination.sql.
+// no row as not set. Source of truth: the rows written here by psql into the table of migrations/postgres/0001_record.sql.
 #[test]
 fn row5_reads_relay_status_from_postgresql() {
     use bigbrotr_replay::loadtest::row5;
@@ -1896,7 +1895,7 @@ fn row5_reads_relay_status_from_postgresql() {
     let name = ch.name.clone();
     psql("postgres", &format!("CREATE DATABASE {name}"));
     let _pg = TempPg(name.clone());
-    let ddl = pg_ddl(COORDINATION_DDL, "relay_status");
+    let ddl = pg_ddl(PG_RECORD_DDL, "relay_status");
     psql(
         &name,
         &format!(
@@ -1943,7 +1942,7 @@ mod crash_drill {
     use bigbrotr_replay::loadtest::ch::Ch;
     use bigbrotr_replay::loadtest::crash::{self, Acked, Cycle};
 
-    use super::{COORDINATION_DDL, PG_RECORD_DDL, T0, TempCh, TempPg, ch_url, pg_ddl, psql};
+    use super::{PG_RECORD_DDL, T0, TempCh, TempPg, ch_url, pg_ddl, psql};
 
     /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
     const MARKED: u32 = 20_800;
@@ -2132,7 +2131,7 @@ mod crash_drill {
             &format!(
                 "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (1), (2), (3);\n{};\n{};",
                 pg_ddl(PG_RECORD_DDL, "cursor"),
-                pg_ddl(COORDINATION_DDL, "marked_day")
+                pg_ddl(PG_RECORD_DDL, "marked_day")
             ),
         );
         pg
@@ -2214,7 +2213,7 @@ mod crash_drill {
     // Property: a skip line of an acknowledged epoch whose table and insert day have no `marked_day` row counts in
     // `skipped_outside_marked`; once the epoch transaction's row is there it does not; a skip line of an epoch that was
     // not acknowledged counts in neither count. Source of truth: the `marked_day` rows written by psql into the table
-    // of migrations/postgres/0002_coordination.sql and read back by the drill's own SQL; the skip lines in the form of
+    // of migrations/postgres/0001_record.sql and read back by the drill's own SQL; the skip lines in the form of
     // crates/bigbrotr/src/logs.rs with the fields of the `tracing::warn!` of crates/store/src/writer.rs.
     #[test]
     fn skip_line_needs_marked_day() {

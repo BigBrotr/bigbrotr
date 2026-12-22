@@ -1,6 +1,12 @@
 -- online
--- The v0.1 coordination tables: host, relay, cursor, batch, job, and the sequence session_id. The DDL is the one of
--- docs/spec/data.md#postgresql. No role: the image creates the one role bigbrotr (docs/spec/code.md#isolation).
+-- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the cursors, the
+-- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
+-- 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER TABLE,
+-- DROP or RENAME. migrate refuses a database that an earlier content of this file made, and it is built again.
+-- The file and its ledger row commit in one transaction. It changes only objects of the search path, and takes no
+-- advisory lock: step 3 of backup verify runs it again in a scratch schema of the live database
+-- (docs/spec/data.md#migrations, "Search path only"). No role and no grant: the one role bigbrotr, which the image
+-- makes, owns every object (docs/spec/code.md#isolation).
 
 CREATE TABLE host (                      -- one row per host name; relay.host references it from the first migration
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -55,4 +61,258 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   checkpoint jsonb
 );
 
-CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
+CREATE SEQUENCE session_id;
+
+CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
+  id       bytea,
+  relay    integer REFERENCES relay(id),
+  at       timestamptz NOT NULL,
+  attempts smallint NOT NULL DEFAULT 0,
+  PRIMARY KEY (id, relay)
+);
+
+CREATE TABLE marked_day (                -- an insert day whose locator rows were skipped or may be lost
+  tbl   text,
+  ins   integer,
+  since timestamptz NOT NULL,
+  PRIMARY KEY (tbl, ins)
+);
+
+CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
+  id         smallint PRIMARY KEY CHECK (id = 1),
+  at         timestamptz NOT NULL,
+  credit     bigint NOT NULL,            -- history credit, bytes
+  cap        bigint NOT NULL,
+  epoch_ms   integer NOT NULL,
+  live       text NOT NULL CHECK (live IN ('reading', 'sole_closed', 'closed')),
+  bulk       text NOT NULL CHECK (bulk IN ('may_start', 'pause', 'stop')),
+  guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
+  p          real, m real, l real,       -- the governor signals of flow.md
+  delayed    bigint NOT NULL,            -- engine DelayedInserts, last value
+  rejected   bigint NOT NULL,            -- engine RejectedInserts, last value
+  disk_free  bigint NOT NULL,
+  wanted     bigint NOT NULL,
+  reason     text NOT NULL,              -- reason of the last change
+  stages     jsonb NOT NULL              -- the stage summary of status --stages
+);
+
+CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change
+  relay          integer PRIMARY KEY REFERENCES relay(id),
+  at             timestamptz NOT NULL,
+  socket         text NOT NULL,          -- socket state of collect.md
+  class          text CHECK (class IN ('nip77', 'paged', 'live')),  -- history class from the probe; NULL = not probed
+  probed_at      timestamptz,
+  page           integer,                -- page size: at most 500, measured by the probe and the walk (collect.md#class); never from NIP-11 before v0.5
+  depth_limit    bigint,                 -- created_at top of the deepest window the relay refuses (collect.md#spot-checks); NULL = none; a probe clears it
+  auth_required  boolean,                -- the relay refused an anonymous read
+  refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
+  refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
+  refused_since  timestamptz,            -- first refused round of the current run of refusals; NULL after an answer or a failure
+  outcome        text CHECK (outcome IN ('answered', 'failed', 'refused')),  -- last new connection, any role; a status counter (the census evidence is the checks rows)
+  outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer
+  outcome_at     timestamptz,
+  failed_run     smallint NOT NULL DEFAULT 0,  -- failed new connections in a row; a counter for status only (the census reads the checks rows)
+  hour_start     timestamptz,            -- start of the current hour of the connection budget
+  conns_hour     smallint NOT NULL DEFAULT 0,  -- new connections and NIP-11 GETs of all roles and the CLI in that hour; per host: the sum over its relays
+  day            date,                   -- the UTC day of the counters below
+  conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
+  requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
+  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
+  refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h
+  spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
+  broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
+  attempts       integer NOT NULL,
+  next_attempt   timestamptz,
+  last_error     text,
+  live_rate      real,                   -- events/s
+  live_event_at  timestamptz,            -- last event received on the live socket; a counter for status (the census evidence is the live rows of checks)
+  bucket         real,                   -- live token bucket level
+  read_pause_ms  bigint,
+  credit_bytes   bigint,                 -- history credit in flight
+  served_today   bigint,                 -- bytes served today (history and audit)
+  cold_bytes     bigint,
+  pinned         bigint,                 -- oldest receive time not acknowledged of a cold partition
+  wanted         integer,
+  invalid        jsonb,                  -- counts by reject reason today
+  silence_closes integer,
+  sole_source    real                    -- share of new events that only this relay gave, last 24 h
+);
+
+CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)
+  host         integer REFERENCES host(id),
+  scheme       text NOT NULL CHECK (scheme IN ('ws', 'wss')),
+  port         integer NOT NULL,
+  parent       text NOT NULL DEFAULT '', -- the parent path of the tested URLs: '' at the root, '/relay' for /relay/x (census.md#alias-test)
+  catch_all    boolean,                  -- alias test step 1; NULL = not tested, or no result yet
+  catch_all_at timestamptz,              -- re-tested after 30 days
+  random_access   text,                  -- what the random path of that step 1 answered, for the document rule (census.md#document-rule):
+  random_event    boolean,               --   its access answer ('', 'auth', or the CLOSED prefix), whether it returned an event,
+  random_doc_norm bytea,                 --   and the doc_norm of its NIP-11 document; all NULL when catch_all is not true, random_doc_norm also with no document
+  PRIMARY KEY (host, scheme, port, parent)
+);
+
+CREATE TABLE candidate (                 -- URLs waiting for validation; no relay id yet
+  url               text PRIMARY KEY,          -- canonical URL
+  network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki')),
+  discovered_at     timestamptz NOT NULL,
+  discovered_source text NOT NULL,
+  discovered_from   bytea,
+  last_mentioned_at timestamptz NOT NULL,
+  attempts          smallint NOT NULL DEFAULT 0,
+  next_attempt_at   timestamptz,
+  last_reason       text,
+  status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
+);
+
+CREATE TABLE relay_state_log (           -- every change of state, health or round outcome
+  relay      integer REFERENCES relay(id),
+  at         timestamptz NOT NULL,
+  from_state text,
+  to_state   text NOT NULL,
+  health     text,
+  round_outcome text CHECK (round_outcome IN ('answered', 'limited', 'failed', 'refused', 'unknown')),  -- NULL when no round wrote the row
+  alias_of   integer,
+  reason     text NOT NULL,
+  round      integer,
+  copied     boolean NOT NULL DEFAULT false,   -- v0.3: the census copied the row to ClickHouse (census.md#registry-writes)
+  PRIMARY KEY (relay, at)
+);
+
+CREATE TABLE derived (                   -- one row per derived table: the checkpoint
+  tbl      text PRIMARY KEY,
+  done_ins integer NOT NULL,             -- last insert day done
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number, part of the insert tokens
+  canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
+  canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
+  kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
+  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
+  state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
+  updated  timestamptz NOT NULL
+);
+
+CREATE TABLE invariant_day (             -- the invariant checks of one closed insert day (data.md#write-chain)
+  ins        integer,
+  name       text,                       -- 'sightings_without_event', 'events_without_sighting'
+  value      bigint NOT NULL,            -- rows that break it; 0: it holds
+  checked_at timestamptz NOT NULL,
+  ms         integer NOT NULL,           -- time the check took
+  PRIMARY KEY (ins, name)
+);
+
+CREATE TABLE repeats (                   -- harm counters per record partition (data.md#compaction)
+  tbl   text,                            -- 'events' | 'sightings' | 'transitions'
+  part  integer,                         -- the partition value: YYYYMM, 0 or 1
+  rows  bigint NOT NULL DEFAULT 0,       -- rows known to repeat a stored key; added in the epoch transaction
+  pruned_at timestamptz,                 -- last prune action with lightweight deletes on the partition; NULL when none
+  PRIMARY KEY (tbl, part)                -- rows and pruned_at are reset when the partition is compacted
+);
+
+CREATE TABLE migration_announce (        -- one row while a migration waits for the schema lock (deploy.md#upgrade)
+  id      smallint PRIMARY KEY CHECK (id = 1),
+  version text NOT NULL,                 -- the name of the last migration to apply, e.g. 'NNNN_relay_alias'
+  at      timestamptz NOT NULL
+);
+
+CREATE TABLE part_snapshot (             -- active parts of the record tables at maintain's last daily snapshot
+  tbl       text,
+  partition text,                        -- partition id, as system.parts gives it
+  min_block bigint,                      -- block range of the part
+  max_block bigint NOT NULL,
+  rows      bigint NOT NULL,
+  at        timestamptz NOT NULL,
+  PRIMARY KEY (tbl, partition, min_block)
+);
+
+CREATE TABLE backup_proof (              -- the last proof of each backed-up table partition (deploy.md#backup-verify)
+  tbl       text,                        -- a ClickHouse table, or 'pg:<table>' for a PostgreSQL table
+  partition text,                        -- partition id; '' for a table without partitions
+  backup    text NOT NULL,               -- the backup whose manifest named the proven piece
+  piece     text NOT NULL,               -- the newest piece of the chain that was restored
+  cycle     integer NOT NULL,            -- the verify cycle of this proof
+  proven_at timestamptz NOT NULL,
+  result    text NOT NULL CHECK (result IN ('ok', 'fail')),
+  detail    text,                        -- the failed step: restore, count, id, signature
+  chain_bad boolean NOT NULL DEFAULT false,  -- set by a failed proof: the next backup starts a new base here
+  PRIMARY KEY (tbl, partition)
+);
+
+CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
+  tbl        text,                       -- 'current' or 'deletion' (statistics.md#level-raise)
+  kind       integer,
+  raised     timestamptz NOT NULL,       -- the config_log time of the raise
+  state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
+  late       bigint NOT NULL DEFAULT 0,  -- richer rows of the kind written after the last rebuild (import, refetch)
+  rebuilt_at timestamptz,
+  PRIMARY KEY (tbl, kind)
+);
+
+CREATE TABLE alert_state (               -- one row per alert rule, written by maintain at each tick (flow.md#alerts)
+  alert          text PRIMARY KEY,       -- the rule name, e.g. 'DiskLow'; the row 'heartbeat' holds the last heartbeat request
+  severity       text NOT NULL CHECK (severity IN ('critical', 'warn')),
+  state          text NOT NULL CHECK (state IN ('firing', 'resolved')),
+  since          timestamptz,            -- start of the current or last firing
+  value          text,                   -- the value that fired, as shown
+  resolved_at    timestamptz,
+  notified_at    timestamptz,            -- last delivery to notify_url (or last heartbeat request)
+  notify_error   text                    -- last delivery error; NULL after a success
+);
+
+CREATE TABLE chain_token (               -- v0.2: one row, written once by migrate (id 1, ON CONFLICT DO NOTHING) and never changed: the end of every chain query id of collect (#writer-stopped)
+  id       smallint PRIMARY KEY CHECK (id = 1),
+  token    uuid NOT NULL DEFAULT gen_random_uuid()  -- 122 random bits of the engine; no ClickHouse user but collect can read it; never printed, logged or served
+);
+
+INSERT INTO chain_token (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+CREATE TABLE epoch_journal (             -- v0.2: one row per epoch of collect whose bodies are written and that is not acknowledged (flow.md#epoch); collect only: an import (v0.4) writes none
+  epoch    bigint PRIMARY KEY,           -- the number of the epoch; a retry writes the row again; a writer numbers its next epoch above every batch and journal row
+  ins      integer NOT NULL,             -- insert day of the epoch's sightings
+  n        integer NOT NULL,             -- sightings in rows
+  rows     bytea NOT NULL,                -- n sightings of 87 B: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms); little-endian
+  m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
+  samples  bytea NOT NULL DEFAULT ''     -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+);
+
+CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer, and a prune that removes events before it reads the collect lock, replace the token (collect.md#collect-fence)
+  id       smallint PRIMARY KEY CHECK (id = 1),
+  token    uuid NOT NULL DEFAULT gen_random_uuid()  -- no secret: it opens nothing; a writer of collect that takes its lock again and finds another token exits 1
+);
+
+INSERT INTO collect_fence (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the clean-stop mark that the day closure reads (statistics.md#clean-stop)
+  id       smallint PRIMARY KEY CHECK (id = 1),
+  clean    boolean NOT NULL DEFAULT false   -- true only after a clean stop: the chain of collect sets it when it ends normally; the first take of the collect lock by a writer clears it
+);
+
+INSERT INTO collect_stop (id) VALUES (1) ON CONFLICT DO NOTHING;
+
+CREATE TABLE role_status (               -- v0.3: one row per role but collect, upserted at each 10 s tick of the role; the status row of collect is governor (flow.md#status)
+  role   text PRIMARY KEY CHECK (role IN ('census', 'serve', 'maintain')),
+  at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
+  state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
+  since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
+  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them
+);
+
+-- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small
+-- (docs/spec/census.md#registry-writes).
+CREATE INDEX relay_state_log_not_copied ON relay_state_log (relay, at) WHERE NOT copied;
+
+-- The fence of the batch row (docs/spec/deploy.md#upgrade, "Two versions never write at the same time"): an epoch
+-- transaction writes its batch row only while no session holds the schema lock in exclusive mode. The trigger takes
+-- the schema lock ("bbschema", 0x6262736368656d61) in shared mode for its transaction, with no wait, before the row;
+-- while a migrate holds it in exclusive mode the row is refused (55P03), so the epoch is not acknowledged and is sent
+-- again. A transaction that wrote the row holds the shared mode to its end, so a migrate takes the lock only after it
+-- (#1898).
+CREATE FUNCTION batch_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT pg_try_advisory_xact_lock_shared(7089355634225016161) THEN
+    RAISE EXCEPTION 'batch row refused: another session holds the schema lock in exclusive mode (a migrate applies)'
+      USING ERRCODE = 'lock_not_available';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER batch_fence BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION batch_fence();
