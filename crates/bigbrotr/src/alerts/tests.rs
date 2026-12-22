@@ -156,7 +156,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
     ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
-    ("SoleSourceHigh", 0, |i, v| i.sole_source = Some((7, v))),
+    ("SeenOnNoOtherHigh", 0, |i, v| {
+        i.seen_on_no_other = Some((7, v))
+    }),
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
     }),
@@ -440,10 +442,10 @@ fn conditions_at_start_values() {
             "clock offset -101 ms",
         ),
         (
-            "SoleSourceHigh",
-            |i| i.sole_source = Some((912, 0.2501)),
-            |i| i.sole_source = Some((912, 0.25)),
-            "relay 912: sole source 25.0%",
+            "SeenOnNoOtherHigh",
+            |i| i.seen_on_no_other = Some((912, 0.2501)),
+            |i| i.seen_on_no_other = Some((912, 0.25)),
+            "relay 912: seen on no other 25.0%",
         ),
         (
             "RoleDown",
@@ -489,7 +491,7 @@ fn conditions_at_start_values() {
         rejected_inserts: None,
         repeated_bodies: None,
         clock_offset_s: None,
-        sole_source: None,
+        seen_on_no_other: None,
         roles: Vec::new(),
         parts: None,
         chain: None,
@@ -547,7 +549,7 @@ fn insert_rejected_reads_the_column() {
     );
 }
 
-/// A relay of the registry with `share` as its sole-source share.
+/// A relay of the registry with `share` as its seen-on-no-other share.
 async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
     let id = db
         .store()
@@ -612,7 +614,7 @@ async fn inputs_from_status_rows() {
     let i = inputs(&rows, &relays, &derived(), &Beside::default(), NOW).unwrap();
     let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
-        (i.sole_source, ages, i.rejected_total),
+        (i.seen_on_no_other, ages, i.rejected_total),
         (
             Some((hostile.row.tick.relay, f64::from(0.004_f32))),
             vec![("collect", 2_000)],
@@ -687,13 +689,13 @@ async fn inputs_hostile_and_race() {
             stale
         );
         let i = inputs(&rows, &relays, &d, &Beside::default(), NOW).unwrap();
-        let mut want = vec!["SoleSourceHigh"];
+        let mut want = vec!["SeenOnNoOtherHigh"];
         if stale {
             want.push("RoleDown");
         }
         assert_eq!(holding(&i), want, "part at {part_ms}");
-        let value = (rule("SoleSourceHigh").condition)(&i).unwrap();
-        assert_eq!(value, format!("relay {flood}: sole source 61.0%"));
+        let value = (rule("SeenOnNoOtherHigh").condition)(&i).unwrap();
+        assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
         for url in [hostile.as_str(), "wss://flood.example.net"] {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
         }

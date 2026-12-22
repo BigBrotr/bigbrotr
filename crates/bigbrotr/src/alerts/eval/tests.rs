@@ -542,7 +542,7 @@ fn restore_takes_only_rules() {
         .map(|name| stored(name, Some(NOW - MIN), None, None))
         .collect();
     rows.push(stored("RepeatedBodies", Some(NOW - MIN), None, None));
-    rows.push(stored("SoleSourceHigh", Some(NOW - MIN), None, None));
+    rows.push(stored("SeenOnNoOtherHigh", Some(NOW - MIN), None, None));
     let with = |reading: Option<i64>, on: &str| {
         let mut rows = rows.clone();
         rows.push(Alert {
@@ -554,7 +554,7 @@ fn restore_takes_only_rules() {
     let i = Inputs {
         rejected_total: Some(7),
         repeated_bodies: Some(0.02),
-        sole_source: Some((9, 0.1)),
+        seen_on_no_other: Some((9, 0.1)),
         ..calm()
     };
     for (reading, on, rejected) in [
@@ -567,7 +567,7 @@ fn restore_takes_only_rules() {
         (Some(5), "DiskLow", None),
     ] {
         let prev = with(reading, on);
-        assert_eq!(firing(&prev), ["RepeatedBodies", "SoleSourceHigh"]);
+        assert_eq!(firing(&prev), ["RepeatedBodies", "SeenOnNoOtherHigh"]);
         let e = evaluate(&i, &prev, NOW);
         let mut want = vec!["RepeatedBodies"];
         if rejected.is_some() {
@@ -577,7 +577,7 @@ fn restore_takes_only_rules() {
         let kept = row(&e.next, "RepeatedBodies");
         assert_eq!(kept.since, Some(at(NOW - MIN)));
         assert_eq!(
-            row(&e.next, "SoleSourceHigh").resolved_at,
+            row(&e.next, "SeenOnNoOtherHigh").resolved_at,
             Some(at(NOW)),
             "{reading:?} on {on}"
         );
@@ -660,10 +660,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 15] = [
         |i| i.clock_offset_s = Some(0.0),
     ),
     (
-        "SoleSourceHigh",
-        |i| i.sole_source = Some((9, 0.5)),
-        |i| i.sole_source = None,
-        |i| i.sole_source = Some((9, 0.1)),
+        "SeenOnNoOtherHigh",
+        |i| i.seen_on_no_other = Some((9, 0.5)),
+        |i| i.seen_on_no_other = None,
+        |i| i.seen_on_no_other = Some((9, 0.1)),
     ),
     (
         "BackupLate",

@@ -503,11 +503,11 @@ async fn heartbeat_row() {
 }
 
 // notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE
-// text with control and bidirectional characters) and in its invalid counts, the bodies of a forced `SoleSourceHigh` (a
-// relay of a marked host at 61%) and a forced `BackupLate`, read from the rows in PostgreSQL, hold no byte of any of
-// them and name the relay by id; nor does the answer of each request, nor the `Debug` of the targets, hold a byte of the
-// target URL. Source of truth: docs/spec/security.md#outbound (a relay by id and host only, no Nostr bytes), the markers
-// written here.
+// text with control and bidirectional characters) and in its invalid counts, the bodies of a forced `SeenOnNoOtherHigh`
+// (a relay of a marked host at 61%) and a forced `BackupLate`, read from the rows in PostgreSQL, hold no byte of any of
+// them and name the relay by id; nor does the answer of each request, nor the `Debug` of the targets, hold a byte of
+// the target URL. Source of truth: docs/spec/security.md#outbound (a relay by id and host only, no Nostr bytes), the
+// markers written here.
 #[tokio::test]
 async fn notify_has_no_relay_bytes() {
     let db = TempDb::new().await;
@@ -534,7 +534,7 @@ async fn notify_has_no_relay_bytes() {
     let i = inputs(&rows, &relays, &derived(), &beside, NOW).unwrap();
     let e = evaluate(&i, &Previous::default(), NOW);
     let names: Vec<&str> = e.changes.iter().map(|c| c.rule.name).collect();
-    assert_eq!(names, ["SoleSourceHigh", "BackupLate"]);
+    assert_eq!(names, ["SeenOnNoOtherHigh", "BackupLate"]);
     let (url, mut got) = receiver(Answering::Status(503)).await;
     let mut c = courier(Some(url.clone()), Some(url));
     tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
@@ -545,13 +545,13 @@ async fn notify_has_no_relay_bytes() {
         let g = got.recv().await.unwrap();
         texts.push(String::from_utf8(g.body).unwrap());
     }
-    let sole = texts
+    let text = texts
         .iter()
-        .find(|t| t.contains("SoleSourceHigh") && t.contains("format"))
+        .find(|t| t.contains("SeenOnNoOtherHigh") && t.contains("format"))
         .unwrap();
     assert!(
-        sole.contains(&format!("relay {marked}: sole source 61.0%")),
-        "{sole}"
+        text.contains(&format!("relay {marked}: seen on no other 61.0%")),
+        "{text}"
     );
     let markers = [
         hostile.host(),
@@ -574,7 +574,7 @@ async fn notify_has_no_relay_bytes() {
     }
 }
 
-/// A relay of the registry at `url` with a sole-source share of 61%; its id.
+/// A relay of the registry at `url` with a seen-on-no-other share of 61%; its id.
 async fn canonical_relay(db: &TempDb, url: &str) -> i32 {
     use bigbrotr_store::pg::rows::relay_status::{self, Tick};
     let id = db
