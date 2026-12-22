@@ -5,6 +5,7 @@
 use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::derived::{self, Derived};
+use serde_json::Value;
 use tokio_postgres::{Client, NoTls};
 
 use super::{Job, failed, open};
@@ -76,11 +77,59 @@ impl Session {
             .map_err(pg_failed(format!("queue the job {name}")))
     }
 
+    /// Writes the checkpoint of `table` with the change `set`, and every column that it leaves alone as it was.
+    pub async fn change(
+        &self,
+        job: Job<'_>,
+        table: &str,
+        set: impl FnOnce(&mut Derived),
+    ) -> Result<(), Error> {
+        let row = derived::get(&self.pg, table).await?;
+        let mut row = row.ok_or_else(|| Error::NoCheckpoint {
+            table: table.to_owned(),
+        })?;
+        set(&mut row);
+        row.updated = SystemTime::now();
+        self.checkpoint(job, &row).await
+    }
+
+    /// The position of the job `name`: the checkpoint of its newest job row. `None`: it has none yet.
+    pub async fn position(&self, name: &str) -> Result<Option<Value>, Error> {
+        let at = || format!("read the position of the job {name}");
+        let row = self
+            .pg
+            .query_opt(
+                "SELECT checkpoint::text FROM job WHERE name = $1 AND checkpoint IS NOT NULL ORDER BY id DESC LIMIT 1",
+                &[&name],
+            )
+            .await
+            .map_err(pg_failed(at()))?;
+        row.map(|row| serde_json::from_str(&row.get::<_, String>(0)))
+            .transpose()
+            .map_err(Error::Json)
+    }
+
+    /// Writes `checkpoint` as the position of the job `name`, in its newest row or a first one.
+    pub async fn set_position(&self, name: &str, checkpoint: &Value) -> Result<(), Error> {
+        self.pg
+            .execute(
+                "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), \
+                                            checkpoint = $2::text::jsonb \
+                   WHERE id = (SELECT max(id) FROM job WHERE name = $1) RETURNING id) \
+                 INSERT INTO job (name, state, started, ended, checkpoint) \
+                 SELECT $1, 'done', now(), now(), $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
+                &[&name, &checkpoint.to_string()],
+            )
+            .await
+            .map(|_| ())
+            .map_err(pg_failed(format!("write the position of the job {name}")))
+    }
+
     /// Writes `row` as the checkpoint of its table (docs/spec/statistics.md#checkpoint): first to ClickHouse, then to
     /// PostgreSQL, the authority, so a committed `done_ins` never points past rows that were lost. It waits for no
     /// go-ahead: no pause falls between the mark of a `sum` table and its checkpoint
     /// (docs/spec/statistics.md#sum-once).
-    pub async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
+    async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
         const KIND: &str = "derived_state";
         let ms = row
             .updated

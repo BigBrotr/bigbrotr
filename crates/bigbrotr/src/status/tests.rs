@@ -826,6 +826,47 @@ async fn thresholds_of_the_governor_row() {
     }
 }
 
+// Property: the chain row names the last acknowledged epoch of collect by the time of its seal, as a time of day in
+// UTC, also while an import wrote a later epoch; with no `batch` row of collect it says "no epoch". Source of truth:
+// the sample of docs/spec/flow.md#status (`epoch 10:42:08Z`), and the rows written here: 2026-12-09 10:42:08.212 UTC is
+// 1,796,812,928,212 ms.
+#[tokio::test]
+async fn chain_row_shows_the_seal_time() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    row::upsert(pg, &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let chain = async || {
+        let v = view(&db.postgres_url(), &derived(), NOW)
+            .await
+            .ok()
+            .unwrap();
+        let out = text::collect(&v.collect_part(), &PIPE);
+        out.lines()
+            .find(|l| l.starts_with("chain"))
+            .unwrap_or_else(|| panic!("no chain row: {out}"))
+            .to_owned()
+    };
+    let insert = async |epoch: &str, writer: &str| {
+        pg.execute(
+            &format!(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+                 VALUES ((extract(epoch FROM timestamptz '{epoch}') * 1000)::bigint, '{writer}', now(), 0, 1, 310)"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    };
+    insert("2026-12-09 10:43:00+00", "import:1").await;
+    assert!(chain().await.contains("no epoch"));
+    insert("2026-12-09 10:42:06.199+00", "collect").await;
+    insert("2026-12-09 10:42:08.212+00", "collect").await;
+    let row = chain().await;
+    assert!(row.contains("epoch 10:42:08Z"), "{row}");
+}
+
 // Property: a value that the rows do not give is `null` in the document, `—` in the lines of `status collect` that
 // print it and "not read" in `status history`, never 0 and never past its threshold: `p` and `m` NULL (the governor
 // could not read the engine), `l` NULL, a cap of 0, no `batch` row, no months. The same values read give numbers.

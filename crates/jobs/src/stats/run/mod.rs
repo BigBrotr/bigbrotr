@@ -19,6 +19,7 @@ use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
 use crate::Error;
+use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::pg_failed;
@@ -83,6 +84,13 @@ pub async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }
+}
+
+/// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
+/// `running` action marks its months already (docs/spec/data.md#small-record).
+pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {
+    const FILE: &str = "removed_months";
+    rows(job, sql::load(FILE)?, &[("what", what.into())], FILE).await
 }
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job

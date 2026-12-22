@@ -103,7 +103,8 @@ pub(in crate::render) fn stages() -> CollectDoc {
     let mut g = governor(NOW - 3_000, Some(p));
     g.stages["store"]["delayed_inserts"] = json!(0);
     let mut doc = build(&rows(g), &derived(), NOW).unwrap().collect_part();
-    doc.epoch = Some(40_211);
+    // 2026-12-09 10:42:08.212 UTC.
+    doc.epoch = Some(1_796_812_928_212);
     doc.lag.chain_s = Some(0.31);
     doc.memory.clickhouse.limit_bytes = 5_488_560_138;
     doc.memory.postgres.limit_bytes = 265_575_491;
@@ -233,7 +234,7 @@ fn status_at_the_collection_guard() {
 }
 
 // render::status_collect_of_flow_md. Property: the stage document renders to its example; the row `chain` is the one
-// whose first cell is a count of epochs. Source of truth: docs/spec/flow.md#status.
+// whose first cell is the seal of an epoch. Source of truth: docs/spec/flow.md#status.
 #[test]
 fn status_collect_of_flow_md() {
     let want = output("flow.md", "status", "$ bigbrotr status collect");

@@ -34,7 +34,8 @@ pub(crate) struct CollectDoc {
     /// `roles.collect` of `bigbrotr.status/1`; null before the first tick of collect, as `stages`.
     pub(crate) collect: Option<CollectStatus>,
     pub(crate) stages: Option<Stages>,
-    /// The number of the newest acknowledged epoch; null with none.
+    /// The newest acknowledged epoch: its number is the time of its seal, Unix ms (docs/spec/flow.md#epoch-number); null
+    /// with none.
     pub(crate) epoch: Option<i64>,
     pub(crate) lag: Lag,
     pub(crate) memory: Memory,
@@ -131,7 +132,7 @@ pub(crate) struct PartitionName {
 #[schemars(transform = every_key_required)]
 pub(crate) struct DayTransfer {
     pub(crate) today_bytes: u64,
-    /// 0 when the cap is reached, or when live alone takes the part of a day.
+    /// 0 when the cap was reached before this day, or when live alone takes the part of a day.
     pub(crate) quota_bytes: u64,
     pub(crate) month_bytes: u64,
     pub(crate) cap_bytes: u64,

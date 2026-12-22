@@ -4,8 +4,8 @@
 use bigbrotr_core::doc::MemoryUse;
 
 use super::super::form::{
-    DASH, age, age_between, bytes, config_size, count, float, or_dash, percent, percent_whole,
-    ratio, whole, word,
+    DASH, age, age_between, bytes, clock, config_size, count, float, or_dash, percent,
+    percent_whole, ratio, whole, word,
 };
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
@@ -148,10 +148,10 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
     rows.push((
         "chain",
         [
-            vec![
-                doc.epoch
-                    .map_or_else(|| "no epoch yet".to_owned(), |e| format!("epoch {e}")),
-            ],
+            vec![doc.epoch.map_or_else(
+                || "no epoch yet".to_owned(),
+                |e| format!("epoch {}Z", clock(e)),
+            )],
             none(),
             one(&or_dash(chain, |c| format!("{c:.2} s (p95)"))),
             match chain.zip(epoch.filter(|e| *e > 0.0)) {
