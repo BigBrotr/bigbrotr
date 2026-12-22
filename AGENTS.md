@@ -21,7 +21,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 1. Reads `gh issue view <each> --comments`. One bundle = the branch of the start line (pushed by an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right: tests on real engines, clean code.
-3. Runs `tools/gate fast` and every test of each crate the change touches, never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
+3. Runs `tools/gate fast` and every test of each crate the change touches (the command: `implementer.md`), never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
 4. Opens the PR (`--body-file`): one `Closes #N` line per issue, the boxes of each, ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
 5. Work beyond boxes, lane or locks: end and say so.
 

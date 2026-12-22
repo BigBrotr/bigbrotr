@@ -12,9 +12,12 @@ You get issue numbers and the branch that the start line names (a second
 one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
-Every test of a crate: `cargo nextest run -p <crate>`, never a plain
-`cargo test`: the test groups of `.config/nextest.toml` (heavy tests, one or
-two at a time) hold only under nextest.
+Every test of a crate, as the gate runs them:
+`cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
+then `cargo test --locked --doc -p <crate>` when the crate has a library
+(`bigbrotr` has none). Never a plain `cargo test -p <crate>`: the test
+groups of `.config/nextest.toml` (heavy tests, one or two at a time) hold
+only under nextest. The PR body has the line `Tests of: <the crates>`.
 
 **Issues.**
 

@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Plans in a "Plan ..." pull request (issue files, a restructure, a spec answer) and fixes one after review. For a plan or replan line, such a fix, and the handoff.
+description: Plans in a "Plan ..." pull request (issue files, a restructure, a spec answer) and fixes one after review. For a replan line, such a fix, and the handoff.
 tools: Read, Grep, Glob, Edit, Write, Bash, WebSearch, WebFetch, Agent
 model: opus
 effort: xhigh

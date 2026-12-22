@@ -82,6 +82,9 @@ closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
 Run `tools/gate fast` and every test of each crate you changed
-(`cargo nextest run -p <crate>`). Push once.
+(`cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
+then `cargo test --locked --doc -p <crate>` when it has a library; never a
+plain `cargo test -p`).
+Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.

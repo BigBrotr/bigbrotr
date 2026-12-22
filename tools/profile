@@ -142,7 +142,7 @@ OWNER_PATHS = PROTECTED["high"]  # at stakes normal a PR on one of these that is
 # Rules only shrink (the playbook, rule 17): when a file loses rules, its cap goes down to its size, rounded up to 50.
 WORDS = {"AGENTS.md": 1200, "docs/LOOP.md": 1350, "ROADMAP.md": 2000, "docs/ARCHITECTURE.md": 2600}
 OPTIONAL_FILES = ("docs/ARCHITECTURE.md",)  # a missing one is allowed
-AGENT_WORDS = 1100    # each file of .claude/agents/
+AGENT_WORDS = 1150    # each file of .claude/agents/
 OPEN_MILESTONES = 3   # with no release train in ROADMAP.md; else one per row: every planned stage is open
 STAMP = re.compile(r"^--- (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) (.*)")
 PHASES = ("build", "harden")

@@ -148,7 +148,7 @@ record  = with the close: the mechanisms of the exit row that starts with "Indep
           Also, before the close: a mechanism of the table "| Mechanism | Stage | Lane |" of docs/spec/code.md
           (#review-rule) whose stage has a closed "Hardening" issue of that lane and an open Close issue, with no
           accepted review: "record <stage> #<its Close issue>". No stage of that table has an open Close issue (the
-          one Close issue is in v1.0), so every record review comes with the close. No table: only the exit row above.
+          one Close issue is in v1.0), so no record line comes before the close. No table: only the exit row above.
 ci      = tools/profile has a CI signal (gate time doubled, a flaky train) and the Close issue has no "CI:" comment:
           at most once a milestone.
 sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close issue was opened or since the last
