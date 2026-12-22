@@ -37,7 +37,7 @@ Rules:
 |---|---|---|---|
 | `relay`, `candidate` | `census` (validation, life cycle); CLI `relay add` (a candidate), `block`, `alias <url> --of <url> \| --none` (v0.4: a user transition with reason `operator`, [data.md#canonical](data.md#canonical)) | `collect`, every 30 s | which relays exist and their state; a change takes effect without a restart |
 | `batch`, `cursor` | `collect`, in the epoch transaction | `collect` at start; status; `reconcile` | live watermark and history progress, never ahead of the data |
-| `wanted` | `collect` | `collect`; the governor | ids announced by NIP-77 without a body |
+| `wanted`, `wanted_count` | `collect` | `collect`; the governor | ids announced by NIP-77 without a body, and their number by relay |
 | `governor` | `collect`, every 10 s | `maintain`, import; `serve`, CLI `status` | engine headroom and the stage summary |
 | `marked_day` | `collect` (a skipped locator insert); `maintain` (the repair after an unclean stop) | `maintain`; `query` (open marks) | insert days to rebuild; a marked day makes a miss answer "index incomplete" |
 | `job`, `derived` | CLI, `maintain`, `census` (discovery positions) | `maintain`; `serve` | work to do and the checkpoint of each derived table |
