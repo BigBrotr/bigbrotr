@@ -1188,6 +1188,25 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 }
 ```
 
+The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why, without the value.
+
+```text
+$ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
+{
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#invalid-filter",
+  "title": "The filter is not valid",
+  "status": 400,
+  "detail": "kinds: value 0 is not a kind (0 to 65535); limit: not a number from 0 to 500",
+  "errors": [
+    { "field": "kinds", "reason": "value 0 is not a kind (0 to 65535)" },
+    { "field": "limit", "reason": "not a number from 0 to 500" }
+  ],
+  "fix": ["fix the fields shown"],
+  "request_id": "01JEZ7B1Q0D5F8T2W6H4Y9M3KD"
+}
+```
+
 | type | status | When | What to do |
 |---|---|---|---|
 | `invalid-filter` | 400 or 422 | 400: unknown parameter, invalid id, too many values, a parameter the question does not take; 422: an `as_of` outside the days that can be asked, or on a question not kept per insert day ([Citing a number](#cut)), or `search` while search is `disabled`, or a `search` that gives no token ([Text search](#search)); `errors[]` lists each field | fix the fields shown; for an earlier cut of `active-authors` or `overlap`, the SQL recipe |
