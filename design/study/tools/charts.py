@@ -2766,7 +2766,7 @@ def stacked(d, uid, narrow):
             if v:
                 tip = f"{m} · {name} {v:,} of {totals[i]:,}"
                 out.append(T("rect", title(tip), x=bx, y=num(y1 + (.5 if k else 0)), width=bw, height=num(max(y0 - y1 - (.5 if k else 0), .5)),
-                             cls=f"band c-{k + 1}"))
+                             cls=f"band cp-{k + 1}"))
             if i == nm - 1:
                 mids.append((y0 + y1) / 2)
             acc += v
@@ -2785,7 +2785,7 @@ def stacked(d, uid, narrow):
 def stacked_parts(d, uid):
     months, parts = d["months"], d["parts"]
     key = '<p class="chart-key">' + "".join(
-        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band c-{k + 1}"/></svg>'
+        f'<span class="kp"><svg class="ch ch-key" width="12" height="12" aria-hidden="true"><rect width="12" height="12" class="band cp-{k + 1}"/></svg>'
         f"{esc(name)}</span>" for k, (name, _) in enumerate(parts)) + "</p>"
     rows = [[m] + [n(vals[i]) for _, vals in parts] + [n(sum(vals[i] for _, vals in parts))] for i, m in enumerate(months)]
     return {"key": key,

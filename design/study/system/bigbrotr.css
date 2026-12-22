@@ -908,13 +908,14 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 @media (max-width: 560px) { .ch-matrix td { width: 44px; height: 30px; padding: 0 6px; } .ch-matrix td.ev { padding-left: var(--s-3); } } /* the cells keep room between the numbers; the table scrolls sideways */
 
 /* ---------- the forms of the reader's pages ---------- */
-/* the parts of a stack: the data colours in their order; the name of each part stands beside it (a colour never works alone) */
-.ch .c-1, .c-1 { --c: var(--d1); }
-.ch .c-2, .c-2 { --c: var(--d2); }
-.ch .c-3, .c-3 { --c: var(--d3); }
-.ch .c-4, .c-4 { --c: var(--d4); }
-.ch .c-5, .c-5 { --c: var(--d5); }
-.ch .c-6, .c-6 { --c: var(--d6); }
+/* the parts of a stack: the data colours in their order; the name of each part stands beside it (a colour never works
+   alone). The class is of the chart only: a page has c-N for the span of a block in the grid. */
+.ch .cp-1 { --c: var(--d1); }
+.ch .cp-2 { --c: var(--d2); }
+.ch .cp-3 { --c: var(--d3); }
+.ch .cp-4 { --c: var(--d4); }
+.ch .cp-5 { --c: var(--d5); }
+.ch .cp-6 { --c: var(--d6); }
 /* small multiples: a grid of small charts on one x axis, each with its own y from 0 */
 .ch-mults { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s-4) var(--s-5); }
 .mult { min-width: 0; }
