@@ -25,6 +25,14 @@ impl DiskFreeMin {
             DiskFreeMin::Percent(p) => scale(volume.total, u64::from(p), 100),
         }
     }
+
+    /// The partition that `"auto"` follows; `None` before the first, and for a size or a percent, which follow none.
+    pub fn follows(self, parts: &[PartitionSize]) -> Option<&PartitionSize> {
+        match self {
+            DiskFreeMin::Auto => largest(parts),
+            DiskFreeMin::Bytes(_) | DiskFreeMin::Percent(_) => None,
+        }
+    }
 }
 
 /// The floor of `"auto"` (start value): a new installation has no partition to size the guards on.
@@ -49,13 +57,12 @@ pub struct PartitionSize {
 /// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (docs/spec/flow.md#disk). What
 /// needs room is a merge, bounded by the largest partition, not by the size of the disk.
 pub fn auto_value(parts: &[PartitionSize]) -> u64 {
-    let largest = parts
-        .iter()
-        .filter(|p| p.record)
-        .map(|p| p.bytes)
-        .max()
-        .unwrap_or(0);
-    scale(largest, 6, 5).max(AUTO_FLOOR)
+    scale(largest(parts).map_or(0, |p| p.bytes), 6, 5).max(AUTO_FLOOR)
+}
+
+/// The largest partition of a record table; `None` before the first.
+fn largest(parts: &[PartitionSize]) -> Option<&PartitionSize> {
+    parts.iter().filter(|p| p.record).max_by_key(|p| p.bytes)
 }
 
 /// The disk of the `record` and `derived` storage policies with the lowest free space.
@@ -102,8 +109,9 @@ pub struct Guards {
     pub resume: u64,
 }
 
-/// The thresholds of `disk_free_min` = `value` bytes: × 1, × 4/3, × 5/3 and × 2, resume 1/15 above. A percent is of
-/// the total of the volume, so `"15%"` gives 15%, 20%, 25% and 30% and resumes 1 point above a guard.
+/// The thresholds of `disk_free_min` = `value`: × 1, × 4/3, × 5/3 and × 2, resume 1/15 above, in the unit of `value`:
+/// bytes, or a part of the volume (`"15%"` gives 15%, 20%, 25% and 30% and resumes 1 point above a guard). The one
+/// place of the four factors.
 pub fn thresholds(value: u64) -> Guards {
     Guards {
         refuse: value,
@@ -129,12 +137,12 @@ impl Guards {
         }
     }
 
-    /// The `disk` object of `bigbrotr.status/1` on `volume`. The days to the history guard need the 7-day growth
-    /// (v0.3): null until then.
-    pub fn status(&self, volume: Volume) -> doc::Disk {
+    /// The `disk` object of `bigbrotr.status/1`. The days to the history guard need the 7-day growth (v0.3): null
+    /// until then.
+    pub fn status(&self, used_bytes: u64, free_bytes: u64) -> doc::Disk {
         doc::Disk {
-            used_bytes: volume.total.saturating_sub(volume.free),
-            free_bytes: volume.free,
+            used_bytes,
+            free_bytes,
             refuse_bytes: self.refuse,
             collection_stop_bytes: self.collection,
             history_stop_bytes: self.history,

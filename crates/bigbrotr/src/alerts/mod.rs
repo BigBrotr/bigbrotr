@@ -145,11 +145,11 @@ pub(crate) struct Inputs {
     pub(crate) repeated_bodies: Option<f64>,
     /// The lowest free space of the policy, bytes.
     pub(crate) disk_free: Option<u64>,
-    /// The alert floor of docs/spec/flow.md#disk, 2 × `disk_free_min`, bytes: the limit that `status --why disk`
-    /// shows.
-    pub(crate) disk_alert: u64,
-    /// The history guard, 5/3 × `disk_free_min`, bytes.
-    pub(crate) history_guard: u64,
+    /// The alert floor of docs/spec/flow.md#disk, 2 × the `disk_free_min` of the governor, bytes: the limit that
+    /// `status --why disk` shows.
+    pub(crate) disk_alert: Option<u64>,
+    /// The history guard, 5/3 × the `disk_free_min` of the governor, bytes.
+    pub(crate) history_guard: Option<u64>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
     /// The offset of the host clock, seconds. No status row carries it yet (a finding on #600), so `inputs` gives
@@ -253,13 +253,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "DiskLow",
         severity: Severity::Warn,
         condition: |i| {
-            let free = i.disk_free.filter(|f| *f < i.disk_alert)?;
-            Some(format!("free {} below {}", size(free), size(i.disk_alert)))
+            let (free, alert) = (i.disk_free?, i.disk_alert?);
+            (free < alert).then(|| format!("free {} below {}", size(free), size(alert)))
         },
         hold_s: 10 * 60,
         at_once: Some(|i| {
             let (free, growth) = (i.disk_free?, i.growth_per_day.filter(|g| *g > 0)?);
-            let left = free.saturating_sub(i.history_guard);
+            let left = free.saturating_sub(i.history_guard?);
             (left < DISK_DAYS.saturating_mul(growth)).then(|| {
                 format!(
                     "history guard in {} days at {}/day",
@@ -546,6 +546,7 @@ pub(crate) fn inputs(
         .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS);
     let g = &view.governor;
     let fresh = now_ms.saturating_sub(g.at_ms) <= STALE_MS;
+    let guards = fresh.then(|| g.guards());
     let mut roles: Vec<RoleRow> = view
         .collect
         .as_ref()
@@ -585,8 +586,8 @@ pub(crate) fn inputs(
         rejected_inserts: None,
         repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_ratio),
         disk_free: fresh.then_some(g.disk_free),
-        disk_alert: view.limits.alert,
-        history_guard: view.limits.history_stop,
+        disk_alert: guards.map(|g| g.alert),
+        history_guard: guards.map(|g| g.history),
         growth_per_day: beside.growth_per_day,
         clock_offset_s: None,
         // A share that is not a number is no share: it never hides the share of another relay.

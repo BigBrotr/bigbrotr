@@ -587,7 +587,7 @@ fn credit(view: &View, style: &Style) -> String {
         format!(
             "{} free (history stops below {})",
             bytes(g.disk_free),
-            bytes(l.history_stop)
+            bytes(g.guards().history)
         ),
         g.guard != "none",
     );
@@ -647,7 +647,7 @@ fn credit(view: &View, style: &Style) -> String {
 fn disk(view: &View, style: &Style) -> String {
     let mut s = String::new();
     let g = &view.governor;
-    let l = &view.limits;
+    let guards = g.guards();
     let _ = writeln!(
         s,
         "disk      {} free on the record volume of {} · record {} · guard {}",
@@ -657,18 +657,18 @@ fn disk(view: &View, style: &Style) -> String {
         inert(&g.guard)
     );
     let thresholds = [
-        ("alert", l.alert, "DiskLow warns"),
+        ("alert", guards.alert, "DiskLow warns"),
         (
             "history",
-            l.history_stop,
+            guards.history,
             "credit 0: history, audit, rebuilds and compaction stop",
         ),
         (
             "collection",
-            l.collection_stop,
+            guards.collection,
             "every live subscription closes",
         ),
-        ("refuse", l.refuse, "the engine refuses inserts"),
+        ("refuse", guards.refuse, "the engine refuses inserts"),
     ];
     for (name, at, what) in thresholds {
         let past = g.disk_free < at;

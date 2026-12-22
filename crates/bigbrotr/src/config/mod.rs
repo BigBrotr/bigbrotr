@@ -31,8 +31,8 @@ use toml::de::{DeTable, DeValue};
 use crate::date::Date;
 use derived::Load;
 pub(crate) use derived::{
-    AUTO_FLOOR, COLD_PER_RELAY, Collect, Connections, Disk, DiskFreeMin, Free, HISTORY_FLOOR,
-    MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY, census_gap,
+    COLD_PER_RELAY, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR,
+    SOCKET, Split, WORKING_MEMORY, census_gap,
 };
 use filters::Filters;
 pub(crate) use keys::Service;
@@ -178,7 +178,6 @@ pub(crate) struct Derived {
     pub(crate) collect: Collect,
     /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares).
     pub(crate) need: u64,
-    pub(crate) disk: Disk,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -215,7 +214,6 @@ impl Derived {
                 derived::sockets_of_need(load.relays, config.bandwidth),
                 load.events_per_day,
             ),
-            disk: Disk::of(config.disk_free_min),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -1470,10 +1468,11 @@ mod check_tests;
 mod role_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
     use super::*;
+    use crate::doc::{DiskPlan, Threshold};
 
     fn spec(file: &str) -> String {
         std::fs::read_to_string(format!(
@@ -1713,42 +1712,58 @@ mod tests {
         assert_eq!(cap(10), (0, 10));
     }
 
-    /// Property: `disk_free_min` gives the four thresholds × 1, × 4/3, × 5/3, × 2. Source of truth: the columns
-    /// of the table of docs/spec/flow.md#disk (180 GB and "15%"), and 200 GB computed by hand.
+    /// The free space of column `col` of the table of docs/spec/flow.md#disk (1: GB with `disk_free_min` = 180 GB, 2: a
+    /// percent with "15%"): the engine refusal, the collection guard, the history guard and the alert.
+    pub(crate) fn disk_column(col: usize) -> [f64; 4] {
+        let table = rows(&spec("flow.md"), "disk");
+        ["ClickHouse", "collection guard", "history guard", "alert"].map(|label| {
+            let r = table.iter().find(|r| r[0].starts_with(label)).unwrap();
+            // The alert cell names the growth rule first; its free-space value is the last number.
+            let cell = r[col]
+                .rsplit(['<', ' '])
+                .find(|w| w.starts_with(|c: char| c.is_ascii_digit()));
+            first(cell.unwrap_or(&r[col]))
+        })
+    }
+
+    /// Property: `disk_free_min` gives the four thresholds × 1, × 4/3, × 5/3, × 2, and "auto" those of its 10 GB floor
+    /// before the first partition. Source of truth: the columns of the table of docs/spec/flow.md#disk (180 GB and
+    /// "15%"), and 200 GB and 10 GB computed by hand.
     #[test]
     fn disk_thresholds_match_spec() {
-        let table = rows(&spec("flow.md"), "disk");
-        let column = |col: usize| -> Vec<f64> {
-            ["ClickHouse", "collection guard", "history guard", "alert"]
-                .iter()
-                .map(|label| {
-                    let r = table.iter().find(|r| r[0].starts_with(label)).unwrap();
-                    // The alert cell names the growth rule first; its free-space value is the last number.
-                    let cell = r[col]
-                        .rsplit(['<', ' '])
-                        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()));
-                    first(cell.unwrap_or(&r[col]))
-                })
-                .collect()
+        let bytes = |min| {
+            let d = DiskPlan::of(min);
+            [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
+                Threshold::Bytes(b) => b,
+                Threshold::Percent(p) => panic!("{p}% is no size"),
+            })
         };
-        let all = |d: Disk| [d.refuse, d.collection_stop, d.history_stop, d.alert];
-        let bytes = all(Disk::of(DiskFreeMin::Bytes(180 * GB))).map(|f| match f {
-            Free::Bytes(b) => b as f64 / 1e9,
-            Free::BasisPoints(_) => panic!("bytes"),
-        });
-        assert_eq!(bytes.to_vec(), column(1));
-        let percent = all(Disk::of(DiskFreeMin::Percent(15))).map(|f| match f {
-            Free::BasisPoints(bp) => bp as f64 / 100.0,
-            Free::Bytes(_) => panic!("percent"),
-        });
-        assert_eq!(percent.to_vec(), column(2));
         assert_eq!(
-            all(Disk::of(DiskFreeMin::Bytes(200 * GB))),
+            bytes(DiskFreeMin::Bytes(180 * GB)).map(|b| b as f64 / 1e9),
+            disk_column(1)
+        );
+        let d = DiskPlan::of(DiskFreeMin::Percent(15));
+        let percent = [d.refuse, d.collection_stop, d.history_stop, d.alert].map(|t| match t {
+            Threshold::Percent(p) => p,
+            Threshold::Bytes(b) => panic!("{b} B is no percent"),
+        });
+        assert_eq!(percent, disk_column(2));
+        assert_eq!(
+            bytes(DiskFreeMin::Bytes(200 * GB)),
             [
-                Free::Bytes(200_000_000_000),
-                Free::Bytes(266_666_666_666),
-                Free::Bytes(333_333_333_333),
-                Free::Bytes(400_000_000_000),
+                200_000_000_000,
+                266_666_666_666,
+                333_333_333_333,
+                400_000_000_000
+            ]
+        );
+        assert_eq!(
+            bytes(DiskFreeMin::Auto),
+            [
+                10_000_000_000,
+                13_333_333_333,
+                16_666_666_666,
+                20_000_000_000
             ]
         );
     }
