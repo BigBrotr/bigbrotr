@@ -492,7 +492,6 @@ def tree_of(root, tag, dst):
     return dst
 
 
-# The program of tag_book: build_book of the guide.py in the tree that its arguments name.
 TAG_BOOK = """
 import sys
 from pathlib import Path
@@ -507,9 +506,10 @@ guide.build_book(root, binary, out, label, commit, work, mdbook_bin)
 def tag_book(tree, binary, out, label, commit, work, mdbook_bin):
     """The documents of a tag, built by the guide.py of its own tree: the commands of the binary and what they print
     change between versions, and that file is the one that fits the binary of the tag. A process of its own, so no
-    module of this tree takes the place of one of the tag."""
+    module of this tree takes the place of one of the tag, and without the environment of the caller: in the site
+    workflow it holds a token."""
     r = subprocess.run([sys.executable, "-I", "-B", "-c", TAG_BOOK, *map(str, (tree, binary, out, work)), label, commit,
-                        mdbook_bin], stderr=subprocess.PIPE, text=True)
+                        mdbook_bin], stderr=subprocess.PIPE, text=True, env=clean_env())
     if r.returncode != 0:
         raise SystemExit("build: the guide.py of the tag failed for /docs/%s/:\n%s" % (label, r.stderr.strip()))
 
