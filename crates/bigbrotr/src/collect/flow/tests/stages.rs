@@ -265,8 +265,9 @@ async fn live_lag_is_the_oldest_wait() {
     assert_eq!(gauges.live_lag_seconds.get(), 0.0, "no copy yet");
     let e = synthetic_at(1, wall_s()).remove(0);
     let tally = role.tally.clone();
+    let user = db.user("collect");
     let select = |verb: &str, to: &str| {
-        let sql = format!("{verb} SELECT ON {}.events {to} collect", db.name());
+        let sql = format!("{verb} SELECT ON {}.events {to} {user}", db.name());
         db.clickhouse().query(&sql).execute()
     };
 
@@ -277,6 +278,10 @@ async fn live_lag_is_the_oldest_wait() {
             // The map of a new start with none of the ids: the second copy of the stored body needs a read.
             *admit::write_map(&role.map) = bigbrotr_store::dedupe::Map::new();
             select("REVOKE", "FROM").await.unwrap();
+            let read = db.clickhouse_as("collect");
+            let read = read.query("SELECT count() FROM events").fetch_one::<u64>();
+            let refused = read.await.unwrap_err().to_string();
+            assert!(refused.contains("(ACCESS_DENIED)"), "{refused}");
         }
         net.publish(i, e.clone());
         reached("the copy waits", || async {
