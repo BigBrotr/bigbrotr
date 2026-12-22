@@ -70,6 +70,17 @@ pub struct Read {
     pub auth_challenge: bool,
 }
 
+impl Read {
+    /// Whether the relay answered the `REQ`: `answered` of its `read` row.
+    pub fn answered(&self) -> bool {
+        let r = read_row(
+            self,
+            CheckRow::new(CheckKind::Read, 0, 0, 0, CheckStatus::Ok),
+        );
+        answered(r.status, r.reason, r.auth_challenge)
+    }
+}
+
 /// How the read ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadEnd {

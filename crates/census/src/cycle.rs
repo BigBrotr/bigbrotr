@@ -93,8 +93,12 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 /// judgement: a relay that it made `dormant` is not checked.
 ///
 /// A round is `unknown` when the probe failed or the mass-failure guard fires (docs/spec/census.md#canary): its failed
-/// checks are stored `unknown`, no state or health changes, and the relays whose failure was taken back stay due.
-/// The failed checks of the round after a failed probe are taken back too, whatever the probe at its end says.
+/// checks are stored `unknown`, and no state or health changes. The failed checks of the round after a failed probe are
+/// taken back too, whatever the probe at its end says: they come after the judgement of the round before, and the
+/// network can have come back between them and the probe at their end. A relay whose failure a failed probe took back
+/// is checked again in the first round that a passed probe starts (`Checks::retry`). One whose failure the guard or a
+/// lost family took back waits for its next check point, as no probe says that this fault is over; a new or a `dormant`
+/// relay is due in each round until one of its checks counts (`Seen::keep`).
 ///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
 /// nothing is judged from it; a stop never cuts a judgement from its round. A round whose registry, evidence or copies
@@ -120,7 +124,7 @@ pub async fn rounds<R: Resolve + Sync>(
     let mut started = clock.now_ms();
     // The rows of the last probe: their time is after the end of the round that it ended.
     let mut probed: Vec<CheckRow> = Vec::new();
-    // Whether the last probe passed.
+    // Whether the last probe passed; a probe that could not be made did not.
     let mut sound = true;
     loop {
         let finished = slice_end(started);
@@ -132,18 +136,24 @@ pub async fn rounds<R: Resolve + Sync>(
             unknown: false,
         };
         let mut before = std::mem::take(&mut probed);
+        before.retain(|r| (started..finished).contains(&r.at_ms));
+        checks.probed(&before);
+        if sound {
+            checks.retry();
+        }
         let closed = async {
             let checked = checks.round(store, clock, started, finished).await;
             clock.until(finished).await;
-            let mut probe = canary.probe(net, store, clock).await?;
+            let proved = std::mem::replace(&mut sound, false);
+            let mut probe = canary.probe(checks, store, clock).await?;
+            sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
             let Checked { mut rows, mut seen } = checked?;
-            before.retain(|r| (started..finished).contains(&r.at_ms));
             rows.append(&mut before);
             let failed = failures(&rows);
-            if !sound {
-                // The probe right before these checks failed: the network can have come back after them.
+            if !proved {
+                // The probe that started the round failed: the network can have come back after these checks.
                 rows.iter_mut().for_each(canary::unknown);
             }
             if let Some(lost) = probe.lost() {
@@ -160,19 +170,20 @@ pub async fn rounds<R: Resolve + Sync>(
             say(
                 number,
                 &probe,
-                sound,
+                proved,
                 unknown.then_some((found.len(), tally)),
             );
-            sound = probe.passed();
             let decision = if unknown {
                 rows.iter_mut().for_each(canary::unknown);
                 judge.decide(&Span { unknown, ..span }, &found)
             } else {
                 decision
             };
-            // A relay whose failure the canary took back is still due.
             let left = failures(&rows);
             seen.keep(|relay| !failed.contains(&relay) || left.contains(&relay));
+            if !(proved && probe.passed()) {
+                seen.again = failed;
+            }
             round.checks(&held.lock, rows).await?;
             Ok((round, probe, unknown, decision, seen))
         };
@@ -234,9 +245,9 @@ fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
 }
 
 /// The log lines of the probe that ended round `number`, and of a round that is not judged: `unknown` has the number of
-/// relays with a row in it and how those that were `up` did. `sound`: the probe before passed.
-fn say(number: u32, probe: &Probe, sound: bool, unknown: Option<(usize, Tally)>) {
-    match (probe.passed(), sound) {
+/// relays with a row in it and how those that were `up` did. `proved`: the probe before passed.
+fn say(number: u32, probe: &Probe, proved: bool, unknown: Option<(usize, Tally)>) {
+    match (probe.passed(), proved) {
         (false, _) => tracing::warn!("census round {number}: canary {}", probe.says()),
         (true, false) => {
             tracing::info!("census round {number}: canary {} · resumed", probe.says());

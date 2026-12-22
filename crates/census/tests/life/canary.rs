@@ -134,9 +134,261 @@ async fn pool_by_hand() {
     assert_eq!(listed, (0..4).collect());
 }
 
+/// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`; the
+/// registry has them, each `active` and `unknown`.
+async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Relay>) {
+    let mut w = World::new().await;
+    let mut list = Vec::new();
+    for i in 0..relays {
+        let host = format!("list{i}.test");
+        list.push(w.relay(&url(net, i, &host), 2, T0 - MIN).await);
+        w.hosts.set(&host, ips.to_vec());
+    }
+    let urls: Vec<RelayUrl> = list.iter().map(|r| canonical(&r.url).unwrap()).collect();
+    let hosts = w.hosts.clone();
+    w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
+    (w, list)
+}
+
+/// The most connections that one relay got from the census in one UTC hour, by its `open` rows.
+async fn most_in_an_hour(w: &World) -> u64 {
+    w.db.clickhouse()
+        .query(
+            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type = 'open' AND method < 128 \
+             GROUP BY relay, toStartOfHour(at))",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// Runs a world of `listed` with `relays` relays, the first `dead` of them stopped, for two hours and a round: every
+/// round is judged and stored `ok`, with `families`, and no relay gets more than its 12 connections in an hour.
+async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
+    let net = Server::spawn(replay(relays, Vec::new())).await.unwrap();
+    let mut routes = Vec::new();
+    if ips.iter().any(IpAddr::is_ipv6) {
+        for i in 0..relays {
+            routes.push(Route6::open(net.addr(i).port()).await);
+        }
+    }
+    for i in 0..dead {
+        net.kill(i).await;
+    }
+    let (mut w, _) = listed(&net, relays, ips).await;
+    w.start().await;
+    for k in 1..=25 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    w.stop().await;
+    let stored: Vec<(i64, String, String)> =
+        w.db.clickhouse()
+            .query(
+                "SELECT toUnixTimestamp64Milli(finished), toString(status), toString(families) FROM rounds \
+                 ORDER BY round",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+    let want: Vec<_> = (1..=25)
+        .map(|k| (T0 + k * SLICE_MS, "ok".to_owned(), families.to_owned()))
+        .collect();
+    assert_eq!(stored, want);
+    let most = most_in_an_hour(&w).await;
+    assert!(most <= 12, "{most} connections of one relay in one hour");
+}
+
+const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+/// An address of this host where no relay listens.
+const CLOSED: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+
+// Property: a short `[census] canary` list gives each round a verdict, inside the 12 connections an hour of each relay:
+// over two hours of the clock every round is stored `ok`, with one relay, with three, and with two or three of which
+// one stopped. No probe waits for the next hour. Source of truth: docs/spec/census.md#canary ("Canary probe"), #pace
+// (rule 2: 12 new connections per relay per hour); the rows read with SQL.
+#[tokio::test]
+async fn a_list_of_one() {
+    Box::pin(two_hours(1, 0, &[V4], "v4")).await;
+}
+
+#[tokio::test]
+async fn a_list_of_three() {
+    Box::pin(two_hours(3, 0, &[V4], "v4")).await;
+}
+
+#[tokio::test]
+async fn a_short_list_with_a_dead_relay() {
+    Box::pin(two_hours(2, 1, &[V4], "v4")).await;
+    Box::pin(two_hours(3, 1, &[V4], "v4")).await;
+}
+
+// Property: the same for three relays with an address of each family: each round has both families, though a dial that
+// finds IPv6 says nothing of IPv4. Source of truth: docs/spec/census.md#canary ("Per family"), #pace (rule 2).
+#[tokio::test]
+async fn a_list_of_three_on_both_families() {
+    Box::pin(two_hours(3, 0, &[V6, V4], "v4v6")).await;
+}
+
+/// `families` of each stored round.
+async fn families_stored(w: &World) -> Vec<String> {
+    w.db.clickhouse()
+        .query("SELECT toString(families) FROM rounds ORDER BY round")
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// Property: a relay whose IPv4 address does not answer keeps its health, and loses no family of this host: the other
+// relays are asked over IPv4 too. When no relay answers over IPv4 the family is lost: `families` is `v6`, and the
+// relays keep their health. Each connection of a probe, the second one to a relay too, is in the counters of the relay
+// (`conns_day`, `requests_day`) and has its `open` row, and each `REQ` its `read` row. Source of truth:
+// docs/spec/census.md#canary ("Per family"), #health-evidence ("Both address families"), docs/spec/data.md#postgresql
+// ("Day counters"); the rows read with SQL.
+#[tokio::test]
+async fn the_ipv4_of_the_canary() {
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let mut routes = Vec::new();
+    for i in 0..3 {
+        routes.push(Route6::open(net.addr(i).port()).await);
+    }
+    let (mut w, relays) = listed(&net, 3, &[V6, V4]).await;
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    // The second relay of the next probes is one of them with its IPv4 address closed, then the others in turn.
+    w.hosts.set("list0.test", vec![V6, CLOSED]);
+    for k in 2..=4 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    w.judge(T0 + HOUR).await;
+    for i in 1..3 {
+        w.hosts.set(&format!("list{i}.test"), vec![V6, CLOSED]);
+    }
+    for k in 13..=15 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    w.stop().await;
+
+    assert_eq!(
+        families_stored(&w).await,
+        ["v4v6", "v4v6", "v4v6", "v4v6", "v4v6", "v6", "v6", "v6"]
+    );
+    assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+    for r in &relays {
+        assert_eq!(w.health(r).await.1, "up", "{}", r.url);
+        assert!(w.log(r).await.iter().all(|l| l.2 == "up"), "{}", r.url);
+        let rows: (u64, u64, u64) =
+            w.db.clickhouse()
+                .query(
+                    "SELECT countIf(type = 'open'), countIf(type = 'read' AND status != 'skip'), \
+                       uniqExactIf(at, type = 'open') FROM checks WHERE relay = ? AND method < 128",
+                )
+                .bind(r.id.0)
+                .fetch_one()
+                .await
+                .unwrap();
+        let counted = day(&w, r).await;
+        // The probe at the end of the last round has no stored row: its round is open at the stop.
+        assert!(counted.0 - i64::try_from(rows.0).unwrap() <= 2);
+        assert!(counted.1 - i64::try_from(rows.1).unwrap() <= 2);
+        assert_eq!(rows.0, rows.2, "two rows of one time");
+    }
+}
+
+/// The day counters of `r`: (`conns_day`, `requests_day`, `refusals_day`, `refused_after_success`).
+async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>, i64) {
+    let row = w
+        .db
+        .postgres()
+        .query_one(
+            "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text, refused_after_success::bigint \
+             FROM relay_status WHERE relay = $1",
+            &[&r.id.0.cast_signed()],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+// Property: when the census process has used the hour of the relays of a list that the registry does not have, no probe
+// waits for the next hour: each round is stored, and no relay gets more than 12 connections. The budget rows count none
+// of them. Source of truth: docs/spec/census.md#canary ("Canary relays": a relay at its ceiling is left out), #pace
+// (rule 2); the upgrades that the relays counted, and the rows read with SQL.
+#[tokio::test]
+async fn a_full_hour_holds_no_round() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let mut routes = Vec::new();
+    let mut urls = Vec::new();
+    for i in 0..3 {
+        let host = format!("other{i}.test");
+        routes.push(Route6::open(net.addr(i).port()).await);
+        // Each probe makes a second connection to settle IPv4, so the 12 of a relay do not last for the hour.
+        w.hosts.set(&host, vec![V6, CLOSED]);
+        urls.push(canonical(&url(&net, i, &host)).unwrap());
+    }
+    let hosts = w.hosts.clone();
+    w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
+    w.start().await;
+    for k in 1..=11 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    let hour = upgrades(&net, 3);
+    w.judge(T0 + 12 * SLICE_MS).await;
+    w.judge(T0 + 13 * SLICE_MS).await;
+    w.stop().await;
+    assert!(hour.iter().all(|n| *n <= 12), "{hour:?}");
+    let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
+    assert_eq!(of.len(), 13);
+    assert_eq!((of[0].as_str(), of[12].as_str()), ("ok", "ok"), "{of:?}");
+}
+
+// Property: a probe asks one relay of a host at most, so three URLs of one host in `[census] canary` get one connection
+// a probe, and its answer passes the round. Source of truth: docs/spec/census.md#canary ("Canary relays"), #pace (rule
+// 2: at most 2 connections of the census to one host at the same time); the upgrades that the relays counted.
+#[tokio::test]
+async fn one_relay_of_a_host_a_probe() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let urls: Vec<RelayUrl> = (0..3)
+        .map(|i| canonical(&url(&net, i, "one.test")).unwrap())
+        .collect();
+    w.hosts.set("one.test", vec![V4]);
+    let hosts = w.hosts.clone();
+    w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
+    w.start().await;
+    for (probes, k) in (1..=3).enumerate() {
+        w.judge(T0 + k * SLICE_MS).await;
+        assert_eq!(upgrades(&net, 3).iter().sum::<usize>(), probes + 1);
+    }
+    w.stop().await;
+    assert!(rounds(&w).await.iter().all(|r| r.2 == "ok"));
+}
+
+// Property: a canary relay that answers its check and then refuses the upgrade of a probe with 429 has that refusal in
+// its day counters as a check has it: one `429`, refused after a success, with the connection counted and no request.
+// Source of truth: docs/spec/collect.md#limits ("The refusal measure"); the row read with SQL.
+#[tokio::test]
+async fn a_refused_probe_is_counted() {
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let (mut w, relays) = listed(&net, 1, &[V4]).await;
+    w.start().await;
+    assert_eq!(day(&w, &relays[0]).await, (1, 1, None, 0));
+    let refuse = Refusal::Upgrade {
+        status: 429,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    net.set_hostile(0, Some(Hostile::Refuse(refuse))).unwrap();
+    w.judge(T0 + SLICE_MS).await;
+    let refused = Some(r#"{"429": 1}"#.to_owned());
+    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused, 1));
+    w.stop().await;
+}
+
 // Property: when the canary passes and 6 of the 10 relays that were `up` and had a round fail it, the round is `unknown`
 // with `canary` `ok`, and no relay changes state or health: once by the checks of the census, once by connections of
-// collect. When the same 6 fail their fresh connections and deliver on the sockets of collect, the round is `ok` and
+// collect; and the 6 wait for their next check point. When the same 6 fail their fresh connections and deliver on the sockets of collect, the round is `ok` and
 // they are `limited`. Source of truth: docs/spec/census.md#canary ("Mass-failure guard").
 #[tokio::test]
 async fn mass_failure_guard() {
@@ -205,6 +457,8 @@ async fn mass_failure_guard() {
     let word = |status: &str| ("ok".to_owned(), status.to_owned());
     assert_eq!(of, ["ok", "unknown", "unknown", "ok", "ok"].map(word));
     for r in fail {
+        // The round after the guard does not check them again: no probe says that the fault is over.
+        assert_eq!(families(&w, r).await.len(), 3);
         let outcomes: Vec<String> = w.log(r).await.into_iter().map(|l| l.3).collect();
         assert_eq!(outcomes, ["answered", "unknown", "answered", "limited"]);
     }

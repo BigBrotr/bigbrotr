@@ -1012,11 +1012,28 @@ async fn role_paced_and_seeded() {
     .unwrap();
     let seeds = urls(&net);
     let list = seed_list(&format!("{}-replay-seeds.txt", db.name()), &seeds);
+    // The canary dials its pool at each round boundary, which can fall inside the test: with a relay of its own, each
+    // dial of a seed is one of the census.
+    let canary = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let pool = urls(&canary);
     let with_key = |value: u32| {
         let config = file(
             &format!("{}-discovered-{value}.toml", db.name()),
             &format!(
-                "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\nnew_connections_per_second = {value}\n"
+                "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"8GB\"\nnew_connections_per_second = {value}\n\
+                 [census]\ncanary = {pool:?}\n"
             ),
         );
         let mut env = env(&db);
@@ -1027,7 +1044,7 @@ async fn role_paced_and_seeded() {
                 _ => {}
             }
         }
-        env.push(("BB_TEST_HOSTS", hosts(&seeds)));
+        env.push(("BB_TEST_HOSTS", hosts(&[seeds.as_slice(), &pool].concat())));
         env
     };
     let upgrades = || {

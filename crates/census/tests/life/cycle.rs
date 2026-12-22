@@ -1017,6 +1017,49 @@ async fn outage_drill() {
     );
 }
 
+// Property: a relay that is `up` and whose check failed in an outage of this host is not checked again while the probes
+// fail, and is checked once more in the first round that a passed probe starts, before its next check point; from then
+// on it has its cadence. Source of truth: docs/spec/census.md#canary ("When"), #cadence (every 30 min); the times
+// worked out here, the rows read with SQL.
+#[tokio::test]
+async fn due_again_after_an_outage() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    // Its check points: slices 1, 7 and 13.
+    let r = w.relay(&url(&net, 0, "again.test"), 1, T0 - MIN).await;
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    net.cut_all().await;
+    w.canaries.net.cut_all().await;
+    for k in 2..=9 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    net.restore_all().await.unwrap();
+    w.canaries.net.restore_all().await.unwrap();
+    for k in 10..=15 {
+        w.judge(T0 + k * SLICE_MS).await;
+    }
+    w.stop().await;
+    let checks: Vec<(i64, String)> = opens(&w, &r)
+        .await
+        .into_iter()
+        .map(|o| ((o.0 - T0) / SLICE_MS, o.1))
+        .collect();
+    let check = |slice: i64, status: &str| (slice, status.to_owned());
+    assert_eq!(
+        checks,
+        [
+            check(0, "ok"),
+            check(1, "ok"),
+            check(7, "unknown"),
+            check(10, "ok"),
+            check(13, "ok"),
+        ]
+    );
+    let log = w.log(&r).await;
+    assert!(log.iter().all(|l| l.2 == "up"), "{log:?}");
+}
+
 // Property: a canary with no relay that it may ask proves nothing, so the round is `unknown`; a canary relay that the
 // user blocked is not dialled. Source of truth: docs/spec/census.md#canary (the probe passes when 2 of 3 answer),
 // #life-cycle (nobody contacts a `blocked` relay); the connections that the relay counted.
