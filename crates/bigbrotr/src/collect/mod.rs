@@ -165,10 +165,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         derived.collect.cold_total,
     );
     let setup = history::Setup {
-        listed: urls
-            .iter()
-            .map(|u| u.as_str().to_owned())
-            .collect::<BTreeSet<_>>(),
+        listed: Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
         networks: config.networks.clone(),
         since: match derived.since {
             config::Window::All => Some(0),
@@ -179,6 +176,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         kinds: history_kinds,
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
+        room: history::Room::of(&derived.collect),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
@@ -1556,13 +1554,14 @@ mod tests {
                 derived.collect.cold_total,
             ),
             setup: history::Setup {
-                listed: BTreeSet::new(),
+                listed: Some(BTreeSet::new()),
                 networks: config.networks.clone(),
                 since: None,
                 provenance: true,
                 kinds: bigbrotr_net::live::Kinds::history(&kinds).asked(),
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
+                room: history::Room::of(&derived.collect),
             },
             tally: tally.clone(),
             logged: logged_of("next-run-logged", LIVE_ONLY),

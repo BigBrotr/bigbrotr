@@ -8,11 +8,15 @@ use serde::Deserialize;
 
 use super::bulk::Ids;
 use super::rebuild::insert;
-use super::{Hooks, LOCATORS, open_postgres, queue};
+use super::{Hooks, LOCATORS, open_postgres};
 use crate::calendar::day;
 use crate::pg::Connection;
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::{self, Locator, Mark};
 use crate::{Error, Store, ch_error, pg_error};
+
+/// The job whose row holds the checkpoint of the check at a start.
+const JOB: &str = "repair";
 
 /// The host boot id: one value per kernel boot, the same in every container of the host.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -117,8 +121,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         "clickhouse_start": now_seen.clickhouse_start,
         "boot_id": now_seen.boot_id,
         "broken": parts,
-    })
-    .to_string();
+    });
     let at = "write the repair after a start";
     let mut connection = Connection::new(store.pg_config.clone(), false);
     let tx = connection
@@ -131,16 +134,8 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     for (tbl, ins) in marks {
         marked += u64::from(marked_day::mark(&tx, tbl, ins, now).await?);
     }
-    queue(&tx, &queued, "{\"cause\": \"broken part\"}").await?;
-    tx.execute(
-        "WITH up AS (UPDATE job SET state = 'done', started = $2, ended = $2, checkpoint = $1::text::jsonb \
-           WHERE id = (SELECT max(id) FROM job WHERE name = 'repair') RETURNING id) \
-         INSERT INTO job (name, state, started, ended, checkpoint) \
-         SELECT 'repair', 'done', $2, $2, $1::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-        &[&checkpoint, &now],
-    )
-    .await
-    .map_err(pg_error(at))?;
+    job::queue(&tx, &queued, &serde_json::json!({ "cause": "broken part" })).await?;
+    job::set_position(&tx, JOB, &checkpoint, now).await?;
     tx.commit().await.map_err(pg_error(at))?;
     Ok(Checked { marked, queued })
 }
@@ -148,17 +143,9 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
 /// The checkpoint of the newest job row `repair`; `None` before the first check, and for a checkpoint that this binary
 /// cannot read, which counts as no check.
 async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
-    let row = store
-        .postgres()
-        .query_opt(
-            "SELECT checkpoint::text FROM job WHERE name = 'repair' ORDER BY id DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the repair checkpoint"))?;
-    Ok(row
-        .and_then(|r| r.get::<_, Option<String>>(0))
-        .and_then(|text| serde_json::from_str(&text).ok()))
+    Ok(job::position(store.postgres(), JOB)
+        .await?
+        .and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// A point of the rebuild of one marked day where a test acts (`Hooks`).

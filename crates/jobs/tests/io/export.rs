@@ -577,8 +577,8 @@ async fn no_closed_day() {
     .unwrap();
     assert!(manifest.is_none());
     let line = format!(
-        "cut insert day {} · {after} rows entered after it and are in no folder · export --after this manifest once \
-         {} is closed",
+        "cut rows inserted up to insert day {}\n          {after} rows entered after it and are in no folder:\n          \
+         export --after this manifest once {} is closed\n",
         day(CUT),
         day(CUT + 1)
     );
@@ -602,6 +602,7 @@ async fn child() {
     let run = Run {
         job: Job {
             store: &store,
+            postgres_url: &var("BB_EXPORT_POSTGRES"),
             disk_free_min: DiskFreeMin::Bytes(1),
         },
         version: "0.4.0",
@@ -943,7 +944,7 @@ async fn filters() {
                 assert_eq!(manifest.filter.kinds, Some(vec![1, 5]));
                 // NOV is 2026-11-01T02:26:40Z (`date -u`)
                 let next = format!(
-                    "next time: bigbrotr export --after {}/MANIFEST.json --out <DIR> --kinds 1,5 \
+                    "next time:\n  bigbrotr export --after {}/MANIFEST.json \\\n      --out <DIR> --kinds 1,5 \
                      --since 2026-11-01T02:26:41Z --until 2026-11-01T02:26:50Z\n",
                     folder.display()
                 );
@@ -1029,6 +1030,7 @@ async fn a_day_closes_while_it_runs() {
     let run = Run {
         job: Job {
             store: db.store(),
+            postgres_url: &db.postgres_url(),
             disk_free_min: DiskFreeMin::Bytes(1),
         },
         version: "0.4.0",
@@ -1131,6 +1133,7 @@ async fn waits_for_the_go_ahead() {
     let run = Run {
         job: Job {
             store: db.store(),
+            postgres_url: &db.postgres_url(),
             disk_free_min: DiskFreeMin::Bytes(1),
         },
         version: "0.4.0",

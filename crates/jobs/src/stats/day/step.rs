@@ -1,0 +1,322 @@
+//! The steps of the day job: one table each, in the order of docs/spec/statistics.md#day-job. A new table is an entry
+//! of `STEPS` and its SQL files.
+
+use std::time::SystemTime;
+
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::pg::rows::derived::{self, State};
+use clickhouse::Row;
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::stats::run::{self, Job, Params, Session, place};
+use crate::stats::sql;
+
+/// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// The rows of the day are added. The same rows added again change no answer of the table.
+    Attach,
+    /// The rows of the day are added to a `sum` table, once (docs/spec/statistics.md#sum-once).
+    Once,
+    /// A fresh copy replaces the table.
+    Whole,
+}
+
+/// What writes the rows of a step into `<table>_next`. A name is a file of `crates/jobs/sql/`.
+#[derive(Clone, Copy, Debug)]
+enum Fill {
+    /// One statement for the insert days.
+    File(&'static str),
+    /// One statement per period: `{period}` is `day`, `week` and `month`.
+    Periods(&'static str),
+    /// One statement per first byte `{c}` of the authors with a current version of `kind`.
+    Chunks { kind: u16, file: &'static str },
+    /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
+    RelayList,
+    /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
+    Deletion,
+}
+
+/// One table of the day job.
+#[derive(Debug)]
+pub(super) struct Step {
+    pub(super) table: &'static str,
+    /// The tables that the step reads, so their steps of the day come first.
+    pub(super) after: &'static [&'static str],
+    pub(super) place: Place,
+    fill: Fill,
+}
+
+/// Every step, each one below the steps of `after`.
+pub(super) const STEPS: &[Step] = &[
+    Step {
+        table: "author_kind",
+        after: &[],
+        place: Place::Once,
+        fill: Fill::File("author_kind"),
+    },
+    Step {
+        table: "author_day",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("author_day"),
+    },
+    Step {
+        table: "active_authors",
+        after: &["author_day"],
+        place: Place::Attach,
+        fill: Fill::Periods("active_authors"),
+    },
+    Step {
+        table: "current",
+        after: &[],
+        place: Place::Once,
+        fill: Fill::File("current"),
+    },
+    Step {
+        table: "deletion",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Deletion,
+    },
+    Step {
+        table: "follows",
+        after: &["current"],
+        place: Place::Whole,
+        fill: Fill::Chunks {
+            kind: 3,
+            file: "follows",
+        },
+    },
+    Step {
+        table: "relay_list",
+        after: &["current"],
+        place: Place::Whole,
+        fill: Fill::RelayList,
+    },
+    Step {
+        table: "author_relay",
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("author_relay"),
+    },
+];
+
+/// The row `tbl` of `derived` with the values of this write, and every other column as the last rebuild left it.
+async fn write(
+    job: Job<'_>,
+    session: &Session,
+    table: &str,
+    state: State,
+    done_ins: Option<i32>,
+) -> Result<(), Error> {
+    let row = derived::get(&session.pg, table).await?;
+    let Some(row) = row else {
+        return Err(Error::NoCheckpoint {
+            table: table.to_owned(),
+        });
+    };
+    let row = derived::Derived {
+        state,
+        done_ins: done_ins.unwrap_or(row.done_ins),
+        updated: SystemTime::now(),
+        ..row
+    };
+    session.checkpoint(job, &row).await
+}
+
+/// Runs `step` for the insert day `day` and writes its checkpoint with `done`, the last insert day that the table then
+/// holds. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
+/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+pub(super) async fn run(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+    day: u16,
+    done: i32,
+) -> Result<(), Error> {
+    let Err(error) = in_place(job, session, step, day, done).await else {
+        return Ok(());
+    };
+    if step.place != Place::Once {
+        // With an engine or the session gone this write fails too, and the first error says what happened: the table
+        // keeps its checkpoint, and the step runs again.
+        let _ = write(job, session, step.table, State::Failed, None).await;
+    }
+    Err(error)
+}
+
+async fn in_place(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+    day: u16,
+    done: i32,
+) -> Result<(), Error> {
+    let next = place::next(job.store, step.table).await?;
+    fill(job, session, step.fill, (day, day)).await?;
+    // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
+    match step.place {
+        Place::Attach => {
+            session.prove().await?;
+            place::attach(job.store, next).await?;
+        }
+        Place::Once => {
+            write(job, session, step.table, State::Failed, None).await?;
+            place::attach(job.store, next).await?;
+        }
+        Place::Whole => {
+            session.prove().await?;
+            place::exchange(job.store, next).await?;
+        }
+    }
+    write(job, session, step.table, State::Ok, Some(done)).await
+}
+
+async fn fill(
+    job: Job<'_>,
+    session: &Session,
+    fill: Fill,
+    (d1, d2): (u16, u16),
+) -> Result<(), Error> {
+    let days = [("d1", d1.into()), ("d2", d2.into())];
+    match fill {
+        Fill::File(file) => send(job, session, file, &days).await,
+        Fill::Periods(file) => {
+            for period in ["day", "week", "month"] {
+                let params = [&days[..], &[("period", period.into())]].concat();
+                send(job, session, file, &params).await?;
+            }
+            Ok(())
+        }
+        Fill::Chunks { kind, file } => {
+            for c in first_bytes(job, kind).await? {
+                send(job, session, file, &[("c", c.into())]).await?;
+            }
+            Ok(())
+        }
+        Fill::RelayList => relay_list(job, session).await,
+        Fill::Deletion => {
+            send(job, session, "deletion", &days).await?;
+            vanish(job, session).await
+        }
+    }
+}
+
+async fn send(
+    job: Job<'_>,
+    session: &Session,
+    file: &'static str,
+    params: Params<'_>,
+) -> Result<(), Error> {
+    run::statement(job, session, sql::load(file)?, params, file).await
+}
+
+/// The first bytes of the authors with a current version of `kind`: the chunks of a whole table, at most 256
+/// (docs/spec/statistics.md#follows).
+async fn first_bytes(job: Job<'_>, kind: u16) -> Result<Vec<u8>, Error> {
+    const FILE: &str = "current_bytes";
+    run::rows(job, sql::load(FILE)?, &[("kind", kind.into())], FILE).await
+}
+
+/// One URL of a relay list, as `relay_list.sql` reads it and `relay_list_rows.sql` writes it.
+#[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+struct Listed {
+    author: String,
+    url: String,
+    marker: String,
+}
+
+/// The rows of `relay_list`: each listed URL in canonical form, without the URLs that the rules reject and without the
+/// duplicates (docs/spec/statistics.md#relay-list).
+async fn relay_list(job: Job<'_>, session: &Session) -> Result<(), Error> {
+    const FILE: &str = "relay_list";
+    for c in first_bytes(job, 10_002).await? {
+        let listed: Vec<Listed> =
+            run::rows(job, sql::load(FILE)?, &[("c", c.into())], FILE).await?;
+        let mut rows: Vec<Listed> = listed
+            .into_iter()
+            .filter_map(|row| {
+                let url = canonical(&row.url).ok()?.as_str().to_owned();
+                Some(Listed { url, ..row })
+            })
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        insert(job, session, "relay_list_rows", &rows).await?;
+    }
+    Ok(())
+}
+
+/// One vanish request, as `deletion_vanish.sql` reads it and `deletion_vanish_rows.sql` writes it.
+#[derive(Row, Serialize, Deserialize)]
+struct Vanish {
+    author: String,
+    urls: Vec<String>,
+    /// 1: the request names `ALL_RELAYS`.
+    every: u8,
+    created_at: u64,
+}
+
+/// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
+/// (docs/spec/statistics.md#deletion).
+async fn vanish(job: Job<'_>, session: &Session) -> Result<(), Error> {
+    const FILE: &str = "deletion_vanish";
+    let mut rows: Vec<Vanish> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
+    for row in &mut rows {
+        row.urls = row
+            .urls
+            .iter()
+            .filter_map(|url| Some(canonical(url).ok()?.as_str().to_owned()))
+            .collect();
+        row.urls.sort_unstable();
+        row.urls.dedup();
+    }
+    insert(job, session, "deletion_vanish_rows", &rows).await
+}
+
+/// Sends `rows` inline to `file`, an `INSERT … SELECT … FROM input(…)`. Such a statement takes no parameter: with one,
+/// the client sends the text as a form field, which the engine cuts at 128 KiB (`http_max_field_value_size`).
+async fn insert<T: Serialize>(
+    job: Job<'_>,
+    session: &Session,
+    file: &'static str,
+    rows: &[T],
+) -> Result<(), Error> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut text = format!("{} FORMAT JSONEachRow\n", sql::load(file)?);
+    for row in rows {
+        text += &serde_json::to_string(row).map_err(Error::Json)?;
+        text.push('\n');
+    }
+    run::statement(job, session, &text, &[], file).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::STEPS;
+
+    // Property: a table is in the order once, and below every table that its step reads, so one walk of the list runs
+    // each step after its predecessors. Source of truth: the order of docs/spec/statistics.md#day-job, written here.
+    #[test]
+    fn each_step_is_below_its_predecessors() {
+        for (i, step) in STEPS.iter().enumerate() {
+            let above: Vec<&str> = STEPS[..i].iter().map(|s| s.table).collect();
+            assert!(!above.contains(&step.table), "{} twice", step.table);
+            for table in step.after {
+                assert!(above.contains(table), "{} before {table}", step.table);
+            }
+        }
+        for (table, after) in [
+            ("active_authors", "author_day"),
+            ("follows", "current"),
+            ("relay_list", "current"),
+        ] {
+            let step = STEPS.iter().find(|s| s.table == table);
+            assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
+        }
+    }
+}

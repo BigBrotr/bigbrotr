@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::doc::thousands;
 use bigbrotr_core::url;
 use bigbrotr_store::governor::{self, Bulk};
 use serde_json::Value;
@@ -635,7 +636,7 @@ impl fmt::Display for Said<'_> {
         match self {
             Said::Waits => writeln!(
                 f,
-                "waits     collect needs the machine: export starts when the governor lets it"
+                "waits     collect needs the machine: export starts when it can"
             ),
             Said::Plan(plan) => plan.fmt(f),
             Said::Table { name, rows, files } => {
@@ -656,7 +657,7 @@ impl fmt::Display for Said<'_> {
                     .collect();
                 writeln!(
                     f,
-                    "left out  events {}: JSONL holds only events that verify; Parquet keeps them, with their level",
+                    "left out  events {}: JSONL holds only events that\n          verify; Parquet keeps them, with their level",
                     levels.join(", ")
                 )
             }
@@ -674,7 +675,7 @@ impl fmt::Display for Said<'_> {
                 )?;
                 writeln!(
                     f,
-                    "next time: bigbrotr export --after {} --out <DIR>{}",
+                    "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
                     out.join(MANIFEST).display(),
                     flags(&manifest.filter)
                 )
@@ -685,74 +686,84 @@ impl fmt::Display for Said<'_> {
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "plan      filter {}", words(&self.filter))?;
+        let [filter, window] = words(&self.filter);
+        writeln!(f, "plan      filter {filter}")?;
+        writeln!(f, "          {window}")?;
         writeln!(
             f,
-            "          levels as stored (an export never adds content) · format {}",
-            self.form.as_str()
+            "          levels as stored (an export never adds content)"
         )?;
+        writeln!(f, "          format {}", self.form.as_str())?;
         if let Some(after) = &self.after {
-            writeln!(
-                f,
-                "          only rows that entered after insert day {after}"
-            )?;
+            writeln!(f, "          only rows inserted after insert day {after}")?;
         }
-        if let Some(filter) = &self.other_filter {
+        if let Some(other) = &self.other_filter {
+            let [filter, window] = words(other);
             writeln!(
                 f,
-                "          the folder of --after has another filter ({}): the two do not add up to one",
-                words(filter)
+                "          the folder of --after has another filter, so the two do not"
             )?;
+            writeln!(f, "          add up to one: {filter}")?;
+            writeln!(f, "          {window}")?;
         }
         writeln!(
             f,
-            "          cut insert day {} · {} entered after it and {} in no folder · export --after this manifest once \
-             {} is closed",
-            self.as_of,
+            "          cut rows inserted up to insert day {}",
+            self.as_of
+        )?;
+        writeln!(
+            f,
+            "          {} entered after it and {} in no folder:",
             counted(self.entered_after, "row"),
             if self.entered_after == 1 { "is" } else { "are" },
-            self.next,
         )?;
-        let tables: Vec<String> = self
-            .at_most
-            .iter()
-            .map(|(name, rows, _)| format!("{} {name}", thousands(*rows)))
-            .collect();
         writeln!(
             f,
-            "          size at most {} · about {} (from the indexes, estimate)",
-            tables.join(", "),
+            "          export --after this manifest once {} is closed",
+            self.next
+        )?;
+        for (n, (name, rows, _)) in self.at_most.iter().enumerate() {
+            let head = if n == 0 {
+                "size at most"
+            } else {
+                "            "
+            };
+            writeln!(f, "          {head} {} {name}", thousands(*rows))?;
+        }
+        writeln!(
+            f,
+            "          about {} (from the indexes, estimate)",
             size(self.at_most.iter().map(|(.., bytes)| bytes).sum())
         )
     }
 }
 
-/// A filter in words.
-fn words(filter: &Filter) -> String {
+/// A filter in words: its kinds and its relay, and its window.
+fn words(filter: &Filter) -> [String; 2] {
     let kinds = match &filter.kinds {
-        Some(kinds) => format!("kinds {}", list(kinds)),
-        None => "every kind".to_owned(),
-    };
-    let window = match (filter.since, filter.until) {
-        (None, None) => "every created_at".to_owned(),
-        (since, until) => format!(
-            "created_at {} to {}",
-            since.map_or_else(|| "the first".to_owned(), time::instant),
-            until.map_or_else(|| "the last".to_owned(), time::instant)
-        ),
+        Some(kinds) => format!("kinds {}", list(kinds, ", ")),
+        None => "all kinds".to_owned(),
     };
     let relay = filter
         .relay
         .as_ref()
-        .map_or_else(|| "every relay".to_owned(), |url| format!("relay {url}"));
-    format!("{kinds} · {window} · {relay}")
+        .map_or_else(|| "all relays".to_owned(), |url| format!("relay {url}"));
+    let window = match (filter.since, filter.until) {
+        (None, None) => "every created_at".to_owned(),
+        (since, until) => format!(
+            "created_at {} → {}",
+            since.map_or_else(|| "the first".to_owned(), time::instant),
+            until.map_or_else(|| "the last".to_owned(), time::instant)
+        ),
+    };
+    [format!("{kinds} · {relay}"), window]
 }
 
 /// A filter as the flags that give it.
 fn flags(filter: &Filter) -> String {
     let mut flags = String::new();
     if let Some(kinds) = &filter.kinds {
-        flags.push_str(&format!(" --kinds {}", list(kinds)));
+        flags.push_str(&format!(" --kinds {}", list(kinds, ",")));
     }
     for (flag, value) in [("since", filter.since), ("until", filter.until)] {
         if let Some(value) = value {
@@ -765,26 +776,13 @@ fn flags(filter: &Filter) -> String {
     flags
 }
 
-fn list(kinds: &[u16]) -> String {
+fn list(kinds: &[u16], between: &str) -> String {
     let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
-    kinds.join(",")
+    kinds.join(between)
 }
 
 fn counted(n: u64, of: &str) -> String {
     format!("{} {of}{}", thousands(n), if n == 1 { "" } else { "s" })
-}
-
-/// `1204331` as `1,204,331`.
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
 }
 
 /// Bytes with one digit after the point, in the units of a disk (1 GB = 10^9 bytes).

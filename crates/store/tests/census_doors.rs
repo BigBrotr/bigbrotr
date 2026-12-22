@@ -247,10 +247,11 @@ async fn last(db: &TempDb, census: &Store) -> (u32, u32, [u32; 4]) {
 
 // Property: a round number is never used twice (docs/spec/census.md#check-result: counted from 1, never reset). The
 // last round is the highest of every table that a round writes before its `rounds` row: 0 with none; 1 from the
-// census checks of round 1 with no `rounds` row; 14 from rounds up to 12, census checks of round 13 and a PostgreSQL
-// relay_state_log row of round 14 with no copy; 15 from a copy of round 15 (a PostgreSQL that reconcile rebuilt);
-// a collect row, also one with a round, and a log row with a negative round change nothing. Source of truth: the max
-// of each table, read with the SQL of this file.
+// census checks of round 1 with no `rounds` row; 12 from the `rounds` rows 1 to 12 alone; 13 from census checks of
+// round 13 after the start of round 12, the newest `rounds` row; 14 from a PostgreSQL relay_state_log row of round 14
+// with no copy; 15 from a copy of round 15 (a PostgreSQL that reconcile rebuilt); a collect row, also one with a
+// round, and a log row with a negative round change nothing. Each of the four tables decides one assertion. Source
+// of truth: the max of each table, read with the SQL of this file.
 #[tokio::test]
 async fn last_round_never_reused() {
     let db = TempDb::new().await;
@@ -277,7 +278,9 @@ async fn last_round_never_reused() {
     for round in 1..=12 {
         round_row(&db, round, "ok", "ok", "v4v6").await;
     }
+    assert_eq!(last(&db, &census).await, (12, 12, [12, 1, 0, 0]));
     check(&db, 13, 1, T0 + 12 * ROUND_MS + 1_000).await;
+    assert_eq!(last(&db, &census).await, (13, 13, [12, 13, 0, 0]));
     db.postgres()
         .execute(
             "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \

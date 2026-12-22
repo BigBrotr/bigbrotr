@@ -7,6 +7,7 @@
 //! the addresses of the relay counts (`address_counts`).
 
 mod addresses;
+mod candidates;
 mod cursor;
 mod event;
 mod evidence;
@@ -33,11 +34,12 @@ use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
+pub use candidates::{Candidate, Candidates};
 pub use event::{Found, Plan};
 pub use page::Word;
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays};
-pub use relays::{RelayFilter, Scope, Sort};
+pub use relays::{RelayFilter, Requires, Scope, Sort};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -104,11 +106,17 @@ impl std::error::Error for LookupError {
     }
 }
 
-/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect).
+/// One event with its presence summary at `at_ms` (default: `as_of`, the W of the newest `batch` row of collect; before
+/// the first epoch of collect `now_ms`, the time of the caller).
 /// An id goes through `bb.event_by_id`; an address gives the current version of its coordinate
 /// (docs/spec/data.md#current-state, future rule included).
-pub async fn event(store: &Store, input: &Input, at_ms: Option<i64>) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, Hooks::default()).await
+pub async fn event(
+    store: &Store,
+    input: &Input,
+    at_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<Found, LookupError> {
+    event_in(store, input, at_ms, now_ms, Hooks::default()).await
 }
 
 /// `event` with the hook of a test, awaited once between the read of the marks and the read of the id.
@@ -117,19 +125,21 @@ pub async fn event_with(
     store: &Store,
     input: &Input,
     at_ms: Option<i64>,
+    now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
-    event_in(store, input, at_ms, hooks).await
+    event_in(store, input, at_ms, now_ms, hooks).await
 }
 
 async fn event_in(
     store: &Store,
     input: &Input,
     at_ms: Option<i64>,
+    now_ms: i64,
     hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let (body, plan) = match input {
         Input::Event(id) | Input::Hex(id) => (reads.by_id(id, hooks).await?, Plan::IdIndex),
         Input::Address(c) => (reads.current(c).await?, Plan::Address),
@@ -149,9 +159,10 @@ pub async fn event_scan(
     id: &EventId,
     since: u64,
     at_ms: Option<i64>,
+    now_ms: i64,
 ) -> Result<Found, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.scan(id, since).await?;
     Ok(Found {
         doc: reads.document(body, at_ms, false).await?,
@@ -165,13 +176,14 @@ pub async fn sightings(
     store: &Store,
     id: &EventId,
     at_ms: Option<i64>,
+    now_ms: i64,
     word: Word,
     limit: usize,
     after: Option<&str>,
 ) -> Result<SightingsDoc, LookupError> {
     let reads = Reads::of(store).await?;
     let filter = page::Filter::of(id, word, at_ms);
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     page::sightings(&reads, &body, at_ms, &filter, limit, after).await
 }
@@ -199,6 +211,16 @@ pub async fn relays(
     now_ms: i64,
 ) -> Result<RelaysDoc, LookupError> {
     relays::relays(store, collect, filter, limit, after, now_ms).await
+}
+
+/// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after
+/// the cursor `after`, a `next` of an earlier page.
+pub async fn candidates(
+    store: &Store,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<Candidates, LookupError> {
+    candidates::candidates(store, limit, after).await
 }
 
 /// The page of the checks of the relay of `url` (`-/checks`), newest first.
@@ -240,9 +262,10 @@ pub async fn presence(
     id: &EventId,
     relay: &RelayUrl,
     at_ms: Option<i64>,
+    now_ms: i64,
 ) -> Result<OnRelay, LookupError> {
     let reads = Reads::of(store).await?;
-    let at_ms = reads.at(at_ms).await?;
+    let at_ms = reads.at(at_ms, now_ms).await?;
     let body = reads.by_id(id, Hooks::default()).await?;
     if reads.provenance(&body).await? == Provenance::Off {
         return Ok(OnRelay::NotRecorded);
@@ -269,6 +292,30 @@ struct Body {
 /// The columns of `Body`, as every view of a body names them.
 const BODY: &str =
     "id, pubkey, kind, created_at, tags, content, sig, toString(level) AS level, ins";
+
+/// The bytes of one list of texts in a statement, whose text the engine takes up to 262,144 bytes (`max_query_size`).
+const LIST_BYTES: usize = 196_608;
+
+/// `texts` as lists that each fit in one statement: a literal takes two quotes, a comma and at most two bytes for each
+/// byte of its text (an escape).
+fn lists<'t>(texts: impl IntoIterator<Item = &'t str>) -> Vec<Vec<&'t str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut bytes = 0;
+    for text in texts {
+        let literal = 2 * text.len() + 3;
+        match out.last_mut() {
+            Some(list) if bytes + literal <= LIST_BYTES => {
+                list.push(text);
+                bytes += literal;
+            }
+            _ => {
+                out.push(vec![text]);
+                bytes = literal;
+            }
+        }
+    }
+    out
+}
 
 /// The reads of one lookup, in the database of the store: its views are `bb.*`, or `<database>.bb_*` in a test
 /// database (`migrations::Target::statement`).
@@ -303,11 +350,18 @@ impl<'s> Reads<'s> {
         self.store.clickhouse().query(&self.sql(text))
     }
 
-    /// `at_ms`, else `as_of`: W of the newest `batch` row of collect, 0 before the first epoch.
-    async fn at(&self, at_ms: Option<i64>) -> Result<i64, Error> {
+    /// `at_ms`, else `as_of`: W of the newest `batch` row of collect. Before the first epoch of collect with a W (a
+    /// record of imports alone) it is `now_ms`, the time of the caller: the default of docs/spec/cli.md#event is now,
+    /// never 1970.
+    async fn at(&self, at_ms: Option<i64>, now_ms: i64) -> Result<i64, Error> {
         match at_ms {
             Some(at) => Ok(at),
-            None => self.as_of().await,
+            None => Ok(self
+                .store
+                .w_ms()
+                .await?
+                .filter(|w| *w > 0)
+                .unwrap_or(now_ms)),
         }
     }
 
@@ -350,5 +404,27 @@ impl<'s> Reads<'s> {
         .await
         .map_err(ch_error("scan events for the id"))?
         .ok_or(LookupError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIST_BYTES, lists};
+
+    // Property: the lists hold every text once and in order, and a list ends only where the next literal would pass the
+    // limit: two texts that fill it to the byte are one list, one character more makes two. Source of truth: the
+    // length of the literals by hand, 2 x 49,150 + 3 + 2 x 49,151 + 3 = 196,608.
+    #[test]
+    fn lists_fill_a_statement() {
+        assert!(lists([]).is_empty());
+        let (a, b, long) = (
+            "'".repeat(49_150),
+            "'".repeat(49_151),
+            "a".repeat(LIST_BYTES),
+        );
+        let (a, b, long) = (a.as_str(), b.as_str(), long.as_str());
+        assert_eq!(lists([a, b]), [[a, b]]);
+        assert_eq!(lists([b, b, a]), [vec![b], vec![b, a]]);
+        assert_eq!(lists([long, a]), [[long], [a]]);
     }
 }

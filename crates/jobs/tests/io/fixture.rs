@@ -596,6 +596,7 @@ pub(crate) async fn export(
         // No disk is that full: with no collect, the go-ahead is there at once.
         job: Job {
             store: db.store(),
+            postgres_url: &db.postgres_url(),
             disk_free_min: DiskFreeMin::Bytes(1),
         },
         version: "0.4.0",

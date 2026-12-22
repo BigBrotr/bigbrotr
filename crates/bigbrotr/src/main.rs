@@ -15,6 +15,7 @@ mod maintain;
 mod metrics;
 mod probe;
 mod prune;
+mod read;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
 #[cfg(test)]
 #[path = "../tests/common/record.rs"]
@@ -26,6 +27,9 @@ mod status;
 use std::process::ExitCode;
 
 use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_jobs::JobsCmd;
+use bigbrotr_jobs::io::{self, IoCmd, export};
+use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{Facts, OpsCmd};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
@@ -121,6 +125,64 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
+        // #705: the decision and the reload of the relay map.
+        Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
+        // #702: the documents of the query core.
+        Command::Author(args) => ended(read::author(&args), out),
+        Command::Coverage(args) => ended(read::coverage(&args), out),
+        Command::Query(args) => ended(read::query(&args), out),
+        Command::Stats(cmd) => ended(read::stats(&cmd), out),
+        Command::Jobs(JobsCmd::Io(IoCmd::Export(cmd))) => {
+            let Some(file) = file_of_store(global, config::seeds::Seeds::load()) else {
+                return Failure::config(
+                    "export does not start".into(),
+                    "export needs disk_free_min of [resources], and the configuration file was not read or did not \
+                     pass its check"
+                        .into(),
+                    vec![
+                        "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c \
+                         <file> names its errors"
+                            .into(),
+                    ],
+                )
+                .print(out);
+            };
+            let ((ch, pg), runtime) = match engines_and_runtime(out) {
+                Ok(ready) => ready,
+                Err(code) => return code,
+            };
+            let version = bigbrotr_net::VERSION;
+            let (version, commit) = version.split_once('+').unwrap_or((version, ""));
+            let mut done = String::new();
+            let ran = runtime.block_on(async {
+                let store = Store::connect(&ch, &pg).await?;
+                let job = Job {
+                    store: &store,
+                    postgres_url: &pg,
+                    disk_free_min: file.disk_free_min,
+                };
+                let now_ms = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+                let run = export::Run {
+                    job,
+                    version,
+                    commit,
+                    now_ms,
+                };
+                cmd.run(run, &mut |said| match said {
+                    export::Said::Done { .. } => done = said.to_string(),
+                    _ => out.step(|_| said.to_string()),
+                })
+                .await
+            });
+            match ran {
+                Ok(Some(manifest)) => out.document(&manifest, |_| done),
+                Ok(None) => 0,
+                Err(io::Error::Job(bigbrotr_jobs::Error::Store(e))) => {
+                    Failure::store(&e).print(out)
+                }
+                Err(e) => out.problem(&e.problem(), e.exit_code()),
+            }
+        }
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain { cmd: None } => maintain::role(global, out),
@@ -549,6 +611,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
             fix.as_str(),
         ),
         Error::SqlRefused { fix, .. } => ("sql-refused", "sql refused".into(), 400, fix.as_str()),
+        Error::SqlOutFailed { fix, .. } => (
+            "sql-out-failed",
+            "the rows could not be written to the file of --out".into(),
+            507,
+            fix.as_str(),
+        ),
+        Error::Interrupted { .. } => (
+            "interrupted",
+            "the command was interrupted".into(),
+            499,
+            "run it again",
+        ),
     };
     ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
 }

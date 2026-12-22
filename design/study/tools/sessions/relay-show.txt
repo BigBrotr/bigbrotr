@@ -3,12 +3,12 @@ $ bigbrotr relay show relay.damus.io
 discovered  2027-05-12 14:21:07 UTC {dim}·{/} source seed
 aliases     wss://relay.damus.io/ws (its sightings count here)
 live        socket live {dim}·{/} sockets live 1, history 1 {dim}·{/} session 9,120,331
-copies      1,881,204 in the sessions of the last 24 h {dim}·{/} 0 rejected
+received    1,881,204 in the sessions of the last 24 h {dim}·{/} 0 rejected
 history     from 2026-01-01 {dim}·{/} 98.0 % of the window covered by ok sessions
-collection  seen 30 d 52,204,118 {dim}·{/} seen only here 2027-05: 3.1 %
+collection  seen 30 d 52,204,118 {dim}·{/} on no other 2027-05: 3.1 %
             (of 1,861 covering; declared by the author 64 %)
 checks      09:10 UTC {dim}·{/} open 88 ms ok (dns 14 {dim}·{/} tcp 22 {dim}·{/} tls 31 {dim}·{/} upgrade 21)
-            read 121 ms ok {dim}·{/} write –
+            read 121 ms ok {dim}·{/} write —
 latency     24 h median from this installation: open 88 ms {dim}·{/} read 121 ms
 rounds      7 d: 331 ok {dim}·{/} 2 limited {dim}·{/} 0 refused {dim}·{/} 3 unknown of 336
 nip11       strfry 1.1.0 {dim}·{/} declared NIPs 1 2 4 9 11 22 28 40 70 77

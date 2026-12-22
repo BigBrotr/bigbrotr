@@ -8,7 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The URL rules, for the relay of a filter.
+# The URL rules, for the relay of a filter and of the relay lists and the vanish requests, and the level of a kind in a
+# `config_log` row.
 bigbrotr-core.workspace = true
 bigbrotr-store.workspace = true
 clap.workspace = true
@@ -18,22 +19,24 @@ clickhouse.workspace = true
 # The manifest of an export folder, and the SHA-256 of each file of it.
 hex.workspace = true
 serde.workspace = true
-# The values of the named parameters of a statement.
+# The values of the named parameters of a statement, and its inline rows.
 serde_json.workspace = true
 sha2.workspace = true
-# The wait for the go-ahead of the governor.
-tokio = { workspace = true, features = ["time"] }
+# The wait for the go-ahead of the governor, and the connection of a job session.
+tokio = { workspace = true, features = ["rt", "time"] }
+# The session that holds the job locks (docs/spec/data.md#postgresql, "Job lock").
+tokio-postgres.workspace = true
 # The JSON lines of an export.
 zstd.workspace = true
 
 [dev-dependencies]
+# Signed events for the epochs of the closure test.
+bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
 # The event check of another implementation, for the signed events of an export.
 nostr.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-# The session of a test that writes the `governor` row as collect does.
-tokio-postgres.workspace = true
 
 [lints]
 workspace = true

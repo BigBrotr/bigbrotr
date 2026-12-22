@@ -1,11 +1,14 @@
 //! The command `migrate` and its document `bigbrotr.migrate/1` (docs/spec/cli.md#migrate): `--plan`, the check of the
 //! backup before a migration, and `--confirm` of the rewrite of a heavy migration (docs/spec/deploy.md#upgrade).
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, statements};
 use crate::ops::backup::manifest::{Manifest, ManifestFormat};
+use crate::pg::rows::job;
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// The rate of a rewrite in the estimate of `--plan`, bytes on disk per second (start value: the example of
@@ -114,7 +117,7 @@ pub struct BackupCheck {
     pub result: BackupResult,
     /// The tag that the check looks for, `pre-<version of this binary without its suffix>`.
     pub tag: String,
-    /// The id of the newest complete backup with the tag, when found.
+    /// The id of the newest complete backup with the tag, or of the backup that the installation was restored from.
     pub id: Option<String>,
 }
 
@@ -129,6 +132,9 @@ pub enum BackupResult {
     NoRecordRows,
     /// `--no-backup`: a rollback is then impossible.
     Skipped,
+    /// `restore` made this installation from a backup, and no migration ran and no epoch was written since: that backup
+    /// is the way back.
+    Restored,
     Found,
     /// Only with `--plan`: a run without the flag exits 2.
     Missing,
@@ -261,8 +267,8 @@ fn tables(rewrite: &str) -> Vec<String> {
 }
 
 /// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
-/// row, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with `--plan`
-/// it is `Missing`.
+/// row, a restore since the last migration, then the manifests at the target. No backup with the tag is exit 2, before
+/// anything is written; with `--plan` it is `Missing`.
 pub(super) async fn backup_check(
     store: &Store,
     o: &Options<'_>,
@@ -277,6 +283,8 @@ pub(super) async fn backup_check(
     } else if let Some(target) = o.backup {
         if record_rows(store).await? == 0 {
             (BackupResult::NoRecordRows, None)
+        } else if let Some(id) = restored(store, todo).await? {
+            (BackupResult::Restored, Some(id))
         } else {
             let target = target()?;
             match tagged(&target, &tag).await? {
@@ -301,6 +309,40 @@ pub(super) async fn backup_check(
         (BackupResult::NoTarget, None)
     };
     Ok(BackupCheck { result, tag, id })
+}
+
+/// The backup that `restore` made this installation from, when its mark (the `done` row of the job `restore`) is newer
+/// than each migration in both ledgers and each epoch in `batch`, whose rows are those of the backup: what came in after
+/// the restore is in no backup yet. `None` while PostgreSQL has no schema, so no table `job`.
+async fn restored(store: &Store, todo: &[(Engine, &Migration)]) -> Result<Option<String>, Error> {
+    if todo
+        .iter()
+        .any(|(engine, m)| *engine == Engine::Postgres && m.version == 1)
+    {
+        return Ok(None);
+    }
+    let pg = store.postgres();
+    let Some((ended, Some(id))) = job::last_done(pg, job::RESTORE).await? else {
+        return Ok(None);
+    };
+    let at = "read the times of the last migration and the last epoch";
+    let postgres: Option<SystemTime> = pg
+        .query_one(
+            "SELECT greatest((SELECT max(applied) FROM schema_migrations), (SELECT max(w) FROM batch))",
+            &[],
+        )
+        .await
+        .and_then(|r| r.try_get(0))
+        .map_err(pg_error(at))?;
+    let clickhouse: u64 = store
+        .clickhouse()
+        .query("SELECT toUInt64(greatest(toUnixTimestamp64Milli(max(applied)), 0)) FROM schema_migrations")
+        .fetch_one()
+        .await
+        .map_err(ch_error(at))?;
+    let clickhouse = UNIX_EPOCH + Duration::from_millis(clickhouse);
+    let last = postgres.map_or(clickhouse, |p| p.max(clickhouse));
+    Ok((ended > last).then_some(id))
 }
 
 /// The tag of the backup before the migrations of `release`: `pre-` and the version without its suffix, the part before
@@ -358,24 +400,15 @@ pub(super) fn confirmed<'a>(files: Files<'a>, name: &str) -> Result<&'a Migratio
 }
 
 /// The `job` row of the rewrite of `m`, which maintain runs.
-fn job(m: &Migration) -> String {
+fn rewrite_job(m: &Migration) -> String {
     format!("migrate:clickhouse/{}", m.full_name())
 }
 
-/// Queues the rewrite of `m` for maintain, once: a second `--confirm` finds the row and adds none. It runs under the
-/// lock of `migrate`, so two runs never both add one.
+/// Queues the rewrite of `m` for maintain, once: a second `--confirm` finds the row and adds none. After a rewrite that
+/// ended `failed`, the next `--confirm` queues it again.
 pub(super) async fn queue(store: &Store, m: &Migration) -> Result<(), Error> {
-    let args = serde_json::json!({ "engine": "clickhouse", "version": m.version, "name": m.name })
-        .to_string();
-    store
-        .postgres()
-        .execute(
-            "INSERT INTO job (name, args, state) SELECT $1, $2::text::jsonb, 'queued' \
-             WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1)",
-            &[&job(m), &args],
-        )
-        .await
-        .map_err(pg_error(format!("queue the rewrite of {}", m.full_name())))?;
+    let args = serde_json::json!({ "engine": "clickhouse", "version": m.version, "name": m.name });
+    job::queue_once(store.postgres(), &rewrite_job(m), &args).await?;
     Ok(())
 }
 
@@ -393,27 +426,18 @@ async fn rewrites(
     if heavy.is_empty() {
         return Ok(Vec::new());
     }
-    let names: Vec<String> = heavy.iter().map(|m| job(m)).collect();
-    let rows = store
-        .postgres()
-        .query(
-            "SELECT name, state FROM job WHERE name = ANY($1) ORDER BY id",
-            &[&names],
-        )
-        .await
-        .map_err(pg_error("read the jobs of the rewrites"))?;
+    let names: Vec<String> = heavy.iter().map(|m| rewrite_job(m)).collect();
+    let states = job::states(store.postgres(), &names).await?;
     Ok(heavy
         .iter()
-        .map(|m| {
-            let name = job(m);
-            let state = rows
+        .zip(&names)
+        .map(|(m, job)| Rewrite {
+            name: m.full_name(),
+            state: states
                 .iter()
-                .find(|r| r.get::<_, &str>(0) == name)
-                .map_or_else(|| "waiting".to_owned(), |r| r.get(1));
-            Rewrite {
-                name: m.full_name(),
-                state,
-            }
+                .find(|(name, _)| name == job)
+                .map_or("waiting", |(_, state)| state.as_str())
+                .to_owned(),
         })
         .collect())
 }

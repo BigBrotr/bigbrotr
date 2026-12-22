@@ -100,6 +100,7 @@ async fn overflow_window_covers() {
                 probed_at: None,
                 refused: Vec::new(),
                 recovered: Vec::new(),
+                walks_history: true,
             });
         }
         let steps = plan::next(&Inputs {
@@ -111,6 +112,7 @@ async fn overflow_window_covers() {
             slots: 2,
             nip77: true,
             memory: u64::MAX,
+            floor: 0,
             density: Vec::new(),
         });
         if open.is_empty() && steps.is_empty() {

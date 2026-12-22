@@ -1,10 +1,10 @@
-$ bigbrotr config check --kind 1,4,7,1059,30023,20001
-{ok}✓{/} {b}bigbrotr.toml is valid.{/} 14 keys set, 38 from defaults {dim}·{/} hash 3c1f9a02
+$ bigbrotr config check --kinds 1,4,7,1059,30023,20001
+{ok}✓{/} {b}bigbrotr.toml{/} {dim}·{/} hash 3c1f9a02
 
-  kind   level  line                  class
-  1      full   "1" = "full"          regular
-  4      lean   default = "lean"      regular
-  7      meta   "7" = "meta"          regular
-  1059   lean   default = "lean"      regular
-  30023  lean   default = "lean"      addressable
-  20001  skip   ephemeral = "skip"    ephemeral
+  kind   level  rule                           origin            class
+  1      full   "1" = "full"                   bigbrotr.toml:16  regular
+  4      lean   encrypted = "lean"             default           regular
+  7      meta   "7" = "meta"                   bigbrotr.toml:19  regular
+  1059   lean   encrypted = "lean"             default           regular
+  30023  lean   default = "lean"               bigbrotr.toml:12  addressable
+  20001  skip   ephemeral: skip unless named   default           ephemeral

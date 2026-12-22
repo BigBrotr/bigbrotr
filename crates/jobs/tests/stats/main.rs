@@ -1,0 +1,11 @@
+//! The job per insert day and the tables that it fills (docs/spec/statistics.md) on real engines. Each expected answer
+//! is a literal of the test or a query of its own over the record, written from the definition of the table, with no
+//! working table and no file of `crates/jobs/sql/`.
+
+// clippy.toml allows unwrap in #[test] functions only; the helpers here are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod authors;
+mod current;
+mod day_job;
+mod rig;

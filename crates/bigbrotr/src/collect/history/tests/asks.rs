@@ -659,12 +659,16 @@ async fn recovery_window_keeps_cursor() {
     .await;
     assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
     assert_eq!(cursor(&db, shut).await, None);
-    let day = 86_400 / STEP_S + 1;
     for round in 0..2 {
-        let now = role.steps();
-        // Round 0 starts its gap two steps past the refused span of relay 1, so its window lies above it.
-        let to = now.max(20) + if round == 0 { 2 } else { day };
-        steps_on(&mut role, to - now).await;
+        // Round 0 starts its gap past the refused span of relay 1, so its window lies above it. Round 1 starts a day
+        // later, when a daily walk would be due. The clock skips there: each step reads the engines, and a day of steps
+        // takes minutes on a busy host.
+        role.skip(if round == 0 {
+            20_u64.saturating_sub(role.steps())
+        } else {
+            86_400 / STEP_S + 1
+        });
+        steps_on(&mut role, 3).await;
         for (i, (relay, _)) in relays.iter().enumerate() {
             live_gap(&mut role, &db, &net, (i, *relay), |end| {
                 gap_events(50, end, 1, &format!("round {round} relay {i}"))
@@ -775,7 +779,7 @@ async fn recovery_window_hostile() {
 
 /// A runner with no task of its own on the relays of `net`, each with its actor, and `since`: the test runs its steps.
 /// The reports of the actors wait unread in the returned channel.
-async fn runner_alone(
+pub(super) async fn runner_alone(
     db: &TempDb,
     net: &bigbrotr_replay::Handle,
     since: Option<u64>,
@@ -844,13 +848,14 @@ async fn runner_alone(
             .1,
         },
         Setup {
-            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
             since,
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),
             clock: Arc::new(std::time::SystemTime::now),
+            room: ROOM,
         },
     );
     (
@@ -1099,11 +1104,11 @@ async fn fetch_at_credit_0_is_budget() {
 /// 2024-01-01 00:00 UTC: after the plan's clock.
 const JAN_1: u64 = 1_704_067_200;
 
-/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, so the plan asks nothing of it there.
-async fn covered_from(db: &TempDb, relay: RelayId, t_from: u64) {
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
+pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
-    let mut epoch = testkit::epoch(1);
+    let mut epoch = testkit::epoch(n);
     epoch.push_session(SessionRow {
         id: SessionId(1 << 40),
         relay,
@@ -1202,7 +1207,7 @@ async fn forging_relay(
     let (mut runner, reports, relays) = runner_alone(db, &net, Some(OCT_1)).await;
     let relay = relays[0];
     write_class(db, relay, Class::Nip77).await;
-    covered_from(db, relay, t_from).await;
+    covered_from(db, 1, relay, t_from).await;
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session and the sweep reads no page.
     runner.parts.credit.set(64 << 20);

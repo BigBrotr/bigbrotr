@@ -6,6 +6,8 @@ mod time;
 
 use std::fmt;
 
+use bigbrotr_core::doc::ProblemDoc;
+
 /// The commands of the lane: `JobsCmd` flattens them, so a command is a variant here alone.
 #[derive(clap::Subcommand, Debug)]
 pub enum IoCmd {
@@ -42,8 +44,20 @@ impl Error {
             Error::Refused { .. } => 2,
             Error::NotFound { .. } => 4,
             Error::Job(crate::Error::Store(e)) => e.exit_code(),
-            Error::Failed { .. } | Error::Job(crate::Error::NoSql { .. }) => 1,
+            Error::Failed { .. } | Error::Job(_) => 1,
         }
+    }
+
+    /// The problem that the command prints (docs/spec/api.md#errors). The binary has its own one for an engine error.
+    pub fn problem(&self) -> ProblemDoc {
+        let (name, title, status) = match self {
+            Error::Refused { .. } => ("export-refused", "nothing was exported", 400),
+            Error::NotFound { .. } => ("not-found", "nothing was exported", 404),
+            Error::Failed { .. } => ("export-failed", "the export is not complete", 503),
+            Error::Job(_) => ("internal", "the export is not complete", 500),
+        };
+        let fix = self.fix().map(str::to_owned).into_iter().collect();
+        ProblemDoc::new(name, title.to_owned(), status, self.to_string(), fix)
     }
 
     /// The way on; an engine error has none of its own.

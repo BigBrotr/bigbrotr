@@ -60,6 +60,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   ended      timestamptz,
   checkpoint jsonb
 );
+CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one queued row per name
 
 CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
@@ -260,7 +261,14 @@ CREATE TABLE alert_state (               -- one row per alert rule, written by m
   value          text,                   -- the value that fired, as shown
   resolved_at    timestamptz,
   notified_at    timestamptz,            -- last delivery to notify_url (or last heartbeat request)
-  notify_error   text                    -- last delivery error; NULL after a success
+  notify_error   text,                   -- last delivery error; NULL after a success
+  reading        bigint                  -- the counter that the rule compared at this tick: for InsertRejected the column rejected of governor; else NULL
+);
+
+CREATE TABLE disk_day (                  -- v0.3: the size of the ClickHouse tables at the first tick of maintain on each UTC day (flow.md#disk)
+  day   integer PRIMARY KEY,             -- days since 1970-01-01, UTC
+  at    timestamptz NOT NULL,            -- the time of that tick
+  bytes bigint NOT NULL                  -- bytes on disk of the active parts of every table, record and derived
 );
 
 CREATE TABLE chain_token (               -- v0.2: one row, written once by migrate (id 1, ON CONFLICT DO NOTHING) and never changed: the end of every chain query id of collect (#writer-stopped)

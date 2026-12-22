@@ -188,6 +188,8 @@ struct HubState {
     sessions: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
+    /// The session whose `Ending` the stage took and still delivers.
+    delivering: Option<SessionId>,
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
     /// runner takes its Tally (`Hub::void`).
     void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
@@ -269,6 +271,13 @@ impl Hub {
         if !cursors.is_empty() || !bodies.is_empty() {
             s.endings.insert(session, Ending { cursors, bodies });
         }
+    }
+
+    /// The final row of `session` waits, or the stage delivers its bodies: it finds their ids in the map
+    /// (`Stage::bodies`).
+    pub(super) fn ending(&self, session: SessionId) -> bool {
+        let s = self.state();
+        s.delivering == Some(session) || s.endings.contains_key(&session)
     }
 
     /// The runner runs `session`: its reports go to the runner.
@@ -391,24 +400,25 @@ impl Hub {
         }
     }
 
-    /// The end that the actor reported: `None` when it went to the runner, else the end to write.
+    /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
+    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`).
     fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
         let mut s = self.state();
-        if !s.sessions.remove(&e.session) {
+        if !s.sessions.contains(&e.session) {
             return Some(e);
         }
         if !s.closed {
-            s.sessions.insert(e.session);
-            drop(s);
-            return match self.tx.send(Toward::End(e)) {
-                Ok(()) => None,
+            match self.tx.send(Toward::End(e)) {
+                Ok(()) => return None,
                 Err(back) => {
-                    let Toward::End(e) = back.0 else { return None };
-                    self.state().sessions.remove(&e.session);
-                    Some(interrupted(e))
+                    let Toward::End(back) = back.0 else {
+                        return None;
+                    };
+                    e = back;
                 }
-            };
+            }
         }
+        s.sessions.remove(&e.session);
         drop(s);
         self.cut_unproved(&mut e);
         Some(interrupted(e))
@@ -1489,10 +1499,14 @@ impl Stage {
                 let mut s = h.state();
                 let ending = s.endings.remove(&id)?;
                 s.sending += 1;
+                s.delivering = Some(id);
                 Some(ending)
             });
             if let Some(ending) = ending {
                 self.deliver(ending.bodies, ending.cursors).await?;
+                if let Some(hub) = &self.hub {
+                    hub.state().delivering = None;
+                }
             }
         }
         Ok(())

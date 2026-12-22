@@ -1,0 +1,310 @@
+//! What every request meets before the router, and every answer after it: the request id, the limits of the head, the
+//! relay of the path, the shared headers, the body of a problem, and the line of the request log. It is one layer, so
+//! no route can miss a part of it.
+
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request};
+use axum::http::request::Parts;
+use axum::http::uri::PathAndQuery;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use bigbrotr_core::url::RelayUrl;
+use tracing::Instrument;
+
+use super::conn::Peer;
+use super::document;
+use super::problem::Problem;
+use super::relay_path;
+use crate::web;
+
+/// The largest request target and the largest header block (docs/spec/security.md#input-limits).
+const MAX_TARGET: usize = 8 * 1024;
+const MAX_HEADERS: usize = 16 * 1024;
+
+const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+/// The time of the data of an answer, from its `as_of_ms`.
+pub(super) const AS_OF: HeaderName = HeaderName::from_static("x-bigbrotr-as-of-ms");
+
+/// The paths that hold a relay URL below them (docs/spec/api.md#relay-path).
+const RELAY_PREFIXES: [&str; 3] = ["/v1/relays/", "/v1/stats/relays/", "/relays/"];
+/// The one segment that stands for the relay when the router matches: `/v1/relays/{relay}/-/checks`.
+const PLACEHOLDER: &str = "relay";
+
+/// The relay of a route `…/{relay}`, as the path wrote it: a canonical URL, which the registry may not know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relay(pub RelayUrl);
+
+impl<S: Sync> FromRequestParts<S> for Relay {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Relay, Problem> {
+        parts
+            .extensions
+            .get::<Relay>()
+            .cloned()
+            .ok_or_else(|| Problem::not_found("the path names no relay URL"))
+    }
+}
+
+/// The template of the route that a request met, `/v1/relays/{relay}`, on its way back to the log.
+#[derive(Clone)]
+struct Template(MatchedPath);
+
+/// Runs inside the router, where the template is known.
+pub(super) async fn template(route: MatchedPath, request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.extensions_mut().insert(Template(route));
+    response
+}
+
+/// The one layer around the router.
+pub(super) async fn front(mut request: Request, next: Next) -> Response {
+    let started = Instant::now();
+    let peer = request
+        .extensions_mut()
+        .remove::<ConnectInfo<Peer>>()
+        .map(|ConnectInfo(peer)| peer);
+    // Dropped with this future, also when the client goes away in the middle.
+    let _answering = peer.as_ref().map(Peer::answering);
+    let id = request_id();
+    let span = tracing::info_span!("request", id = %id);
+    let caller = Caller {
+        method: request.method().clone(),
+        api: is_api(request.uri().path()),
+        headers: conditional(request.headers()),
+    };
+    if let Some(peer) = &peer {
+        tracing::debug!(parent: &span, client = %peer.addr(), "request");
+    }
+
+    let response = match refused(&request).or_else(|| take_relay(&mut request)) {
+        Some(problem) => problem.into_response(),
+        None => next.run(request).instrument(span.clone()).await,
+    };
+    let response = caller.finish(response, &id);
+
+    // The template and never the path, the query string or a header: they hold tokens and the bytes of strangers.
+    let route = response
+        .extensions()
+        .get::<Template>()
+        .map_or("none", |t| t.0.as_str());
+    tracing::info!(
+        parent: &span,
+        method = known(&caller.method),
+        route,
+        status = response.status().as_u16(),
+        ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "answered"
+    );
+    response
+}
+
+/// What the answer needs of its request, which the router takes.
+struct Caller {
+    method: Method,
+    /// The API answers with a problem document; a page of the web interface with a page.
+    api: bool,
+    headers: HeaderMap,
+}
+
+impl Caller {
+    /// The body of a problem, `304`, and the headers of every answer (docs/spec/api.md#conventions).
+    fn finish(&self, response: Response, id: &str) -> Response {
+        let status = response.status();
+        let problem = response.extensions().get::<Arc<Problem>>().cloned();
+        let failed = status.is_client_error() || status.is_server_error();
+        let problem = problem.or_else(|| failed.then(|| Problem::of_status(status).into()));
+        let mut response = match problem {
+            Some(problem) => self.explain(response, &problem, id),
+            None if matches!(self.method, Method::GET | Method::HEAD) => {
+                document::not_modified(&self.headers, response)
+            }
+            None => response,
+        };
+        let headers = response.headers_mut();
+        headers.extend(HeaderValue::from_str(id).ok().map(|v| (REQUEST_ID, v)));
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        // One URL has a body for each class of caller, and one for each encoding.
+        headers.insert(
+            header::VARY,
+            HeaderValue::from_static("authorization, cookie, accept-encoding, origin"),
+        );
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+        let html = headers
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+        if html {
+            web::secure(headers);
+        }
+        // Every answer of the API, also one that read nothing: then it is the time of the request.
+        if self.api {
+            headers.entry(AS_OF).or_insert_with(|| now_ms().into());
+        }
+        response
+    }
+
+    /// The problem as the status and the body of `response`, which has its headers: a document for the API, a page for
+    /// every other path.
+    fn explain(&self, response: Response, problem: &Problem, id: &str) -> Response {
+        let (mut parts, _) = response.into_parts();
+        parts.status = problem.status();
+        let doc = problem.doc(id);
+        let (kind, body) = if self.api {
+            let body = serde_json::to_vec(&doc).unwrap_or_default();
+            ("application/problem+json", body)
+        } else {
+            // Until the access rules name the reader of a request, the page offers what everyone may open.
+            let page = web::error::page(&doc, problem.retry_after_s(), web::Reader::default());
+            (web::HTML, page.as_str().as_bytes().to_vec())
+        };
+        parts
+            .headers
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+        let body = if self.method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(body)
+        };
+        Response::from_parts(parts, body)
+    }
+}
+
+/// Whether a path belongs to the API; every other path is a page.
+fn is_api(path: &str) -> bool {
+    path == "/v1" || path.starts_with("/v1/") || path == "/openapi.json"
+}
+
+/// The `if-none-match` lines of a request.
+fn conditional(headers: &HeaderMap) -> HeaderMap {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .map(|v| (header::IF_NONE_MATCH, v.clone()))
+        .collect()
+}
+
+/// A head over its limits (docs/spec/security.md#input-limits).
+fn refused(request: &Request) -> Option<Problem> {
+    let target = request
+        .uri()
+        .path_and_query()
+        .map_or(0, |p| p.as_str().len());
+    if target > MAX_TARGET {
+        return Some(Problem::http(
+            StatusCode::URI_TOO_LONG,
+            "a URL is at most 8 KiB",
+        ));
+    }
+    // The bytes of the block as it came: `name: value` and the end of its line.
+    let block: usize = request
+        .headers()
+        .iter()
+        .map(|(name, value)| name.as_str().len() + value.len() + 4)
+        .sum();
+    (block > MAX_HEADERS).then(|| {
+        Problem::http(
+            StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            "the headers of a request are at most 16 KiB",
+        )
+    })
+}
+
+/// Takes the relay out of the raw path, before any percent-decoding, so that the router matches one segment for it and
+/// the segments of a stranger's URL never meet a route.
+fn take_relay(request: &mut Request) -> Option<Problem> {
+    let path = request.uri().path();
+    let (prefix, tail) = RELAY_PREFIXES
+        .iter()
+        .find_map(|prefix| Some((prefix, path.strip_prefix(prefix)?)))?;
+    if !(tail.starts_with("ws/") || tail.starts_with("wss/")) {
+        return None;
+    }
+    let absent = || Some(Problem::not_found("the path holds no canonical relay URL"));
+    let Some((relay, sub)) = relay_path::split(tail) else {
+        return absent();
+    };
+    let query = request
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let sub = sub.map(|s| format!("/-/{s}")).unwrap_or_default();
+    let Ok(target) = PathAndQuery::try_from(format!("{prefix}{PLACEHOLDER}{sub}{query}")) else {
+        return absent();
+    };
+    *request.uri_mut() = Uri::from(target);
+    request.extensions_mut().insert(Relay(relay));
+    None
+}
+
+/// The word of a method in the log: a client can send any token as its method.
+fn known(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        Method::PATCH => "PATCH",
+        _ => "other",
+    }
+}
+
+fn now_ms() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A ULID: 48 bits of the time in milliseconds and 80 random bits, in 26 characters of Crockford's base 32, so the
+/// ids of a log sort by time. An id that a client sends is not used: it would be a stranger's bytes in the log.
+fn request_id() -> String {
+    const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let random: u128 = rand::random::<u128>() >> 48;
+    let value = (u128::from(now_ms()) << 80) | random;
+    (0..26)
+        .rev()
+        .filter_map(|i| {
+            let digit = usize::try_from((value >> (i * 5)) & 31).ok()?;
+            ALPHABET.get(digit).copied().map(char::from)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a request id is 26 characters of Crockford's alphabet that begin with the time, and two are not one.
+    // Source of truth: the ULID specification (its time part of 48 bits is the first 10 characters) and the form of
+    // the `x-request-id` in docs/spec/api.md#errors.
+    #[test]
+    fn request_ids_are_ulids() {
+        let (before, id, other, after) = (now_ms(), request_id(), request_id(), now_ms());
+        assert_ne!(id, other);
+        assert_eq!(id.len(), 26);
+        let digit = |c: char| {
+            "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+                .find(c)
+                .and_then(|d| u64::try_from(d).ok())
+                .unwrap()
+        };
+        let ms = id.chars().take(10).fold(0, |ms, c| ms * 32 + digit(c));
+        assert!((before..=after).contains(&ms), "{before} {ms} {after}");
+        assert!(id.chars().skip(10).all(|c| digit(c) < 32));
+    }
+}
