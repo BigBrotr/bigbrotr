@@ -144,7 +144,7 @@ Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues
 | Shares, ranges, spans | A part of a counted whole is `*_share`, 0 to 1. A percentile is `p50` or `p95`, with the unit last (`open_p50_ms`). `from_*` and `to_*` are a half-open range; `*_min` and `*_max` include both ends. A span that ends now is `last` (`"last": "7d"`); a `window` is a range on the `created_at` axis. |
 | Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one token of a closed list: `not_recorded` (provenance off), `not_collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not_audited` (no `ok` audit covers it), `not_measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags), `not_kept_per_insert_day` (an `as_of` before the current cut asks for a part whose table keeps only its last state, [Citing a number](#cut)), `over_budget` (a count that does not fit the budget of the request: `references` of the event document, `months` of the author document). Example: `"missing": {"sightings": "not_recorded", "presence": "not_recorded"}`. An empty object when nothing is missing. The CLI and web text print the token with a space for each `_` and never work the case out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
-| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
+| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-content-type-options: nosniff`, and on a read of the record `x-bigbrotr-as-of-ms`. Every resource: `etag`, the BLAKE3 of the body without its volatile keys (`as_of_ms`; for a statistic `complete_to` and `rebuilding`); a request with a matching `if-none-match` gets `304`. A request with a token: `cache-control: private, no-cache`, so a browser keeps the answer and asks again with its `etag` (with `no-store` it would never send `if-none-match`). An anonymous answer in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache it; a statistics answer with `as_of` on a table kept per insert day cannot change, and has `max-age=86400`. `HEAD` answers on every `GET` route with the headers of the `GET` and no body. `serve` compresses a body with `zstd` or `gzip` by `accept-encoding`, so the answer is small also with no proxy in front. Every answer to a request that a quota counts carries the RateLimit headers, with a token or without ([Access modes](#access)). |
 
 Release: v0.3 (the words and the input forms on the CLI); v0.4 (`not_kept_per_insert_day`, `over_budget`, the three forms of "no value" in every schema); v0.6 (headers).
 
@@ -308,6 +308,7 @@ Rules:
 
 - The CLI reads the engines directly; it never calls the HTTP API. Both build the document with the same Rust type (`core::doc`, [code.md#interfaces](code.md#interfaces)).
 - A page is `{"format", "items", "next", "plan", "as_of_ms"}` plus the fields of its object ([Pagination](#pagination)). The CLI prints one page as one document; `--cursor` asks for the next page, and `--all` follows `next` and prints one page per line.
+- Every document has `links.self`: the path, with its parameters, that gives the same document again (for a statistic kept per insert day it holds `as_of`: the link that a paper cites). A statistics document also has `links.methods`, the block of the documentation that says how it is counted. Other links stand only where a client would build a relay path by hand. A path is relative (`/v1/…`), so the CLI prints the same document.
 - A resource document has no `ok` key: success is HTTP 2xx and exit 0. A failure is a `bigbrotr.problem/1` document on both surfaces: in the HTTP body, and on the stdout of the CLI with `--json` (the text for people goes to stderr, and the exit code is the one of [cli.md#exit-codes](cli.md#exit-codes)).
 - Commands that are not objects have their own documents, `bigbrotr.<command>/1`, defined in [cli.md](cli.md); only these carry `ok`. The keys that tests read are fixed here too:
 
@@ -367,6 +368,11 @@ Committed schemas. A document is settled from the release whose held-out exit sc
 | `bigbrotr.backup.list/1`, `bigbrotr.key.show/1` | `bigbrotr.backups/1`, `bigbrotr.keys/1` | the documents of `backup list` and `key show` |
 | `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` |
 | `created`, `schema_version`, `filter.ins_after`, `collect[].from`, `blake3` | `created_ms`, `source.schema`, `cut.after`, `from_ms`, no key | `MANIFEST.json` ([data.md#export](data.md#export)) |
+| `GET /v1/count`; `…/-/docs`, `bigbrotr.docs/1`, the export folder `docs/` | `GET /v1/events/count`; `…/-/nip11`, `bigbrotr.nip11/1` and `bigbrotr.nip11_doc/1` (one version, with `format` first), the folder `nip11/` | [Resources](#resources); the example of [Counts](#counts) |
+| `access` in `bigbrotr.meta/1`; `provenance` and `levels` of meta | `access_mode`; `collect`, the configuration periods | [Meta](#res-meta) |
+| `rank_state` and `surfaces.rank` as sentences (`"no seeds"`); `surfaces.nip85` (`"served and pushed"`) | tokens: `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `not_in_graph`; `off`, `served`, `pushed`, `served_and_pushed` | [Author](#res-author), [Meta](#res-meta) |
+| `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) |
+| `follows(dst, src)` in an export | `follows(followed, follower)` | [Export files](#export) (v0.10) |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A name of [README.md#vocabulary](README.md#vocabulary) that this table does not hold is already the name on every surface that has it.
 
@@ -458,18 +464,20 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 
 | Method and path | Returns | Reads | Data from |
 |---|---|---|---|
-| `GET /v1/meta` | what this installation has: version, schemas, access mode, provenance, levels, enabled surfaces, statistics state | PostgreSQL, configuration | v0.3 |
+| `GET /v1` | the index: every route with its document, the limits, the links to the reference ([The index](#res-index)) | — | v0.6 |
+| `GET /v1/resolve?q=…` | what an identifier is (an event, a coordinate, an author, a relay) and the link to its document ([The index](#res-index)) | the resolver of the core | v0.4 |
+| `GET /v1/meta` | what this installation has: version, schemas, access mode, the configuration periods, enabled surfaces, the span of the record, the limits, statistics state | PostgreSQL, configuration | v0.3 |
 | `GET /v1/events/{id}` | signed event, storage level, presence summary, the author's write relays, marks, references; `{id}` is an id or an address | `id_index` or the `events` key | v0.3 (marks v0.4) |
 | `GET /v1/events/{id}/relays` | every collected relay of the event with its presence word, its sightings and its proof (at v0.3 the page of [Sightings of an event](#res-sightings), [#names](#names)) | the `bb.*` lookup views; `coverage_span` from v0.4 | v0.3 |
 | `GET /v1/events?…` | page of events, newest first or by arrival | by filter | v0.4 |
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
-| `GET /v1/count?…` | exact count and its basis | by filter | v0.4 |
+| `GET /v1/events/count?…` | exact count of the events of a filter, and its basis (`/v1/count` in the example of [Counts](#counts) until its issue, [#names](#names)) | by filter | v0.4 |
 | `GET /v1/relays?…` | page of relays with filters, and the counts of the registry | registry, `candidate`, `relay_status`, `relay_latest`, `checks` (the addresses of `counts`), statistics | v0.3 (state, health, collection, `counts`); v0.4 (`events_30d`, `seen_only_here`); v0.5 (checks, `removals`, `sort=unexplained_share`) |
 | `GET /v1/relays/counts?by=…` | number of relays per state, health, network or country | registry, `relay_latest`, `checks` (the addresses) | v0.3 (`state`, `health`, `network`); v0.5 (`country`) |
 | `GET /v1/relays/{relay}` | one relay | registry, `relay_status`, `sessions`, `alert_state`, checks, statistics | v0.3; v0.4 statistics; v0.5 checks and removals |
 | `GET /v1/relays/{relay}/-/sessions` | sessions of the relay | `sessions` | v0.3 |
 | `GET /v1/relays/{relay}/-/checks` | checks of the relay over time | `checks` | v0.3 (`open`, `read`); v0.5 (every check) |
-| `GET /v1/relays/{relay}/-/docs`, `…/-/docs/{sha256}` | NIP-11 document versions, one version | `docs` | v0.5 |
+| `GET /v1/relays/{relay}/-/nip11`, `…/-/nip11/{sha256}` | NIP-11 document versions (`bigbrotr.nip11/1`), one version (`bigbrotr.nip11_doc/1`) | `docs` | v0.5 |
 | `GET /v1/coverage?…` | history coverage of the collected relays, per relay or per month | `coverage_month`, `coverage_span`, registry | v0.4 |
 | `GET /v1/authors/{pubkey}` | current profile, counts per kind, follows, declared relays with the outbox check, where events are found, events per month; rank with its run and the counts beside it, follows gained and lost | `current`, `author_kind`, `follows`, `relay_list`, `write_relay_span`, `author_relay`, `relay_declared`, `by_author`, `coverage_span`, `retention`, `sightings`; `rank`, `rank_runs`, `mutes`, `follow_span` | v0.4; `rank`, `counts`, `follows_change` v0.10 |
 | `GET /v1/stats/events`, `/replication`, `/active-authors`, `/delay`, `/deletions`, `/overlap`, `/relays/{relay}` | one statistics question | the tables of [Statistics](#res-stats) | v0.4; `delay`, `arrival_delay` and `removals` v0.5 |
@@ -478,10 +486,13 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/rank?…` | the keys of the newest converged run, by position, with the run; with `from`, an estimate from one key by walks | `rank`, `rank_runs`; `follow_span` at the run's cut | v0.10 |
 | `GET /v1/status` | state of the roles, the verdict, the setup gaps, lag, governor, memory, disk, backup, alerts (operator) | PostgreSQL status rows, `alert_state` | v0.3 |
 | `GET /v1/config` | loaded configuration without secrets, derived values, hash per role (operator) | PostgreSQL, the file | v0.3 |
+| `GET /v1/stats` | the statistics index: every question with its meaning, its parameters and its state ([The statistics index](#res-stats-index)) | the list of the core | v0.4 |
 | `GET /openapi.json`, `GET /docs` | OpenAPI 3.1 schema, HTML reference | — | v0.6 |
 | `GET /docs/problems` | the error types | — | v0.6 |
 
-Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), and `/openapi.json`, `/docs` and `/docs/problems`, which are the reference itself.
+Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs` and `/docs/problems`, which are the reference itself.
+
+**Every document has a CLI twin.** `bigbrotr meta` prints `bigbrotr.meta/1`, `bigbrotr relay list --count-by <state|health|network|country>` prints `bigbrotr.relay_counts/1`, `bigbrotr relay show <relay> --nip11` prints `bigbrotr.nip11/1`, and `bigbrotr stats` with no question prints the statistics index, so the test `cli_equals_http` covers every document of the public resources ([cli.md](cli.md)).
 
 Release: per row ("Data from"); every resource over HTTP from v0.6.
 
@@ -672,11 +683,14 @@ The body is `{"filter": <NIP-01 filter>, "relay": <URL>?, "order": "created" | "
 - `skipped_kinds` lists the kinds of the filter that `[collect.kinds]` stores at `skip` (`[]` when none, and for a filter with no `kinds`). When every kind of the filter is at `skip`, `items` is `null`, `next` is `null` and `missing` is `{"items": "not collected"}`: the installation never asked for these kinds, so an empty list would read as "none exist". `/v1/count` answers the same way, with `count` `null`.
 - An item of a page by arrival carries `arrived_ms` after `marks` ([Following new data](#arrival)).
 - A search answer (`search`, v0.9) adds `matching` to the page and `match` to each item ([Text search](#search)).
+- `with=relays` adds `relays` to each item: the sightings of the event, one row per relay and method (`relay`, `method`, `first_seen_ms`), with no proof. It is one read on the `sightings` key for the events of the page, inside the estimate of the request; with it the maximum `limit` is 100. It is the one expansion of this API: there is no `fields` and no `include`. Why: the value of this record is "event and relay", and a feed that shows "seen on", or a study of some thousands of events, else makes one request per event. Estimate from one measure (452 events of one author read 579,810 `sightings` rows in 0.18 s): under 0.9 M rows and under 1 s for 100 events; measured before the tag `0.10.0` with the other read costs. A larger set is the export: the problem `query-too-broad` names the command.
 
 Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (`matching`, `match`).
 
 <a id="res-relays"></a>
 ### Relays
+
+`GET /v1/relays` also takes `url=<relay URL>`: the page then holds the one relay of that URL, or no item, with its `links.self`. A client that will not build a relay path by hand ([Relay paths](#relay-path)) asks the list; for a relay with no `%`, no IPv6 literal and no path segment `-`, the path is the URL with `://` written as `/`.
 
 `GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`), `q` (substring of URL or name), `sort` (`events_30d`, `url`, `open_ms_p50`, `last_check`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `availability`: `reach.availability`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
 
@@ -1058,6 +1072,8 @@ Statistics resources are named by the question, with readable columns. The stora
 | `/v1/stats/relay-reach` | `stats relay-reach` | availability and latency of each relay from this installation, never one score | `relay`, `network`, `days`, `reachable_s`, `unreachable_s`, `unknown_s`, `refused_s`, `availability`, `checks`, `open_ms_p50`, `read_ms_p50`, `latency_values`; items ordered by `availability` descending, then `relay`; a relay with `availability` `null` (not measured) last | `relay_reach` | v0.10 |
 | `/v1/stats/zaps` | `stats zaps` | receipt amounts (unverified) by receiver, zapped event or stated sender | `month`, `target_type` (`p`, `e`, `P`), `target`, `receipts`, `msat`, `msat_median`, `invalid`, `repeated`, `implausible`, `self` (count, msat), `receiver_signed` (count, msat); only `msat` has a median: the classes counted apart are a count (`implausible`) or a count with its msat (`self`, `receiver_signed`); the document's `top10_signer_share` of the period and `"verified": false` | `zap_month`, `zap_signer_month` | v0.10 |
 
+**As a file, and against another period.** `format=csv` on every statistics route and on the relay list returns the items as `text/csv; charset=utf-8`, one row per item, the header from the field names; the CLI flag is `--format csv`. The file name carries the source and the cut, so a file on a disk keeps its provenance with no comment line that would break a reader: `content-disposition: attachment; filename="bigbrotr-<name>-replication-2026-11-as-of-2026-12-09.csv"`. `compare=previous` or `compare=year`, on a question with periods, adds to each item `compared` (the `start` and the values of the period before, or of the same period one year before), `change` (the relative change of the first value of the item, signed; `null` when one of the two periods is not closed or the other value is 0) and `coverage_changed` (true when either period has `low_coverage` or the covered shares differ by more than 5 points, start value): a change that may be the collector and not the network says so. A change is a second read of the same small table. On a question with no period `compare` is `400 invalid-filter`.
+
 Parameters, with the words of [Conventions](#conventions): `since`, `until` (days or months of `created_at`), `month` (one month: `month=2026-11` equals `since=2026-11&until=2026-11`), `kinds`, `relay`, `period` (`day`, `week`, `month` where the question has periods), `count_by` (replication only: `seen_at_any_time`, `held_at_last_audit`, `content_groups`), `a` and `b` (overlap only, below), `sort` (id-checks only: `not_served_rate`, the default, highest first; `served_rate`, highest first; `relay`; a rate that is `null` sorts last, then `relay`), `as_of` (an insert day, [Citing a number](#cut)), `limit`, `cursor`. A parameter of a question that does not take it is `400 invalid-filter`. The CLI flags are the same words.
 
 `/v1/stats/overlap` adds two read parameters (start values, the rule of [statistics.md#overlap](statistics.md#overlap)): `group_containment` (default 0.99) and `group_min_shared` (default 10,000 events). A pair of relays of one month joins one group when both containments (`a_in_b` and `b_in_a`) are at least `group_containment` and it shares at least `group_min_shared` events. The groups are the connected components of the graph of these pairs; a relay in no such pair is a group of one. `groups` holds the parameters used (`group_containment`, `group_min_shared`) and, for each month of the answer, `distinct_content_groups` (the number of groups) and `joined`, the groups of two or more relays, each its relay URLs; every other relay of the stored set is a group of one. One-way containment joins no group: a pair with only `a_in_b` at least `group_containment` reads "the events of relay_a are also on relay_b". Why: a small relay whose users' clients also write to a large relay is contained in it with no copy between the two, and one aggregator would join every relay it contains into one group. The thresholds are read parameters, never stored facts. An overlap item says `"form": "table"` when it comes from the stored pairs and `"form": "direct"` when the relay is outside the stored set and the pair count ran for that one relay. `a` and `b`, two relay URLs (both or neither), ask for one pair: the answer is the stored item of that pair for each month of the filter, with `events_a` and `events_b`, read from the rows the `overlap` table already has; no count runs for it. A month in which `a` or `b` is outside the stored set has no item, and `not_stored` lists it with the SQL recipe that counts the pair from the record, `{"month", "recipe": 13}` ([Recipes](#sql-recipes), recipe 13; `[]` when every month has its item, and without `a` and `b`); the surfaces print "not in the stored set".
@@ -1162,6 +1178,76 @@ $ curl -s 'http://localhost:7070/v1/stats/overlap?month=2026-11&limit=1'
 
 Release: v0.4 (core and CLI); v0.6 (HTTP); the questions of v0.5, v0.8 and v0.10 as in the column "Data from".
 
+<a id="res-index"></a>
+### The index
+
+`GET /v1` is the first request of a program that knows nothing of this installation, and of an agent that reads no prose. In `public` mode it is served to an anonymous reader.
+
+```text
+$ curl -s http://localhost:7070/v1
+{
+  "format": "bigbrotr.index/1",
+  "software": { "version": "0.6.0", "commit": "3f9c2ab" },
+  "access_mode": "public",
+  "routes": [ { "method": "GET", "path": "/v1/events/{id}", "document": "bigbrotr.event/1", "access": "public" },
+              { "method": "GET", "path": "/v1/events", "document": "bigbrotr.events/1", "access": "public" },
+              { "method": "GET", "path": "/v1/status", "document": "bigbrotr.status/1", "access": "ops" }, … ],
+  "limits": { "page": { "default": 100, "max": 500 }, "ids": 1000, "body_bytes": 65536,
+              "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
+              "quota": { "unit": "rows", "per_minute": 200000000, "requests_at_once": 4 } },
+  "anonymous": { "withheld_kinds": [4, 13, 78, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 30078, 31234] },
+  "bulk": [ "bigbrotr export", "bigbrotr sql" ],
+  "links": { "self": "/v1", "meta": "/v1/meta", "stats": "/v1/stats", "openapi": "/openapi.json",
+             "docs": "/docs", "problems": "/docs/problems" }
+}
+```
+
+- `routes` lists every route of `/v1` that this build serves, with the document that it returns and who may read it: `public`, `read` (a token), `ops` (a token with the scope `ops`, [Access modes](#access)). It is printed from the same list as `openapi.json`.
+- `limits` are those of the caller: the anonymous values for an anonymous request, the values of the token else.
+- `bulk` names the paths for a read that passes the budget: this API has pages, not a download.
+
+`GET /v1/resolve?q=<any identifier>` says what an input is. It is the resolver of the universal box of the pages ([web.md#home](web.md#home)), for a program: `{"format": "bigbrotr.resolve/1", "input", "type", "id", "links": {"self"}}`, where `type` is `event`, `coordinate`, `author` or `relay`, `id` the canonical form (hex, the coordinate, the relay URL) and `links.self` the path of its document. A 64-character hex string that is both a stored event id and a key with events gives `type` `event` and a second entry under `also`. An `nsec1…` input is refused (`400 invalid-filter`) and never logged. An input that is nothing stored is `404 not-found`.
+
+Test `index_lists_every_route`: every route of the router under `/v1` is in `routes` with the document name of its answer, and none else; an anonymous request in `public` mode gets the anonymous `limits`, a token its own.
+
+Release: v0.4 (the resolver in the core); v0.6 (HTTP).
+
+<a id="res-stats-index"></a>
+### The statistics index
+
+`GET /v1/stats` and `bigbrotr stats` with no question list every statistics question of this build. One list in the code declares each question once; this document, the text of `openapi.json`, the page "How it is counted" of the documentation, the statistics index of the pages ([web.md#stats](web.md#stats)) and the rows of `bb.help` are printed from it.
+
+```text
+$ curl -s http://localhost:7070/v1/stats
+{
+  "format": "bigbrotr.stats/1",
+  "items": [
+    { "question": "replication", "theme": "replication",
+      "meaning": "For each event of the month: on how many collected relays this installation saw it at any time, served or announced, also when the relay removed it later.",
+      "axis": "created_at", "periods": ["month"],
+      "params": [ { "name": "count_by", "default": "seen_at_any_time", "values": ["seen_at_any_time", "held_at_last_audit", "content_groups"] },
+                  { "name": "kinds", "default": null } ],
+      "denominator": "relays_covered of relays_collected, per month and kind",
+      "as_of": "per_insert_day", "views": ["bb.replication", "bb.replication_month", "bb.coverage_month"],
+      "available": true, "complete_to": "2026-12-09",
+      "now": { "start": "2026-11-01", "label": "events seen on one relay only", "value": 0.14, "unit": "share", "low_coverage": false },
+      "links": { "self": "/v1/stats/replication", "methods": "/docs/methods#replication" } },
+    … ],
+  "missing": {},
+  "links": { "self": "/v1/stats" },
+  "as_of_ms": 1796812937104
+}
+```
+
+- `question` is the last part of the route and the word of the command. `theme` groups the questions for a page (the themes of [statistics.md#question-map](statistics.md#question-map)). `axis` is `created_at`, `insert_day` or `census_day`. `as_of` is `per_insert_day` (an earlier cut is exact) or `last_state` (it is `cut-not-kept`).
+- `available` is false for a question that this installation cannot answer, and `missing` then names the item with its word (`not_collected`, `not_measured`, `not_recorded`): the census is off, provenance is off, an input kind is at `meta`.
+- `now` is the one headline value of the question for its last complete period, with its label, so that an index page draws one line per question from one request. `null` for a question with no single headline.
+- `complete_to` is that of the tables of the question.
+
+Test `stats_index_is_the_list`: the index has one item per statistics route of the router and per `stats` command, with the `meaning` that the document of the question carries; on an installation with the census off the questions that need it have `available` false and their word.
+
+Release: v0.4 (the list in the core, the CLI); v0.6 (HTTP).
+
 <a id="res-rank"></a>
 ### Rank
 
@@ -1234,6 +1320,8 @@ $ curl -s http://localhost:7070/v1/meta
 ```
 
 `/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`: `"off"` when the census role does not run (no status row of `census`, or its `state` is `stopped`, [Status](#res-status)). No key of `bigbrotr.toml` turns the census off: the service runs always ([deploy.md#services](deploy.md#services)), and `docker compose up -d census` starts it again; a census that stopped without a clean exit is `stale`, keeps its level here, and its relays read health `unknown` ([Conventions](#conventions)). `search` is `disabled`, `building` or `ready`; `search_progress` is the share of the text index built, 0 to 100, while `search` is `building`, and `null` otherwise (read from the build of maintain, [Text search](#search)); `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no seeds"`, `"no converged run"`, `"over the memory bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`. `identity` holds `[identity] name` and `contact` as the file writes them ([config.md#identity](config.md#identity)), each `null` when unset: the same contact that the `User-Agent` sends to relays; the page `/about` prints it.
+
+**What meta gains for a reader from outside.** `access_mode` is the name of the key that the example writes `access` (the vocabulary keeps `access` for `anon` and `auth` of a session). `collect` is the list of the configuration periods, in the shape of the manifest of an export ([data.md#export](data.md#export)): `from_ms`, `to_ms`, `config_hash`, `provenance`, `since`, `networks`, `levels`; it takes the place of `provenance` and `levels`, and with it the `config_hash` of any cut resolves here, for a reader with no token. `source` is `{"name", "npub"}`, as in a cut. `record` gives the span of what can be read: `first_insert_day`, `complete_to`, and the first and the last `created_at` month that an `ok` session covers. `limits` and `anonymous` are those of [The index](#res-index). `bigbrotr meta` prints the document.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1345,16 +1433,19 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the section of the table) | another day; the recipe |
 | `search-unavailable` | 422 | `search` while search is `disabled`, or a `search` that gives no token ([Text search](#search)), v0.9 | — |
 | `cursor-filter-mismatch` | 400 | cursor of another filter | start again without a cursor |
-| `token-required` | 401 | no valid token where the mode or the resource needs one | `Authorization: Bearer …`, or log in |
+| `token-required` | 401 | no valid token where the mode or the resource needs one; an anonymous read of a coordinate of a withheld kind ([Access modes](#access)) | `Authorization: Bearer …`, or log in |
+| `token-scope` | 403 | a token with the scope `read` on an operator resource; the field `needs` names the scope | a token with that scope |
 | `not-found` | 404 | no such event, coordinate, author, relay or question, and the index is complete; the field `what` says which (`event`, `coordinate`, `author`, `relay`, `question`) | — |
 | `body-too-large` | 413 | POST body over 64 KiB | split the filter |
 | `query-too-broad` | 422 | the estimate is over the request budget; for a search, `estimate.candidates` over `budget.max_candidates` ([Text search](#search)) | narrow it, or use SQL |
-| `rate-limited` | 429 | the token quota, the address quota or the global anonymous cap is used | wait for `Retry-After` |
-| `index-incomplete` | 503 | not found while a lookup table is rebuilt for an insert day, or a search while the text index is `building` ([Text search](#search)); `detail` names the day or the index, and the progress | wait for `Retry-After` |
-| `busy` | 503 | the query queue of the caller's class is full | wait for `Retry-After` |
+| `rate-limited` | 429 | a quota is used; the field `quota` says which: `token`, `address` or `global` (all anonymous readers together) | wait for `retry_after_s` |
+| `index-incomplete` | 503 | not found while a lookup table is rebuilt for an insert day; the fields `insert_day` and `progress` | wait for `retry_after_s` |
+| `search-building` | 503 | a search while the text index is `building` ([Text search](#search)); the field `progress` (v0.9) | wait for `retry_after_s` |
+| `rank-unavailable` | 503 | no ranking can be given; the field `state` says why: `no_seeds`, `no_converged_run`, `over_memory_bound` ([Rank](#res-rank)) (v0.10) | set `[rank] seeds`; wait |
+| `busy` | 503 | the query queue of the caller's class is full | wait for `retry_after_s` |
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
 
-One status per type: a program reads the type and never needs the status to tell two cases apart. The 422 of `query-too-broad` says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
+One status per type: a program reads the type and never needs the status to tell two cases apart. **The wait is in the body.** `rate-limited`, `index-incomplete`, `search-building` and `busy` carry `retry_after_s`, the seconds of the `Retry-After` header: the CLI prints the same document and has no header, so a script that gets exit 1 reads there how long to wait. **The budget refusal says what would fit.** `query-too-broad` carries `fits`: `{"since", "estimate": true}`, the newest `since` with the same `until` that the estimate puts inside the budget, found by one more estimate on the narrower window; `null` when no window fits (the filter needs an author or a tag). Its `fix` names the export command for the same filter, the path of a read that is a download. The 422 of `query-too-broad` says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
 
 The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-found` exits 4, `index-incomplete` 1, `cursor-filter-mismatch` 2) and with these; the exit code follows the class of [cli.md#exit-codes](cli.md#exit-codes):
 
@@ -1389,7 +1480,7 @@ Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
 
 | | `private` (default) | `public` |
 |---|---|---|
-| Anonymous request | `401 token-required` on every resource and page except `/login`, `/healthz` and the stylesheet | the public resources and pages: meta, events, sightings, event list, counts, relays, relay pages, coverage, authors, statistics, home, map, search |
+| Anonymous request | `401 token-required` on every resource and page except `/login`, `/healthz` and the stylesheet | the public resources and pages: the index, meta, events, the relays of an event, event list, counts, relays, relay pages, coverage, authors, statistics, home, map, search; of the withheld kinds only the counts ([The withheld kinds](#withheld)) |
 | Valid token or session cookie | everything | everything, including the operator view |
 | `/v1/status`, `/v1/config`, status and config pages | token | token |
 | Budget per request | operator values | operator values with a token; anonymous values otherwise ([Budget](#budget)) |
@@ -1414,20 +1505,33 @@ INFO serve: listening addr=0.0.0.0:7070 access=private tokens=1 (ops)
 WARN serve: plain HTTP on a non-loopback address; turn on the proxy profile for TLS
 ```
 
-- The tokens file (named by `BIGBROTR_TOKENS_FILE`, [config.md](config.md#serve)) has one token per line: name, secret, quota in rows read per minute (`unlimited` or a number with `M`/`G`). `serve` refuses to start if the file is readable by group or others. Secrets are compared in constant time. The file is read again on `SIGHUP`.
+- The tokens file (named by `BIGBROTR_TOKENS_FILE`, [config.md](config.md#serve)) has one token per line: name, secret, quota in rows read per minute (`unlimited` or a number with `M`/`G`), and scope. `serve` refuses to start if the file is readable by group or others. Secrets are compared in constant time. The file is read again on `SIGHUP`.
+- **A token has a scope.** `read` opens the public resources at the operator budget, the withheld kinds and `/v1/rank`. `ops` opens everything: also `/v1/status`, `/v1/config` and their pages. `init` writes the token `ops` with the scope `ops`; `bigbrotr token new <name>` makes a `read` token unless `--ops`. A `read` token on an operator resource gets `403 token-scope`. Why: a token is what an operator gives to a researcher or to a service, and with one scope that gift held the status and the configuration of the machine. A secret starts with `bbt_`, so that a secret scanner finds a token that reached a repository or a log.
 
 ```text
-# name    secret                                              rows per minute
-ops       9f2c4d0e…e1a7                                        unlimited
-laptop    41bd77a2…07c3                                        2G
-agent     c0ffee19…3b19                                        200M
+# name    secret                                              rows per minute    scope
+ops       bbt_9f2c4d0e…e1a7                                    unlimited          ops
+laptop    bbt_41bd77a2…07c3                                    2G                 ops
+agent     bbt_c0ffee19…3b19                                    200M               read
 ```
 
-- A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. Responses carry the IETF RateLimit headers (draft): `ratelimit-policy: "rows";q=200000000;w=60` and `ratelimit: "rows";r=161204331;t=41`.
+- A quota counts rows read, not requests: a lookup by id costs a few thousand rows, a scan millions. Every answer that a quota counts, with a token or anonymous, carries the IETF RateLimit headers (draft): `ratelimit-policy: "rows";q=200000000;w=60` and `ratelimit: "rows";r=161204331;t=41`. The limit "at most 4 requests at once" of an address counts HTTP requests, not the reads of the core behind one page.
 - `public` mode: anonymous requests get the anonymous budget, a quota per client address of 200 M rows per minute and at most 4 requests at once (start values), and the global anonymous cap of [Budget](#budget). The address is the IPv4 address, or the IPv6 /64. The address serves quotas only, never access.
 - The client address is the TCP peer, unless the peer is a trusted proxy. Which peers are trusted, and which address of `X-Forwarded-For` (or `Forwarded: for=`) is then taken, is one rule, owned by [security.md#public-mode](security.md#public-mode): the declared `edge` subnet without its gateway address, plus `[serve] trusted_proxies`. From any other peer `serve` ignores these headers.
 - A browser logs in with a token on `/login` (the link above, or a form) and gets a session cookie: the token name, the expiry and a MAC (keyed BLAKE3 with the key in `secrets/serve_cookie_key`), `HttpOnly`, `SameSite=Strict`, `Secure` when the request came through a trusted proxy over HTTPS, 12 h life (start value). The cookie survives a restart of `serve`. Removing a token from the tokens file ends the sessions made with it at the next request. `/logout` clears the cookie and lands on `/`. `/login` takes at most 10 tries a minute per client address (start value); more get `429 rate-limited`. Scripts use `Authorization: Bearer`.
-- Cross-origin requests are refused unless the origin is in `[serve] allowed_origins` (empty by default).
+- **Other origins.** In `public` mode an anonymous `GET` or `HEAD` of a public resource answers `access-control-allow-origin: *`, with no `access-control-allow-credentials`: a page of any origin may read what any anonymous reader may read. A request with a token, and every request in `private` mode, is refused across origins unless the origin is in `[serve] allowed_origins` (empty by default). Why: most Nostr clients are web applications, and with the earlier rule a public API was closed to them until the operator listed each origin. Why it is safe: `*` with no credentials makes the browser send no cookie, and the session cookie is `SameSite=Strict`; a page of another origin gets exactly the anonymous answer, under the anonymous budget, the quota of the visitor's own address and the global anonymous cap; the operator resources and every token answer keep the earlier rule ([security.md#public-mode](security.md#public-mode)).
+- <a id="withheld"></a>**The withheld kinds.** The encrypted kinds and the restricted kinds together ([README.md#vocabulary](README.md#vocabulary): 4, 13, 78, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 30078, 31234) are the kinds that say who wrote to whom and when, or that relays serve only to a party. In `public` mode an anonymous reader gets their counts and no list of them; a request with a token, of any scope, is not changed. The set belongs to the release and does not depend on the level of a kind: at `lean` the content is not stored and the tags are, and the `p` tag of a kind 4 or kind 1059 event is the receiver. The rule, for an anonymous request:
+  1. **Counts stay.** A count or a statistic grouped by kind, relay and period holds every kind: `/v1/stats/events`, `/v1/stats/replication`, `/v1/stats/relays/{relay}`, `/v1/coverage`, and `/v1/events/count` with `kinds`, `relay`, `since`, `until` or `month` only.
+  2. **No list.** No page of events holds an event of a withheld kind: `GET /v1/events` and `POST /v1/events/query` with any filter (`ids`, `authors`, a tag, `relay`, `search`), the walk by arrival, `with=relays`.
+  3. **No view per key.** A count or a document that names a key leaves the withheld kinds out as if they were not stored: `/v1/events/count` with `ids`, `coordinates`, `authors`, a tag or `search`; `/v1/authors/{pubkey}` (`kinds`, `events.total`, the first and the last time, `months`, `found_on`); the `authors` cells of `/v1/stats/selective-absence`. A total leaves them out too, or the difference of two answers gives the number.
+  4. **One event by its id** (`/v1/events/{id}` and the page of its relays) is given in the form of a marked event: no `content`, no `tags`, no `sig`. The reader knew the id, and the tags hold the receiver. **By its coordinate** it is `401 token-required`, the same answer whether the event exists or not: a coordinate names its author, and a `d` can be guessed.
+  5. **The marker does not depend on the data.** An answer of point 2 or 3 has `withheld_kinds`: the withheld kinds that the filter could match (all of them for a filter with no `kinds`). When every kind of the filter is withheld, `items` (or `count`) is `null` with `"missing": {"items": "token_required"}`, the form of a filter whose kinds are all at `skip`. So an answer never says whether a key has such events. `token_required` is the seventh word of `missing`; a page prints "listed for the operator only".
+  6. **The relay interface** (v0.9): an anonymous `REQ`, a `COUNT` with a key or a tag, and a `NEG-OPEN` never include a withheld kind; a filter whose kinds are all withheld gets `CLOSED` with the prefix `auth-required:`; a `COUNT` with kinds and times only is answered; an event of a withheld kind asked by its id is not sent, because the relay serves no partial event ([Archive relay](#archive-relay)).
+  7. **The pages** follow points 2 to 4 ([web.md#withheld](web.md#withheld)).
+  8. **Files.** `export --public` leaves the events and the sightings of the withheld kinds out, and its statistics files keep their counts ([Export files](#export)).
+  9. **It is said once to the reader:** `anonymous.withheld_kinds` of `GET /v1` and of `/v1/meta`.
+
+  The rule lives in the query core, by the class of the caller, as the rule for marked events does: no adapter holds it, so the API, the pages and the relay cannot differ. The engine does not hold it (`reader_public` may select from every table, [The reader users](#sql-limits)), so it has its own tests. `access::public_withholds_kinds`: on a fixture with events of kind 4, 1059 and 30078 of one author, an anonymous request gets none of them in any list of point 2, the counts of point 1 hold them, the author document and a count with `authors` equal those of the same record without the three events, the read by id has no `content`, `tags` or `sig`, and the read by coordinate is `401` for a stored and for an unknown coordinate. `access::public_never_lists_withheld`: for the anonymous caller, over every route of the router and 1,000 filters, no answer holds the id of an event of a withheld kind but for the read by that id; with a `read` token every one is there.
 - TLS is the job of a reverse proxy. The optional `proxy` Compose profile runs Caddy with automatic HTTPS from `BIGBROTR_DOMAIN` on a declared internal network ([deploy.md](deploy.md)). The path to a public dashboard: set the domain, `access = "public"`, add the profile, `docker compose up -d`.
 
 Why `public` exists: a user who wants a public dashboard of their own instance sets one key and one profile. The risk is a stranger who spends CPU and disk; the anonymous budget, the separate reader user, the per-address quota and the global cap bound it. The project itself runs no public instance.
@@ -1436,6 +1540,8 @@ Release: v0.6.
 
 <a id="openapi"></a>
 ## OpenAPI
+
+**Every field says what it is, and how a person reads it.** Each property of each document and each parameter of each route has a `description` and a `title`, from the Rust field. The `description` says what the value is, its unit or its closed values, and when it is `null`; it tells no history and names no file of the repository. The `title` is the label for people ("Reachable, 30 d"; "Events seen"): the pages, the column heads of the CLI and the header of a CSV read it there, so the map from a field to its label is written once ([README.md#vocabulary](README.md#vocabulary), rule 13). Each closed list says `open` or `closed` in its schema: a release may add a value to an open list, and a generated client must not fail on one. Each operation has a summary, one example answer taken from the tested examples of this file, the problem types that it can return, and its access (`public`, `read`, `ops`) as a security requirement of the scheme `bearer`. A gate fails on a property or a parameter with no `description` or no `title`, as the SQL side fails on a view or a column with no `COMMENT`. So an agent that reads only `openapi.json` gets the meanings with the shapes.
 
 The schema is generated from the code (`utoipa`, OpenAPI 3.1). It is not committed: the gate generates it and checks that generation works and that every documented example validates against it; the schemas of the settled documents are the committed exception, checked as [One document per object](#documents) says; `bigbrotr schema openapi` prints it, and the site workflow `pages.yml` publishes it to the documentation site from the binary of each tag, as the JSON schemas and the metrics reference ([code.md#ci](code.md#ci), the row Release); `/openapi.json` serves the one built into the binary. `/docs` serves an HTML reference built at compile time, with no external script, font or style. Nobody writes the schema by hand. Users generate clients from it; the project ships no SDK.
 
@@ -1483,7 +1589,8 @@ Release: v0.6.
 - From the tag `0.10.0` they are settled: `/v1`, the `--json` documents, the `bb.*` views and the export format change only by adding fields, parameters, columns and resources, or by a plan pull request that updates every consumer.
 - From v1.0 they are frozen: a breaking change makes the next major version of the path prefix and of the document names, which lives next to the one before for at least two releases.
 - Before v1.0 the path prefix stays `/v1` and every document name stays `/1`: a change edits version 1 ([README.md#no-trail](README.md#no-trail)).
-- A client must ignore unknown fields.
+- A client must ignore unknown fields, and accept an unknown value of a list that its schema marks `open`.
+- **What changed.** The documentation of each tag has a page "API changes", generated from the difference of the committed schemas and of `openapi.json` between that tag and the tag before: the keys, values, parameters and routes that were added, and before v1.0 those that changed. Nobody writes it by hand.
 
 Release: v0.7; settled at the tag `0.10.0`; v1.0 (frozen).
 
@@ -1980,7 +2087,7 @@ Release: v0.9.
 | v0.3 | read-only SQL (`reader`, base `bb.*` views, recipes, `bigbrotr sql`); the documents `event`, `sightings`, `relays`, `relay`, `sessions`, `checks` (the `open` and `read` checks) on the CLI, with the four presence words, the five reasons of `unknown` and the author's write relays; the input forms hex, NIP-19 (`naddr` included) and coordinates; `status` with verdict, setup gaps and alerts |
 | v0.4 | the query core with budgets, cursors and `sort=arrived_ms` from an instant; one time grammar; `event_relays`; the names of the vocabulary on every document and view ([#names](#names)); `cut-not-kept`; `sql --dry-run`; `bb.help`; an export folder as a dataset, with `--public`, `README.md` and `stats/`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page |
 | v0.5 | `absent` from transitions, `stopped` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field, with `health_days` and the place and AS of `latency.vantage` in the relay document |
-| v0.6 | the HTTP API for every document, OpenAPI, ETags, the access modes `private` and `public`, tokens and the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
+| v0.6 | the HTTP API for every document, the index `GET /v1` and the statistics index, `GET /v1/resolve`, OpenAPI with a `title` and a `description` on every field, ETags and the cache rules, `HEAD`, compression, problems with `retry_after_s` and `fits`, the access modes `private` and `public`, tokens with the scopes `read` and `ops`, the withheld kinds, other origins in `public` mode, `format=csv`, `compare`, `with=relays`, the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
 | v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.10.0` and freeze at v1.0 |
 | v0.8 | `/v1/stats/arrival-spread`, `id-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
 | v0.9 | archive relay, NIP-50 search with analyzer v1, with `matching`, `match` and `search_progress`; the relay conformance test |
