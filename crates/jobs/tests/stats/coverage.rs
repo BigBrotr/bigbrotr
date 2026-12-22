@@ -176,7 +176,7 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // before the `EOSE` of a live `REQ`, whose filter has no `until`, a kept list with no kind.
 // Then the denominators: a relay whose first event is younger than the month and one whose retention horizon meets it
 // are collected and not covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large
-// one that refused it takes the weighted ratio below: `low_coverage`, until the relays that covered it have more of the
+// one that refused it takes the weighted share below: `low_coverage`, until the relays that covered it have more of the
 // events.
 // Source of truth: the walks as written here, tested hour by hour and kind by kind; the counts by hand.
 #[tokio::test]
@@ -273,7 +273,7 @@ async fn coverage_tables_equal_sessions() {
         Some(Denominators {
             relays_collected: 49,
             relays_covered: covered.into(),
-            weighted_ratio: Some(weight / 143.0),
+            weighted_share: Some(weight / 143.0),
             low_coverage: true,
         })
     };
@@ -282,7 +282,7 @@ async fn coverage_tables_equal_sessions() {
     assert_eq!(of(Some(2)).await, want(41, 41.0));
     // Every session but the one of 100 skipped it.
     assert_eq!(of(Some(20_000)).await, want(1, 1.0));
-    // With 429 events more in August the covered relay 101 brings the weighted ratio to 469 of 572, 0.82: both are over
+    // With 429 events more in August the covered relay 101 brings the weighted share to 469 of 572, 0.82: both are over
     // the limit.
     rig.ch(&format!(
         "INSERT INTO relay_day (relay, day, ins, n) VALUES (101, {}, {D}, 429)",
@@ -292,7 +292,7 @@ async fn coverage_tables_equal_sessions() {
     let enough = Denominators {
         relays_collected: 49,
         relays_covered: 40,
-        weighted_ratio: Some(469.0 / 572.0),
+        weighted_share: Some(469.0 / 572.0),
         low_coverage: false,
     };
     assert_eq!(of(None).await, Some(enough));
@@ -709,11 +709,11 @@ async fn denominators_at_cut() {
         }
         got
     };
-    let want = |relays_collected: u64, relays_covered: u64, weighted_ratio: Option<f64>| {
+    let want = |relays_collected: u64, relays_covered: u64, weighted_share: Option<f64>| {
         Some(Denominators {
             relays_collected,
             relays_covered,
-            weighted_ratio,
+            weighted_share,
             low_coverage: true,
         })
     };

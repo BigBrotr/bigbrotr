@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Engine, Error, migrations};
+use crate::{Engine, Error, calendar, migrations};
 
 /// A partition gets a new base piece when its chain reaches this many pieces, so a restore reads a bounded chain
 /// (start value, docs/spec/deploy.md#backup).
@@ -66,6 +66,23 @@ pub struct SchemaFiles {
 }
 
 impl Manifest {
+    /// The start of the backup, the minute of its id; `None` for an id of another form.
+    pub fn started_ms(&self) -> Option<i64> {
+        let (day, minute) = self.id.strip_suffix('Z')?.split_once('T')?;
+        let (h, m) = (minute.get(..2)?, minute.get(2..4)?);
+        let number = |text: &str| -> Option<u64> {
+            text.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| text.parse().ok())
+                .flatten()
+        };
+        let (h, m) = (number(h)?, number(m)?);
+        if minute.len() != 4 || h > 23 || m > 59 {
+            return None;
+        }
+        i64::try_from((calendar::days(day)? * 1_440 + h * 60 + m) * 60_000).ok()
+    }
+
     /// Refuses a backup that other schema files made. `restore` and `backup verify` build the tables from the files of
     /// this binary, and a load into other tables stops half way or fills the wrong columns: the PostgreSQL `COPY`
     /// names no column. So the fingerprint of each file of the backup must be the one of this binary's file of that
@@ -110,7 +127,11 @@ impl Manifest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
     pub last_acked: Option<i64>,
-    pub ins: Option<i32>,
+    /// `YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the
+    /// events without a sighting of that day unrepaired.
+    #[serde(with = "calendar::insert_day")]
+    #[schemars(with = "Option<String>")]
+    pub insert_day: Option<i32>,
 }
 
 /// One partition of a record table: the piece that holds its data and the pieces under it, oldest first.
@@ -257,11 +278,32 @@ mod tests {
             schema_files: SchemaFiles::default(),
             epoch: Cut {
                 last_acked: None,
-                ins: None,
+                insert_day: None,
             },
             tables,
             postgres: Vec::new(),
             config: Vec::new(),
+        }
+    }
+
+    // Property: the start of a backup is the minute that its id names, and an id of another form names none. Source of
+    // truth: `date -u -d 2027-05-16T09:11Z +%s`.
+    #[test]
+    fn started_at_the_minute_of_the_id() {
+        let started = |id: &str| manifest(id, None, Vec::new()).started_ms();
+        assert_eq!(started("2027-05-16T0911Z"), Some(1_810_458_660_000));
+        assert_eq!(started("1970-01-01T0000Z"), Some(0));
+        for bad in [
+            "",
+            "2027-05-16",
+            "2027-05-16T0911",
+            "2027-05-16T2411Z",
+            "2027-05-16T0960Z",
+            "2027-02-29T0911Z",
+            "2027-05-16T091Z",
+            "2027-05-16T09111Z",
+        ] {
+            assert_eq!(started(bad), None, "{bad}");
         }
     }
 

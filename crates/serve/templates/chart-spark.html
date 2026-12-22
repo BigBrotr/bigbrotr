@@ -2,8 +2,8 @@
 {%- for d in paths -%}
 <path d="{{ d }}" class="line c-ink"/>
 {%- endfor -%}
-{%- for (x, width, words) in gaps -%}
-<rect x="{{ x }}" y="1" width="{{ width }}" height="19" class="hatchbox" fill="url(#pat-{{ id }}-{{ row }})"><title>{{ words }}</title></rect>
+{%- for hatch in hatches -%}
+<rect x="{{ hatch.x }}" y="{{ hatch.y }}" width="{{ hatch.width }}" height="{{ hatch.height }}" class="{{ hatch.class }}" fill="url(#pat-{{ id }}-{{ row }})"><title>{{ hatch.title }}</title></rect>
 {%- endfor -%}
 {%- if let Some((x, y)) = last -%}
 <circle cx="{{ x }}" cy="{{ y }}" r="2.5" class="mk c-ink"/>

@@ -37,6 +37,61 @@ pub(crate) fn days_in_month(y: u64, m: u64) -> u64 {
     }
 }
 
+/// `YYYY-MM-DD` of days since 1970-01-01.
+pub(crate) fn date(days: u64) -> String {
+    let (y, m, d) = civil(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `2026-12-09 10:42 UTC`: a time in milliseconds in a text for people.
+pub(crate) fn utc(ms: i64) -> String {
+    let minutes = u64::try_from(ms).unwrap_or(0) / 60_000;
+    format!(
+        "{} {:02}:{:02} UTC",
+        date(minutes / 1_440),
+        minutes / 60 % 24,
+        minutes % 60
+    )
+}
+
+/// The days since 1970-01-01 of a `YYYY-MM-DD` that names a day of 1970 to 9999; `None` for any other text.
+pub(crate) fn days(date: &str) -> Option<u64> {
+    let (month, day) = date.rsplit_once('-')?;
+    let month = Month::parse(month).ok()?;
+    let day: u64 = (day.len() == 2 && day.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| day.parse().ok())
+        .flatten()?;
+    (1..=days_in_month(u64::from(month.year), u64::from(month.month)))
+        .contains(&day)
+        .then(|| days_from_civil(month.year, month.month) + day - 1)
+}
+
+/// An insert day of a document (`serde(with)`): the day number of the store as `YYYY-MM-DD`; `null` for none, and the
+/// key is always there.
+pub(crate) mod insert_day {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser};
+
+    pub(crate) fn serialize<S: Serializer>(ins: &Option<i32>, s: S) -> Result<S::Ok, S::Error> {
+        ins.map(|ins| {
+            u64::try_from(ins)
+                .map(super::date)
+                .map_err(|_| ser::Error::custom(format!("{ins} is no insert day")))
+        })
+        .transpose()?
+        .serialize(s)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+        let Some(text) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        super::days(&text)
+            .and_then(|days| i32::try_from(days).ok())
+            .map(Some)
+            .ok_or_else(|| D::Error::custom(format!("{text:?} is no day, YYYY-MM-DD")))
+    }
+}
+
 /// `ins`: the days since 1970-01-01, UTC, of a time in milliseconds.
 pub(crate) fn day(ms: i64) -> u16 {
     const DAY_MS: i64 = 86_400_000;
@@ -140,7 +195,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Month, civil, day, days_from_civil, days_in_month, partition};
+    use super::{Month, civil, date, day, days, days_from_civil, days_in_month, partition, utc};
     use crate::testkit::TempDb;
 
     // Property: the day number gives the UTC calendar date, and each month its length, leap years included.
@@ -195,6 +250,40 @@ mod tests {
         assert_eq!(dec.next().previous(), dec);
         assert_eq!(dec.value(), 202_412);
         assert_eq!(Month::of_day(20_087), dec);
+    }
+
+    // Property: `days` reads the day that `date` writes, at the edges of the months and of a leap year, and refuses every
+    // other text; `utc` writes the minute of a time. Source of truth: `date -u` of GNU coreutils.
+    #[test]
+    fn dates_of_days() {
+        for (day, text) in [
+            (0, "1970-01-01"),
+            (11_016, "2000-02-29"),
+            (11_017, "2000-03-01"),
+            (20_796, "2026-12-09"),
+            (20_818, "2026-12-31"),
+            (20_819, "2027-01-01"),
+        ] {
+            assert_eq!(date(day), text);
+            assert_eq!(days(text), Some(day), "{text}");
+        }
+        for bad in [
+            "",
+            "2026-12",
+            "2026-12-9",
+            "2026-12-00",
+            "2026-12-32",
+            "2026-02-29",
+            "2026-13-01",
+            "1969-12-31",
+            "20796",
+            "2026-12-09T00:00:00Z",
+            "2026-12-+9",
+        ] {
+            assert_eq!(days(bad), None, "{bad}");
+        }
+        assert_eq!(utc(1_796_812_979_999), "2026-12-09 10:42 UTC");
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
     }
 
     // Property: only YYYY-MM with a month 1 to 12 and a year from 1970 is a month. Source of truth: the grammar of

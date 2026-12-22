@@ -15,3 +15,13 @@ pub struct Page {
     /// The time `w` of the last acknowledged batch: every row received before it is in the answer.
     pub as_of_ms: i64,
 }
+
+/// The keys that a page of a statistics document ends with (docs/spec/api.md#res-stats). It has no `as_of_ms`: its
+/// numbers are complete to `cut.as_of`, not to the last acknowledged batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StatsPage {
+    /// The keyset cursor of the next page, as in [`Page`]; null on the last page.
+    pub next: Option<String>,
+    /// The read path the plan chose.
+    pub plan: String,
+}

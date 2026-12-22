@@ -10,8 +10,8 @@ use crate::{Error, Store, ch_error};
 /// The check of `part_snapshot` against the active parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Parts {
-    /// The time of maintain's last daily snapshot, RFC 3339.
-    pub snapshot_at: String,
+    /// The time of maintain's last daily snapshot.
+    pub snapshot_ms: i64,
     /// Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune`
     /// dropped since the snapshot: a part lost in a move or a restore.
     pub uncovered: u64,
@@ -60,7 +60,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
     let Some(last) = snapped.last() else {
         return Ok(None);
     };
-    let snapshot_at = last.at_utc.clone();
+    let snapshot_ms = last.at_ms;
     let mut tables: Vec<&str> = snapped.iter().map(|s| s.part.tbl.as_str()).collect();
     tables.sort_unstable();
     tables.dedup();
@@ -103,7 +103,7 @@ pub(super) async fn snapshot(store: &Store) -> Result<Option<Parts>, Error> {
         })
         .count();
     Ok(Some(Parts {
-        snapshot_at,
+        snapshot_ms,
         uncovered: u64::try_from(uncovered).unwrap_or(u64::MAX),
     }))
 }

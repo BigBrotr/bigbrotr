@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Answer, Page};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
 
@@ -12,14 +12,29 @@ format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverlapDoc {
     pub format: OverlapFormat,
-    pub items: Vec<OverlapPair>,
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    pub params: OverlapParams,
     pub groups: ContentGroups,
     /// The months of the filter in which the pair `a`, `b` is outside the stored set; `[]` without `a` and `b`.
     pub not_stored: Vec<NotStored>,
+    pub items: Vec<OverlapPair>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
+}
+
+/// The read parameters of `overlap`, the thresholds of the content groups (docs/spec/api.md#res-stats).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OverlapParams {
+    /// Both containments of a pair that joins one group are at least this; start value 0.99.
+    pub group_containment: f64,
+    /// A pair that joins one group shares at least this many events; start value 10,000.
+    pub group_min_shared: u64,
 }
 
 /// One pair of relays of one month.

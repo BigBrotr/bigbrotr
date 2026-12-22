@@ -56,7 +56,7 @@ WITH
     GROUP BY r)
 SELECT toUInt64(count()) AS relays_collected,
        toUInt64(countIf(r IN covered)) AS relays_covered,
-       sumIf(w, r IN covered) / nullIf(sum(w), 0) AS weighted_ratio,
-       ifNull(relays_covered / nullIf(relays_collected, 0) < 0.8, 1) OR ifNull(weighted_ratio < 0.8, 0) AS low_coverage
+       sumIf(w, r IN covered) / nullIf(sum(w), 0) AS weighted_share,
+       ifNull(relays_covered / nullIf(relays_collected, 0) < 0.8, 1) OR ifNull(weighted_share < 0.8, 0) AS low_coverage
 FROM collected LEFT JOIN weight USING (r)
 HAVING window_s > 0

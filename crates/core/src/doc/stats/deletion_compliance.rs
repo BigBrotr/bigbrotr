@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem, sum};
-use crate::doc::{Answer, Page};
+use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
@@ -24,14 +24,20 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeletionComplianceDoc {
     pub format: DeletionComplianceFormat,
-    pub items: Items<DeletionComplianceItem>,
     pub meaning: DeletionComplianceMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub items: Items<DeletionComplianceItem>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
+    /// The months that a removal of their source kept as they were (docs/spec/statistics.md#month-kept); `[]` when
+    /// none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// One item: the targets of a month, relay and kind, or a month that is not recorded.

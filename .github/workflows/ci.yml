@@ -351,7 +351,8 @@ jobs:
             [ "$n" = 0 ] || { echo "$n session rows: a dial reached loopback"; exit 1; }
             rc=0; "${run[@]}" -c /ci/literal.toml collect 2> "$tmp/literal.log" || rc=$?
             cat "$tmp/literal.log"
-            [ "$rc" = 2 ] && grep -qF '"wss://127.0.0.1": the URL rules refuse it: loopback address' "$tmp/literal.log" \
+            # The line is text, or the msg of a JSON log line, where each quote has a backslash.
+            [ "$rc" = 2 ] && grep -qE '"wss://127\.0\.0\.1\\?": the URL rules refuse it: loopback address' "$tmp/literal.log" \
               || { echo "wss://127.0.0.1 was not refused by the URL rules (exit $rc)"; exit 1; }
           }
           # In a subshell and outside a condition, so that set -e holds inside it.

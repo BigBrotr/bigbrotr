@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem, sum};
-use crate::doc::{Answer, Page};
+use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(NoHolderLeftFormat, "bigbrotr.stats.no_holder_left/1");
 
@@ -22,14 +22,20 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoHolderLeftDoc {
     pub format: NoHolderLeftFormat,
-    pub items: Items<NoHolderLeftItem>,
     pub meaning: NoHolderLeftMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub items: Items<NoHolderLeftItem>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
+    /// The months that a removal of their source kept as they were (docs/spec/statistics.md#month-kept); `[]` when
+    /// none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// One item: the events of a month and kind, or a month that is not recorded.

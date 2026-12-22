@@ -346,7 +346,7 @@ async fn block_refusal_and_dry_run() {
         doc,
         serde_json::json!({
             "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay": 17, "was": "active",
-            "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "copies": 3}
+            "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "received": 3}
         })
     );
     let out = bigbrotr(

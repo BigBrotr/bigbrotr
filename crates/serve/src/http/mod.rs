@@ -45,7 +45,7 @@ pub fn router(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> Router {
             )
         })
         .route_layer(from_fn(front::template))
-        .fallback(async || Problem::not_found("no route has this path"))
+        .fallback(async || Problem::no_route("no route has this path"))
         .with_state(app);
     // The front layer runs before the routes match, so it can take the relay out of the path.
     Router::new()

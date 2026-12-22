@@ -1,4 +1,4 @@
-//! `bigbrotr.stats.id_checks/1`: what a relay did when a spot check asked it for an id by id, per relay and month
+//! `bigbrotr.stats.spot_checks/1`: what a relay did when a spot check asked it for an id by id, per relay and month
 //! (`id_checks`, docs/spec/statistics.md#id-checks). The two claims select different ids, so the document keeps them
 //! apart and publishes two rates, never one pooled rate.
 
@@ -8,83 +8,86 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, PageItem, same_share, share};
-use crate::doc::{Answer, Page};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
-format_word!(IdChecksFormat, "bigbrotr.stats.id_checks/1");
+format_word!(SpotChecksFormat, "bigbrotr.stats.spot_checks/1");
 
 sentence!(
-    IdChecksMeaning,
+    SpotChecksMeaning,
     "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id."
 );
 
-/// A page of the answers to id checks per relay and month, as given; `IdChecksDoc::try_from` checks each rate
+/// A page of the answers to id checks per relay and month, as given; `SpotChecksDoc::try_from` checks each rate
 /// against its counts and `params.min_answers`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct IdChecksDocFields {
-    pub format: IdChecksFormat,
-    /// Ordered by the parameter `sort`: `not_served_rate` (the default) or `served_rate`, highest first, a `null`
+pub struct SpotChecksDocFields {
+    pub format: SpotChecksFormat,
+    pub meaning: SpotChecksMeaning,
+    pub params: SpotChecksParams,
+    /// Ordered by the parameter `sort`: `not_served_share` (the default) or `served_share`, highest first, a `null`
     /// rate last, then `relay`; or `relay`.
-    pub items: Items<IdChecks>,
-    pub meaning: IdChecksMeaning,
-    pub params: IdChecksParams,
+    pub items: Items<SpotChecks>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// A page of the answers to id checks per relay and month whose every rate is the one its counts and
 /// `params.min_answers` give.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "IdChecksDocFields", into = "IdChecksDocFields")]
-pub struct IdChecksDoc(IdChecksDocFields);
+#[serde(try_from = "SpotChecksDocFields", into = "SpotChecksDocFields")]
+pub struct SpotChecksDoc(SpotChecksDocFields);
 
-impl Deref for IdChecksDoc {
-    type Target = IdChecksDocFields;
+impl Deref for SpotChecksDoc {
+    type Target = SpotChecksDocFields;
 
-    fn deref(&self) -> &IdChecksDocFields {
+    fn deref(&self) -> &SpotChecksDocFields {
         &self.0
     }
 }
 
-impl From<IdChecksDoc> for IdChecksDocFields {
-    fn from(d: IdChecksDoc) -> IdChecksDocFields {
+impl From<SpotChecksDoc> for SpotChecksDocFields {
+    fn from(d: SpotChecksDoc) -> SpotChecksDocFields {
         d.0
     }
 }
 
-impl TryFrom<IdChecksDocFields> for IdChecksDoc {
+impl TryFrom<SpotChecksDocFields> for SpotChecksDoc {
     type Error = AnalyticsError;
 
-    fn try_from(f: IdChecksDocFields) -> Result<IdChecksDoc, AnalyticsError> {
+    fn try_from(f: SpotChecksDocFields) -> Result<SpotChecksDoc, AnalyticsError> {
         let min = f.params.min_answers;
         for item in f.items.iter() {
             let a = &item.announced;
             let c = &item.claimed_absent;
-            if !same_share(a.not_served_rate, a.counts.rate(a.counts.not_served, min))
-                || !same_share(c.served_rate, c.counts.rate(c.counts.served, min))
+            if !same_share(a.not_served_share, a.counts.rate(a.counts.not_served, min))
+                || !same_share(c.served_share, c.counts.rate(c.counts.served, min))
             {
                 return Err(AnalyticsError {
                     row: format!("{} {}", item.relay, item.month),
-                    rule: "a rate is its part of served + not_served, and null under params.min_answers \
+                    rule: "a share is its part of served + not_served, and null under params.min_answers \
                            classified answers",
                 });
             }
         }
-        Ok(IdChecksDoc(f))
+        Ok(SpotChecksDoc(f))
     }
 }
 
-/// The read parameters of `id-checks` (docs/spec/api.md#res-stats).
+/// The read parameters of `spot-checks` (docs/spec/api.md#res-stats).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct IdChecksParams {
+pub struct SpotChecksParams {
     /// A rate needs at least this many classified answers (`served + not_served`); start value 20.
     pub min_answers: u64,
 }
 
 /// The answers to the id checks of one relay in one month, by claim.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct IdChecks {
+pub struct SpotChecks {
     /// Canonical.
     pub relay: String,
     /// `YYYY-MM` of `asked_at`.
@@ -95,7 +98,7 @@ pub struct IdChecks {
     pub claimed_absent: ClaimedAbsentAnswers,
 }
 
-impl PageItem for IdChecks {
+impl PageItem for SpotChecks {
     type Key = String;
 
     fn key(&self) -> (&str, Option<String>) {
@@ -105,13 +108,13 @@ impl PageItem for IdChecks {
 
 /// The answers of the id checks of one claim. `not_checkable` is beside them and never enters a rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct IdCheckCounts {
+pub struct SpotCheckCounts {
     pub served: u64,
     pub not_served: u64,
     pub not_checkable: u64,
 }
 
-impl IdCheckCounts {
+impl SpotCheckCounts {
     /// `part / (served + not_served)`; null under `min_answers` classified answers, and with none.
     fn rate(&self, part: u64, min_answers: u64) -> Option<f64> {
         let classified = self.served.checked_add(self.not_served)?;
@@ -126,9 +129,9 @@ impl IdCheckCounts {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AnnouncedAnswers {
     #[serde(flatten)]
-    pub counts: IdCheckCounts,
+    pub counts: SpotCheckCounts,
     /// `not_served / (served + not_served)`; null under `min_answers` classified answers.
-    pub not_served_rate: Option<f64>,
+    pub not_served_share: Option<f64>,
 }
 
 impl AnnouncedAnswers {
@@ -138,14 +141,14 @@ impl AnnouncedAnswers {
         not_checkable: u64,
         min_answers: u64,
     ) -> AnnouncedAnswers {
-        let counts = IdCheckCounts {
+        let counts = SpotCheckCounts {
             served,
             not_served,
             not_checkable,
         };
         AnnouncedAnswers {
             counts,
-            not_served_rate: counts.rate(not_served, min_answers),
+            not_served_share: counts.rate(not_served, min_answers),
         }
     }
 }
@@ -155,9 +158,9 @@ impl AnnouncedAnswers {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ClaimedAbsentAnswers {
     #[serde(flatten)]
-    pub counts: IdCheckCounts,
+    pub counts: SpotCheckCounts,
     /// `served / (served + not_served)`; null under `min_answers` classified answers.
-    pub served_rate: Option<f64>,
+    pub served_share: Option<f64>,
 }
 
 impl ClaimedAbsentAnswers {
@@ -167,14 +170,14 @@ impl ClaimedAbsentAnswers {
         not_checkable: u64,
         min_answers: u64,
     ) -> ClaimedAbsentAnswers {
-        let counts = IdCheckCounts {
+        let counts = SpotCheckCounts {
             served,
             not_served,
             not_checkable,
         };
         ClaimedAbsentAnswers {
             counts,
-            served_rate: counts.rate(served, min_answers),
+            served_share: counts.rate(served, min_answers),
         }
     }
 }
