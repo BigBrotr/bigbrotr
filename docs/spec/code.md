@@ -254,6 +254,8 @@ pub struct Event { pub id: EventId, pub pubkey: PubKey, pub created_at: u64, pub
 pub enum Level { Full, Lean, Meta, Skip }    // storage level per kind; stored as meta = 10, lean = 20, full = 30; skip stores nothing
 pub struct KindPolicy { /* kinds, ranges, the `encrypted` group, classes -> Level, plus the default */ }
 impl KindPolicy { pub fn level(&self, k: Kind) -> Level; }
+pub enum Kinds { Kept(Arc<[Kind]>), Skipped(Vec<RangeInclusive<u16>>) }  // what a request asks for
+impl Kinds { pub fn history(p: &KindPolicy) -> Self; pub fn note(&self) -> String; pub fn skipped(&self) -> Vec<RangeInclusive<u16>>; }
 pub enum Method { Live, Req, Neg, Import }
 pub enum Access { Anon, Auth }               // store writes (Method, Auth) as the reserved live_auth, req_auth, neg_auth
 pub enum Class { Nip77, Paged, Live }        // how history is asked from a relay (collect.md#class)
