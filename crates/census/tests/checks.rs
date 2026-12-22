@@ -1639,7 +1639,7 @@ mod pace {
     }
 
     // Property: the tests of step 1 of the alias test take their requests under the same ceiling: three due endpoints
-    // of one host (its root, `/v1` and `/v2`, each with two `active` relays), tested 1 s apart, get their `REQ`s at 0,
+    // of one host (its root, `/v1` and `/w`, each with two `active` relays), tested 1 s apart, get their `REQ`s at 0,
     // 1 s and 60 s, each at the instant of its upgrade, and each gets its row. Source of truth: the census column of
     // docs/spec/collect.md#limits (requests 2 a minute), docs/spec/census.md#pace rule 2 (1 s between two starts on a
     // host); the upgrades and `REQ`s that the replay relay counted, read at each time of a clock that moves only while
@@ -1653,7 +1653,7 @@ mod pace {
             .0
             .insert("one.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         let port = net.addr(0).port();
-        for path in ["/a", "/b", "/v1/a", "/v1/b", "/v2/a", "/v2/b"] {
+        for path in ["/a", "/b", "/v1/a", "/v1/b", "/w/a", "/w/b"] {
             let url = format!("ws://one.test:{port}{path}");
             relay(&db, &url, "active", "up").await;
         }
