@@ -82,7 +82,7 @@ set -eu
 
 LIMIT='ulimit -v 16000000'
 GATE_CPUS=0-15
-! tr -d ' \n' < "$(dirname "$0")/project.json" 2> /dev/null | grep -q '"phase":{"name":"build"' || GATE_CPUS=0-23
+! tr -d ' \n' 2> /dev/null < "$(dirname "$0")/project.json" | grep -q '"phase":{[^}]*"name":"build"' || GATE_CPUS=0-23
 
 # Variables that change what a gate runs, skips or reuses count only on hosted CI (GITHUB_ACTIONS=true) and in the
 # self-test: in a real "fast" or "full" each is ignored with a line (the hook also denies setting one before a tool).

@@ -13,7 +13,7 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c CPUS" (cores(): its agents' builds inherit the mask; the measurements own 16-27)
+turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c" with the cores of cores() (its agents' builds inherit the mask)
 when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
 owner's: run --supervise under tmux, screen or a systemd user unit.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
