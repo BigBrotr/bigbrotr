@@ -247,7 +247,7 @@ async fn guards_on_real_engine() {
         .unwrap();
     assert_eq!(rows, 1);
     // The same setting above free space refuses: it is in force, so the insert above proves no refusal.
-    ch.query(&table("full", free.saturating_mul(2)))
+    ch.query(&table("full", v.free.saturating_mul(2)))
         .execute()
         .await
         .unwrap();
