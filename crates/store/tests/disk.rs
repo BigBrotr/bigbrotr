@@ -85,16 +85,12 @@ fn thresholds_table() {
 }
 
 // Property: the `disk` object of the status document carries the three thresholds as byte values, and the used and
-// free space of the volume.
+// free bytes as given.
 // Source of truth: `disk.refuse_bytes`, `disk.collection_stop_bytes` and `disk.history_stop_bytes` of
 // docs/spec/flow.md#disk, the 180 GB column of its table.
 #[test]
 fn status_values() {
-    let v = Volume {
-        free: 400 * GB,
-        total: TB,
-    };
-    let d = disk::thresholds(180 * GB).status(v);
+    let d = disk::thresholds(180 * GB).status(600 * GB, 400 * GB);
     assert_eq!(
         (
             d.used_bytes,
@@ -205,14 +201,12 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
 async fn guards_on_real_engine() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    let v = disk::volume(db.store()).await.unwrap();
-    let free: u64 = ch
-        .query("SELECT free_space FROM system.disks WHERE name = 'default'")
-        .fetch_one()
-        .await
-        .unwrap();
-    // Other tests write beside this one: within 1 GB.
-    assert!(v.free.abs_diff(free) < GB, "{v:?} against {free}");
+    let v = db
+        .between_free_reads(async || {
+            let v = disk::volume(db.store()).await.unwrap();
+            (v.free, v)
+        })
+        .await;
     assert!(v.total >= v.free && v.free > 10 * GB, "{v:?}");
 
     let history = v.free / 100 * 66;
@@ -253,7 +247,7 @@ async fn guards_on_real_engine() {
         .unwrap();
     assert_eq!(rows, 1);
     // The same setting above free space refuses: it is in force, so the insert above proves no refusal.
-    ch.query(&table("full", free.saturating_mul(2)))
+    ch.query(&table("full", v.free.saturating_mul(2)))
         .execute()
         .await
         .unwrap();

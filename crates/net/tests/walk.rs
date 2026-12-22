@@ -2654,9 +2654,9 @@ async fn sync_after_page_cut() {
 /// The host ceiling and a refusal (docs/spec/collect.md#req-walk rule 6, #backoff rule 4). A replay relay that
 /// answers `CLOSED rate-limited:` past 18 requests in 60 s, counted over every client, behind a tap that cuts its
 /// pages at 50: a walk of 120 pages sends at most 18 a minute and so is never refused, until, past its first spot
-/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends
-/// `refused` at the point reached (the checked stretch), the rate of the host halves to 9, and after the pause a walk
-/// sends at most 9 a minute. Source of truth: the request times that the replay relay counts, and its refusal rule.
+/// check, another client of the host asks once. Then the next request of the walk gets the `CLOSED`, the walk ends `refused` at the point reached (the
+/// checked stretch), the rate of the host halves to 9, and after the pause a walk sends at most 9 a minute.
+/// Source of truth: the request times that the replay relay counts, and its refusal rule.
 #[tokio::test(start_paused = true)]
 async fn host_ceiling() {
     use futures_util::SinkExt;
