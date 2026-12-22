@@ -109,6 +109,7 @@ async fn overflow_window_covers() {
             open: open.clone(),
             credit: 1,
             slots: 2,
+            nip77: true,
             memory: u64::MAX,
             density: Vec::new(),
         });

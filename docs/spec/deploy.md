@@ -426,7 +426,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | `meta` body | about 42 B | estimate: the measured id, pubkey, time and kind columns |
 | Sightings, at r relays per event | 5.38 B per row measured (times in seconds); about 6.9 B with millisecond live times; 67 B per event at r = 9.69 | measured, whole test corpus; +1.53 B per row measured on the live staging record ([data.md#codecs](data.md#codecs)) |
 | r, relays per event | 9.69 on the whole test corpus with aliases mapped to their relay | measured; 23.08 per address |
-| Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (no tags) | measured and estimate |
+| Locators and statistics tables | 117 B at `full` and `lean` (`id_index` 16.3 B and `tags` 37 B measured; the rest estimate from 5.3 GB + 5.4 GB on 167.4 M events); 80 B at `meta` (of the tags only the `d` of an addressable event) | measured and estimate |
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
 
@@ -519,12 +519,12 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` and `headline_log` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | The migration ledgers ([data.md#migrations](data.md#migrations)) | copied: the ClickHouse ledger `bigbrotr.schema_migrations` as a piece like a record table, the PostgreSQL ledger `schema_migrations` in the PostgreSQL copy like every PostgreSQL table; so the restored tables and their ledger come from one backup, and `migrate` after a restore sees the backup's own migrations and fingerprints | daily |
-| The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `absence_pairs`, `follows_next`) | not copied: a working table is truncated or rebuilt at the start of each run | — |
+| The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `author_month_work`, `holder_groups`, `absence_pairs`, `follows_next`) | not copied: a working table is made new, truncated or rebuilt at the start of each run ([statistics.md#working-new](statistics.md#working-new)) | — |
 | `relay_latest`, `relay_health_day`, `derived_state` | not copied; written again by their writers after a restore: census writes `relay_latest` after each round, maintain writes `relay_health_day` for each ended day and `derived_state` after each job ([data.md#tables](data.md#tables)) | — |
 | Secrets and keys | never in a backup | — |
 
