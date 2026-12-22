@@ -404,7 +404,8 @@ struct Reading {
     marked: usize,
 }
 
-async fn read(store: &Store) -> Result<Reading, Error> {
+/// `recount`: `wanted` is counted by its rows, not by the counts beside it (the first read of collect's governor).
+async fn read(store: &Store, recount: bool) -> Result<Reading, Error> {
     let ch = store.clickhouse();
     let at = "read the governor signals";
     let partitions = disk::partitions(store).await?;
@@ -425,7 +426,16 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         .await
         .map_err(ch_error(at))?;
     let volume = disk::volume(store).await?;
-    let wanted = store.postgres_run(Again::Always, wanted::count).await?;
+    let wanted = store
+        .postgres_run(Again::Always, |pg| async move {
+            if recount {
+                wanted::recount(pg).await?;
+            } else {
+                wanted::fold(pg).await?;
+            }
+            wanted::count(pg).await
+        })
+        .await?;
     let marked = store
         .postgres_run(Again::Always, marked_day::list)
         .await?
@@ -529,6 +539,9 @@ pub struct Governor {
     limits: Limits,
     /// The bound on `wanted`: `WANTED_MAX`, lower only in a test (`with_wanted_max`).
     wanted_max: u64,
+    /// Whether the counts of `wanted` are those of its rows: false until the first read of a process counts the rows,
+    /// as a restore leaves other counts (`wanted::recount`).
+    wanted_counted: bool,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -579,6 +592,7 @@ impl Governor {
             credit,
             limits,
             wanted_max: WANTED_MAX,
+            wanted_counted: false,
             received,
             month: None,
             chain_times,
@@ -597,14 +611,15 @@ impl Governor {
 
     /// The governor of the tick of a job while no session holds the collect lock (`go_ahead`): no writer feeds it, so
     /// L is 0; no collect feeds it, so its row keeps the `collect` part; and with no history pool its cap and credit
-    /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor.
+    /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor, but takes the counts of
+    /// `wanted` as they are: each block of the job has such a tick, and a count of the rows reads the whole table.
     fn alone(disk_free_min: DiskFreeMin) -> Governor {
         let limits = Limits {
             max: 0,
             disk_free_min,
             transfer_per_month: 0,
         };
-        Governor::new(
+        let governor = Governor::new(
             Pool::new(0, 0, 0).credit(),
             limits,
             Received::default(),
@@ -613,7 +628,11 @@ impl Governor {
             watch::channel(EPOCH_MIN).0,
             watch::channel(serde_json::Value::Null).1,
             StoreMetrics::default(),
-        )
+        );
+        Governor {
+            wanted_counted: true,
+            ..governor
+        }
     }
 
     /// The governor whose bound on `wanted` is `rows`, not `WANTED_MAX`: a test reaches the bound with a few rows.
@@ -660,8 +679,9 @@ impl Governor {
         let chain = chain_ratio(ended, running, at, self.state.epoch);
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
-        let (next, pressed, reason, read) = match read(store).await {
+        let (next, pressed, reason, read) = match read(store, !self.wanted_counted).await {
             Ok(r) => {
+                self.wanted_counted = true;
                 let s = self.signals(&r, chain, floor);
                 let sizes = Sizes {
                     record: r
