@@ -47,7 +47,8 @@ async fn upgrades(key: usize) -> Vec<i64> {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&admit::SharedMap::default()),
-        (derived.bandwidth, derived.collect_gap, true),
+        // No bandwidth budget: its refill would sleep on this clock beside the dials.
+        (None, derived.collect_gap, true),
         (turns.clone(), &NetMetrics::default()),
     );
     // Only the dials wait on the clock of the table: the actors keep their timers on a clock of their own, and with no
@@ -73,7 +74,8 @@ async fn upgrades(key: usize) -> Vec<i64> {
         })
         .collect();
     drop((sink, shared));
-    for poll in 0.. {
+    let mut polls = 0;
+    loop {
         // tokio polls the sockets once in 61 polls of tasks: so many for one read of the counters of every relay.
         for _ in 0..61 {
             tokio::task::yield_now().await;
@@ -86,8 +88,9 @@ async fn upgrades(key: usize) -> Vec<i64> {
             break;
         }
         let (waiting, next) = turns.waiting();
+        polls += 1;
         assert!(
-            poll < 1_000_000,
+            polls < 10_000,
             "no turn comes: {upgraded} upgraded, {eoses} EOSE, {waiting} waiting"
         );
         if let Some(next) = next
@@ -95,6 +98,7 @@ async fn upgrades(key: usize) -> Vec<i64> {
             && waiting + upgraded == RELAYS
         {
             Turns::reach(next).await;
+            polls = 0;
         }
     }
     let mut at: Vec<i64> = nets

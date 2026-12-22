@@ -150,8 +150,9 @@ impl Claims {
     }
 }
 
-/// The ids that a relay gave or announced in a session, which no sample of the ids held elsewhere may ask: its own
-/// sightings of them can wait in an open epoch.
+/// The ids that a relay gave or announced in a session, which no sample of the ids held elsewhere may ask. The record
+/// can still say that only other relays gave them: a sighting of the relay waits for its epoch or, by NIP-77, for the end
+/// of the session. By NIP-77 an id that the relay has and did not announce is in its local set, so in the record.
 #[derive(Debug)]
 pub(super) enum Named {
     /// The ids that a walk returned in the stretch, with their `created_at`.

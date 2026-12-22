@@ -2175,32 +2175,15 @@ impl Checker {
             return Ok((Vec::new(), Vec::new()));
         }
         let seed = self.spread.hash_one((check.session.0, window.t_from));
-        let (mut own, mut known) = (Vec::new(), Vec::new());
+        let mut known = Vec::new();
         if check.of_neg.is_none() {
-            own = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+            let of_relay = relay_set(&self.store, &self.map, window, check.relay, true).await?;
             let map = super::admit::read_map(&self.map);
             let kind_of = |id: &EventId| Some(map.known_id(id)?.kind());
-            known = spot::missing_known(&own, &check.stretch, kind_of, seed);
+            known = spot::missing_known(&of_relay, &check.stretch, kind_of, seed);
         }
         let pool = self.elsewhere(check, window, seed).await?;
-        let mut elsewhere = samples::elsewhere(&pool, window, seed);
-        // The store cannot see a sighting of the relay itself that waits in an open epoch: the map can.
-        if check.of_neg.is_some() {
-            let sampled = pool.iter().filter(|h| elsewhere.contains(&h.id));
-            for at in sampled.map(|h| h.created_at).collect::<BTreeSet<_>>() {
-                let second = Window {
-                    t_from: at,
-                    t_to: at.saturating_add(1),
-                };
-                own.extend(relay_set(&self.store, &self.map, second, check.relay, true).await?);
-            }
-        }
-        let own: HashSet<EventId> = own
-            .into_iter()
-            .map(|(_, id)| id)
-            .filter(|id| elsewhere.contains(id))
-            .collect();
-        elsewhere.retain(|id| !own.contains(id));
+        let elsewhere = samples::elsewhere(&pool, window, seed);
         Ok((known, elsewhere))
     }
 

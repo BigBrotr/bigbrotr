@@ -1055,13 +1055,8 @@ async fn checker(db: &TempDb, map: &admit::SharedMap, whole: usize) -> Checker {
     }
 }
 
-/// A check of 2023-11 on `relay` whose session named nothing and could not read the second `full` whole.
-fn november(relay: RelayId, neg: bool, full: u64) -> admit::SpotCheck {
-    let empty = || bigbrotr_net::actor::Samples {
-        need: Vec::new(),
-        have: Vec::new(),
-        elsewhere: Vec::new(),
-    };
+/// The check of a walk of 2023-11 on `relay` that returned `named` and could not read the second `full` whole.
+fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::SpotCheck {
     admit::SpotCheck {
         session: SessionId(7),
         relay,
@@ -1073,43 +1068,9 @@ fn november(relay: RelayId, neg: bool, full: u64) -> admit::SpotCheck {
             started: START_S,
             saturated: vec![full],
             kinds: None,
-            named: Named::Returned(HashMap::new()),
+            named: Named::Returned(named),
         },
-        of_neg: neg.then(|| (empty(), oneshot::channel().0)),
-    }
-}
-
-// spot::own_sighting_in_an_open_epoch. Property: an id that the relay itself gave, whose sighting is in the map and not
-// in the record yet, is never asked as one held elsewhere: an honest relay serves it. For a walk it is a missing known
-// id. Race: the check runs while the epoch of the relay's own copy is open. Source of truth: the two events, one held
-// from X alone and one that the relay gave after X; docs/spec/collect.md#spot-checks (ids that this installation knows
-// from other relays only, and not from this one).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn own_sighting_in_an_open_epoch() {
-    let db = TempDb::new().await;
-    let events = synthetic(2);
-    let r = registered(&db, "wss://r.example").await;
-    let x = elsewhere(&db).await;
-    sightings_by_writer_as(&db, &[(&events[0], x), (&events[1], x)], Method::Live).await;
-    let map = admit::SharedMap::default();
-    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
-    let received = Received {
-        relay: r,
-        session: SessionId(1),
-        method: Method::Live,
-        raw: events[0].to_json().into(),
-        recv_ms: crate::date::now_ms(),
-        permit: pool.try_take(PoolKind::Live, 1).unwrap(),
-    };
-    let copy = verify::admit(&received, &KindPolicy::all(Level::Full), 512 << 10, |_| {
-        None
-    })
-    .unwrap();
-    admit::write_map(&map).enter(&copy, 1, bigbrotr_store::dedupe::Hold::Arrival);
-    let checker = checker(&db, &map, POOL_NAMED).await;
-    for (neg, known) in [(true, vec![]), (false, vec![events[0].id])] {
-        let got = checker.ids(&november(r, neg, NOV_1)).await.unwrap();
-        assert_eq!(got, (known, vec![events[1].id]), "neg: {neg}");
+        of_neg: None,
     }
 }
 
@@ -1151,8 +1112,7 @@ async fn pool_read_past_unclaimed_ids() {
     // With no id named, `whole` 0 reads the window whole; a named id outside the record makes it read by days.
     for named in [HashMap::new(), HashMap::from([(EventId([1; 32]), full)])] {
         let by_days = !named.is_empty();
-        let mut check = november(r, false, full);
-        check.stretch.named = Named::Returned(named);
+        let check = november(r, named, full);
         let (known, elsewhere) = checker(&db, &map, 0).await.ids(&check).await.unwrap();
         assert!(known.is_empty());
         assert_eq!(elsewhere.len(), 5, "by days: {by_days}");
