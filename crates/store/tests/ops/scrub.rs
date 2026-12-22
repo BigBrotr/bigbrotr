@@ -481,7 +481,8 @@ async fn collect_through(db: &TempDb, port: u16) -> Store {
         .unwrap_or_else(|_| "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres".to_owned());
     Store::connect(
         &format!(
-            "http://collect:{}@127.0.0.1:{port}/{}",
+            "http://{}:{}@127.0.0.1:{port}/{}",
+            db.user("collect"),
             db.clickhouse_password(),
             db.name()
         ),

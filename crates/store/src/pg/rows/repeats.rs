@@ -1,12 +1,12 @@
 //! `repeats`: the harm counters of each record partition (docs/spec/data.md#compaction). The writer adds the repeated
-//! rows in the epoch transaction; maintain marks a prune and resets a compacted partition. When to compact is
-//! maintain's rule, not this one.
+//! rows in the epoch transaction; maintain marks a prune, and takes off what it read when it has compacted the
+//! partition. When to compact is maintain's rule, not this one.
 
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
-use super::text_enum;
+use super::{get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -49,14 +49,54 @@ pub async fn mark_pruned(
     Ok(())
 }
 
-/// The partition was compacted: `rows` back to 0 and `pruned_at` to NULL. Returns whether it had a row.
-pub async fn reset(c: &impl GenericClient, tbl: Table, part: i32) -> Result<bool, Error> {
+/// The counters of one partition, as read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repeats {
+    pub table: Table,
+    pub part: i32,
+    pub rows: i64,
+    pub pruned_at: Option<SystemTime>,
+}
+
+pub async fn list(c: &impl GenericClient) -> Result<Vec<Repeats>, Error> {
+    let at = "read the harm counters";
+    c.query(
+        "SELECT tbl, part, rows, pruned_at FROM repeats ORDER BY tbl, part",
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        Ok(Repeats {
+            table: get(r, 0, at)?,
+            part: get(r, 1, at)?,
+            rows: get(r, 2, at)?,
+            pruned_at: get(r, 3, at)?,
+        })
+    })
+    .collect()
+}
+
+/// The partition was compacted: its counters lose `rows` and `pruned_at`, what was read before the rewrite, in one
+/// statement. The writer adds rows in its epoch transaction and a prune marks a partition at any time; what came
+/// during the rewrite stays, because its rows can be in parts that the rewrite did not take. Returns whether the
+/// partition had a row.
+pub async fn reset(
+    c: &impl GenericClient,
+    tbl: Table,
+    part: i32,
+    rows: i64,
+    pruned_at: Option<SystemTime>,
+) -> Result<bool, Error> {
     let changed = c
         .execute(
-            "UPDATE repeats SET rows = 0, pruned_at = NULL WHERE tbl = $1 AND part = $2",
-            &[&tbl.as_str(), &part],
+            "UPDATE repeats SET rows = greatest(rows - $3, 0), \
+               pruned_at = CASE WHEN pruned_at IS NOT DISTINCT FROM $4 THEN NULL ELSE pruned_at END \
+             WHERE tbl = $1 AND part = $2",
+            &[&tbl.as_str(), &part, &rows, &pruned_at],
         )
         .await
-        .map_err(pg_error("reset a compacted partition"))?;
+        .map_err(pg_error("reset the counters of a compacted partition"))?;
     Ok(changed == 1)
 }

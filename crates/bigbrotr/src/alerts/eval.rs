@@ -173,6 +173,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                     resolved_at: None,
                     notified_at,
                     notify_error,
+                    reading: None,
                 };
                 changes.push(Change {
                     rule: r,
@@ -202,6 +203,7 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
                 resolved_at: None,
                 notified_at: None,
                 notify_error: None,
+                reading: None,
             }),
         };
         next.rules.insert(r.name, Held { onset, row });

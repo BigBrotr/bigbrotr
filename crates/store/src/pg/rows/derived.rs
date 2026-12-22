@@ -22,7 +22,7 @@ pub struct Derived {
     pub tbl: String,
     /// The last insert day done.
     pub done_ins: i32,
-    /// The rebuild number, part of the insert tokens.
+    /// The rebuild number; nothing reads it.
     pub epoch: i32,
     /// The relay map version the table was built with.
     pub canon: i32,

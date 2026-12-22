@@ -26,7 +26,7 @@ use bigbrotr_core::doc::{
     Removals, ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
     SessionsDoc, Sighting, SightingsDoc, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
     StatsRelayDoc, StatusDoc, StoppedByCause, UnknownByReason, WriteRelayCounts, WriteRelays,
-    ZapsDoc, keys,
+    ZapsDoc, keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -1827,23 +1827,23 @@ fn cite_format() {
 
     // The slot of the v0.8 questions: the `params` of the answer as `name value` pairs joined as the example of the
     // table joins them, or `params none` for `{}` (the table of api.md#cut).
-    let none = NoParams {}.slot();
-    let min_answers = IdChecksParams { min_answers: 20 }.slot();
-    let shares = SelectiveAbsenceParams {
+    let none = params_slot(&NoParams {}).unwrap();
+    let min_answers = params_slot(&IdChecksParams { min_answers: 20 }).unwrap();
+    let shares = params_slot(&SelectiveAbsenceParams {
         author_share: 0.9,
         relay_share: 0.1,
-    }
-    .slot();
+    })
+    .unwrap();
     let row = text
         .lines()
         .find(|l| l.contains("| the v0.8 questions"))
         .unwrap();
-    let clearnet = RelayReachParams {
+    let clearnet = params_slot(&RelayReachParams {
         days: 30,
         min_checks: 5,
         network: Some(Network::Clearnet),
-    }
-    .slot();
+    })
+    .unwrap();
     assert!(row.contains(&format!("(`{min_answers}`; `{clearnet}`)")));
     assert!(row.contains(&format!("or `{none}` when `params` is `{{}}`")));
     assert_eq!(shares, "author_share 0.9 · relay_share 0.1");
@@ -3866,9 +3866,9 @@ fn selective_absence_no_author_cell() {
 }
 
 /// Property: the slot of `cite` of a v0.8 or v0.10 question is the `params` of its answer as printed: each `name
-/// value` pair in the order of `params`, each number in the form that `params` prints, or `params none` for `{}`. Source of
-/// truth: the `params` object of each golden, and `params` printed by serde_json with shares at the edge of their
-/// form (`1.0`, `1e-7`), each read key by key in its order.
+/// value` pair in the order of `params`, each number in the form that `params` prints, or `params none` for `{}`.
+/// Source of truth: the `params` object of each golden that has one, and `params` printed by serde_json with shares at
+/// the edge of their form (`1.0`, `1e-7`), each read key by key in its order.
 #[test]
 fn v08_params_slot_is_params() {
     let pairs = |params: Ordered| -> String {
@@ -3894,66 +3894,29 @@ fn v08_params_slot_is_params() {
             .collect::<Vec<_>>()
             .join(" · ")
     };
-    let read = |name: &str| -> Ordered {
-        let Ordered::Object(entries) = serde_json::from_str::<Ordered>(&golden(name)).unwrap()
-        else {
+    let mut read = 0;
+    for name in DOCUMENTS.iter().map(|d| d.name) {
+        let text = golden(name);
+        let Ordered::Object(entries) = serde_json::from_str(&text).unwrap() else {
             panic!("{name}: not an object")
         };
-        entries.into_iter().find(|(k, _)| k == "params").unwrap().1
-    };
-    for (name, slot) in [
-        (
-            "stats.arrival_spread",
-            serde_json::from_str::<ArrivalSpreadDoc>(&golden("stats.arrival_spread"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.id_checks",
-            serde_json::from_str::<IdChecksDoc>(&golden("stats.id_checks"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.deletion_compliance",
-            serde_json::from_str::<DeletionComplianceDoc>(&golden("stats.deletion_compliance"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.no_holder_left",
-            serde_json::from_str::<NoHolderLeftDoc>(&golden("stats.no_holder_left"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.selective_absence",
-            serde_json::from_str::<SelectiveAbsenceDoc>(&golden("stats.selective_absence"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.relay_reach",
-            serde_json::from_str::<RelayReachDoc>(&golden("stats.relay_reach"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-        (
-            "stats.zaps",
-            serde_json::from_str::<ZapsDoc>(&golden("stats.zaps"))
-                .unwrap()
-                .params
-                .slot(),
-        ),
-    ] {
-        assert_eq!(slot, pairs(read(name)), "{name}");
+        let Some((_, params)) = entries.into_iter().find(|(k, _)| k == "params") else {
+            continue;
+        };
+        let typed: Value = serde_json::from_str(&round_trip(name, &text).unwrap()).unwrap();
+        assert_eq!(
+            params_slot(&typed["params"]).unwrap(),
+            pairs(params),
+            "{name}"
+        );
+        read += 1;
     }
+    assert!(
+        read >= 7,
+        "the goldens of the v0.8 and v0.10 questions: {read}"
+    );
+    // No object, no slot: never `params none`.
+    assert!(params_slot(&20).is_err());
     for network in [
         None,
         Some(Network::Clearnet),
@@ -3968,7 +3931,7 @@ fn v08_params_slot_is_params() {
         };
         let text = serde_json::to_string(&params).unwrap();
         assert_eq!(
-            params.slot(),
+            params_slot(&params).unwrap(),
             pairs(serde_json::from_str(&text).unwrap()),
             "{text}"
         );
@@ -3985,17 +3948,17 @@ fn v08_params_slot_is_params() {
         };
         let text = serde_json::to_string(&params).unwrap();
         assert_eq!(
-            params.slot(),
+            params_slot(&params).unwrap(),
             pairs(serde_json::from_str(&text).unwrap()),
             "{text}"
         );
     }
     assert_eq!(
-        SelectiveAbsenceParams {
+        params_slot(&SelectiveAbsenceParams {
             author_share: 1.0,
             relay_share: 1e-7
-        }
-        .slot(),
+        })
+        .unwrap(),
         "author_share 1.0 · relay_share 1e-7"
     );
 }

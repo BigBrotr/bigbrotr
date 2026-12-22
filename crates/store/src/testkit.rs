@@ -1,12 +1,13 @@
-//! `TempDb`: a database pair of its own for each test, migrated, with the real users and grants, on the shared engines
-//! of `compose.yaml` (docs/spec/code.md#integration, docs/spec/code.md#isolation). The other crates take it through the
-//! feature `testkit` of a dev-dependency.
+//! `TempDb`: a database pair of its own for each test, migrated, with users of its own that have the grants of the real
+//! ones, on the shared engines of `compose.yaml` (docs/spec/code.md#integration, docs/spec/code.md#isolation). The other
+//! crates take it through the feature `testkit` of a dev-dependency.
 #![allow(
     clippy::panic,
     clippy::expect_used,
     reason = "a failure of the test kit ends the test that uses it"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
@@ -24,6 +25,9 @@ use crate::url::ClickHouseUrl;
 use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer};
 use crate::{Store, clickhouse_client};
 
+#[cfg(test)]
+mod tests;
+
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
 const CLICKHOUSE_URL: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES_URL: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
@@ -32,10 +36,15 @@ const POSTGRES_URL: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgre
 const REPAIR: &str =
     "git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse";
 
-/// The database `t_<unix>_<random>` in both engines. `Drop` removes that pair, the grants on it and the reader of the
-/// test (`TempDb::reader`), never another user or a role: before it returns with no runtime around it, before the
-/// runtime ends inside one (`Removal`). It holds one PostgreSQL connection and one ClickHouse client; the admin
-/// connections live only while the pair is made or removed, so a test holds at most 2 connections per engine.
+/// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
+const OWN: [&str; 2] = ["collect", "census"];
+
+/// The database `t_<unix>_<random>` in both engines. `Drop` removes everything whose name starts with that name: the
+/// pair, its companions (`<name>_verify` of `backup verify`), the users of the pair, and the grants on all of them,
+/// never a shared user or a role. Then it removes a few leftovers of killed tests (`leftovers`). All that is done before
+/// it returns with no runtime around it, before the runtime ends inside one (`Removal`). It holds one PostgreSQL
+/// connection and one ClickHouse client; the admin connections live only while the pair is made or removed, so a test
+/// holds at most 2 connections per engine.
 pub struct TempDb {
     name: String,
     store: Store,
@@ -44,33 +53,53 @@ pub struct TempDb {
     pg_admin: tokio_postgres::Config,
     /// The PostgreSQL URL of the admin user as given: `postgres_url` names this database in it.
     pg_url: String,
-    /// Whether the test asked for its reader: then `Drop` removes that user. Set before the first statement that makes
-    /// it, so a make that fails half way leaves no user either.
-    reader_asked: tokio::sync::Mutex<bool>,
-    /// Whether `migrate` ran on this pair: the reader takes the settings profiles that it makes (`TempDb::reader`).
+    /// The reader of the test, made at the first call of `TempDb::reader`.
+    reader: tokio::sync::OnceCell<String>,
+    /// Whether the pair was made with `migrate`: then it has the users of `OWN` for itself, and it can have a reader,
+    /// which takes the settings profiles that `migrate` makes.
     migrated: bool,
+    /// Whether PostgreSQL is the server that all tests share. The databases of a server of the test's own go with it,
+    /// maybe before the end of the pair, so that end does nothing there; nor does it remove leftovers of killed tests:
+    /// such a server does not show whether an old pair is at work, and its lock holds back no other test.
+    shared: bool,
 }
 
 impl TempDb {
     /// A pair with every migration of this binary applied.
     pub async fn new() -> TempDb {
-        let mut db = TempDb::unmigrated().await;
-        if let Err(e) = migrate(&db.store, Mode::Apply).await {
-            panic!("migrate {}: {e}", db.name);
-        }
-        db.migrated = true;
-        db
+        TempDb::unmigrated().await.migrate().await
     }
 
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
     /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
     pub async fn on_postgres(pg_url: &str) -> TempDb {
-        let mut db = TempDb::unmigrated_on(pg_url.to_owned()).await;
-        if let Err(e) = migrate(&db.store, Mode::Apply).await {
-            panic!("migrate {}: {e}", db.name);
+        TempDb::unmigrated_on(pg_url.to_owned())
+            .await
+            .migrate()
+            .await
+    }
+
+    /// Applies every migration, then moves the grants on this database from the shared users `collect` and `census` to
+    /// users of the pair (`TempDb::user`): each `GRANT` to a user with the grants on every test database makes the
+    /// engine work through all of them for each of its sessions (docs/spec/code.md#users-of-a-pair).
+    async fn migrate(mut self) -> TempDb {
+        if let Err(e) = migrate(&self.store, Mode::Apply).await {
+            panic!("migrate {}: {e}", self.name);
         }
-        db.migrated = true;
-        db
+        let name = &self.name;
+        let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
+        // Boxed: this future is part of the future of every test.
+        let (_, _, revoked) = Box::pin(async {
+            tokio::join!(
+                self.make_user("collect"),
+                self.make_user("census"),
+                self.clickhouse().query_raw(&shared).execute(),
+            )
+        })
+        .await;
+        revoked.unwrap_or_else(|e| panic!("{shared}: {e}"));
+        self.migrated = true;
+        self
     }
 
     /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert` and
@@ -105,10 +134,10 @@ impl TempDb {
 
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
-        TempDb::unmigrated_on(
-            std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned()),
-        )
-        .await
+        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
+        let mut db = TempDb::unmigrated_on(pg_url).await;
+        db.shared = true;
+        db
     }
 
     async fn unmigrated_on(pg_url: String) -> TempDb {
@@ -165,8 +194,9 @@ impl TempDb {
             ch_admin,
             pg_admin,
             pg_url,
-            reader_asked: tokio::sync::Mutex::new(false),
+            reader: tokio::sync::OnceCell::new(),
             migrated: false,
+            shared: false,
         }
     }
 
@@ -286,16 +316,29 @@ impl TempDb {
         &self.ch_admin.password
     }
 
-    /// The URL of this database as `user`, a user that a migration created: it has the password of the engine URL.
+    /// The ClickHouse user of `role` on this pair, for SQL and URLs that a test writes by hand. A migrated pair has a
+    /// `collect` and a `census` for itself, `<database>_<role>`, each with what the ClickHouse migrations give that
+    /// role, on this database only. A pair that the test migrates itself has the shared ones, as an installation. Any
+    /// other name is the name of the user.
+    pub fn user(&self, role: &str) -> String {
+        if self.migrated && OWN.contains(&role) {
+            format!("{}_{role}", self.name)
+        } else {
+            role.to_owned()
+        }
+    }
+
+    /// The URL of this database as `TempDb::user(user)`: a user that a migration or this pair made has the password of
+    /// the engine URL.
     fn clickhouse_url_as(&self, user: &str) -> ClickHouseUrl {
         ClickHouseUrl {
-            user: user.to_owned(),
+            user: self.user(user),
             database: Some(self.name.clone()),
             ..self.ch_admin.clone()
         }
     }
 
-    /// A client of this database as `user`.
+    /// A client of this database as `user`, a role or the name of a user (`TempDb::user`).
     pub fn clickhouse_as(&self, user: &str) -> clickhouse::Client {
         clickhouse_client(&self.clickhouse_url_as(user))
     }
@@ -310,13 +353,10 @@ impl TempDb {
     }
 
     /// The reader of this test, for `clickhouse_as` and `store_as`: the user `<database>_reader`, made at the first
-    /// call by the statements of the ClickHouse migrations that make `reader`, with its name in their place, as
-    /// `migrate` runs them. So in this database it has what `reader` has: the grants, the profiles and the login with
-    /// the password of the engine URL. Its query slots are its own: the engine counts the 16 of
-    /// `max_concurrent_queries_for_user` (docs/spec/api.md#sql-limits) by user over the whole server, and on the shared
-    /// engines every test of every checkout and gate that read as the one `reader` took from them, so a read failed
-    /// with code 202 (#1928, #1937). `Drop` removes the user. A test killed before its `Drop` leaves its user; the
-    /// first reader made after its database is gone removes it.
+    /// call. In this database it has what `reader` has: the grants, the profiles and the login with the password of the
+    /// engine URL. Its query slots are its own: the engine counts the 16 of `max_concurrent_queries_for_user`
+    /// (docs/spec/api.md#sql-limits) by user over the whole server, and on the shared engines every test of every
+    /// checkout and gate that read as the one `reader` took from them, so a read failed with code 202 (#1928, #1937).
     ///
     /// Only of a migrated pair: the user takes the settings profiles `bb_reader` and `bb_reader_modes`, which
     /// the schema file makes for the whole server. On an unmigrated pair it would be made only where an earlier
@@ -327,79 +367,61 @@ impl TempDb {
             "the reader of {} needs a migrated pair (TempDb::new)",
             self.name
         );
-        let user = format!("{}_reader", self.name);
-        let mut asked = self.reader_asked.lock().await;
-        if !*asked {
-            *asked = true;
-            self.remove_left_readers().await;
-            self.make_reader(&user).await;
-        }
-        user
+        self.reader
+            .get_or_init(|| self.make_user("reader"))
+            .await
+            .clone()
     }
 
-    /// Removes the readers of the tests whose database is gone. The users first, then the databases: a test makes its
-    /// database before its reader, so a user read here whose database the next read does not show belongs to a test
-    /// that ended.
-    async fn remove_left_readers(&self) {
-        let ch = self.clickhouse();
-        let users: Vec<String> = ch
-            .query("SELECT name FROM system.users WHERE match(name, '^t_[0-9]+_[0-9a-f]+_reader$')")
-            .fetch_all()
-            .await
-            .expect("read system.users");
-        let databases: Vec<String> = ch
-            .query("SELECT name FROM system.databases WHERE match(name, '^t_[0-9]+_[0-9a-f]+$')")
-            .fetch_all()
-            .await
-            .expect("read system.databases");
-        for user in users {
-            if user
-                .strip_suffix("_reader")
-                .is_some_and(|d| !databases.iter().any(|x| x == d))
-            {
-                ch.query_raw(&format!("DROP USER IF EXISTS `{user}`"))
-                    .execute()
-                    .await
-                    .unwrap_or_else(|e| panic!("DROP USER {user}: {e}"));
-            }
-        }
-    }
-
-    /// Runs the statements of the ClickHouse migrations that make `reader` (a user statement that names it), in the
-    /// order of the files, with `user` in its place, as `migrate` runs them in this database.
-    async fn make_reader(&self, user: &str) {
+    /// Makes the user `<database>_<role>` by the statements of the ClickHouse migrations that make the user `role`, in
+    /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database. Grants
+    /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
+    async fn make_user(&self, role: &str) -> String {
+        let user = format!("{}_{role}", self.name);
         let ch = self.clickhouse();
         let target = Target::of(ch)
             .await
             .expect("the database and the cores of ClickHouse");
-        let mut made = 0;
-        for m in CLICKHOUSE {
-            for statement in statements(m.parts().0) {
-                // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
-                let code: Vec<&str> = statement
-                    .lines()
-                    .filter(|l| !l.trim_start().starts_with("--"))
-                    .collect();
-                let code = code.join("\n");
-                let code = code.trim();
-                let named = rename(code, "reader", user);
-                if named == code
-                    || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
-                        .iter()
-                        .any(|k| code.starts_with(k))
-                {
-                    continue;
+        let to = format!(" TO {user}");
+        let mut sqls: Vec<String> = Vec::new();
+        for statement in CLICKHOUSE.iter().flat_map(|m| statements(m.parts().0)) {
+            // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
+            let code: Vec<&str> = statement
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("--"))
+                .collect();
+            let code = code.join("\n");
+            let code = code.trim();
+            let named = rename(code, role, &user);
+            if named == code
+                || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
+                    .iter()
+                    .any(|k| code.starts_with(k))
+            {
+                continue;
+            }
+            let sql = target.statement(&named);
+            let before = sqls.last_mut().filter(|s| s.starts_with("GRANT "));
+            match (before, sql.strip_prefix("GRANT ")) {
+                (Some(grants), Some(grant)) if grants.ends_with(&to) && grant.ends_with(&to) => {
+                    grants.truncate(grants.len() - to.len());
+                    grants.push_str(&format!(", {grant}"));
                 }
-                let sql = target.statement(&named);
-                ch.query_raw(&sql)
-                    .param("password", self.clickhouse_password())
-                    .execute()
-                    .await
-                    .unwrap_or_else(|e| panic!("the reader of {}: {sql}: {e}", self.name));
-                made += 1;
+                _ => sqls.push(sql),
             }
         }
-        assert!(made > 0, "no statement of the migrations makes reader");
+        assert!(
+            !sqls.is_empty(),
+            "no statement of the migrations makes {role}"
+        );
+        for sql in sqls {
+            ch.query_raw(&sql)
+                .param("password", self.clickhouse_password())
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("the {role} of {}: {sql}: {e}", self.name));
+        }
+        user
     }
 
     /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
@@ -431,9 +453,9 @@ impl TempDb {
         self.grant_insert_to("collect", table).await;
     }
 
-    /// Revokes INSERT on the ClickHouse `table` of this database from `user`, a user that a migration created.
+    /// Revokes INSERT on the ClickHouse `table` of this database from `TempDb::user(user)`.
     pub async fn revoke_insert_from(&self, user: &str, table: &str) {
-        let name = &self.name;
+        let (name, user) = (&self.name, self.user(user));
         self.clickhouse()
             .query(&format!("REVOKE INSERT ON {name}.{table} FROM {user}"))
             .execute()
@@ -442,7 +464,7 @@ impl TempDb {
     }
 
     pub async fn grant_insert_to(&self, user: &str, table: &str) {
-        let name = &self.name;
+        let (name, user) = (&self.name, self.user(user));
         self.clickhouse()
             .query(&format!("GRANT INSERT ON {name}.{table} TO {user}"))
             .execute()
@@ -568,11 +590,10 @@ impl Drop for TempDb {
         let (name, ch, pg) = (
             self.name.clone(),
             self.ch_admin.clone(),
-            self.pg_admin.clone(),
+            self.shared.then(|| self.pg_admin.clone()),
         );
-        let reader = (*self.reader_asked.get_mut()).then(|| format!("{name}_reader"));
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
-        // runtime of its own. A failure only leaves the pair for the full gate, which drops it after 24 h.
+        // runtime of its own. A failure only leaves the pair for a later test, which removes it after 24 h.
         let removal = Removal {
             name: self.name.clone(),
             thread: Some(std::thread::spawn(move || {
@@ -580,7 +601,7 @@ impl Drop for TempDb {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(remove(&name, reader.as_deref(), &ch, &pg))
+                rt.block_on(remove(&name, &ch, pg.as_ref()))
             })),
         };
         // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
@@ -614,53 +635,270 @@ impl Drop for Removal {
     }
 }
 
+/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, on the connections and
+/// with the names that this took, it removes leftovers of killed tests. Without `pg`, the shared PostgreSQL server, it
+/// removes only what ClickHouse holds of the pair.
 async fn remove(
     name: &str,
-    reader: Option<&str>,
     ch: &ClickHouseUrl,
-    pg: &tokio_postgres::Config,
+    pg: Option<&tokio_postgres::Config>,
 ) -> Result<(), String> {
-    let admin = clickhouse_client(ch);
-    // The reader before its database: no user of a live test is ever without its database (`TempDb::reader`).
-    if let Some(user) = reader {
-        admin
-            .query_raw(&format!("DROP USER IF EXISTS `{user}`"))
-            .execute()
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    admin
-        .query_raw(&format!("DROP DATABASE IF EXISTS {name} SYNC"))
-        .execute()
-        .await
-        .map_err(|e| e.to_string())?;
-    // Grants name the database (docs/spec/code.md#isolation) and outlive it: the users keep only their grants on
-    // the databases that exist.
-    let users: Vec<String> = admin
-        .query("SELECT DISTINCT assumeNotNull(user_name) FROM system.grants WHERE database = ? AND user_name IS NOT NULL")
-        .bind(name)
-        .fetch_all()
-        .await
-        .map_err(|e| e.to_string())?;
-    for user in users {
-        admin
-            .query_raw(&format!("REVOKE ALL ON {name}.* FROM `{user}`"))
-            .execute()
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let (client, connection) = pg
+    let ch = clickhouse_client(ch);
+    let own = |n: &str| n.starts_with(name);
+    let Some(pg) = pg else {
+        let there = Names::of_clickhouse(&ch).await?;
+        return there.of(own, own).remove_clickhouse(&ch, Whose::Own).await;
+    };
+    let (pg, connection) = pg
         .connect(tokio_postgres::NoTls)
         .await
         .map_err(|e| e.to_string())?;
     let connection = tokio::spawn(connection);
-    // FORCE ends the connection of the store too.
-    let dropped = client
-        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-        .await;
-    drop(client);
+    let removed = async {
+        let there = Names::read(&ch, &pg).await?;
+        there.of(own, own).remove(&ch, &pg, Whose::Own).await?;
+        if let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {
+            eprintln!("TempDb {name}: the leftovers of killed tests: {e}");
+        }
+        Ok(())
+    }
+    .await;
+    drop(pg);
     let _ = connection.await;
-    dropped.map_err(|e| e.to_string())
+    removed
+}
+
+/// What the engines hold under names that start with `t_`.
+struct Names {
+    clickhouse: Vec<String>,
+    /// Each PostgreSQL database, and whether a client is connected to it.
+    postgres: Vec<(String, bool)>,
+    /// The ClickHouse users.
+    users: Vec<String>,
+    /// The database of each ClickHouse grant and the user that holds it: a grant outlives its database.
+    grants: Vec<(String, String)>,
+}
+
+/// Whose names `Names::remove` removes.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose {
+    /// Those of the pair that ends: its connections are ended too, and the data is gone when the removal returns.
+    Own,
+    /// Those of a killed test: ClickHouse removes the data later, by itself.
+    Left,
+}
+
+impl Names {
+    /// Those of both engines.
+    async fn read(ch: &clickhouse::Client, pg: &tokio_postgres::Client) -> Result<Names, String> {
+        let clickhouse = Names::of_clickhouse(ch).await?;
+        let postgres = pg
+            .query(
+                "SELECT datname::text, EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid = d.oid \
+                 AND a.backend_type = 'client backend') FROM pg_database d WHERE starts_with(datname, 't_')",
+                &[],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Names {
+            postgres: postgres.iter().map(|r| (r.get(0), r.get(1))).collect(),
+            ..clickhouse
+        })
+    }
+
+    async fn of_clickhouse(ch: &clickhouse::Client) -> Result<Names, String> {
+        let (clickhouse, users, grants) = tokio::try_join!(
+            ch.query("SELECT name FROM system.databases WHERE startsWith(name, 't_')")
+                .fetch_all(),
+            ch.query("SELECT name FROM system.users WHERE startsWith(name, 't_')")
+                .fetch_all(),
+            ch.query(
+                "SELECT DISTINCT assumeNotNull(database), assumeNotNull(user_name) FROM system.grants \
+                 WHERE startsWith(database, 't_') AND user_name IS NOT NULL",
+            )
+            .fetch_all(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(Names {
+            clickhouse,
+            postgres: Vec::new(),
+            users,
+            grants,
+        })
+    }
+
+    /// The databases that `database` takes, with the grants on them, and the users that `user` takes.
+    fn of(&self, database: impl Fn(&str) -> bool, user: impl Fn(&str) -> bool) -> Names {
+        fn only<T: Clone>(all: &[T], take: impl Fn(&T) -> bool) -> Vec<T> {
+            all.iter().filter(|x| take(x)).cloned().collect()
+        }
+        Names {
+            clickhouse: only(&self.clickhouse, |d| database(d)),
+            postgres: only(&self.postgres, |(d, _)| database(d)),
+            users: only(&self.users, |u| user(u)),
+            grants: only(&self.grants, |(d, _)| database(d)),
+        }
+    }
+
+    /// Drops the databases and the users, and revokes the grants of the users that stay. PostgreSQL comes first: the
+    /// database there is what shows that a pair is at work (`leftovers`), so a removal that stops half way is finished
+    /// by the next one.
+    async fn remove(
+        &self,
+        ch: &clickhouse::Client,
+        pg: &tokio_postgres::Client,
+        whose: Whose,
+    ) -> Result<(), String> {
+        let force = match whose {
+            Whose::Own => " WITH (FORCE)",
+            Whose::Left => "",
+        };
+        for (d, _) in &self.postgres {
+            let sql = format!("DROP DATABASE IF EXISTS \"{d}\"{force}");
+            let done = pg.batch_execute(&sql).await;
+            done.map_err(|e| format!("{sql}: {e}"))?;
+        }
+        self.remove_clickhouse(ch, whose).await
+    }
+
+    async fn remove_clickhouse(&self, ch: &clickhouse::Client, whose: Whose) -> Result<(), String> {
+        let sync = match whose {
+            Whose::Own => " SYNC",
+            Whose::Left => "",
+        };
+        let mut sqls = Vec::new();
+        if !self.users.is_empty() {
+            sqls.push(format!("DROP USER IF EXISTS `{}`", self.users.join("`, `")));
+        }
+        for d in &self.clickhouse {
+            sqls.push(format!("DROP DATABASE IF EXISTS `{d}`{sync}"));
+        }
+        let mut stay: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (d, user) in self.grants.iter().filter(|(_, u)| !self.users.contains(u)) {
+            let on = stay.entry(user).or_default();
+            on.push(format!("ALL ON `{d}`.*"));
+        }
+        for (user, on) in stay {
+            sqls.push(format!("REVOKE {} FROM `{user}`", on.join(", ")));
+        }
+        for sql in sqls {
+            let done = ch.query_raw(&sql).execute().await;
+            done.map_err(|e| format!("{sql}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// The age from which a pair is a leftover of a killed test: no test runs for a day.
+const LEFT_AFTER_S: u64 = 24 * 60 * 60;
+
+/// How many leftover pairs one call of `leftovers` tries: the test that ends waits for them.
+const AT_ONCE: usize = 4;
+
+/// `pg_advisory_lock` key of `leftovers`, "bbtestkt", in the database of the admin URL.
+const LOCK: i64 = 0x6262_7465_7374_6b74;
+
+/// Removes leftovers of killed tests, which had no `Drop`: of up to `AT_ONCE` pairs that are older than `LEFT_AFTER_S`
+/// at `now_s`, the pair, its companions, its users and the grants on them. A pair whose PostgreSQL database has a client
+/// is at work, whatever its age, and stays; so does one that ClickHouse shows in use (`in_use`).
+///
+/// Every `TempDb` on the shared servers calls it at its end, on what its own removal read, so with nothing left it does
+/// nothing more. One process at a time removes, under a lock that ends with the connection of `pg`, also when the
+/// process is killed; the others go on. A pair that an engine refuses to drop is printed and passed over: no test fails
+/// for it, and the random start keeps it from standing before the others.
+async fn leftovers(
+    there: &Names,
+    ch: &clickhouse::Client,
+    pg: &tokio_postgres::Client,
+    now_s: u64,
+) -> Result<(), String> {
+    // A name sorts by its stamp, so `new` is after each that is old enough.
+    let since = now_s.saturating_sub(LEFT_AFTER_S);
+    let new = format!("t_{since:010}_");
+    let databases = there.clickhouse.iter();
+    let mut old: BTreeSet<&str> = databases
+        .chain(there.postgres.iter().map(|(d, _)| d))
+        .chain(there.grants.iter().map(|(d, _)| d))
+        .filter_map(|d| pair_of_database(d))
+        .chain(there.users.iter().filter_map(|u| pair_of_user(u)))
+        .filter(|pair| **pair < *new)
+        .collect();
+    let at_work = there.postgres.iter().filter(|(_, client)| *client);
+    for pair in at_work.filter_map(|(d, _)| pair_of_database(d)) {
+        old.remove(pair);
+    }
+    if old.is_empty() {
+        return Ok(());
+    }
+    let alone: bool = pg
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&LOCK])
+        .await
+        .map_err(|e| e.to_string())?
+        .get(0);
+    if !alone {
+        return Ok(());
+    }
+    let random = RandomState::new().hash_one(LOCK);
+    let start = usize::try_from(random).unwrap_or(0) % old.len();
+    let tried = AT_ONCE.min(old.len());
+    for pair in old.iter().cycle().skip(start).take(tried) {
+        let left = there.of(
+            |d| pair_of_database(d) == Some(pair),
+            |u| pair_of_user(u) == Some(pair),
+        );
+        let removed = match in_use(ch, pair, since).await {
+            Ok(true) => Ok(()),
+            Ok(false) => left.remove(ch, pg, Whose::Left).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = removed {
+            eprintln!("TempDb: {pair}, left by a killed test: not removed: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a query runs in a ClickHouse database of `pair`, or one has a part made after `since`: a harness of `gates/`
+/// has a database of such a name in ClickHouse only, so no client in PostgreSQL shows that it is at work.
+async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool, String> {
+    ch.query(
+        "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
+         UNION ALL SELECT 1 FROM system.parts WHERE startsWith(database, ?) \
+         AND toUnixTimestamp(modification_time) > ?)",
+    )
+    .bind(pair)
+    .bind(pair)
+    .bind(since)
+    .fetch_one::<bool>()
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The pair of a database: the database itself, or the one that it is a companion of (`backup verify` and `backup run`
+/// make them).
+fn pair_of_database(name: &str) -> Option<&str> {
+    pair(name, &["", "_verify", "_piece"])
+}
+
+/// The pair of a user that a pair has for itself.
+fn pair_of_user(name: &str) -> Option<&str> {
+    pair(name, &["_collect", "_census", "_reader"])
+}
+
+/// The `t_<unix>_<hex>` in `name`, when `name` as a whole is that with one of `suffixes`: 10 digits, the unix seconds
+/// of today, then lower-case hex digits. `None` for every other name.
+fn pair<'a>(name: &'a str, suffixes: &[&str]) -> Option<&'a str> {
+    let whole = |pair: &&str| {
+        let parts = pair.strip_prefix("t_").and_then(|p| p.split_once('_'));
+        parts.is_some_and(|(unix, hex)| {
+            unix.len() == 10
+                && unix.bytes().all(|b| b.is_ascii_digit())
+                && !hex.is_empty()
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    };
+    let mut without = suffixes.iter().filter_map(|s| name.strip_suffix(s));
+    without.find(whole)
 }
 
 /// `t_<unix seconds>_<16 hex digits>`, the name of a test database or of a container of a test's own
@@ -668,10 +906,14 @@ async fn remove(
 /// process, a different hasher per call) over a counter of this process.
 pub fn fresh_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let unix = unix_s();
     let random =
         RandomState::new().hash_one((NEXT.fetch_add(1, Ordering::Relaxed), std::process::id()));
     format!("t_{unix}_{random:016x}")
+}
+
+fn unix_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
