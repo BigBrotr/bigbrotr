@@ -672,12 +672,10 @@ impl Rows {
             }
         }
         let before = std::mem::replace(&mut self.board.barred().hosts, hosts.clone());
+        let mut ended = 0_u32;
         for (host, (until, url)) in before {
             if until > now && !hosts.contains_key(&host) {
-                tracing::info!(
-                    host,
-                    "the 403 pause of a host ended: its relays are read again"
-                );
+                ended += 1;
                 let none = Pause {
                     until_ms: now,
                     wait_s: 0,
@@ -685,6 +683,12 @@ impl Rows {
                 self.table
                     .pause(&url, shorter.get(&host).copied().unwrap_or(none));
             }
+        }
+        if ended > 0 {
+            tracing::info!(
+                hosts = ended,
+                "the 403 pause of a host ended: its relays are read again"
+            );
         }
     }
 

@@ -561,7 +561,7 @@ impl Runner {
             .collect();
         let at = u64::try_from(at).unwrap_or(0);
         for stop in registry::stops(&running, &states, at) {
-            tracing::info!(
+            tracing::debug!(
                 relay = stop.relay.0,
                 "relay not collected any more: its actor stops"
             );
@@ -762,7 +762,7 @@ impl Runner {
             } else {
                 None
             };
-            tracing::info!(relay = relay.0, url = %url, live, "relay active: its actor starts");
+            tracing::debug!(relay = relay.0, live, "relay active: its actor starts");
             let actor = (self.parts.spawn)(relay, url, stored);
             self.parts
                 .actors
@@ -940,7 +940,7 @@ impl Runner {
             };
             let after = samples::class_after(class, unix_s(probed_at), &ends);
             if after != before {
-                tracing::info!(
+                tracing::debug!(
                     relay = relay.0,
                     class = ?after.class,
                     depth_limit = after.depth_limit,

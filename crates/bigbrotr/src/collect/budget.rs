@@ -192,7 +192,7 @@ impl Budget {
         match self.coordination.count_url(&new.relay, at).await {
             Ok(_) => self.written.add(new.relay.as_str(), new.hour_ms),
             Err(e) => {
-                tracing::warn!(error = %e, relay = %new.relay, "a new connection is not counted; the next read counts it");
+                tracing::warn!(error = %e, "a new connection is not counted; the next read counts it");
                 self.waiting.push_back(new);
             }
         }
