@@ -270,6 +270,12 @@ pub const DOCUMENTS: &[Document] = &[
     },
 ];
 
+/// The value of a key that is present (`deserialize_with`), so an absent key stays the `default`, `None`: `null` is a
+/// value only where `T` is an `Option`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
 /// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
 fn schema_of<T: JsonSchema>() -> Schema {

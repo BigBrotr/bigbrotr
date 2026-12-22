@@ -10,7 +10,7 @@ mod walk;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Stored};
+use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -20,7 +20,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use cursor::Cursor;
-pub use error::{Estimate, ReadError};
+pub use error::{Estimate, Instead, ReadError};
 pub use filter::{Filter, Order};
 pub use plan::Plan;
 
@@ -165,14 +165,14 @@ impl Query {
                     return lookup::event(&self.store, input, None)
                         .await
                         .map(|found| found.doc)
-                        .map_err(from_lookup);
+                        .map_err(|e| from_lookup(e, input));
                 }
                 Err(ReadError::IndexIncomplete {
                     locator: Locator::IdIndex.as_str(),
                     days,
                 })
             }
-            Err(e) => Err(from_lookup(e)),
+            Err(e) => Err(from_lookup(e, input)),
         }
     }
 
@@ -209,11 +209,18 @@ impl Query {
     }
 }
 
-/// The answer of a lookup of the store as an error of the core.
-fn from_lookup(e: LookupError) -> ReadError {
+/// The answer of a lookup of `input` as an error of the core.
+fn from_lookup(e: LookupError, input: &Input) -> ReadError {
     match e {
-        LookupError::NotFound => ReadError::NotFound { what: "event" },
-        LookupError::NoRelay => ReadError::NotFound { what: "relay" },
+        LookupError::NotFound => ReadError::NotFound {
+            what: match input {
+                Input::Address(_) => Sought::Coordinate,
+                _ => Sought::Event,
+            },
+        },
+        LookupError::NoRelay => ReadError::NotFound {
+            what: Sought::Relay,
+        },
         LookupError::NotAnEvent => invalid(vec![ProblemField::new(
             "id",
             "an author reference names no event".to_owned(),

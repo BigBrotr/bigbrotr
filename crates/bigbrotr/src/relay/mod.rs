@@ -8,7 +8,7 @@ mod normalize;
 #[cfg(test)]
 mod tests;
 
-use bigbrotr_core::doc::{self as d, RelayState};
+use bigbrotr_core::doc::{self as d, ProblemType, RelayState, Sought};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -252,6 +252,7 @@ fn last_second(t: Time) -> u64 {
 fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
     match e {
         LookupError::NoRelay => Failure::not_found(
+            Sought::Relay,
             "not found: no relay with this URL in the registry".into(),
             url.map_or_else(String::new, |u| {
                 format!("{} is no relay of the registry", inert_line(u.as_str()))
@@ -263,9 +264,8 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
         ),
         LookupError::Cursor => Failure::new(
             Class::Usage,
-            "cursor-filter-mismatch",
+            ProblemType::CursorFilterMismatch,
             "the cursor is not one of this list".into(),
-            400,
             "a cursor holds the filter of its list: give the filters of the page that printed it"
                 .into(),
             vec!["run the command again without --cursor".into()],

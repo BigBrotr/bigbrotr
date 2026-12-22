@@ -4,7 +4,7 @@
 //! document, `--absence` the page of the absent relays, `--raw` the signed event as one line.
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{EventDoc, SightingsDoc, Stored};
+use bigbrotr_core::doc::{EventDoc, SightingsDoc, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, LookupError, Word};
@@ -216,6 +216,10 @@ fn hex(id: &EventId) -> String {
 fn refused(e: &LookupError, input: &Input) -> Failure {
     match e {
         LookupError::NotFound => Failure::not_found(
+            match input {
+                Input::Address(_) => Sought::Coordinate,
+                _ => Sought::Event,
+            },
             "not found: no event with this id in the record".into(),
             "an event of a skipped kind, or of a removed period, is never found".into(),
             Vec::new(),

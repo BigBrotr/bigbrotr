@@ -25,7 +25,7 @@ mod status;
 
 use std::process::ExitCode;
 
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{Facts, OpsCmd};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
@@ -362,9 +362,8 @@ fn engines(out: &Out) -> Result<(String, String), u8> {
                 .collect();
             Err(Failure::new(
                 Class::Usage,
-                "engine-url",
+                ProblemType::EngineUrl,
                 format!("{} not set", missing.join(" and ")),
-                400,
                 "the engine addresses come from the environment, never from bigbrotr.toml".into(),
                 vec![
                     "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
@@ -404,155 +403,142 @@ fn store_exit(e: &Error) -> u8 {
 }
 
 fn store_problem(e: &Error) -> ProblemDoc {
-    let (name, title, status, fix): (_, String, _, _) = match e {
+    let (kind, title, fix): (_, String, _) = match e {
         Error::Url { .. } => (
-            "engine-url",
+            ProblemType::EngineUrl,
             "an engine URL cannot be read".into(),
-            400,
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
         // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
         Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
-            "store-unavailable",
+            ProblemType::StoreUnavailable,
             "ClickHouse refused the login".into(),
-            503,
             "check the user and password in BIGBROTR_CLICKHOUSE_URL",
         ),
         // The user logs in but lacks a grant that a migration gives (found in #1180).
         Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
-            "store-privilege",
+            ProblemType::StorePrivilege,
             format!(
                 "the ClickHouse user lacks {}",
                 missing_grant(&source.to_string())
             ),
-            403,
             "bigbrotr migrate",
         ),
         Error::Postgres { .. } if postgres_refused(e) => (
-            "store-unavailable",
+            ProblemType::StoreUnavailable,
             "PostgreSQL refused the login".into(),
-            503,
             "check the user and password in BIGBROTR_POSTGRES_URL",
         ),
         Error::ClickHouse { .. } | Error::ChainHeld { .. } => (
-            "store-unavailable",
+            ProblemType::StoreUnavailable,
             "ClickHouse does not answer".into(),
-            503,
             "docker compose ps clickhouse",
         ),
         Error::Postgres { .. } | Error::Timeout { .. } => (
-            "store-unavailable",
+            ProblemType::StoreUnavailable,
             "PostgreSQL does not answer".into(),
-            503,
             "docker compose ps postgres",
         ),
         Error::CollectLocked => (
-            "collect-locked",
+            ProblemType::CollectLocked,
             "another collect holds this database".into(),
-            503,
             "docker compose ps collect",
         ),
         // Compose starts collect again, and that start loads a new dedupe map (docs/spec/collect.md#collect-fence).
         Error::CollectFenced => (
-            "collect-fenced",
+            ProblemType::CollectFenced,
             "collect lost its lock session while a prune or another collect changed the database"
                 .into(),
-            503,
             "docker compose ps collect",
         ),
         Error::CensusLocked => (
-            "census-locked",
+            ProblemType::CensusLocked,
             "another census holds this database".into(),
-            503,
             "docker compose ps census",
         ),
         Error::EpochInFlight { .. } => (
-            "epoch-in-flight",
+            ProblemType::EpochInFlight,
             "an epoch of collect is still in flight".into(),
-            503,
             "run bigbrotr doctor again; if the same epoch stays in flight: docker compose logs collect --tail 50",
         ),
         Error::NoRelay { .. } => (
-            "internal",
+            ProblemType::Internal,
             "an epoch cites a relay that the registry does not hold".into(),
-            500,
             "bigbrotr doctor",
         ),
         Error::ProvenanceOffRow { .. } => (
-            "internal",
+            ProblemType::Internal,
             "an epoch with provenance off holds sightings or samples".into(),
-            500,
             "docker compose logs collect --tail 50",
         ),
         Error::Behind { .. } => (
-            "schema-mismatch",
+            ProblemType::SchemaMismatch,
             "the schema is older than this binary".into(),
-            409,
             "bigbrotr migrate",
         ),
         Error::Changed { .. } | Error::Newer { .. } => (
-            "schema-mismatch",
+            ProblemType::SchemaMismatch,
             "the schema does not match this binary".into(),
-            409,
             "bigbrotr doctor",
         ),
         Error::BackupRefused { fix, .. } => (
-            "backup-refused",
+            ProblemType::BackupRefused,
             "the backup was refused".into(),
-            400,
             fix.as_str(),
         ),
         Error::BackupFailed { fix, .. } => (
-            "backup-failed",
+            ProblemType::BackupFailed,
             "the backup did not end".into(),
-            503,
             fix.as_str(),
         ),
         Error::BackupNotFound { fix, .. } => {
-            ("not-found", "no such backup".into(), 404, fix.as_str())
+            return ProblemDoc::not_found(
+                Sought::Backup,
+                "no such backup".into(),
+                e.to_string(),
+                vec![fix.clone()],
+            );
         }
-        Error::PruneRefused { fix, .. } => {
-            ("prune-refused", "prune refused".into(), 400, fix.as_str())
-        }
+        Error::PruneRefused { fix, .. } => (
+            ProblemType::PruneRefused,
+            "prune refused".into(),
+            fix.as_str(),
+        ),
         Error::PruneRunning { .. } => (
-            "prune-running",
+            ProblemType::PruneRunning,
             "another prune runs on this database".into(),
-            409,
             "bigbrotr doctor",
         ),
         Error::PruneNoRoom { fix, .. } => (
-            "prune-no-room",
+            ProblemType::PruneNoRoom,
             "the disk has no room for this prune".into(),
-            507,
             fix.as_str(),
         ),
         Error::CollectNotStopped { .. } => (
-            "collect-not-stopped",
+            ProblemType::CollectNotStopped,
             "collect did not stop for the prune".into(),
-            503,
             "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
         ),
         Error::SchemaHeld { .. } => (
-            "schema-locked",
+            ProblemType::SchemaLocked,
             "the old roles still hold the schema lock".into(),
-            503,
             "docker compose up -d again in a few minutes",
         ),
         Error::MigrateRefused { fix, .. } => (
-            "migrate-refused",
+            ProblemType::MigrateRefused,
             "migrate refused".into(),
-            400,
             fix.as_str(),
         ),
         Error::SqlFailed { fix, .. } => (
-            "sql-failed",
+            ProblemType::SqlFailed,
             "the statement failed".into(),
-            422,
             fix.as_str(),
         ),
-        Error::SqlRefused { fix, .. } => ("sql-refused", "sql refused".into(), 400, fix.as_str()),
+        Error::SqlRefused { fix, .. } => {
+            (ProblemType::SqlRefused, "sql refused".into(), fix.as_str())
+        }
     };
-    ProblemDoc::new(name, title, status, e.to_string(), vec![fix.into()])
+    ProblemDoc::new(kind, title, e.to_string(), vec![fix.into()])
 }
 
 /// The grant that ClickHouse names in an `ACCESS_DENIED` (497) text: "it's necessary to have the grant <grant>.".
@@ -600,7 +586,8 @@ mod tests {
         assert_eq!(exit_code(incomplete.class), 1);
         assert_eq!(incomplete.problem.kind, "/docs/problems#index-incomplete");
         assert_eq!(incomplete.problem.status, 503);
-        let missing = Failure::not_found("no event".into(), String::new(), Vec::new());
+        let missing =
+            Failure::not_found(Sought::Event, "no event".into(), String::new(), Vec::new());
         assert_eq!(exit_code(missing.class), 4);
         assert_eq!(missing.problem.kind, "/docs/problems#not-found");
         assert_eq!(missing.problem.status, 404);

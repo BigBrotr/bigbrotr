@@ -733,7 +733,6 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 | `…/-/nip11` | `…/-/docs` |
 | `coordinates` (the filter) | `addresses` |
 | `levels` in the periods of `collect` of `/v1/meta` | `levels` of `/v1/meta` |
-| `422 search-unavailable` | `422 invalid-filter` |
 | `transitions[].change` | `transitions[].state` |
 | `deletion_request {id, created_at}` | no field yet |
 | the `missing` word `over_budget` | no word yet |

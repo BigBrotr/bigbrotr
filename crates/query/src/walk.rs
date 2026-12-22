@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::doc::{EventBody, ProblemField, Stored};
+use bigbrotr_core::doc::{EventBody, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
@@ -247,13 +247,7 @@ pub(crate) struct Reads<'q> {
 /// The refusal of a path that this build does not read, or of a field it cannot answer; `None` for a path it reads.
 pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadError> {
     if f.search.is_some() {
-        return Some(ReadError::InvalidFilter {
-            status: 422,
-            errors: vec![ProblemField::new(
-                "search",
-                "search is off on this installation: the text index comes with v0.9".to_owned(),
-            )],
-        });
+        return Some(ReadError::SearchUnavailable);
     }
     let long: Vec<ProblemField> = f
         .tags
@@ -777,7 +771,9 @@ impl<'q> Reads<'q> {
             )
             .await?;
         if ids.is_empty() {
-            return Err(ReadError::NotFound { what: "relay" });
+            return Err(ReadError::NotFound {
+                what: Sought::Relay,
+            });
         }
         Ok(ids)
     }

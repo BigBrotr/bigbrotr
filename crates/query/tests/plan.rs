@@ -646,11 +646,11 @@ async fn pages_and_refusals() {
     for (json, status, kind) in [
         ("{}", 422, "query-too-broad"),
         (r#"{"since": 5, "until": 9}"#, 422, "query-too-broad"),
-        (r#"{"search": "nostr"}"#, 422, "invalid-filter"),
+        (r#"{"search": "nostr"}"#, 422, "search-unavailable"),
         (
             r#"{"kinds": [1], "search": "nostr"}"#,
             422,
-            "invalid-filter",
+            "search-unavailable",
         ),
         (
             r#"{"kinds": [1], "order": "arrival"}"#,

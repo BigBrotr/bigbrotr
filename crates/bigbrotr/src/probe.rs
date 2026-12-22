@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, ProblemType};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -120,9 +120,8 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
     if url.network() != Network::Clearnet {
         return Failure::new(
             Exit::Usage,
-            "not-applicable",
+            ProblemType::NotApplicable,
             format!("{url} is a {} relay", url.network().as_str()),
-            400,
             "this build dials clearnet relays only; overlay networks come with v0.5".into(),
             Vec::new(),
         )
@@ -399,18 +398,16 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
     let utc = |t: &SystemTime| format!("{} UTC", second(unix_ms(*t)));
     match no {
         NoClass::Blocked(ip) => ProblemDoc::new(
-            "blocked-address",
+            ProblemType::BlockedAddress,
             format!("{url} resolves to an address that is never dialled"),
-            400,
             format!(
                 "{ip} is private, reserved or an engine address (docs/spec/census.md#dial-guard); {nothing}"
             ),
             vec!["check the DNS records of the relay host".into()],
         ),
         NoClass::Dns(e) => ProblemDoc::new(
-            "relay-unreachable",
+            ProblemType::RelayUnreachable,
             format!("the host of {url} has no address"),
-            503,
             format!("{e}; {nothing}"),
             vec![again],
         ),
@@ -426,17 +423,15 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
             let wait =
                 retry_after_s.map_or(String::new(), |s| format!(", and asked to wait {s} s"));
             ProblemDoc::new(
-                "relay-refused",
+                ProblemType::RelayRefused,
                 format!("{url} refused this installation"),
-                429,
                 format!("the relay answered {answer}{wait}; a refusal is no class; {after}"),
                 vec![format!("try again later: {again}")],
             )
         }
         NoClass::Paused(until) => ProblemDoc::new(
-            "host-paused",
+            ProblemType::HostPaused,
             format!("the host of {url} is paused until {}", utc(until)),
-            429,
             format!(
                 "a refused answer paused every new connection of collect, the census and the CLI to this host \
                  (docs/spec/collect.md#backoff); no socket was opened; {nothing}"
@@ -450,9 +445,8 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
                 (url.to_string(), CONNECTIONS_PER_RELAY)
             };
             ProblemDoc::new(
-                "budget-spent",
+                ProblemType::BudgetSpent,
                 format!("{who} had its {n} new connections of this hour"),
-                429,
                 format!(
                     "collect, the census and the CLI share them in each UTC hour (docs/spec/collect.md#limits); the \
                      next hour starts at {}; no socket was opened; {nothing}",
@@ -462,23 +456,20 @@ fn problem(url: &RelayUrl, no: &NoClass, counted: bool) -> ProblemDoc {
             )
         }
         NoClass::Nothing => ProblemDoc::new(
-            "relay-unreachable",
+            ProblemType::RelayUnreachable,
             format!("{url} gave no answer to measure"),
-            503,
             format!("the connection failed or closed before a step of the probe was read; {after}"),
             vec![format!("{again} -v")],
         ),
         NoClass::Deadline => ProblemDoc::new(
-            "relay-timeout",
+            ProblemType::RelayTimeout,
             format!("{url} gave no class in {} s", DEADLINE.as_secs()),
-            504,
             format!("a step of the probe stayed open without its end; {after}"),
             vec![again],
         ),
         NoClass::Interrupted => ProblemDoc::new(
-            "interrupted",
+            ProblemType::Interrupted,
             "the probe was interrupted".into(),
-            499,
             format!("Ctrl-C stopped the probe before it gave a class; {after}"),
             Vec::new(),
         ),

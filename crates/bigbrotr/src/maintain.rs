@@ -7,6 +7,7 @@ mod tick;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
 use bigbrotr_store::ops::{prune, repair};
@@ -251,9 +252,8 @@ pub(crate) fn rebuild(table: &str, global: &Global, out: &Out) -> u8 {
         }
         Ok(Rebuild::Busy) => Failure::new(
             Class::Runtime,
-            "rebuild-running",
+            ProblemType::RebuildRunning,
             format!("a rebuild of {table} runs in another process"),
-            409,
             format!("another process holds the job lock rebuild:{table}; this run changed nothing"),
             vec!["wait for it to end, then bigbrotr status".into()],
         )

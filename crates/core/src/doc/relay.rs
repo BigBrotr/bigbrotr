@@ -712,27 +712,17 @@ pub struct RetentionEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "stated"
+        deserialize_with = "present"
     )]
     #[schemars(with = "Option<u64>")]
     pub time: Option<Option<u64>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "stated"
+        deserialize_with = "present"
     )]
     #[schemars(with = "Option<u64>")]
     pub count: Option<Option<u64>>,
-}
-
-/// A key that is present: `Some` of its value, `null` included; an absent key is the `default`, `None`.
-fn stated<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<u64>>, D::Error> {
-    Option::<u64>::deserialize(d).map(Some)
-}
-
-/// A key that is present holds a value, never `null`; an absent key is the `default`, `None`.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
 }
 
 /// A kind, or a closed range of kinds `[from, to]`.

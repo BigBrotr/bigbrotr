@@ -356,7 +356,6 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 |---|---|---|---|
 | `ins` | `insert_day`, a date | every `bb.*` view; the export files | #2385; #691 |
 | `cut.ins_max` (a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | `MANIFEST.json`; `bb.derived_state` | #691; #2385 |
-| `422 invalid-filter` for an `as_of` that is not kept | `422 cut-not-kept` | the statistics reads; [cli.md#stats](cli.md#stats), [statistics.md](statistics.md), [web.md](web.md) | #2396 |
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
 | `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes; the export files | #2385; #691 (the files) |
@@ -1385,12 +1384,16 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `schema-mismatch` | 409 | 2; 3 when the schema is behind | the engines and the migrations of this binary differ ([deploy.md#upgrade](deploy.md#upgrade)) |
 | `schema-locked`, `schema-lost` | 503 | 1 | a migration holds the schema lock; collect lost it |
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
-| `no-status`, `status-row` | 503, 500 | 1 | no status row yet; a status row that cannot be read |
-| `relay-unreachable`, `relay-timeout`, `relay-refused`, `host-paused`, `probe-limit` | 503, 504, 429 | 1 | a probe with no class ([collect.md#class](collect.md#class)) |
+| `no-status` | 503 | 1 | no status row yet |
+| `status-row` | 500 | 1 | a status row that cannot be read |
+| `relay-unreachable` | 503 | 1 | a probe with no class ([collect.md#class](collect.md#class)): the relay gave no answer to measure |
+| `relay-timeout` | 504 | 1 | a probe with no class in its time |
+| `relay-refused`, `host-paused`, `budget-spent` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
 | `backup-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `backup-failed` | 503 | 1 | a backup that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
+| `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
 | `collect-not-stopped` | 503 | 1 | a prune waited 300 s and the writer of collect did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names what still ran: its lock, or its inserts with the lock free |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |

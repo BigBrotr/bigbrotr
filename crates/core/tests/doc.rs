@@ -1320,10 +1320,9 @@ fn value_without_source_is_null() {
 
     // On the CLI a problem has no `request_id`, and a type's fields only in a problem of that type.
     let cli = ProblemDoc::new(
-        "not-found",
-        "No such event".into(),
-        404,
-        "id 9d2d… is not stored".into(),
+        ProblemType::Unbuilt,
+        "not in this build".into(),
+        "nothing was done".into(),
         Vec::new(),
     );
     let value = serde_json::to_value(&cli).unwrap();
@@ -1370,9 +1369,8 @@ fn problem_errors() {
             .map(|f| bigbrotr_core::doc::ProblemField::new(f, "an unknown field".into()))
             .to_vec(),
         ..ProblemDoc::new(
-            "invalid-filter",
+            ProblemType::InvalidFilter,
             "The filter is not valid".into(),
-            400,
             "4 unknown fields".into(),
             Vec::new(),
         )
@@ -5081,5 +5079,150 @@ fn zaps_rows() {
             &["/items", "/top10_signer_share"],
             word,
         );
+    }
+}
+
+mod problem {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use bigbrotr_core::doc::{ProblemDoc, ProblemType};
+    use serde_json::{Value, json};
+
+    use super::{Ordered, schema_errors, spec};
+
+    /// The golden problem of each type, one per line, in the order of the tables of api.md#errors.
+    const GOLDEN: &str = include_str!("problems.jsonl");
+
+    /// The type and the status of each row of the two tables of api.md#errors, a row with several types once for each.
+    fn table() -> Vec<(String, u16)> {
+        let text = spec("api.md");
+        let start = text.find("<a id=\"errors\"></a>").unwrap();
+        let section = &text[start..start + text[start..].find("<a id=\"access\"></a>").unwrap()];
+        let mut out = Vec::new();
+        for row in section.lines().filter(|l| l.starts_with("| `")) {
+            let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+            let status: u16 = cells[2]
+                .parse()
+                .unwrap_or_else(|_| panic!("one status per row: {row}"));
+            for name in cells[1].split(", ") {
+                out.push((name.trim_matches('`').to_owned(), status));
+            }
+        }
+        out
+    }
+
+    /// The fields that api.md#errors gives to a type beside those of every problem.
+    fn fields(name: &str) -> &'static [&'static str] {
+        match name {
+            "invalid-filter" => &["errors"],
+            "cut-not-kept" => &["as_of", "available", "methods"],
+            "not-found" => &["what"],
+            "query-too-broad" => &["budget", "estimate"],
+            _ => &[],
+        }
+    }
+
+    /// Property: a problem has the type and the one status of its row, whatever made it; the code has each type of the
+    /// two tables and no other; the golden problem of each type is valid under the schema, comes back unchanged and has
+    /// the fields of its type only; `what`, `available`, `recipe` and `methods` take their documented values and refuse
+    /// another. Source of truth: the tables of api.md#errors, read as text, and the golden lines, written by hand.
+    #[test]
+    fn one_status_per_type() {
+        let table = table();
+        let rows: BTreeMap<&str, u16> = table.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        for (name, status) in &table {
+            assert_eq!(rows[name.as_str()], *status, "{name} has two statuses");
+        }
+        let code: BTreeMap<&str, u16> = ProblemType::ALL
+            .iter()
+            .map(|t| (t.name(), t.status()))
+            .collect();
+        assert_eq!(code.len(), ProblemType::ALL.len());
+        assert_eq!(code, rows);
+
+        let mut seen = BTreeSet::new();
+        for line in GOLDEN.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            let doc: ProblemDoc = serde_json::from_str(line).unwrap();
+            let name = doc.kind.strip_prefix("/docs/problems#").unwrap();
+            assert_eq!(doc.status, rows[name], "{name}");
+            let back = serde_json::to_string(&doc).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Ordered>(&back).unwrap(),
+                serde_json::from_str::<Ordered>(line).unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                schema_errors("problem", &value),
+                Vec::<String>::new(),
+                "{name}"
+            );
+            let keys: BTreeSet<&str> = value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            let mut want = BTreeSet::from(["format", "type", "title", "status", "detail", "fix"]);
+            want.extend(fields(name));
+            assert_eq!(keys, want, "{name}");
+            seen.insert(name.to_owned());
+        }
+        assert_eq!(seen, rows.keys().map(|n| (*n).to_owned()).collect());
+
+        let of = |name: &str| -> Value {
+            let line = GOLDEN
+                .lines()
+                .find(|l| l.contains(&format!("problems#{name}\"")))
+                .unwrap();
+            serde_json::from_str(line).unwrap()
+        };
+        let takes = |value: &Value| {
+            let read = serde_json::from_value::<ProblemDoc>(value.clone());
+            let valid = schema_errors("problem", value).is_empty();
+            assert_eq!(read.is_ok(), valid, "{value}: {read:?}");
+            if let Ok(doc) = read {
+                assert_eq!(serde_json::to_value(&doc).unwrap(), *value);
+            }
+            valid
+        };
+        for (what, taken) in [
+            (json!("event"), true),
+            (json!("coordinate"), true),
+            (json!("author"), true),
+            (json!("relay"), true),
+            (json!("question"), true),
+            (json!("backup"), true),
+            (json!("address"), false),
+            (json!("Event"), false),
+            (json!(""), false),
+            (Value::Null, false),
+        ] {
+            let mut problem = of("not-found");
+            problem["what"] = what.clone();
+            assert_eq!(takes(&problem), taken, "{what}");
+        }
+        // `null`: a question with no kept day; an absent key: a problem of another type.
+        let kept = of("cut-not-kept");
+        for (key, value, taken) in [
+            ("available", Value::Null, true),
+            (
+                "available",
+                json!({ "from": "2026-12-09", "to": "2026-12-09", "month_ends": [] }),
+                true,
+            ),
+            ("available", json!({ "from": "2026-12-09" }), false),
+            ("available", json!([]), false),
+            ("as_of", Value::Null, false),
+            ("as_of", json!(20_796), false),
+            ("methods", Value::Null, false),
+            ("recipe", json!(12), true),
+            ("recipe", Value::Null, false),
+            ("recipe", json!("12"), false),
+        ] {
+            let mut problem = kept.clone();
+            problem[key] = value.clone();
+            assert_eq!(takes(&problem), taken, "{key}: {value}");
+        }
     }
 }
