@@ -63,8 +63,10 @@ async fn direct(rig: &Rig, asked: &[(&str, u32, u64)]) -> Vec<(String, String)> 
 // 86,400 s after it is; a version at `meta` has its span and no relay, and the read answers `unknown`,
 // `list_not_kept`; a time before the first version answers `unknown`, `no_list`. A `read` relay is no write relay, a URL
 // that the rules refuse is in no row, two forms of one URL are one row, and an alias keeps its URL and counts for its
-// relay. A version that came after the last day of the job is not in the table yet. Source of truth: the rows and
-// answers written here (docs/spec/statistics.md#claim-tests), and the direct query over `events` and `sightings`.
+// relay. A version stored at `meta` and at `full` has its relays, whichever row came first. The arrival is the one of the
+// first insert day, from no import: an earlier time on a later day or in an import takes no version out. A version that
+// came after the last day of the job is not in the table yet. Source of truth: the rows and answers written here
+// (docs/spec/statistics.md#claim-tests), and the direct query over `events` and `sightings`.
 #[tokio::test]
 async fn write_relay_span_equals_versions() {
     let rig = Rig::new().await;
@@ -73,6 +75,10 @@ async fn write_relay_span_equals_versions() {
     let id = |n: u64| hex32(0x40, n);
     let (one, two, three) = (T - 9 * DAY, T - 5 * DAY, T + 10);
     let late = T + 3 * DAY;
+    // The two rows of the versions 1 and 5 stay apart until the job reads them.
+    rig.ch("SYSTEM STOP MERGES events").await;
+    let meta = |e: Ev| e.tag(&["d", ""]).level("meta").unseen();
+    rig.write(&[meta(list(&b, T + DAY + 5, &id(5), D))]).await;
     rig.write(&[
         list(&a, three, &id(3), D).tag(&["r", B, "write"]),
         list(&a, two, &id(2), D + 1)
@@ -91,11 +97,14 @@ async fn write_relay_span_equals_versions() {
             .arrives(T + 5),
         list(&b, T + DAY + 5, &id(5), D)
             .tag(&["r", A])
-            .arrives(T + 5),
+            .arrives(T + 5)
+            .seen(4, "import", T, D)
+            .seen(2, "req", T, D + 1),
         // Not there yet: the job runs up to D + 2.
         list(&a, late, &id(4), D + 3).tag(&["r", A]),
     ])
     .await;
+    rig.write(&[meta(list(&a, one, &id(1), D + 2))]).await;
     rig.run(D + 2).await;
     let row = |author: &str, url: &str, from: u64, to: u64, id: &str, known: u8| {
         format!("{author} {url} {from} {to} {id} {known}")
@@ -153,6 +162,8 @@ async fn write_relay_span_equals_versions() {
         .map(|(d, r)| format!("{d} {r}"))
         .collect();
     assert_eq!(answers, words);
+    // The delete is a mutation, which waits for the merges.
+    rig.ch("SYSTEM START MERGES events").await;
     rig.ch(&format!("DELETE FROM events WHERE ins > {}", D + 2))
         .await;
     assert_eq!(read(&rig, &asked).await, direct(&rig, &asked).await);
@@ -212,7 +223,7 @@ async fn write_relay_span_swap() {
 // Property: `relay_declared` counts, per canonical relay, the pairs and the authors of `author_relay`, and those whose
 // current kind 10002 lists the relay with any marker: an aggregator that holds events of authors who do not list it has
 // a lower share than the relay that they list; a list that names the alias counts for the relay; an older list, and an
-// author with a list and no event, count for nothing. Source of truth: the counts written here, and the direct query
+// author with a list and no event, count for nothing. A day of `author_relay` that is there twice counts once. Source of truth: the counts written here, and the direct query
 // over `events` and `sightings`.
 #[tokio::test]
 async fn relay_declared_equals_direct() {
@@ -241,6 +252,14 @@ async fn relay_declared_equals_direct() {
     rig.run(D).await;
     let rows = "SELECT relay, events, declared, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
     let expected = ["1 12 9 4 3", "2 12 3 4 1"];
+    assert_eq!(rig.read(rows).await, expected);
+    rig.ch("SYSTEM STOP MERGES author_relay").await;
+    for table in ["author_relay", "relay_declared"] {
+        rig.checkpoint(table, D - 1, "ok").await;
+    }
+    rig.run(D).await;
+    let twice = "SELECT count(), uniqExact(pk8, relay, ins) FROM author_relay";
+    assert_eq!(rig.read(twice).await, ["16 8"]);
     assert_eq!(rig.read(rows).await, expected);
     let direct = "\
 WITH lists AS (
