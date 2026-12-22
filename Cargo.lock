@@ -229,6 +229,7 @@ version = "0.1.0"
 dependencies = [
  "bigbrotr-census",
  "bigbrotr-core",
+ "bigbrotr-jobs",
  "bigbrotr-net",
  "bigbrotr-replay",
  "bigbrotr-store",

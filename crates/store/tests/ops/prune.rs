@@ -1000,7 +1000,7 @@ async fn end_counts_each_sighting_once() {
         for user in ["collect", "census"] {
             let store = db.store_as(user).await;
             let e = prune::finish_running(&store).await.unwrap_err();
-            assert_may_not_drop(&e, user);
+            assert_may_not_drop(&e, &db.user(user));
         }
         assert_eq!(sightings_before_m(&db).await, (3, 1));
         assert_eq!(log(&db).await[0].3, "running");
@@ -1122,7 +1122,7 @@ async fn restricted_users_cannot_drop() {
         let e = within("a restricted prune exits", prune_m(&store))
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, user);
+        assert_may_not_drop(&e, &db.user(user));
     }
     assert_eq!(partitions(&db).await, all);
     assert!(log(&db).await.is_empty());
@@ -1139,7 +1139,7 @@ async fn restricted_users_cannot_drop() {
         let e = within("a restricted finish exits", prune::finish_running(&store))
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, user);
+        assert_may_not_drop(&e, &db.user(user));
     }
     assert_eq!(fence_token(&db).await, token);
     db.postgres().query_one(PAUSE_FREE, &[]).await.unwrap();
@@ -2618,7 +2618,7 @@ async fn refusals_exit_2() {
         let e = prune::apply(&collect, action, Some(&name), false)
             .await
             .unwrap_err();
-        assert_may_not_drop(&e, "collect");
+        assert_may_not_drop(&e, &db.user("collect"));
     }
 
     assert_eq!(record_rows(&db).await, before);

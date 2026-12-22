@@ -108,7 +108,7 @@ pub enum Denominator<'a> {
     /// `denominator none`: the question counts what was seen.
     None,
     /// A v0.8 or v0.10 question: the `params` of the answer as `name value` pairs (`min_answers 20`), or
-    /// `params none`; the `slot` of the type of its `params` writes it.
+    /// `params none`: `params_slot` writes it.
     Params(&'a str),
 }
 
@@ -180,8 +180,9 @@ fn joined(head: &str, tail: &str) -> String {
     }
 }
 
-/// `1,301`: the digits in groups of three, as the example of docs/spec/api.md#cut writes a count.
-fn thousands(n: u64) -> String {
+/// `1,301`: the digits in groups of three, as every text for people writes a count (docs/spec/api.md#cut,
+/// docs/spec/cli.md#output).
+pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
