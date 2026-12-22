@@ -14,6 +14,6 @@ Depends on: #764, #2179, #747
 **Acceptance**
 - [ ] `prune::kinds_list` (real engines): `prune --kinds 4,1059 --to lean --confirm=4,1059` leaves both kinds at `lean` and every other kind as it was; `--kind 4` exits 2
 - [ ] `prune::kinds_confirmation_is_the_list`: `--confirm=4` for `--kinds 4,1059` exits 2 and changes nothing
-- [ ] `refetch --kinds 30023,30078 --dry-run` prints one plan line per kind; `--kind 30023` exits 2
-- [ ] `config check` on a file that lowers the encrypted group prints `bigbrotr prune --kinds 4,1059 --to lean`
-- [ ] `git grep -n -e "prune --kind " -e "refetch --kind " -- crates docs deploy tests` finds nothing
+- [ ] `refetch::kinds_list`: `refetch --kinds 30023,30078 --dry-run` prints one plan line per kind; `--kind 30023` exits 2
+- [ ] `check::prune_hint_has_kinds`: `config check` on a file that lowers the encrypted group prints `bigbrotr prune --kinds 4,1059 --to lean`
+- [ ] `texts::no_old_kind_flag`: no string of `crates/*/src`, `docs/spec` and `deploy/` holds `prune --kind ` or `refetch --kind `

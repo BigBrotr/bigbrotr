@@ -14,4 +14,4 @@ Depends on: #702, v03-app-read-texts
 - [ ] `render::v04_texts_of_cli_md`: the documents of `author`, `query`, `coverage --by month`, `stats events` and `stats replication` render to their examples, line by line and space by space
 - [ ] `render::first_screen_fits` holds for the five texts with a relay URL of 200 characters and an author with 30 write relays
 - [ ] `render::cite_is_whole`: the wrapped `cite` lines, joined, equal the `cite` string of the document
-- [ ] `relay show <relay>` ends with the `more:` line, and both commands of it parse
+- [ ] `render::relay_show_names_the_other_views`: `relay show <relay>` ends with the `more:` line, and both commands of it parse

@@ -361,7 +361,7 @@ What `off` costs and what it loses:
 | Bytes per event for provenance | 52 B: 9.69 sightings × 5.38 B (measured, whole test corpus after the alias merge, times in seconds); live times in milliseconds add 1.53 B per sighting (measured on the live staging record, [data.md#codecs](data.md#codecs)), about 67 B per event in total (estimate) | 0 |
 | Which relays had an event, presence and absence, replication, overlap, arrival spread, respect of deletions | yes | "not recorded" for the period |
 | Relay statistics (`relay_day`, `seen_only_here`, `overlap`, …; they read sightings) | yes | not built for the period ([statistics.md](statistics.md)) |
-| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate) |
+| History and audit with NIP-77 | a local set per relay: only differences travel, 64 B per id once (measured) | no set per relay: each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion events, estimate) |
 | `gone` and `back` transitions | yes | no |
 
 Provenance is never an `init` question: it saves 10 to 15% of the bytes per event (estimate) and its cost in traffic is hidden. The flag `init --provenance off` writes the key.
@@ -936,7 +936,7 @@ changes against the running configuration
   collect.kinds."30078"  meta → lean                               bigbrotr.toml:22
       new and imported events of kind 30078 are stored with tags and signature
       rows already stored stay meta until bigbrotr refetch --kinds 30078 has run
-      then maintain rebuilds current: about 55 min at 1.4 G stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
+      then maintain rebuilds current: about 55 min at 1.4 billion stored events (estimate: 389 s on the test corpus × 8.4, one pass; the sliced form is not measured)
   collect.kinds.encrypted  full → lean                             line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234 are stored without content
       rows already stored stay full; the file never deletes. To free about 9.8 GB (estimate):
@@ -1159,7 +1159,7 @@ $ echo $?
 ```
 $ bigbrotr config check
 error: bigbrotr.toml:20:15: connections = 6000 needs 3.54 GB of socket reserve (6000 × 576 KiB), plus 0.07 GB of message pool, 0.38 GB of dedupe map (3.0 M events a day), 0.50 GB of working memory and the 0.20 GB pool floor: 4.69 GB; the collect share at memory = "11GB" is 2.48 GB. Write connections <= 2250, "auto", or memory >= "19GB"
-warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 G events, estimate); relay presence, overlap and arrival spread will show "not recorded"
+warning: provenance = "off": no per-relay NIP-77 sets; each full audit round downloads the ids of every relay again (about 3.1 TB per round at 1.4 billion events, estimate); relay presence, overlap and arrival spread will show "not recorded"
 1 error, 1 warning. Nothing was started.
 $ bigbrotr config check --json | jq '.errors[0]'
 { "key": "resources.connections", "value": 6000, "rule": "collect-share",

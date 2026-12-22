@@ -15,4 +15,4 @@ Depends on: #2003
 - [ ] `rebuild::drop_removed_asks` (real engines, a table with two pruned months): outside a terminal with no `--confirm` it exits 2, prints `bigbrotr rebuild relay_day --drop-removed --confirm=relay_day`, and the table is unchanged
 - [ ] `rebuild::drop_removed_plan`: the plan names the two months and the count of rows in them, equal to the test's own SQL; `--dry-run` prints it and changes nothing
 - [ ] `rebuild::drop_removed_confirmed`: with `--confirm=relay_day` the rebuilt table has no row of the two months, and every other month equals its value before
-- [ ] `rebuild id_index --drop-removed` exits 2; `rebuild relay_day --drop-removed` with no removed month rebuilds with no question
+- [ ] `rebuild::drop_removed_only_for_statistics`: `rebuild id_index --drop-removed` exits 2; `rebuild relay_day --drop-removed` with no removed month rebuilds with no question

@@ -13,5 +13,5 @@ Lane: store-ops, app
 **Acceptance**
 - [ ] `doctor::report_holds_four_documents` (real engines): `doctor --report` validates against `schema json doctor report`, and its `doctor`, `status`, `status census` and `config check` parts equal the documents of the four commands at the same instant, but the relay list
 - [ ] `doctor::report_has_no_secret`: with markers in every secret file, in both target URLs, in the engine passwords and in a relay URL, no byte of a marker is in the report
-- [ ] `doctor --report` with a problem exits 3 and still prints the whole document
-- [ ] `.github/ISSUE_TEMPLATE/operator.md` exists and names `bigbrotr doctor --report > report.json`
+- [ ] `doctor::report_with_a_problem`: `doctor --report` with a problem exits 3 and still prints the whole document
+- [ ] `process::operator_issue_form`: `.github/ISSUE_TEMPLATE/operator.md` exists and names `bigbrotr doctor --report > report.json`
