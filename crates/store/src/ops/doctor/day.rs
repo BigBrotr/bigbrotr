@@ -5,6 +5,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::calendar;
+use crate::ops::OFF_DAYS;
 use crate::ops::prune::Run;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
@@ -174,7 +175,7 @@ pub(super) async fn parts(
                     "SELECT bitShiftRight(reinterpretAsUInt64(id), {}) AS b, count() FROM {table} WHERE {} \
                      GROUP BY b ORDER BY b",
                     span.shift,
-                    Days { keys, ..days }.rows()
+                    read_rows(check, Days { keys, ..days })
                 ),
                 memory,
             ))
@@ -194,17 +195,27 @@ pub(super) async fn parts(
     Ok(parts)
 }
 
+/// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
+/// insert days with provenance `off` (`OFF_DAYS`): their bodies have no sighting by design. Each read of the check
+/// reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
+fn read_rows(check: Invariant, days: Days) -> String {
+    match check {
+        Invariant::SightingsWithoutEvent => days.rows(),
+        Invariant::EventsWithoutSighting => format!("{} AND ins NOT IN ({OFF_DAYS})", days.rows()),
+    }
+}
+
 /// The keys `(created_at, id)` that break `check` on the days of `days`. Each fault belongs to one day, so the days
 /// read one at a time or as one range give the same keys, and the stored days, the open days and `--full` count each
 /// fault once:
 /// - `sightings_without_event`: a key whose first sighting is on a day of the range and that has no body.
-/// - `events_without_sighting`: a body of a day of the range that has no sighting. Its sightings can have a later day:
-///   an epoch whose `events` step landed and whose transaction did not is sent again by the next writer, with the
-///   insert day of its new seal (`chain::many_months_stopped_between_partitions`).
+/// - `events_without_sighting`: a body of a day of the range with provenance `all` that has no sighting. Its sightings
+///   can have a later day: an epoch whose `events` step landed and whose transaction did not is sent again by the next
+///   writer, with the insert day of its new seal (`chain::many_months_stopped_between_partitions`).
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
-    let (rows, part) = (days.rows(), days.partition());
+    let (rows, part) = (read_rows(check, days), days.partition());
     match check {
         Invariant::SightingsWithoutEvent => format!(
             "SELECT created_at, id FROM sightings \

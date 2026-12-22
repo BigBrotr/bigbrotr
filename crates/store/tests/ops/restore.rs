@@ -449,22 +449,12 @@ async fn refuses_non_empty() {
     clean(&target).await;
 }
 
-/// `events_without_sighting` of `doctor` on `db`.
-async fn without_sighting(db: &TempDb) -> u64 {
-    doctor::run_with(db.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap()
-        .invariants
-        .unwrap()
-        .events_without_sighting
-}
-
 // Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
 // event written after `sightings` was copied and before `events` is in the backup with no sighting; restore removes
 // it, counts it in `orphans_removed`, and marks its insert day for each of the four locators; an event without a
-// sighting on a later insert day whose provenance was `off` stays; without that one, `events_without_sighting` of
-// `doctor` is 0. Source of truth: the two events planted here in the pause of the backup, and the cut
-// (`epoch.ins` of the manifest).
+// sighting on a later insert day whose provenance was `off` stays, and `doctor` leaves that day out: it counts 0
+// `events_without_sighting` and exits 0. Source of truth: the two events planted here in the pause of the backup,
+// the `off` row planted with them, and the cut (`epoch.ins` of the manifest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removes_events_without_sighting() {
     let a = seeded().await;
@@ -550,16 +540,18 @@ async fn removes_events_without_sighting() {
         assert!(marks.contains(&(locator.to_owned(), cut)), "{marks:?}");
         assert!(!marks.contains(&(locator.to_owned(), cut + 1)), "{marks:?}");
     }
-    // `doctor` of v0.3 counts every event without a sighting, the day of provenance `off` too: the one it counts is the
-    // event kept on that day. Without it the invariant is 0: the restore left no other.
-    assert_eq!(without_sighting(&b).await, 1);
-    b.clickhouse()
-        .query("DELETE FROM events WHERE id = unhex(?)")
-        .bind(hex::encode(later.id.0))
-        .execute()
+    // `doctor` leaves out the day of provenance `off` (#2161): the event kept there is no fault, and the restore left
+    // no other, so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
+    let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
         .await
         .unwrap();
-    assert_eq!(without_sighting(&b).await, 0);
+    assert_eq!(doc.invariants.unwrap().events_without_sighting, 0);
+    assert_eq!(
+        OpsReport::Doctor(Box::new(doc.clone())).exit_code(),
+        0,
+        "{:?}",
+        doc.findings
+    );
     clean(&target).await;
 }
 
