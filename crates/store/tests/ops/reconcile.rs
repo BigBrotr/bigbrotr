@@ -131,10 +131,10 @@ fn repaired(i: &Invariants) -> [u64; 3] {
 
 /// Property: a history cursor below every window that the closed sessions of its relay wrote moves up to the nearest
 /// `t_from` above it, or to no position with no window above (no session at all, or only windows below it); a cursor
-/// inside a window does not move; an `open` row
-/// and an empty window prove nothing; a live cursor after W moves to W; the relays argument limits the run; a second
-/// run moves nothing; doctor then finds no cursor beyond what is acknowledged. Source of truth: the positions below,
-/// from docs/spec/data.md#sessions by hand, and `bigbrotr doctor`.
+/// inside a window does not move; an `open` row and an empty window prove nothing; a live cursor after W moves to W;
+/// the relays argument limits the run; a second run moves nothing. Doctor counts the cursors that reconcile moves, one
+/// for one, and none after it. Source of truth: the positions below, from docs/spec/data.md#sessions by hand, and
+/// `bigbrotr doctor`.
 #[tokio::test]
 async fn cursor_moves_back_to_sessions() {
     let db = TempDb::new().await;
@@ -175,12 +175,10 @@ async fn cursor_moves_back_to_sessions() {
     set_pos(&db, r[6], Stream::History, 700).await;
     set_pos(&db, r[5], Stream::Live, W_MS + 5_000).await;
     set_pos(&db, r[0], Stream::Live, W_MS - 1).await;
-    // r2 and r6 are not counted: doctor checks only that a window starts at or below a history cursor, and a gap
-    // between two windows, or a window below the cursor, passes that check. reconcile moves them all the same.
     assert_eq!(
         repaired(&doctor(&db).await),
-        [4, 0, 0],
-        "r1, r3, r4 and the live cursor of r5"
+        [6, 0, 0],
+        "doctor counts what reconcile moves: r1, r2, r3, r4, r6 and the live cursor of r5"
     );
 
     // collect's start repair: only the relays it names.
@@ -215,6 +213,60 @@ async fn cursor_moves_back_to_sessions() {
 
     let again = reconcile::cursors(db.store(), None).await.unwrap();
     assert_eq!((again.checked, again.back.len()), (6, 0));
+}
+
+/// Property (largest input): the cursors of 12,000 relays, more than one query text takes, each at the largest
+/// position. The relays with an even id have a closed window whose last second is that position, the others none:
+/// doctor counts the others, reconcile moves exactly them to no position, and doctor then counts none. Source of truth:
+/// the relays, windows and positions written here with SQL, and the cursors read back with SQL.
+#[tokio::test]
+async fn cursors_of_many_relays() {
+    const RELAYS: u64 = 12_000;
+    let db = TempDb::new().await;
+    commit(&db, Vec::new(), Vec::new()).await;
+    let pg = db.postgres();
+    pg.batch_execute(&format!(
+        "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+         SELECT 'wss://many' || n || '.example.com', 1, 'import', 'active', now(), now(), 'import:1' \
+         FROM generate_series(1, {RELAYS}) AS n; \
+         INSERT INTO cursor (relay, stream, pos) SELECT id, 'history', {} FROM relay",
+        i64::MAX
+    ))
+    .await
+    .unwrap();
+    let ids: Vec<u32> = pg
+        .query("SELECT id FROM relay WHERE id % 2 = 0", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| u32::try_from(r.get::<_, i32>(0)).unwrap())
+        .collect();
+    assert_eq!(ids.len(), 6_000);
+    let (first, last) = (ids.iter().min().unwrap(), ids.iter().max().unwrap());
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status) \
+             SELECT number, number, 'anon', 'req', 0, {}, now64(3), now64(3), 'ok' \
+             FROM numbers({first}, {last} - {first} + 1) WHERE number % 2 = 0",
+            1_u64 << 63
+        ))
+        .execute()
+        .await
+        .unwrap();
+
+    assert_eq!(doctor(&db).await.cursors_beyond_acknowledged, 6_000);
+    let moved = reconcile::cursors(db.store(), None).await.unwrap();
+    assert_eq!((moved.checked, moved.back.len()), (RELAYS, 6_000));
+    let row = pg
+        .query_one(
+            "SELECT count(*) FILTER (WHERE relay % 2 = 0 AND pos = $1), \
+             count(*) FILTER (WHERE relay % 2 = 1 AND pos IS NULL) FROM cursor",
+            &[&i64::MAX],
+        )
+        .await
+        .unwrap();
+    assert_eq!((row.get(0), row.get(1)), (6_000_i64, 6_000_i64));
+    assert_eq!(doctor(&db).await.cursors_beyond_acknowledged, 0);
 }
 
 /// The rows of every table of both engines; ClickHouse counts with FINAL, so that a background merge of repeated keys

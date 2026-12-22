@@ -28,7 +28,7 @@ use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::bulk::{self, Ids};
 use super::{Facts, Hooks};
 use crate::disk::DiskFreeMin;
-use crate::migrations::secret::read_secret;
+use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::backup_proof;
 use crate::{Error, Store, ch_error, pg_error};
@@ -208,11 +208,6 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
         .map(str::to_owned)
         .map_err(|_| refused("not UTF-8 text".to_owned()))
 }
-
-/// `O_NONBLOCK` of Linux on x86_64 and aarch64, as `migrations::secret` takes it: std names no open flag, and the
-/// workspace takes no `libc` for one constant. The open of a FIFO returns at once instead of waiting for a writer; a
-/// regular file reads the same with it.
-const O_NONBLOCK: i32 = 0o4000;
 
 /// The bytes of the checked configuration file `path`, which the check of the app has read once already
 /// (`read_regular`); a missing file is a refusal too.
@@ -663,6 +658,23 @@ pub(crate) async fn manifests(target: &Target) -> Result<(Vec<Manifest>, Vec<Str
     }
     complete.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((complete, incomplete))
+}
+
+/// The backup of `all` (`manifests`) that `id` names: the one with this id, else the newest one with this tag
+/// (docs/spec/cli.md#backup). With none, exit 4; `list` is the command that prints the backups at `target`.
+pub(crate) fn named<'a>(
+    all: &'a [Manifest],
+    id: &str,
+    target: &Target,
+    list: &str,
+) -> Result<&'a Manifest, Error> {
+    all.iter()
+        .find(|m| m.id == id)
+        .or_else(|| all.iter().rev().find(|m| m.tag.as_deref() == Some(id)))
+        .ok_or_else(|| Error::BackupNotFound {
+            detail: format!("no complete backup {id} at {}", target.shown()),
+            fix: format!("bigbrotr {list} names the complete backups"),
+        })
 }
 
 /// A `BACKUP` of a killed run goes on in ClickHouse after its process and its job lock ended (measured on 26.8.59.11);

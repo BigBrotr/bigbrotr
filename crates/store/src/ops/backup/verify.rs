@@ -1,8 +1,9 @@
 //! `bigbrotr backup verify` (docs/spec/deploy.md#backup-verify, docs/spec/cli.md#backup): under the job lock `backup`,
 //! one partition of a backup restored with its chain of pieces into the scratch database `<record>_verify`, counted,
 //! checked file by file and on a sample of ids and signatures, proven in `backup_proof`, and dropped; then the
-//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted. The space it takes is
-//! one partition, never the whole backup, and it starts only with that room above the history guard.
+//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted, and its config files
+//! looked up at the target. The space it takes is one partition, never the whole backup, and it starts only with that
+//! room above the history guard.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{Manifest, PostgresFile, TableEntry};
 use super::target::{Target, failed, safe_segment};
-use super::{Lock, manifests};
+use super::{Lock, manifests, named};
 use crate::Engine;
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::governor::{self, Bulk};
@@ -60,12 +61,15 @@ pub enum Scope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerifyDoc {
     pub format: VerifyFormat,
-    /// Every proof of this run passed.
+    /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
     /// The backup id.
     pub backup: String,
     pub partitions: Vec<PartitionProof>,
     pub postgres: Vec<PostgresProof>,
+    /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
+    /// restores without them, the settings do not.
+    pub config_missing: Vec<String>,
     /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
     pub cycle: u32,
     pub cycle_done: u64,
@@ -211,19 +215,12 @@ async fn act(
 ) -> Result<Ended, Error> {
     let (all, _) = manifests(target).await?;
     let m = match id {
-        None => all.last(),
-        Some(id) => all
-            .iter()
-            .find(|m| m.id == id || m.tag.as_deref() == Some(id)),
-    }
-    .ok_or_else(|| Error::BackupFailed {
-        detail: match id {
-            None => "no complete backup at the target; nothing was restored".to_owned(),
-            Some(id) => format!("no complete backup {id} at the target; nothing was restored"),
-        },
-        fix: "bigbrotr backup list names the complete backups; bigbrotr backup run makes one"
-            .to_owned(),
-    })?;
+        Some(id) => named(&all, id, target, "backup list")?,
+        None => all.last().ok_or_else(|| Error::BackupFailed {
+            detail: "no complete backup at the target; nothing was restored".to_owned(),
+            fix: "bigbrotr backup run makes one".to_owned(),
+        })?,
+    };
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
     m.same_schema_files()?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
@@ -256,6 +253,7 @@ async fn verify(
         backup: m.id.clone(),
         partitions: Vec::new(),
         postgres: Vec::new(),
+        config_missing: Vec::new(),
         cycle: 0,
         cycle_done: 0,
         cycle_total: 0,
@@ -286,7 +284,16 @@ async fn verify(
         doc.partitions.push(proof);
     }
     doc.postgres = postgres(lock.pg(), target, m).await?;
-    doc.ok &= doc.postgres.iter().all(|p| p.ok);
+    for rel in &m.config {
+        if target
+            .get(&format!("backups/{}/{rel}", m.id))
+            .await?
+            .is_none()
+        {
+            doc.config_missing.push(rel.clone());
+        }
+    }
+    doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
     cycle(lock.pg(), m, &mut doc).await?;
     Ok(Ended::Done(doc))
 }
@@ -650,7 +657,7 @@ async fn postgres(
         .await
         .map_err(pg_error("begin the PostgreSQL proof"))?;
     let loaded = async {
-        let live = scratch_schema(pg, m, PG_SCRATCH).await?;
+        let live = scratch_schema(pg, m.schema.postgres, PG_SCRATCH).await?;
         copy_files(pg, &live, &files).await
     }
     .await;
@@ -689,12 +696,12 @@ async fn postgres(
     Ok(out)
 }
 
-/// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to the version of `m`, and the
+/// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to `version`, and the
 /// search path set to it for the rest of the transaction. Returns the schema of the store, whose tables give the form
 /// of a table that no migration makes (the ledger).
 async fn scratch_schema(
     pg: &tokio_postgres::Client,
-    m: &Manifest,
+    version: u32,
     schema: &str,
 ) -> Result<String, Error> {
     let at = || pg_error("make the scratch schema");
@@ -710,25 +717,16 @@ async fn scratch_schema(
     .map_err(at())?;
     for mig in migrations::list(Engine::Postgres)
         .iter()
-        .filter(|mig| mig.version <= m.schema.postgres)
+        .filter(|mig| mig.version <= version)
     {
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
-    // A scratch copy is no live table: no trigger of the migrations acts on it. The fence of `batch`
-    // (trigger batch_fence) takes the schema lock of the live database, so beside a `migrate` it would refuse the
-    // copy, and before one it would hold that `migrate` off until the proof ends.
-    let fired = pg
-        .query(
-            "SELECT DISTINCT format('ALTER TABLE %I DISABLE TRIGGER USER', c.relname) FROM pg_trigger t \
-             JOIN pg_class c ON c.oid = t.tgrelid \
-             WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal",
-            &[],
-        )
+    // The fence of `batch` takes the schema lock of the live database, so beside a `migrate` it would refuse the copy,
+    // and before one it would hold that `migrate` off until the proof ends. Every other trigger acts on the copy as it
+    // acts on the rows of a restore.
+    pg.batch_execute("ALTER TABLE batch DISABLE TRIGGER batch_fence")
         .await
         .map_err(at())?;
-    for row in fired {
-        pg.batch_execute(row.get(0)).await.map_err(at())?;
-    }
     Ok(live)
 }
 
@@ -895,11 +893,20 @@ impl VerifyDoc {
                 p.detail.as_deref().unwrap_or_default()
             ));
         }
+        for rel in &self.config_missing {
+            s.push_str(&format!(
+                "config       {rel} is missing at the target {}\n",
+                marks.of(false)
+            ));
+        }
+        let record = self.partitions.iter().all(|p| p.ok) && self.postgres.iter().all(|p| p.ok);
         s.push_str(&format!(
             "{} {} · scratch dropped · cycle {} of {} partitions\n",
             marks.of(self.ok),
             if self.ok {
                 "restorable"
+            } else if record {
+                "the record is restorable, its config files are not: the next backup run copies them again"
             } else {
                 "not restorable: the next backup run starts a new base"
             },
@@ -912,8 +919,59 @@ impl VerifyDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Wait, fits, room_on};
+    use super::{PG_SCRATCH, Wait, fits, room_on, scratch_schema};
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
+    use crate::testkit::TempDb;
+
+    // Property (docs/spec/deploy.md#upgrade): in the scratch schema of the PostgreSQL proof only the trigger
+    // `batch_fence` is off. Every other trigger of the schema is on and acts on the copy alone: a row in the copy of
+    // `wanted` is counted in the copy of `wanted_count`, never in the live one, which the governor reads. Source of
+    // truth: `pg_trigger` of the live schema of the same database, which `migrate` made, less that one name; the counts
+    // read by SQL.
+    #[tokio::test]
+    async fn only_the_fence_is_off_in_the_scratch_schema() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        let triggers = async |schema: &str| -> Vec<(String, bool)> {
+            pg.query(
+                "SELECT c.relname || '.' || t.tgname, t.tgenabled <> 'D' FROM pg_trigger t \
+                 JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND NOT t.tgisinternal ORDER BY 1",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect()
+        };
+        pg.batch_execute("BEGIN").await.unwrap();
+        let live = scratch_schema(pg, u32::MAX, PG_SCRATCH).await.unwrap();
+        let mut want = triggers(&live).await;
+        assert!(want.iter().all(|(_, on)| *on), "{want:?}");
+        let fence = want
+            .iter_mut()
+            .find(|(name, _)| name == "batch.batch_fence")
+            .unwrap();
+        fence.1 = false;
+        assert!(
+            want.iter()
+                .any(|(name, on)| *on && name == "wanted.wanted_added")
+        );
+        assert_eq!(triggers(PG_SCRATCH).await, want);
+        pg.batch_execute(
+            "ALTER TABLE wanted DROP CONSTRAINT wanted_relay_fkey; \
+             INSERT INTO wanted (id, relay, at) VALUES ('\\x01', 7, now())",
+        )
+        .await
+        .unwrap();
+        for (schema, counted) in [(PG_SCRATCH, 1), (live.as_str(), 0)] {
+            let sql = format!("SELECT count(*) FROM {schema}.wanted_count");
+            let rows: i64 = pg.query_one(&sql, &[]).await.unwrap().get(0);
+            assert_eq!(rows, counted, "{schema}");
+        }
+        pg.batch_execute("ROLLBACK").await.unwrap();
+    }
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
