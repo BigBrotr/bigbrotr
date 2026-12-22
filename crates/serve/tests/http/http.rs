@@ -1,0 +1,1007 @@
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use axum::Router;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::StatusCode;
+use bigbrotr_core::EventId;
+use bigbrotr_core::nip19::Input;
+use bigbrotr_core::url::canonical;
+use bigbrotr_query::{Budget, ReadError};
+use bigbrotr_serve::http::{self, App, Asked, Document, Problem, Relay, Routes, link, params};
+use bigbrotr_store::chain::Wall;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::repair;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::common::{Answer, app, bare, get, send, start};
+
+/// The insert day of the fixture: 2026-11-28.
+const INS: i32 = 20_785;
+const AUTHOR: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
+
+/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
+/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
+/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
+const ANSWER: Budget = Budget {
+    max_time: Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
+
+/// Three events of one author, one second apart, with their locators.
+async fn events(db: &TempDb) {
+    let rows: Vec<String> = (1..=3)
+        .map(|i| {
+            format!(
+                "(1, unhex('{AUTHOR}'), {}, unhex('{:064x}'), unhex(repeat('00', 64)), [['t', 'a,b']], 'text', 4, 'full', {INS})",
+                1_796_000_000 + i, i
+            )
+        })
+        .collect();
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+        rows.join(", ")
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    for l in [
+        Locator::IdIndex,
+        Locator::Tags,
+        Locator::ByTime,
+        Locator::ByAuthor,
+    ] {
+        marked_day::mark(db.postgres(), l, INS, SystemTime::now())
+            .await
+            .unwrap();
+    }
+    repair::rebuild_marked(db.store()).await.unwrap();
+}
+
+/// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.
+#[utoipa::path(method(get, post), path = "/v1/probe/events")]
+async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Value>, Problem> {
+    let page = app
+        .query
+        .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
+        .await?;
+    Ok(Document(json!({
+        "ids": page.items.iter().map(|e| &e.event.id).collect::<Vec<_>>(),
+        "next": page.next.map(|c| c.to_string()),
+        "as_of_ms": page.as_of_ms,
+    })))
+}
+
+#[utoipa::path(get, path = "/v1/probe/events/{id}")]
+async fn event(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
+    let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
+    Ok(Document(app.query.event(&Input::Hex(id)).await?))
+}
+
+/// The filter as the extractor read it, with no read of an engine.
+#[utoipa::path(method(get, post), path = "/v1/probe/asked")]
+async fn echo(asked: Asked) -> Document<Value> {
+    Document(json!({"filter": asked.filter.canonical()}))
+}
+
+// Property: each of the six relays of the specification, read from the registry, resolves with each of its
+// sub-resources to its own route, whatever its path looks like, and every link that the answer holds leads back to the
+// same relay. Source of truth: the `relay` rows that `relay_block` stored, and the test of docs/spec/api.md#relay-path.
+#[tokio::test]
+async fn relay_path_vs_subresource() {
+    #[utoipa::path(get, path = "/v1/relays/{relay}")]
+    async fn relay(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({
+            "route": "relay",
+            "url": relay.as_str(),
+            "links": {
+                "relay": link("/v1/relays", &relay, None),
+                "sessions": link("/v1/relays", &relay, Some("sessions")),
+                "checks": link("/v1/relays", &relay, Some("checks")),
+                "docs": link("/v1/relays", &relay, Some("docs")),
+                "docs/ab01": link("/v1/relays", &relay, Some("docs/ab01")),
+                "stats": link("/v1/stats/relays", &relay, None),
+            },
+        }))
+    }
+    #[utoipa::path(get, path = "/v1/relays/{relay}/-/sessions")]
+    async fn sessions(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({"route": "sessions", "url": relay.as_str()}))
+    }
+    #[utoipa::path(get, path = "/v1/relays/{relay}/-/checks")]
+    async fn checks(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({"route": "checks", "url": relay.as_str()}))
+    }
+    #[utoipa::path(get, path = "/v1/relays/{relay}/-/docs")]
+    async fn docs(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({"route": "docs", "url": relay.as_str()}))
+    }
+    #[utoipa::path(get, path = "/v1/relays/{relay}/-/docs/{sha256}")]
+    async fn version(
+        Relay(relay): Relay,
+        Path((_, sha256)): Path<(String, String)>,
+    ) -> Document<Value> {
+        Document(json!({"route": format!("docs/{sha256}"), "url": relay.as_str()}))
+    }
+    #[utoipa::path(get, path = "/v1/relays/counts")]
+    async fn counts() -> Document<Value> {
+        Document(json!({"route": "counts"}))
+    }
+    #[utoipa::path(get, path = "/v1/stats/relays/{relay}")]
+    async fn stats(Relay(relay): Relay) -> Document<Value> {
+        Document(json!({"route": "stats", "url": relay.as_str()}))
+    }
+
+    // no route of this test reads the record: the PostgreSQL half of the schema is enough
+    let db = TempDb::unmigrated().await;
+    db.postgres()
+        .batch_execute(include_str!(
+            "../../../../migrations/postgres/0001_record.sql"
+        ))
+        .await
+        .unwrap();
+    let registry = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for url in [
+        "wss://example.com",
+        "wss://example.com/checks",
+        "wss://example.com/-/checks",
+        "wss://example.com/%2D",
+        "wss://example.com/%5B",
+        "ws://[2606:4700:4700::1111]:7777/nostr",
+    ] {
+        registry
+            .relay_block(&canonical(url).unwrap(), &Wall)
+            .await
+            .unwrap();
+    }
+    let stored: Vec<String> = db
+        .postgres()
+        .query("SELECT url FROM relay ORDER BY id", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(stored.len(), 6, "{stored:?}");
+
+    let api = Routes::default()
+        .add(__path_relay, relay)
+        .add(__path_sessions, sessions)
+        .add(__path_checks, checks)
+        .add(__path_docs, docs)
+        .add(__path_version, version)
+        .add(__path_counts, counts)
+        .add(__path_stats, stats);
+    // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
+    let web = Router::new().route(
+        "/relays/{relay}",
+        axum::routing::get(async |Relay(relay): Relay| relay.as_str().to_owned()),
+    );
+    let addr = start(bare(&db).await, api, web).await;
+
+    let mut paths = BTreeSet::new();
+    for url in &stored {
+        let relay = canonical(url).unwrap();
+        let first = get(addr, &link("/v1/relays", &relay, None)).await.json();
+        assert_eq!(
+            (&first["route"], &first["url"]),
+            (&json!("relay"), &json!(url))
+        );
+        for (route, path) in first["links"].as_object().unwrap() {
+            let path = path.as_str().unwrap();
+            let answer = get(addr, path).await;
+            assert_eq!(answer.status, 200, "{path}");
+            let answer = answer.json();
+            assert_eq!(answer["route"], json!(route), "{path}");
+            assert_eq!(answer["url"], json!(url), "{path}");
+            assert!(paths.insert(path.to_owned()), "two meanings: {path}");
+        }
+        let page = get(addr, &link("/relays", &relay, None)).await;
+        assert_eq!(page.text(), url);
+    }
+
+    // a literal route beside the relays, and what is no relay: never another relay, never another route
+    assert_eq!(
+        get(addr, "/v1/relays/counts").await.json()["route"],
+        "counts"
+    );
+    for absent in [
+        "/v1/relays/relay",
+        "/v1/relays/relay/-/checks",
+        "/v1/relays/wss",
+        "/v1/relays/wss/",
+        "/v1/relays/wss/EXAMPLE.com",
+        "/v1/relays/wss/example.com/",
+        "/v1/relays/wss/example.com//checks",
+        "/v1/relays/wss%2Fexample.com",
+        "/v1/relays/wss/example.com%2F-%2Fchecks",
+        "/v1/relays/wss/example.com/-/nothing",
+        "/v1/relays/wss/example.com/-/checks/",
+        "/v1/relays/wss/example.com/-",
+        "/v1/relays/wss/example.com/-/counts",
+        "/relays/wss/example.com/-/checks",
+    ] {
+        let answer = get(addr, absent).await;
+        assert_eq!(answer.status, 404, "{absent}: {}", answer.text());
+    }
+}
+
+/// The `(type, status)` pairs of the first table of docs/spec/api.md#errors, the types of the API.
+fn documented_types() -> BTreeSet<(String, u16)> {
+    let section = include_str!("../../../../docs/spec/api.md")
+        .split("<a id=\"errors\"></a>")
+        .nth(1)
+        .unwrap();
+    let table = section.split("| type | status | When |").nth(1).unwrap();
+    table
+        .lines()
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let mut cells = l.split('|').skip(1).map(str::trim);
+            let name = cells.next().unwrap().trim_matches('`').to_owned();
+            (name, cells.next().unwrap().parse().unwrap())
+        })
+        .collect()
+}
+
+// Property: every type of the specification comes with its status and its headers, as a problem document that names
+// the id of its request, and with input cut at 256 characters. Source of truth: the table of docs/spec/api.md#errors;
+// the seven cases that this build can meet are met on the engines, by a request.
+#[tokio::test]
+async fn problem_types() {
+    /// The types that no code of this build reaches yet (access and quotas, a filter this installation cannot
+    /// answer), and an engine that does not answer.
+    #[utoipa::path(get, path = "/v1/probe/problem/{name}")]
+    async fn problem(Path(name): Path<String>) -> Problem {
+        match name.as_str() {
+            "token-required" => Problem::token_required(),
+            "rate-limited" => Problem::rate_limited(7),
+            "busy" => Problem::busy(7),
+            "store" => ReadError::Store(bigbrotr_store::Error::Timeout {
+                at: "SELECT 'secret-of-the-record'".to_owned(),
+                after_s: 5,
+            })
+            .into(),
+            _ => ReadError::InvalidFilter {
+                status: 422,
+                errors: Vec::new(),
+            }
+            .into(),
+        }
+    }
+    #[utoipa::path(get, path = "/v1/probe/broad")]
+    async fn broad(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<u64>, Problem> {
+        let budget = Budget {
+            max_rows_to_read: 1,
+            ..ANSWER
+        };
+        Ok(Document(
+            app.query.count(&asked.filter, budget).await?.count,
+        ))
+    }
+
+    let db = TempDb::new().await;
+    events(&db).await;
+    let api = Routes::default()
+        .add(__path_problem, problem)
+        .add(__path_broad, broad)
+        .add(__path_list, list)
+        .add(__path_event, event);
+    let addr = start(app(&db).await, api, Router::new()).await;
+
+    let long = "é".repeat(300);
+    let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.ok()["next"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = format!("{{\"#t\":[\"{}\"]}}", "x".repeat(64 * 1024));
+    let mut answers = vec![
+        send(
+            addr,
+            "GET",
+            &format!("/v1/probe/events?{}=1", "%C3%A9".repeat(300)),
+            &[],
+            "",
+        )
+        .await,
+        get(addr, "/v1/probe/problem/unanswerable").await,
+        get(addr, &format!("/v1/probe/events?%23t=c&cursor={next}")).await,
+        get(addr, "/v1/probe/problem/token-required").await,
+        get(addr, &format!("/v1/probe/events/{MISSING}")).await,
+        send(addr, "POST", "/v1/probe/events", &[], &body).await,
+        get(addr, "/v1/probe/broad?kinds=1").await,
+        get(addr, "/v1/probe/problem/rate-limited").await,
+        get(addr, "/v1/probe/problem/busy").await,
+        get(addr, "/v1/probe/problem/store").await,
+    ];
+    // a miss is no 404 while the index of a day is rebuilt
+    marked_day::mark(db.postgres(), Locator::IdIndex, INS, SystemTime::now())
+        .await
+        .unwrap();
+    answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+
+    let mut met = BTreeSet::new();
+    for answer in &answers {
+        let doc = answer.json();
+        let name = doc["type"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("/docs/problems#")
+            .unwrap();
+        assert_eq!(doc["format"], "bigbrotr.problem/1");
+        assert_eq!(doc["status"], json!(answer.status), "{name}");
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/problem+json"),
+            "{name}"
+        );
+        assert_eq!(
+            doc["request_id"].as_str(),
+            answer.header("x-request-id"),
+            "{name}"
+        );
+        assert_eq!(doc["request_id"].as_str().unwrap().len(), 26);
+        assert_eq!(answer.header("cache-control"), Some("no-store"), "{name}");
+        assert_eq!(
+            answer.header("x-content-type-options"),
+            Some("nosniff"),
+            "{name}"
+        );
+        assert_eq!(
+            answer.header("vary"),
+            Some("authorization, cookie, accept-encoding, origin"),
+            "{name}"
+        );
+        let waits = ["rate-limited", "index-incomplete", "busy"].contains(&name);
+        assert_eq!(answer.header("retry-after").is_some(), waits, "{name}");
+        assert_eq!(
+            answer.header("www-authenticate").is_some(),
+            name == "token-required"
+        );
+        assert!(!answer.text().contains("secret-of-the-record"));
+        met.insert((name.to_owned(), answer.status));
+    }
+    // the query core still gives the two refusals of a well-formed filter the type `invalid-filter`, with the status of
+    // the table: docs/spec/api.md#names has the row of the cut, the list of names of docs/spec/web.md that of the search
+    let mut documented = documented_types();
+    for later in ["cut-not-kept", "search-unavailable"] {
+        assert!(
+            documented.remove(&(later.to_owned(), 422)),
+            "{later} has no row"
+        );
+    }
+    documented.insert(("invalid-filter".to_owned(), 422));
+    assert_eq!(met, documented);
+
+    let echoed = &answers[0].json()["errors"][0]["field"];
+    assert_eq!(
+        echoed.as_str().unwrap(),
+        long.chars().take(256).collect::<String>()
+    );
+}
+
+// Property: two answers that state the same facts at two times have one weak etag, a changed fact has another, and a
+// reader that sends the tag back gets `304` with no body. Source of truth: docs/spec/api.md#conventions and the weak
+// comparison of RFC 9110, 13.1.2.
+#[tokio::test]
+async fn etag_304() {
+    #[utoipa::path(method(get, post), path = "/v1/probe/doc")]
+    async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
+        let pairs = params::pairs(&query.unwrap()).unwrap();
+        Document(
+            json!({"fact": pairs[0].1, "nested": {"as_of_ms": 1}, "as_of_ms": pairs[1].1.parse::<i64>().unwrap()}),
+        )
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default().add(__path_doc, doc);
+    let addr = start(bare(&db).await, api, Router::new()).await;
+
+    let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
+    let later = get(addr, "/v1/probe/doc?fact=a&at=1796000009999").await;
+    let changed = get(addr, "/v1/probe/doc?fact=b&at=1796000000000").await;
+    let tag = first.header("etag").unwrap().to_owned();
+    assert!(tag.starts_with("W/\"") && tag.ends_with('"'), "{tag}");
+    assert_ne!(first.body, later.body);
+    assert_eq!(later.header("etag"), Some(tag.as_str()));
+    assert_ne!(changed.header("etag"), Some(tag.as_str()));
+    assert_eq!(first.header("content-type"), Some("application/json"));
+    assert_eq!(first.header("x-bigbrotr-as-of-ms"), Some("1796000000000"));
+
+    let strong = tag.trim_start_matches("W/");
+    let known = "/v1/probe/doc?fact=a&at=1796000005555";
+    for (method, sent, status) in [
+        ("GET", tag.clone(), 304),
+        ("GET", strong.to_owned(), 304),
+        ("GET", format!("\"other\", {tag}"), 304),
+        ("GET", "*".to_owned(), 304),
+        ("HEAD", tag.clone(), 304),
+        ("GET", "\"other\"".to_owned(), 200),
+        ("GET", String::new(), 200),
+        ("POST", tag.clone(), 200),
+    ] {
+        let answer = send(
+            addr,
+            method,
+            known,
+            &[&format!("if-none-match: {sent}")],
+            "",
+        )
+        .await;
+        assert_eq!(answer.status, status, "{method} {sent}");
+        assert_eq!(answer.header("etag"), Some(tag.as_str()), "{method} {sent}");
+        assert_eq!(answer.body.is_empty(), status == 304, "{method} {sent}");
+        if status == 304 {
+            assert_eq!(answer.header("content-type"), None);
+            assert!(answer.header("vary").is_some() && answer.header("cache-control").is_some());
+        }
+    }
+
+    // HEAD: the headers of the GET, and no body
+    let head = send(addr, "HEAD", known, &[], "").await;
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    assert_eq!(head.header("etag"), Some(tag.as_str()));
+    assert_eq!(
+        head.header("content-length"),
+        Some(first.body.len().to_string().as_str())
+    );
+    let head = send(addr, "HEAD", "/v1/probe/nothing", &[], "").await;
+    assert_eq!((head.status, head.body.len()), (404, 0));
+}
+
+/// Every log line of the process as JSON text, at every level: one subscriber for the binary, because tracing asks
+/// each callsite once which subscriber wants it.
+fn log() -> Arc<Mutex<Vec<u8>>> {
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    Arc::clone(LOG.get_or_init(|| {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let writer = Lines(Arc::clone(&lines));
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .init();
+        lines
+    }))
+}
+
+// Property: a request leaves one line with its method, the template of its route, its status and its id, and no line
+// of any level holds a byte of its path, its query string or its headers. Source of truth: docs/spec/code.md#logs.
+#[tokio::test]
+async fn log_has_route_template() {
+    #[utoipa::path(get, path = "/v1/probe/events/{id}")]
+    async fn missing(Path(_): Path<String>) -> Problem {
+        Problem::not_found("no event with this reference")
+    }
+    let log = log();
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .add(__path_missing, missing)
+        .add(__path_echo, echo);
+    let web = Router::new().route("/login", axum::routing::get(async || "a page"));
+    let addr = start(bare(&db).await, api, web).await;
+
+    let secret = "nsec1x";
+    let token = "tok3nabc";
+    let bearer = format!("authorization: Bearer {token}");
+    let id = format!("{MISSING}?token={token}&q={secret}");
+    let cases = [
+        (
+            "GET",
+            format!("/login?token={token}&q={secret}"),
+            "GET",
+            "/login",
+            200,
+        ),
+        (
+            "GET",
+            format!("/v1/probe/events/{id}"),
+            "GET",
+            "/v1/probe/events/{id}",
+            404,
+        ),
+        (
+            "GET",
+            format!("/v1/probe/asked?q={secret}"),
+            "GET",
+            "/v1/probe/asked",
+            400,
+        ),
+        (
+            "GET",
+            format!("/{secret}/{token}?token={token}"),
+            "GET",
+            "none",
+            404,
+        ),
+        (
+            "GET",
+            format!("/v1/relays/wss/{secret}%2F{token}"),
+            "GET",
+            "none",
+            404,
+        ),
+        (
+            "DELETE",
+            format!("/login?token={token}"),
+            "DELETE",
+            "/login",
+            405,
+        ),
+        (
+            secret,
+            format!("/login?token={token}"),
+            "other",
+            "/login",
+            405,
+        ),
+    ];
+    for (method, target, word, route, status) in cases {
+        let answer = send(
+            addr,
+            method,
+            &target,
+            &[&bearer, &format!("referer: {secret}")],
+            "",
+        )
+        .await;
+        assert_eq!(answer.status, status, "{method} {target}");
+        let id = answer.header("x-request-id").unwrap();
+        let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .filter(|l| l.contains(id) && l.contains("answered"))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1, "{method} {target}: {lines:?}");
+        let fields = &lines[0]["fields"];
+        assert_eq!(fields["route"], route, "{method} {target}");
+        assert_eq!(fields["method"], word);
+        assert_eq!(fields["status"], json!(status));
+        assert!(fields["ms"].is_u64());
+        assert_eq!(lines[0]["level"], "INFO");
+    }
+    let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    // serve writes the address of the client at the level debug only
+    let with_address: BTreeSet<&str> = text
+        .lines()
+        .filter(|l| l.contains("bigbrotr_serve") && l.contains("127.0.0.1"))
+        .map(|l| {
+            if l.contains("\"level\":\"DEBUG\"") {
+                "debug"
+            } else {
+                l
+            }
+        })
+        .collect();
+    assert_eq!(with_address, BTreeSet::from(["debug"]));
+    for hidden in [secret, token, MISSING, "%2F"] {
+        assert!(!text.contains(hidden), "{hidden} in a log line");
+    }
+}
+
+// Property: a filter as parameters and as a JSON body gives one page and one cursor, on the engines. Source of truth:
+// docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows of the fixture.
+#[tokio::test]
+async fn get_and_post_ask_the_same() {
+    let db = TempDb::new().await;
+    events(&db).await;
+    let addr = start(
+        app(&db).await,
+        Routes::default().add(__path_list, list),
+        Router::new(),
+    )
+    .await;
+    let id = |i: u8| format!("{i:064x}");
+    let post = async |target: &str, body: &str| send(addr, "POST", target, &[], body).await;
+
+    let first = get(addr, "/v1/probe/events?%23t=a,b&limit=2").await.ok();
+    assert_eq!(first["ids"], json!([id(3), id(2)]));
+    let body = r##"{"#t":["a,b"],"limit":2}"##;
+    assert_eq!(post("/v1/probe/events", body).await.ok(), first);
+
+    let next = first["next"].as_str().unwrap();
+    let rest = get(addr, &format!("/v1/probe/events?%23t=a,b&cursor={next}")).await;
+    assert_eq!(rest.ok()["ids"], json!([id(1)]));
+    let rest = post(
+        &format!("/v1/probe/events?cursor={next}"),
+        r##"{"#t":["a,b"]}"##,
+    )
+    .await;
+    assert_eq!(rest.ok()["ids"], json!([id(1)]));
+
+    assert_eq!(
+        get(addr, "/v1/probe/events?%23t=a&%23t=b").await.ok()["ids"],
+        json!([])
+    );
+    for (target, body) in [
+        ("/v1/probe/events?limit=1", "{}"),
+        ("/v1/probe/events?cursor=a&cursor=b", "{}"),
+        ("/v1/probe/events?cursor=", "{}"),
+        ("/v1/probe/events", "[]"),
+        ("/v1/probe/events", "{\"kinds\":[1]} {}"),
+        ("/v1/probe/events", ""),
+    ] {
+        let answer = post(target, body).await;
+        assert_eq!(answer.status, 400, "{target} {body}: {}", answer.text());
+        assert_eq!(answer.json()["type"], "/docs/problems#invalid-filter");
+    }
+}
+
+// Property: a head or a body over its limit, a method a route does not take, and bytes that are no request get their
+// answer or the end of their connection, and serve goes on. Source of truth: the row "HTTP request line and headers"
+// and "POST body" of docs/spec/security.md#input-limits; RFC 9110, 15.5.6 (`allow`).
+#[tokio::test]
+async fn hostile_requests() {
+    let db = TempDb::unmigrated().await;
+    let addr = start(
+        bare(&db).await,
+        Routes::default().add(__path_echo, echo),
+        Router::new(),
+    )
+    .await;
+    let blank = |answer: &Answer, status: u16| {
+        let doc = answer.json();
+        assert_eq!(
+            (answer.status, &doc["type"]),
+            (status, &json!("about:blank")),
+            "{doc}"
+        );
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/problem+json")
+        );
+        assert_eq!(doc["request_id"].as_str(), answer.header("x-request-id"));
+    };
+
+    let longest = format!("/v1/{}", "a".repeat(8 * 1024 - 4));
+    assert_eq!(get(addr, &longest).await.status, 404);
+    blank(&get(addr, &format!("{longest}a")).await, 414);
+    let header = |n: usize| format!("x-long: {}", "a".repeat(n));
+    assert_eq!(
+        send(addr, "GET", "/v1/x", &[&header(16_000)], "")
+            .await
+            .status,
+        404
+    );
+    blank(
+        &send(addr, "GET", "/v1/x", &[&header(16 * 1024)], "").await,
+        431,
+    );
+    blank(
+        &send(addr, "GET", "/v1/x", &[&header(63 * 1024)], "").await,
+        431,
+    );
+
+    // no request exists yet: the answer of the HTTP library
+    let lines: Vec<&str> = std::iter::repeat_n("x-line: 1", 101).collect();
+    for (answer, status) in [
+        (send(addr, "GET", "/v1/x", &lines, "").await, 431),
+        (send(addr, "G@T", "/v1/x", &[], "").await, 400),
+    ] {
+        assert_eq!((answer.status, answer.body.len()), (status, 0));
+        assert_eq!(answer.header("x-request-id"), None);
+    }
+
+    let answer = send(addr, "DELETE", "/v1/probe/asked", &[], "").await;
+    blank(&answer, 405);
+    let allow: BTreeSet<&str> = answer
+        .header("allow")
+        .unwrap()
+        .split(',')
+        .map(str::trim)
+        .collect();
+    assert_eq!(allow, BTreeSet::from(["GET", "HEAD", "POST"]));
+
+    // the largest body, and one byte more: by its length, and in chunks, which name no length
+    let json = |n: usize| format!("{{\"#t\":[\"{}\"]}}", "x".repeat(n - 11));
+    let post = async |body: &str| {
+        send(addr, "POST", "/v1/probe/asked", &[], body)
+            .await
+            .status
+    };
+    assert_eq!(post(&json(64 * 1024)).await, 200);
+    assert_eq!(post(&json(64 * 1024 + 1)).await, 413);
+    let chunked = format!("10001\r\n{}\r\n0\r\n\r\n", json(64 * 1024 + 1));
+    let chunks = ["transfer-encoding: chunked"];
+    let head = "POST /v1/probe/asked HTTP/1.1\r\nhost: serve\r\nconnection: close\r\n";
+    let raw = async |bytes: String| {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // serve can answer and close before it has read everything
+        let _ = stream.write_all(bytes.as_bytes()).await;
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer).await;
+        answer
+    };
+    let answer = raw(format!("{head}{}\r\n\r\n{chunked}", chunks[0])).await;
+    assert_eq!(Answer::parse(&answer).status, 413);
+
+    // a head that never ends is held up to 64 KiB, and then its connection ends with no answer or with 431
+    let endless = raw(format!("GET /v1/x HTTP/1.1\r\n{}", header(1024 * 1024))).await;
+    assert!(
+        endless.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&endless)
+    );
+    for junk in [
+        "\0\0\0\0\r\n\r\n",
+        "GET\r\n\r\n",
+        "OPTIONS * HTTP/1.1\r\nhost: s\r\nconnection: close\r\n\r\n",
+    ] {
+        raw(junk.to_owned()).await;
+    }
+    // the ports of the metrics are another listener
+    for path in [
+        "/metrics",
+        "/healthz",
+        "/readyz",
+        "/v1/probe/asked/",
+        "//",
+        "/%00",
+        "/../etc/passwd",
+    ] {
+        assert_eq!(get(addr, path).await.status, 404, "{path}");
+    }
+    assert_eq!(get(addr, "/v1/probe/asked?limit=0").await.status, 200);
+}
+
+// Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
+// library, which repeats bytes of the request: a part of a path that the route cannot read is `404 not-found`, a fault
+// of a route `500 internal`, another status `about:blank`. Source of truth: "Every error is `application/problem+json`"
+// (docs/spec/api.md#errors).
+#[tokio::test]
+async fn errors_of_the_router() {
+    #[utoipa::path(get, path = "/v1/probe/name/{name}")]
+    async fn name(Path(name): Path<String>) -> Document<Value> {
+        Document(json!({ "name": name }))
+    }
+    #[utoipa::path(get, path = "/v1/probe/number/{n}")]
+    async fn number(Path(n): Path<u32>) -> Document<Value> {
+        Document(json!({ "n": n }))
+    }
+    // a route whose path has no parameter for its handler
+    #[utoipa::path(get, path = "/v1/probe/fault")]
+    async fn fault(Path(n): Path<u32>) -> Document<Value> {
+        Document(json!({ "n": n }))
+    }
+    #[utoipa::path(get, path = "/v1/probe/conflict")]
+    async fn conflict() -> StatusCode {
+        StatusCode::CONFLICT
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .add(__path_name, name)
+        .add(__path_number, number)
+        .add(__path_fault, fault)
+        .add(__path_conflict, conflict);
+    let addr = start(bare(&db).await, api, Router::new()).await;
+
+    assert_eq!(
+        get(addr, "/v1/probe/name/%C3%A9").await.ok()["name"],
+        json!("é")
+    );
+    assert_eq!(get(addr, "/v1/probe/number/7").await.ok()["n"], json!(7));
+    for (target, status, kind) in [
+        ("/v1/probe/name/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/abc", 404, "/docs/problems#not-found"),
+        (
+            "/v1/probe/number/4294967296",
+            404,
+            "/docs/problems#not-found",
+        ),
+        ("/v1/probe/fault", 500, "/docs/problems#internal"),
+        ("/v1/probe/conflict", 409, "about:blank"),
+    ] {
+        let answer = get(addr, target).await;
+        let doc = answer.json();
+        assert_eq!(
+            (answer.status, &doc["type"], &doc["status"]),
+            (status, &json!(kind), &json!(status)),
+            "{target}: {doc}"
+        );
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/problem+json"),
+            "{target}"
+        );
+        assert_eq!(doc["request_id"].as_str(), answer.header("x-request-id"));
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        for text in ["Invalid URL", "abc", "u32", "path arguments"] {
+            assert!(!answer.text().contains(text), "{target}: {doc}");
+        }
+    }
+}
+
+// Property: a client that waits holds a connection for a bounded time: 10 s for a head, also when its bytes keep
+// coming, 60 s with no request, 60 s when it does not read its answer, 10 s for a body; and an answer that takes long
+// is not cut. Source of truth: "header read 10 s, idle keep-alive 60 s" (docs/spec/security.md#hostile-reader), read
+// on the paused clock of tokio, which moves to the next deadline when nothing else can go on.
+#[tokio::test]
+async fn slow_clients_end() {
+    #[utoipa::path(get, path = "/v1/probe/large")]
+    async fn large() -> Document<Value> {
+        Document(json!({"text": "x".repeat(64 * 1024 * 1024)}))
+    }
+    #[utoipa::path(get, path = "/v1/probe/long")]
+    async fn long() -> Document<Value> {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        Document(json!({"text": "done"}))
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .add(__path_large, large)
+        .add(__path_long, long)
+        .add(__path_echo, echo);
+    let addr = start(bare(&db).await, api, Router::new()).await;
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let took = move |from: Duration| (started.elapsed() - from).as_secs();
+    let at = move || started.elapsed();
+    let get = "HTTP/1.1\r\nhost: serve\r\n\r\n";
+
+    // half a head, and one byte of it every second
+    let from = at();
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /v1/x HTTP/1.1\r\nx: ")
+        .await
+        .unwrap();
+    let mut drip = tokio::time::interval(Duration::from_secs(1));
+    let mut byte = [0];
+    let ended = loop {
+        tokio::select! {
+            read = stream.read(&mut byte) => break read,
+            _ = drip.tick() => { let _ = stream.write_all(b"a").await; }
+        }
+    };
+    assert!(matches!(ended, Ok(0) | Err(_)), "an answer to half a head");
+    assert_eq!(took(from), 10);
+
+    // no request after an answer: the head of the next one has its own 10 s
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    for wait in [0, 59, 59] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        stream
+            .write_all(format!("GET /v1/x {get}").as_bytes())
+            .await
+            .unwrap();
+        let mut head = [0; 12];
+        stream.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 404");
+        let mut rest = Vec::new();
+        while !rest.ends_with(b"}") {
+            rest.push(stream.read_u8().await.unwrap());
+        }
+    }
+    let from = at();
+    assert_eq!(stream.read(&mut byte).await.unwrap(), 0);
+    assert_eq!(took(from), 60);
+
+    // serve works for 300 s: the client only waits, and gets its answer
+    let from = at();
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(format!("GET /v1/probe/long {get}").as_bytes())
+        .await
+        .unwrap();
+    let mut head = [0; 12];
+    stream.read_exact(&mut head).await.unwrap();
+    assert_eq!((&head, took(from)), (b"HTTP/1.1 200", 300));
+
+    // a body that stops
+    let from = at();
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let half = "POST /v1/probe/asked HTTP/1.1\r\nhost: s\r\nconnection: close\r\ncontent-length: 9\r\n\r\n{";
+    stream.write_all(half.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    assert_eq!((Answer::parse(&answer).status, took(from)), (408, 10));
+
+    // an answer that nobody reads: serve lets go of it, so what the kernel still holds is not the whole of it
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(format!("GET /v1/probe/large {get}").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(answer.starts_with(b"HTTP/1.1 200"));
+    assert!(answer.len() < 64 * 1024 * 1024, "{}", answer.len());
+}
+
+// Property: a stop ends no answer in the middle and takes no new connection. Source of truth: a client that asked
+// before the stop, and docs/spec/code.md#roles (a role ends clean on its signal).
+#[tokio::test]
+async fn stop_after_the_answers() {
+    let (entered, asked) = tokio::sync::oneshot::channel::<()>();
+    let (release, held) = tokio::sync::oneshot::channel::<()>();
+    let once = Arc::new(Mutex::new(Some((entered, held))));
+    let web = Router::new().route(
+        "/held",
+        axum::routing::get(move || {
+            let (entered, held) = once.lock().unwrap().take().unwrap();
+            async move {
+                entered.send(()).unwrap();
+                held.await.unwrap();
+                "whole"
+            }
+        }),
+    );
+    let db = TempDb::unmigrated().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = http::router(bare(&db).await, Routes::default(), web);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(http::serve(listener, router, async {
+        stopped.await.unwrap()
+    }));
+
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    let answer = tokio::spawn(async move { get(addr, "/held").await });
+    asked.await.unwrap();
+    stop.send(()).unwrap();
+    assert_eq!(
+        idle.read(&mut [0]).await.unwrap(),
+        0,
+        "a connection with no request ends at once"
+    );
+    assert!(TcpStream::connect(addr).await.is_err());
+    assert!(!serving.is_finished());
+    release.send(()).unwrap();
+    assert_eq!(answer.await.unwrap().text(), "whole");
+    serving.await.unwrap().unwrap();
+}
+
+// Property: `/openapi.json` is an OpenAPI 3.1 document that names each route that was added, with its method, and no
+// route of the web interface. Source of truth: docs/spec/api.md#openapi and the annotations of the two probes.
+#[tokio::test]
+async fn openapi_names_the_routes() {
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .add(__path_event, event)
+        .add(__path_list, list);
+    let web = Router::new().route("/page", axum::routing::get(async || "a page"));
+    let addr = start(bare(&db).await, api, web).await;
+    let answer = get(addr, "/openapi.json").await;
+    assert_eq!(answer.header("content-type"), Some("application/json"));
+    let doc = answer.json();
+    assert_eq!(doc["openapi"], "3.1.0");
+    assert_eq!(doc["info"]["title"], "BigBrotr");
+    let paths: Vec<(&String, Vec<&String>)> = doc["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(path, item)| (path, item.as_object().unwrap().keys().collect()))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            (
+                &"/v1/probe/events".to_owned(),
+                vec![&"get".to_owned(), &"post".to_owned()]
+            ),
+            (&"/v1/probe/events/{id}".to_owned(), vec![&"get".to_owned()]),
+        ]
+    );
+}

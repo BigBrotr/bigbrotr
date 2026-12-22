@@ -156,7 +156,7 @@ Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues
 | Shares, ranges, spans | A part of a counted whole is `*_share`, 0 to 1. A percentile is `p50` or `p95`, with the unit last (`open_p50_ms`). `from_*` and `to_*` are a half-open range; `*_min` and `*_max` include both ends. A span that ends now is `last` (`"last": "7d"`); a `window` is a range on the `created_at` axis. |
 | Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one token of a closed list: `not_recorded` (provenance off), `not_collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not_audited` (no `ok` audit covers it), `not_measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which does not keep the tags it needs), `not_kept_per_insert_day` (an `as_of` before the current cut asks for a part whose table keeps only its last state, [Citing a number](#cut)), `over_budget` (a count that does not fit the budget of the request: `references` of the event document, `months` of the author document). Example: `"missing": {"sightings": "not_recorded", "presence": "not_recorded"}`. An empty object when nothing is missing. The CLI and web text print the label of the token, which is the token with a space for each `_` but for `not_measured` ("not measured by this installation"), and never work the case out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
-| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
+| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`, `vary: authorization, cookie, accept-encoding, origin` (one URL has a body for each class of caller). Every resource: `etag`, weak (`W/"…"`), the BLAKE3 of the body that this caller gets, without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
 Release: v0.3 (the words and the input forms on the CLI); v0.4 (`not_kept_per_insert_day`, `over_budget`, the three forms of "no value" in every schema); v0.6 (headers).
 
@@ -528,7 +528,8 @@ $ curl -si http://localhost:7070/v1/events/note1n5ku2g4lx5m8twwn5sx9cwfzsmsyg4pf
 HTTP/1.1 200 OK
 content-type: application/json
 cache-control: no-store
-etag: "6b1e0c41d40f"
+etag: W/"6b1e0c41d40f"
+vary: authorization, cookie, accept-encoding, origin
 x-request-id: 01JEZ6Q4T8M2V9K3R7C5N1B0XA
 x-bigbrotr-as-of-ms: 1796812937104
 
@@ -1407,6 +1408,8 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
 
 One status per type: a program reads the type and never needs the status to tell two cases apart. The 422 of `query-too-broad` says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
+
+An error of HTTP itself, which no type above names, has the type `about:blank` of RFC 9457: its status says all, and its title is the phrase of the status. They are `405` with `allow` (the route does not take the method), `408` (the body did not arrive in time), `414` and `431` (the limits of [security.md#input-limits](security.md#input-limits)). A head that is no HTTP gets `400`, and one of more than 100 lines `431`, with no body and no `x-request-id`: no request exists yet. A part of a path that does not decode, or that is no number where the route takes one, names nothing: `404 not-found`.
 
 The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-found` exits 4, `index-incomplete` 1, `cursor-filter-mismatch` 2) and with these; the exit code follows the class of [cli.md#exit-codes](cli.md#exit-codes):
 
