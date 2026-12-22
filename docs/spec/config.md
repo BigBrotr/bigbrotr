@@ -49,7 +49,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
-| `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
+| `[identity] name`, `contact`, `nip05`, `licence` | unset | nobody is named without consent (P12); relays see the software and the operators page; an export states no licence | — |
 | `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
@@ -188,7 +188,7 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 | Table | Family | Read by | From |
 |---|---|---|---|
 | `[collect]`, `[collect.kinds]` | what to collect and store | collect; census, maintain and `migrate` read some keys ([How a change is applied](#reload)) | v0.1 |
-| `[identity]` | who runs the installation, as relays see it | collect, census, maintain | v0.5 |
+| `[identity]` | who runs the installation, as relays and readers see it | collect, census, maintain; the read commands, `export` and serve read `name` and `licence` | v0.4 (`name`, `licence`), v0.5 (`contact`, `nip05`) |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
@@ -440,21 +440,24 @@ Release: v0.5
 <a id="identity"></a>
 ## [identity]
 
-Optional. Who runs this installation, as relays see it.
+Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation |
+| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
+A document and an export folder name the installation by `[identity] name` only, and by `null` when it is not set: `BIGBROTR_INSTANCE` is the name of a folder on the operator's disk and does not leave the machine. The second name of the source is the public part of the identity key ([census.md#keys](census.md#keys)). `bigbrotr config env` is its one writer: at each run it reads `secrets/identity_key` and writes the public part as the line `BIGBROTR_IDENTITY_NPUB` inside the marked block of `.env` ([deploy.md#compose](deploy.md#compose)); with no key file the block has no such line. `init`, `bigbrotr key new identity` and `bigbrotr key import identity` run it, and a restore runs it after the kept key is copied in ([deploy.md#restore](deploy.md#restore), step 5), so the line never names a key that was thrown away. The read commands and serve name the installation from this line, without the key file, which only the roles that sign hold ([security.md#secrets](security.md#secrets)). `export` does not read the line: it takes `source.npub` from the key file that signs its manifest ([data.md#export](data.md#export)).
+
 When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints `relays see: bigbrotr/<version>, no operator contact`.
 
-Release: v0.3 (the `User-Agent`), v0.5 (the table)
+Release: v0.3 (the `User-Agent`), v0.4 (`name`, `licence`, `BIGBROTR_IDENTITY_NPUB`), v0.5 (`contact`, `nip05`, the kind 0)
 
 <a id="census"></a>
 ## [census]
@@ -1007,7 +1010,8 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5) |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0; the name of the installation in notifications | collect, census, maintain |
+| `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain (from v0.5) |
+| `[identity] licence` | the next export, which reads `bigbrotr.toml` at its run | — |
 | `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain, the reader limits that `migrate` writes ([flow.md#reader-limits](flow.md#reader-limits)); the limit of every service, so Compose makes again each one whose limit changed, the engines too | collect, maintain, migrate |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
@@ -1028,7 +1032,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 
 The hash holds nothing that can be a credential. It takes the backup target as parsed, never the line: the kind, then the folder, or the bucket, the prefix, the scheme, host and port of the endpoint, and the region ([deploy.md#backup](deploy.md#backup)). The rules of the target give a credential no place: they refuse a user, a password, a path or a query in the endpoint, and every query key but `endpoint` and `region`. A line that they refuse counts as the one word `refused`; `config check` and `config env` exit 2 on it, and `config env` writes nothing ([Errors and warnings](#errors)). The content of a secret file is in no hash of a role, so a new key or a new password has its own steps ([deploy.md#secrets](deploy.md#secrets), [cli.md#key](cli.md#key)). The hash is shown in three places, each open to the operator alone: a file name in the install folder; `config_loaded` in PostgreSQL, and so in the PostgreSQL copy of a backup, beside your lines of `.env` in `config/env`; and `/v1/config`, which needs the operator token.
 
-**What `applied` means.** A role computes its hash at its start from what it loaded, with the function of `config env`: the file again from the keys that it took, the two lines from its environment, the secret files from their variables. It writes the hash into its status row as `config_loaded`, and each tick writes it again (the upsert replaces every column). `status`, `doctor` and `config check` compute the hash of each role from the install folder, as `config env` would write it now. The file is applied to a role when the two are equal. The configuration is `applied` when that holds for every role whose state is `running`, `idle` or `paused`; else those roles are named. A `stopped` or `stale` role is not compared, and with no role to compare nothing is said (`null`). Beside it, `generated files stale` says that an input of `config env` changed after its last run: `bigbrotr.toml` (a comment too: the copy that a backup holds is then old), a line of `.env`, the list of the secret files, `ch_admin` ([deploy.md#compose](deploy.md#compose)). The hash of the whole file only names the file (`config 7a1d0e4b`); it is not what is compared, because a change of `[serve]` leaves the file of collect as it was.
+**What `applied` means.** A role computes its hash at its start from what it loaded, with the function of `config env`: the file again from the keys that it took, the two lines from its environment, the secret files from their variables. It writes the hash into its status row as `config_loaded`, and each tick writes it again (the upsert replaces every column). `status`, `doctor` and `config check` compute the hash of each role from the install folder, as `config env` would write it now. The file is applied to a role when the two are equal. The configuration is `applied` when that holds for every role whose state is `running`, `idle` or `paused`; else those roles are named. A `stopped` or `stale` role is not compared, and with no role to compare nothing is said (`null`). Beside it, `generated files stale` says that an input of `config env` changed after its last run: `bigbrotr.toml` (a comment too: the copy that a backup holds is then old), a line of `.env`, the list of the secret files, `ch_admin` or, from v0.4, `identity_key` ([deploy.md#compose](deploy.md#compose)). The hash of the whole file only names the file (`config 7a1d0e4b`); it is not what is compared, because a change of `[serve]` leaves the file of collect as it was.
 
 Every state that an edit of your files and the two commands can reach, with the file going from A to B:
 
@@ -1042,7 +1046,7 @@ Every state that an edit of your files and the two commands can reach, with the 
 | edit, `config env` alone, the edit taken back | A | `applied` · `generated files stale` | the one way; it makes no container again |
 | edit, both commands, the edit taken back | B | `not applied: <roles>` · `generated files stale` | the one way |
 | `BIGBROTR_BACKUP_URL` or `BIGBROTR_INSTANCE` changed, an optional secret file added or removed | the old one | `not applied: <roles>` · `generated files stale`; after `config env` alone, `not applied: <roles>` | the one way |
-| any other input of `config env` changed: a comment of the file, a key that no running role reads, another line of `.env`, `ch_admin` | A | `applied` · `generated files stale` | the one way |
+| any other input of `config env` changed: a comment of the file, a key that no running role reads, another line of `.env`, `ch_admin`, `identity_key` (from v0.4) | A | `applied` · `generated files stale` | the one way |
 | the role is stopped or stale | — | not compared; its line says `stopped` or `stale` | — |
 
 A generated file that a person changed by hand is outside the table. `config env` writes it again; a role that had started on a changed file of `deploy/roles/` runs those values and is named `not applied` until `docker compose restart <role>`, because the name of its file did not change and Compose makes no container again ([deploy.md#troubleshooting](deploy.md#troubleshooting)).
