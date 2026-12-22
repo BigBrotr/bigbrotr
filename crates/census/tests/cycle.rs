@@ -1071,8 +1071,8 @@ async fn a_check_after_its_round_is_late() {
 // Property: a round whose registry cannot be read is not stored: no `rounds` row covers its time, the run goes on, and
 // the next round, which reads the registry again, is stored with the number that the failed one did not use. Source of
 // truth: docs/spec/census.md#canary ("Gaps": a time with no rounds row judges nothing), #check-result (round numbers
-// counted from 1); a table lock of the test, the read that `pg_locks` shows waiting on it, and `pg_cancel_backend` of
-// that read (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"), and `rounds` read with SQL.
+// counted from 1); a table lock of the test, the reads that `pg_locks` shows waiting on it, and `pg_cancel_backend` of
+// them (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"), and `rounds` read with SQL.
 #[tokio::test]
 async fn a_round_that_cannot_read_is_a_gap() {
     let db = TempDb::new().await;
@@ -1082,29 +1082,33 @@ async fn a_round_that_cannot_read_is_a_gap() {
         .unwrap();
     let clock = Manual::new(T0);
     let mut run = Run::begin(&db, &clock, CensusMetrics::default(), Fixed::default()).await;
-    // The registry read of the first round waits on the lock, the only read of `relay_status` before it ends; cancelled
-    // there, it fails, and the round waits for its end. `pg_locks` is read live in the transaction of the lock, where
-    // `pg_stat_activity` would keep its first snapshot.
+    // Two registry reads wait on the lock, one after the other on the connection of the run: that of the first round and
+    // that of the counts at the start of the run, either one first. Each is cancelled, until the round, whose read
+    // failed, waits for its end. `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would
+    // keep its first snapshot.
     let waiting = "SELECT pid FROM pg_locks WHERE relation = 'relay_status'::regclass AND NOT granted \
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let first = Instant::now();
-    let pid: i32 = loop {
+    let asked = clock.deadline();
+    let mut cancelled = 0;
+    while *asked.borrow() != Some(T0 + SLICE_MS) {
         if let Some(row) = pg.query_opt(waiting, &[]).await.unwrap() {
-            break row.get(0);
+            let pid: i32 = row.get(0);
+            pg.execute("SELECT pg_cancel_backend($1)", &[&pid])
+                .await
+                .unwrap();
+            cancelled += 1;
         }
         if run.task.is_finished() {
             panic!("the run ended: {:?}", (&mut run.task).await);
         }
-        assert!(first.elapsed() < DEADLINE, "no registry read waits");
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the first round does not wait for its end after {cancelled} cancelled reads"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    let cancelled: bool = pg
-        .query_one("SELECT pg_cancel_backend($1)", &[&pid])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(cancelled);
-    open_until(&clock, T0 + SLICE_MS).await;
+    }
+    assert!(cancelled > 0, "no registry read waited on the lock");
     pg.batch_execute("ROLLBACK").await.unwrap();
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
     close_at(&clock, T0 + 2 * SLICE_MS, T0 + 3 * SLICE_MS).await;
@@ -1155,6 +1159,9 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     relays.publish(0, fixtures::synthetic(1).remove(0));
     relays.closed(0, "error: done");
     open_until(&clock, T0 + SLICE_MS).await;
+    // The counts at the start of the run are a registry read too: it has ended before the lock, so the one that waits on
+    // the lock is that of the round.
+    next_fields(&mut run.fields).await;
     let pg = db.postgres();
     pg.batch_execute("BEGIN; LOCK TABLE host IN ACCESS EXCLUSIVE MODE")
         .await
