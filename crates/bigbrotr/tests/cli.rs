@@ -724,8 +724,7 @@ async fn every_json_document_starts_with_format_then_ok() {
             );
             assert_eq!(doc["ok"] == true, out.status.code() == Some(0), "{args:?}");
         }
-        let words: Vec<&str> = name.split('.').collect();
-        let schema = bigbrotr(&[&["schema", "json"][..], &words].concat(), &[]);
+        let schema = bigbrotr(&["schema", "json", name], &[]);
         assert_eq!(schema.status.code(), Some(0), "schema json {name}");
         seen.push(name.to_owned());
     }
@@ -863,10 +862,10 @@ fn reads_its_arguments(args: &[&str]) {
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
-/// value of a later stage and a flag without the one it needs exit 2; `schema json event` prints the schema of
-/// `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.3 with their flags and the
-/// release of each value, docs/spec/cli.md#grammar (time arguments and references), docs/spec/api.md#conventions
-/// (`limit` at most 500).
+/// value of a later stage, an earlier name of a sort and a flag without the one it needs exit 2; `schema json event`
+/// prints the schema of `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.3 with
+/// their flags and the release of each value, docs/spec/cli.md#grammar (time arguments and references),
+/// docs/spec/api.md#conventions (`limit` at most 500).
 #[test]
 fn v03_tree() {
     let url = "wss://relay.example.com";
@@ -902,7 +901,7 @@ fn v03_tree() {
             "--requires",
             "payment",
             "--sort",
-            "open_ms_p50",
+            "open_p50_ms",
             "--limit",
             "500",
             "--cursor",
@@ -914,7 +913,7 @@ fn v03_tree() {
             "relay",
             "list",
             "--sort",
-            "last_check",
+            "last_check_ms",
             "--requires",
             "auth",
             "--scope",
@@ -974,6 +973,8 @@ fn v03_tree() {
     }
     for args in [
         &["relay", "list", "--sort", "unexplained_share"][..],
+        &["relay", "list", "--sort", "open_ms_p50"],
+        &["relay", "list", "--sort", "last_check"],
         &["relay", "list", "--limit", "0"],
         &["relay", "list", "--limit", "501"],
         &["relay", "list", "--cursor", ""],
@@ -1077,10 +1078,11 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
 /// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for;
-/// `stats delay` exits 2 and names v0.5; the help lists the commands, those of `JobsCmd` among them. Source of truth:
-/// the rows of docs/spec/cli.md#command-tree marked v0.4, docs/spec/cli.md#author-coverage-query and #stats (the
-/// flags), docs/spec/api.md#res-stats (the columns of a question, `period` of each) and #time-values (the forms), and
-/// the nprofile of the test vectors of NIP-19.
+/// `stats delay`, a question of a later release, exits 4 with `not-found` and names v0.5; the help lists the commands,
+/// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
+/// question, `period` of each, a question of a later release) and #time-values (the forms), and the nprofile of the
+/// test vectors of NIP-19.
 #[test]
 fn v04_tree() {
     let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -1103,7 +1105,7 @@ fn v04_tree() {
         "stats events --since 2026-11-30 --until 2026-11",
         "stats replication --month 2026-11 --kinds 1 --count-by seen_at_any_time --as-of 2026-12-09 --limit 3 \
          --cursor abc",
-        "stats active-authors --since 2026-10 --until 2026-11 --period week --limit 3 --cursor abc",
+        "stats authors --since 2026-10 --until 2026-11 --period week --limit 3 --cursor abc",
         "stats deletions --month 2026-11 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
         "stats overlap --relay wss://a.example.com --group-containment 0.99 --group-min-shared 10000 --limit 3 \
@@ -1157,7 +1159,7 @@ fn v04_tree() {
         "stats events --relay wss://relay.example.com",
         "stats events --cursor=",
         "stats replication --period month",
-        "stats active-authors --kinds 1",
+        "stats authors --kinds 1",
         "stats deletions --kinds 5",
         "stats overlap --relay-a wss://a.example.com",
         "stats overlap --relay-b wss://b.example.com",
@@ -1166,7 +1168,6 @@ fn v04_tree() {
         "stats overlap --group-min-shared -1",
         "stats relay",
         "stats relay wss://relay.example.com --limit 3",
-        "stats arrival-spread",
         "rank",
         "query",
     ] {
@@ -1222,11 +1223,15 @@ fn v04_tree() {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "relay-url");
     }
 
-    let later = refuses(
-        &["stats", "delay", "--month", "2026-11", "--kinds", "1"],
-        "usage",
+    let later = "stats delay --month 2026-11 --kinds 1 --json";
+    let out = bigbrotr(&later.split_whitespace().collect::<Vec<_>>(), &[]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(problem["type"], "/docs/problems#not-found", "{problem}");
+    assert!(
+        problem["title"].as_str().unwrap().contains("v0.5"),
+        "{problem}"
     );
-    assert!(later.contains("v0.5"), "{later}");
 
     let help = listed(&["--help"]);
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
@@ -1243,9 +1248,10 @@ fn v04_tree() {
 }
 
 /// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
-/// and says so; `--count-by` takes the two counts of v0.4 and refuses `held_at_last_audit`. Source of truth:
-/// docs/spec/cli.md#stats (the flags, the release of each count, "not kept per insert day") and docs/spec/api.md#cut
-/// ("Where it is not": the questions, and the SQL recipes 12 and 13).
+/// with `cut-not-kept`, which has no day to offer (`available` `null`) and names the recipe or the section;
+/// `--count-by` takes the two counts of v0.4 and refuses `held_at_last_audit`. Source of truth: docs/spec/cli.md#stats
+/// (the flags, the release of each count, `cut-not-kept`), docs/spec/api.md#errors and docs/spec/api.md#cut ("Where it
+/// is not": the questions, and the SQL recipes 12 and 13).
 #[test]
 fn stats_flags() {
     for question in [
@@ -1269,21 +1275,30 @@ fn stats_flags() {
             refuses(&[&ask[..], &[bad]].concat(), "usage");
         }
     }
-    for (line, instead) in [
-        ("stats active-authors", "recipe 12"),
-        ("stats overlap", "recipe 13"),
+    for (line, instead, recipe) in [
+        ("stats authors", "recipe 12", Some(12)),
+        ("stats overlap", "recipe 13", Some(13)),
         (
             "stats replication --count-by content_groups",
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
+            None,
         ),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);
-        let text = refuses_field(&[&args[..], &["--as-of", "2026-12-09"]].concat(), "as_of");
+        let args = [&args[..], &["--as-of", "2026-12-09"]].concat();
+        let text = refuses(&args, "cut-not-kept");
         assert!(
-            text.contains("not kept per insert day") && text.contains(instead),
+            text.contains("keeps only its last state") && text.contains(instead),
             "{line}: {text}"
         );
+        let out = bigbrotr(&[&args[..], &["--json"]].concat(), &[]);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["status"], 422, "{line}");
+        assert_eq!(doc["as_of"], "2026-12-09", "{line}");
+        assert_eq!(doc.get("available"), Some(&Value::Null), "{line}");
+        assert_eq!(doc["recipe"].as_u64(), recipe, "{line}: {doc}");
+        assert_eq!(doc.get("methods").is_some(), recipe.is_none(), "{line}");
     }
     reads_its_arguments(&["stats", "replication", "--count-by", "seen_at_any_time"]);
     refuses(
@@ -2594,4 +2609,164 @@ fn all_conflicts_with_cursor() {
     }
     let both = ["--sessions", "--checks"];
     refused(&["relay", "show", "nos.lol"], &both, "cannot be used with");
+}
+
+mod doc {
+    use std::os::unix::fs::PermissionsExt;
+
+    use bigbrotr_store::ops::backup::target::Target;
+    use bigbrotr_store::testkit::TempDb;
+    use serde_json::{Value, json};
+
+    use super::{bigbrotr, common, urls};
+
+    /// The bucket and the one key of the test S3 server (compose.yaml, `s3-identities`).
+    const BUCKET: &str = "bigbrotr-test";
+    const CREDENTIALS: &str = "bigbrotr-test bigbrotr-test-secret\n";
+    const ENDPOINT: &str = "http://127.0.0.1:18333";
+
+    /// The example of `BACKUP.json` in docs/spec/deploy.md#backup.
+    fn manifest_of_the_spec() -> String {
+        let deploy = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/deploy.md");
+        let text = std::fs::read_to_string(deploy).unwrap();
+        let start = text.find("{ \"format\": \"bigbrotr.backup/1\"").unwrap();
+        let end = start + text[start..].find("\n```").unwrap();
+        text[start..end].to_owned()
+    }
+
+    /// The service s3 of compose.yaml, and the bucket of the tests in it.
+    fn s3() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
+        let compose = |args: &[&str]| {
+            std::process::Command::new("docker")
+                .args(["compose", "-f", file])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let up = compose(&["up", "-d", "--wait", "--no-recreate", "s3"]);
+        assert!(up.status.success(), "{up:?}");
+        // A bucket that exists already is an error of the shell; the first write says whether there is one.
+        let bucket = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
+        compose(&["exec", "-T", "s3", "sh", "-c", &bucket]);
+    }
+
+    /// `out` is one line that starts with `format` then `ok`, and valid under the schema that `schema json` prints
+    /// for the name of `format`.
+    fn document(out: &std::process::Output, format: &str) -> Value {
+        let text = String::from_utf8(out.stdout.clone()).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(
+            text.starts_with(&format!("{{\"format\":\"{format}\",\"ok\":true,")),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let name = format
+            .strip_prefix("bigbrotr.")
+            .and_then(|f| f.strip_suffix("/1"))
+            .unwrap();
+        let schema: Value =
+            serde_json::from_slice(&bigbrotr(&["schema", "json", name], &[]).stdout).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &value, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}");
+        value
+    }
+
+    /// Property: the documents of `backup list` and `key show` have the name of what they hold, and each is valid
+    /// under the schema of that name: a target with no backup is a page with no item, one with the backup of the
+    /// specification has its item, and `key show` has the key of its file, with its time in milliseconds. A backup id
+    /// that the target does not hold is `not-found` with `what` `backup`. Source of truth: docs/spec/api.md#documents
+    /// ("A document has the name of what it holds") and #errors, the example of `BACKUP.json` in
+    /// docs/spec/deploy.md#backup, and the key file written here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lists_are_named_for_things() {
+        let db = TempDb::new().await;
+        s3();
+        let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
+        std::fs::create_dir(&secrets).unwrap();
+        let secret = |name: &str, text: &str| {
+            let path = secrets.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let credentials = secret("backup_credentials", CREDENTIALS);
+        // `backup verify` reads `disk_free_min` of the file.
+        let config = secret(
+            "bigbrotr.toml",
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n",
+        );
+        let seeds = common::seeds(100_000).display().to_string();
+        let url = format!("s3://{BUCKET}/{}?endpoint={ENDPOINT}", db.name());
+        let (ch, pg) = urls(&db);
+        let backup = |args: &[&str]| {
+            bigbrotr(
+                &[&["backup"], args, &["--json"]].concat(),
+                &[
+                    ("BIGBROTR_CONFIG", &config),
+                    ("BIGBROTR_SEEDS", &seeds),
+                    ("BIGBROTR_CLICKHOUSE_URL", &ch),
+                    ("BIGBROTR_POSTGRES_URL", &pg),
+                    ("BIGBROTR_BACKUP_URL", &url),
+                    ("BIGBROTR_BACKUP_CREDENTIALS_FILE", &credentials),
+                ],
+            )
+        };
+        let list = || document(&backup(&["list"]), "bigbrotr.backups/1");
+        let empty = list();
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["next"], Value::Null);
+
+        let target = Target::parse(&url, || Ok(CREDENTIALS.to_owned())).unwrap();
+        let manifest = manifest_of_the_spec();
+        target
+            .put(
+                "backups/2027-02-02T0300Z/BACKUP.json",
+                manifest.into_bytes(),
+            )
+            .await
+            .unwrap();
+        let listed = list();
+        // An id that the target does not hold, in a target that holds one and in the target with none.
+        let unknown = backup(&["verify", "2027-02-03T0300Z"]);
+        target.remove("backups").await.unwrap();
+        for out in [unknown, backup(&["verify", "2027-02-02T0300Z"])] {
+            assert_eq!(out.status.code(), Some(4), "{out:?}");
+            let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(problem["type"], "/docs/problems#not-found");
+            assert_eq!(
+                (&problem["status"], &problem["what"]),
+                (&json!(404), &json!("backup"))
+            );
+        }
+        assert_eq!(
+            listed["items"],
+            json!([{
+                "id": "2027-02-02T0300Z", "tag": "daily", "bytes_written": 612_004_118, "pieces": 1,
+                "pieces_shared": 0, "verified_partitions": 0, "partitions": 1
+            }])
+        );
+
+        let file = secret(
+            "identity_key",
+            "0000000000000000000000000000000000000000000000000000000000000003\n",
+        );
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_810_631_460_250);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        let shown = bigbrotr(
+            &["key", "show", "--json"],
+            &[("BIGBROTR_SECRETS_DIR", secrets.to_str().unwrap())],
+        );
+        let shown = document(&shown, "bigbrotr.keys/1");
+        assert_eq!(shown["keys"][0]["name"], "identity");
+        assert_eq!(shown["keys"][0]["written_ms"], 1_810_631_460_250u64);
+        std::fs::remove_dir_all(&secrets).unwrap();
+    }
 }

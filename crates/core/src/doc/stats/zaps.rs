@@ -8,7 +8,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AnalyticsError, Items, NoParams, PageItem};
-use crate::doc::{Answer, Missing, Page};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
 
@@ -21,21 +21,23 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ZapsDocFields {
     pub format: ZapsFormat,
-    /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not collected`) or `meta` (`not
-    /// measured`).
-    pub items: Option<Items<Zaps>>,
+    pub meaning: ZapsMeaning,
+    /// The question has no read parameter: `{}`.
+    pub params: NoParams,
     /// The share of the receipts of the whole period that the 10 largest signers signed, whatever the target; null
     /// when the period has no receipt.
     pub top10_signer_share: Option<f64>,
     pub verified: Unverified,
-    pub meaning: ZapsMeaning,
-    /// The question has no read parameter: `{}`.
-    pub params: NoParams,
+    /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not_collected`) or `meta`
+    /// (`not_measured`).
+    pub items: Option<Items<Zaps>>,
     pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// A page of receipt amounts in which a sum has its median: null only when no receipt counts, never 0.
@@ -62,14 +64,14 @@ impl TryFrom<ZapsDocFields> for ZapsDoc {
 
     fn try_from(f: ZapsDocFields) -> Result<ZapsDoc, AnalyticsError> {
         for item in f.items.iter().flat_map(|items| items.iter()) {
-            let fits = match item.msat_median {
+            let fits = match item.p50_msat {
                 None => item.receipts == 0 && item.msat == 0,
                 Some(median) => item.receipts > 0 && median <= item.msat,
             };
             if !fits {
                 return Err(AnalyticsError {
                     row: format!("{} {}", item.month, item.target),
-                    rule: "msat_median is null when no receipt counts, and at most msat otherwise",
+                    rule: "p50_msat is null when no receipt counts, and at most msat otherwise",
                 });
             }
         }
@@ -122,7 +124,7 @@ pub enum ZapTarget {
     Sender,
 }
 
-/// The receipts of one month for one target. Only `receipts`, `msat` and `msat_median` count amounts; the other
+/// The receipts of one month for one target. Only `receipts`, `msat` and `p50_msat` count amounts; the other
 /// classes are apart and in no sum.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Zaps {
@@ -134,7 +136,7 @@ pub struct Zaps {
     pub receipts: u64,
     pub msat: u64,
     /// The nearest-rank median of the same amounts; null when no receipt counts.
-    pub msat_median: Option<u64>,
+    pub p50_msat: Option<u64>,
     /// No valid amount, or a request that does not match the receipt.
     pub invalid: u64,
     /// An invoice counted before.

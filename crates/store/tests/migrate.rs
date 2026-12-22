@@ -1408,7 +1408,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
         schema_files: SchemaFiles::default(),
         epoch: Cut {
             last_acked: None,
-            ins: None,
+            insert_day: None,
         },
         tables: Vec::new(),
         postgres: Vec::new(),

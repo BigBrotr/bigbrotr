@@ -16,8 +16,12 @@ fn last_byte(n: u8) -> [u8; 32] {
 /// The fields of a refused filter, with the status.
 fn refused(json: &Value) -> (u16, Vec<String>) {
     match Filter::parse(json.to_string().as_bytes()) {
-        Err(ReadError::InvalidFilter { status, errors }) => {
-            (status, errors.into_iter().map(|e| e.field).collect())
+        Err(e @ ReadError::InvalidFilter { .. }) => {
+            let problem = e.problem();
+            (
+                problem.status,
+                problem.errors.into_iter().map(|e| e.field).collect(),
+            )
         }
         other => panic!("{json} gave {other:?}"),
     }
@@ -108,10 +112,7 @@ fn limits() {
     f.tags.insert('1', vec!["x".to_owned()]);
     f.kinds = (0..1_001).collect();
     match f.check() {
-        Err(ReadError::InvalidFilter {
-            status: 400,
-            errors,
-        }) => {
+        Err(ReadError::InvalidFilter { errors }) => {
             let fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
             assert_eq!(fields, ["kinds", "#1", "limit"]);
         }
@@ -164,10 +165,7 @@ fn every_field_named() {
         ),
     ] {
         match Filter::parse(body.as_bytes()) {
-            Err(ReadError::InvalidFilter {
-                status: 400,
-                errors,
-            }) => {
+            Err(ReadError::InvalidFilter { errors }) => {
                 let got: Vec<(&str, &str)> = errors
                     .iter()
                     .map(|e| (e.field.as_str(), e.reason.as_str()))
@@ -200,10 +198,7 @@ fn not_an_object() {
         b"{} {}",
     ] {
         match Filter::parse(body) {
-            Err(ReadError::InvalidFilter {
-                status: 400,
-                errors,
-            }) => {
+            Err(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1, "{body:?}");
                 assert_eq!(errors[0].field, "", "{body:?}");
             }

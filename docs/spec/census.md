@@ -1119,9 +1119,9 @@ WHERE l.type = 'ssl' AND c.not_after < now() + INTERVAL 14 DAY ORDER BY c.not_af
     "net": null, "geo": null
   },
   "tested_nips": [11, 77],
-  "latency": { "window": "24h", "checks": 48, "open_ms_p50": 188, "read_ms_p50": 240,
+  "latency": { "last": "24h", "checks": 48, "open_p50_ms": 188, "read_p50_ms": 240,
                "vantage": { "families": ["v4", "v6"], "geohash": "u0", "asn": 24940 } },
-  "open_success": { "window": "7d", "attempted": 336, "ok": 329, "limited": 2, "refused": 2, "unknown": 3 },
+  "open_success": { "last": "7d", "attempted": 336, "ok": 329, "limited": 2, "refused": 2, "unknown": 3 },
   "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks",
              "docs": "/v1/relays/wss/relay.example.com/-/docs",
              "sessions": "/v1/relays/wss/relay.example.com/-/sessions" },

@@ -1,5 +1,7 @@
 {
   "format": "bigbrotr.stats.deletion_compliance/1",
+  "meaning": "For each valid deletion request and each relay R that held a target before the request reached R: what R did after it.",
+  "params": {},
   "items": [
     {
       "month": "2026-11",
@@ -32,12 +34,16 @@
       "unknown": 238
     }
   ],
-  "meaning": "For each valid deletion request and each relay R that held a target before the request reached R: what R did after it.",
-  "params": {},
+  "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
+  "kept": [],
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -47,8 +53,7 @@
     "schema": 8,
     "software": "0.8.0"
   },
-  "cite": "bigbrotr 0.8.0 · deletion-compliance 2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats deletion-compliance --month 2026-11",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · deletion-compliance 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats deletion-compliance --month 2026-11",
   "next": null,
-  "plan": "stats.deletion_compliance",
-  "as_of_ms": 1796812937104
+  "plan": "stats.deletion_compliance"
 }
