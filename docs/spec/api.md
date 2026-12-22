@@ -233,7 +233,7 @@ Release: v0.3 (`served`, `announced`, `absent` from sessions with `absent_as_of_
 <a id="denominators"></a>
 ### Denominators
 
-A count of what BigBrotr saw depends on what it asked. Such a count always comes with its denominator, in the same document. The two coverage numbers have one definition each, owned by [statistics.md#coverage](statistics.md#coverage): `relays_collected(M)`, the canonical relays that collect read at any time from the start of month M to the cut (a `sessions` row, or a `checks` row of collect); `relays_covered(M, K)`, those of them whose `coverage_month` row covers at least 90% of the month's window for kind K, with K not skipped; for a number that has no kind, K is every kind the configuration does not skip. So `relays_covered ≤ relays_collected` always.
+A count of what BigBrotr saw depends on what it asked. Such a count always comes with its denominator, in the same document. The two coverage numbers have one definition each, owned by [statistics.md#coverage](statistics.md#coverage): `relays_collected(M)`, the canonical relays that collect read at any time from the start of month M to the cut (a `sessions` row, or a `checks` row of collect); `relays_covered(M, K)`, those of them whose `coverage_month` row covers at least 90% of the month's window for kind K, with K not skipped; for a number that has no kind, K is every kind that history asks for. So `relays_covered ≤ relays_collected` always.
 
 | Number | Denominator | Fields |
 |---|---|---|

@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
   provenance  Enum8('all' = 1, 'off' = 2) CODEC(LZ4),
-  levels      String CODEC(ZSTD(3))        -- the effective level per kind rule, as JSON
+  levels      String CODEC(ZSTD(3)),       -- the effective level per kind rule, as JSON
+  since       UInt64 DEFAULT 0 CODEC(LZ4)  -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
@@ -513,7 +514,7 @@ CREATE TABLE IF NOT EXISTS coverage_span (
   relay  UInt32 COMMENT 'Canonical relay.',
   access Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the sessions.',
   method Enum8('req' = 2, 'neg' = 3) COMMENT 'Method of the sessions; live covers no created_at window.',
-  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(UInt16), kept UInt8)) COMMENT 'Covered windows, sorted, disjoint. skipped: the skipped kinds; with kept = 1 the kept kinds, every other kind is skipped.',
+  spans  Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)))) COMMENT 'Covered windows, sorted, disjoint. skipped: the skipped kinds as runs (first, last), both included.',
   holes  Array(UInt64) COMMENT 'Saturated seconds inside the spans.',
   failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))) COMMENT 'Asked windows that did not cover, by final status.',
   as_of  UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
@@ -528,8 +529,7 @@ CREATE TABLE IF NOT EXISTS coverage_month (
   method    Enum8('req' = 2, 'neg' = 3) COMMENT 'Method of the sessions.',
   covered_s UInt32 COMMENT 'Seconds of the month inside the covered windows, removed windows kept.',
   window_s  UInt32 COMMENT 'Seconds of the month inside the configured time window and before the end of day as_of.',
-  kinds_skipped Array(UInt16) COMMENT 'Kinds skipped by any session that covered part of the month.',
-  kinds_kept UInt8 COMMENT '1: kinds_skipped holds the only kinds that no such session skipped.',
+  kinds_skipped Array(Tuple(UInt16, UInt16)) COMMENT 'Kinds skipped by any session that covered part of the month, as runs (first, last), both included.',
   statuses  Map(LowCardinality(String), UInt32) COMMENT 'Sessions that asked the month, by final status.',
   as_of     UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
