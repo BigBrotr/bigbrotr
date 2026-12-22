@@ -127,40 +127,48 @@ mod verify {
 
     /// Hostile: a relay that floods copies with false signatures, each a full Schnorr check, takes the pool's one
     /// thread for one copy at a time: its part sends the next only after the verdict of the last, and the pool takes
-    /// copies first in, first out. So the copy of another relay sent during the flood waits behind at most 2 copies
-    /// of the flood: the one in the pool when it came, and one more that the flood sends while the verdict of the
-    /// other reaches its task. Every copy of the flood is `bad_sig`, and counts as worked. Source of truth: the count
-    /// of the flood's verdicts, kept by the flood, and the signatures broken by the test.
+    /// copies first in, first out. So the copy of another relay sent during the flood waits behind at most 1 copy of
+    /// the flood: the one in the pool when it came. Every copy of the flood is `bad_sig`, and counts as worked. Source
+    /// of truth: the count of the flood's checks, kept by the checks on the thread of the pool, where no wait of the
+    /// test's own task adds to it, and the signatures broken by the test.
     #[tokio::test]
     async fn flood_waits_its_turn() {
         let events = fixtures::synthetic(201);
         let (bytes, policy) = (permits(), Arc::new(KindPolicy::all(Level::Full)));
         let pool = Verify::new(NonZeroUsize::MIN);
-        let flooded = AtomicUsize::new(0);
+        let flooded = Arc::new(AtomicUsize::new(0));
         let flood = async {
             for e in &events[..200] {
                 let mut forged = e.clone();
                 forged.sig[0] ^= 1;
-                let (_, verdict) = check(&pool, copy(&forged, &bytes), &policy).await;
-                assert_eq!(verdict.unwrap_err(), Reject::BadSig);
-                flooded.fetch_add(1, Ordering::SeqCst);
+                let r = copy(&forged, &bytes);
+                let (policy, flooded) = (Arc::clone(&policy), Arc::clone(&flooded));
+                let verdict = pool.run(move || {
+                    let verdict = admit(&r, &policy, MAX_EVENT_SIZE, |_| None).map(|_| ());
+                    flooded.fetch_add(1, Ordering::SeqCst);
+                    verdict
+                });
+                assert_eq!(verdict.await, Err(Reject::BadSig));
             }
         };
         let other = async {
             while flooded.load(Ordering::SeqCst) < 50 {
                 tokio::task::yield_now().await;
             }
+            let r = copy(&events[200], &bytes);
+            let (policy, flooded) = (Arc::clone(&policy), Arc::clone(&flooded));
             let before = flooded.load(Ordering::SeqCst);
-            let (_, verdict) = check(&pool, copy(&events[200], &bytes), &policy).await;
-            (
-                verdict.unwrap().check(),
-                flooded.load(Ordering::SeqCst) - before,
-            )
+            let checked = pool.run(move || {
+                let passed = flooded.load(Ordering::SeqCst) - before;
+                let verdict = admit(&r, &policy, MAX_EVENT_SIZE, |_| None).unwrap();
+                (verdict.check(), passed)
+            });
+            checked.await
         };
         let ((), (verdict, passed)) = tokio::join!(flood, other);
         assert_eq!(verdict, Check::Full);
         assert!(
-            passed <= 2,
+            passed <= 1,
             "the other copy waited behind {passed} of the flood"
         );
         assert_eq!(flooded.load(Ordering::SeqCst), 200);
