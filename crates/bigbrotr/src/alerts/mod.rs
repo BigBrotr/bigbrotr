@@ -24,7 +24,7 @@ pub(crate) use eval::{Evaluation, Previous, evaluate};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
-    site!(),
+    bigbrotr_net::site!(),
     "/docs/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
@@ -132,7 +132,8 @@ pub(crate) struct Backup {
 pub(crate) struct Inputs {
     /// `lag.live_p95_s` of the part of collect.
     pub(crate) live_lag_p95_s: Option<f64>,
-    /// The history credit of the `governor` row, bytes.
+    /// The history credit of collect, bytes; `None` without a fresh part of collect: the tick of a job writes credit 0
+    /// into a fresh row (docs/spec/flow.md#governor).
     pub(crate) credit: Option<u64>,
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
@@ -575,7 +576,7 @@ pub(crate) fn inputs(
         .collect();
     Ok(Inputs {
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),
-        credit: fresh.then_some(g.credit),
+        credit: collect.map(|_| g.credit),
         rejected_total: rows
             .governor
             .as_ref()

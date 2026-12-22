@@ -89,7 +89,7 @@ EPOCH_S=2
 SYNC_RATE=300000                       # sightings per second of the sync
 GOVERNOR=300                           # parts per partition
 RESTRICTED="4, 1059, 78, 30078"        # docs/spec/collect.md#restricted
-READ_LIMIT_MS=600000                   # max_execution_time of the profile of reader (0006_reader.sql): a read that fails
+READ_LIMIT_MS=600000                   # max_execution_time of the profile of reader (migrations/clickhouse/0001_record.sql): a read that fails
 PAUSE_MAX=21600                        # the longest wait for the engines to run again after a pause, s
 if [ "$QUICK" = 1 ]; then
   MONTHS="2026-10 2026-11"; ROWS=10000000; FILES=0
@@ -515,7 +515,7 @@ cold() {  # PARTITION: every engine cache, then the page cache of the parts a re
       -o -name "*.idx" \) -exec dd if={} iflag=nocache count=0 status=none \;'
 }
 # The events key range of each of the 100 locator rows in n, one startsWith of its pubkey prefix n[i].3 each: the
-# engine finds no key range through substring(pubkey, 1, 4), only through a constant prefix (bb.feed, 0006_reader.sql).
+# engine finds no key range through substring(pubkey, 1, 4), only through a constant prefix (bb.feed, migrations/clickhouse/0001_record.sql).
 STARTS="startsWith(e.pubkey, n[1].3)"
 for i in $(seq 2 100); do STARTS+=" OR startsWith(e.pubkey, n[$i].3)"; done
 read_sql() {  # PATH KEY...: the read of PATH (docs/spec/api.md#read-paths) for the fields of one line of its keys

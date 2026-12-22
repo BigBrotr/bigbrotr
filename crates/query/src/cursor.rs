@@ -5,10 +5,11 @@
 use std::fmt;
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::doc::ProblemField;
 use serde::{Deserialize, Serialize};
 
 use crate::ReadError;
-use crate::filter::{FieldError, Filter, invalid};
+use crate::filter::{Filter, invalid};
 
 /// The most bytes of a cursor after decoding (docs/spec/security.md#input-limits, start value).
 pub const MAX_BYTES: usize = 512;
@@ -50,7 +51,7 @@ impl Cursor {
     /// The text of a `next` value. A text that is not one, or over `MAX_BYTES`, is `400 invalid-filter` on the field
     /// `cursor`; its filter is checked by `key`.
     pub fn parse(text: &str) -> Result<Cursor, ReadError> {
-        let bad = |reason: &str| invalid(vec![FieldError::new("cursor", reason)]);
+        let bad = |reason: &str| invalid(vec![ProblemField::new("cursor", reason.to_owned())]);
         if text.len() > MAX_CHARS {
             return Err(bad("longer than 512 bytes"));
         }

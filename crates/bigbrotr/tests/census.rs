@@ -255,6 +255,36 @@ mod cycle {
         })
         .await;
     }
+
+    // Property: a list with one URL that the URL rules refuse enters none of its URLs: the census exits 2 before it
+    // takes its lock, and the registry has no row. Source of truth: docs/spec/census.md#url-rules (R10: a private
+    // address is rejected), docs/spec/config.md#errors; `relay` and `pg_locks`, read here.
+    #[tokio::test]
+    async fn a_refused_list_enters_nothing() {
+        let db = TempDb::new().await;
+        let config = file(
+            &format!("{}-refused.toml", db.name()),
+            "[collect]\nrelays = [\"wss://good.example.net\", \"wss://10.0.0.1\"]\n[resources]\nmemory = \"8GB\"\n",
+        );
+        let mut env = env(&db);
+        for (key, v) in &mut env {
+            if *key == "BIGBROTR_CONFIG" {
+                *v = config.display().to_string();
+            }
+        }
+        let refused = bigbrotr(&["census"], &env);
+        let stderr = String::from_utf8(refused.stderr).unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("the URL rules refuse it"), "{stderr}");
+        assert_eq!(holder(&db).await, None);
+        let relays: i64 = db
+            .postgres()
+            .query_one("SELECT count(*) FROM relay", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(relays, 0);
+    }
 }
 
 mod status {
@@ -384,16 +414,18 @@ mod health {
     }
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
-    // by state and health from its start; `health census` and `/readyz` say not ready, with one line, before a census
-    // holds the lock and before it has stored a round, and ready once a round of the holding census is stored, until
-    // that census stops; SIGTERM exits 0. The role closes its own rounds on the wall clock, so while the test reads
-    // it, ClickHouse refuses its `rounds` inserts (REVOKE INSERT from `census`): it stores no round, at whatever time
-    // the test runs. Source of truth: the census rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring;
-    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and the `rounds` rows, read here.
+    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` and
+    // `/readyz` say not ready, with one line, before a census holds the lock and before it has stored a round, and
+    // ready once a round of the holding census is stored, until that census stops; SIGTERM exits 0. The role closes
+    // its own rounds on the wall clock, so while the test reads it, ClickHouse refuses its `rounds` inserts (REVOKE
+    // INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census rows of
+    // docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring; docs/spec/census.md#scope (a listed URL enters
+    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts, and the
+    // `rounds` rows, read here.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn metrics_then_ready_after_a_round() {
         let db = TempDb::new().await;
-        let counts = seed(&db).await;
+        let mut counts = seed(&db).await;
         assert_eq!(
             health(&db),
             (
@@ -427,6 +459,12 @@ mod health {
                 "{name}: {body}"
             );
         }
+        // The role entered the one URL of its list, which has no seeded row.
+        let listed = counts
+            .iter_mut()
+            .find(|c| (c.0.as_str(), c.1.as_str()) == ("active", "unknown"))
+            .unwrap();
+        listed.2 += 1;
         for (state, health, n) in &counts {
             let line = format!("bb_census_relays{{state=\"{state}\",health=\"{health}\"}} {n}");
             assert!(body.lines().any(|l| l == line), "{line}: {body}");

@@ -26,6 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -723,6 +724,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        limit_zero_ignored: Arc::new(AtomicBool::new(false)),
         kinds,
         history_kinds,
         skips_stored,
@@ -771,6 +773,9 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
+    /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
+    limit_zero_ignored: Arc<AtomicBool>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -792,6 +797,7 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -840,6 +846,9 @@ struct Running {
     skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
+    /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
+    /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
+    within: Option<Duration>,
     span: Span,
 }
 
@@ -953,6 +962,15 @@ impl Running {
     }
 }
 
+/// The `created_at` of an `EVENT` that passed admission, or whose kind is at `skip`.
+fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
+    match copy {
+        Ok(copy) => Some(copy.event().created_at),
+        Err(Reject::Skipped { created_at, .. }) => Some(created_at),
+        Err(_) => None,
+    }
+}
+
 impl<R> Ctx<R> {
     /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
     /// note; its row notes the kinds of its method (`Running::kinds`).
@@ -998,6 +1016,7 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             sent: None,
+            within: None,
             span,
         }
     }
@@ -1226,8 +1245,7 @@ impl<R: Resolve> Ctx<R> {
 /// The wait for the slot of one request (`Table::request`): `Err` with the pause of the host when it runs.
 type SlotWait = Pin<Box<dyn Future<Output = Result<RequestSlot, Pause>> + Send>>;
 
-/// Sends one request of the actor: a `REQ`, also one that replaces a subscription, a `COUNT`, a `NEG-OPEN`, a `REQ`
-/// by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
+/// Sends one request of the actor: a `REQ`, a `COUNT`, a `NEG-OPEN`, a `REQ` by ids. Every request of the actor goes out here and nowhere else, and only with the slot that the ceiling of its
 /// host gave for it, used up by the send (docs/spec/collect.md#req-walk, rule 6). The caller starts its silence clock
 /// after the send: the wait for the slot is not silence. `Err` as `write`.
 pub(super) async fn request(

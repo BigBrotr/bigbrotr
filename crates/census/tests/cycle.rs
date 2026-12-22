@@ -48,6 +48,8 @@ const KEY: i64 = 0x626263656e737573;
 const HOLDER: &str = "pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 \
     AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
     AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid";
+/// "bbur", the first key of the URL lock as docs/spec/data.md#postgresql writes it.
+const URL_LOCK: i32 = 0x6262_7572;
 /// A wait on an event of the engines that never comes fails the test here: a hang guard, never a measure.
 const DEADLINE: Duration = Duration::from_secs(180);
 /// The governor tick, 10 s (docs/spec/deploy.md#upgrade): a census that waits for `migrate` reads the announcement
@@ -193,7 +195,7 @@ impl Run {
     /// Takes the lock and starts the run: its first round checks the relays due at the time of `clock`. Its list is
     /// every relay of the registry at its start.
     async fn begin(db: &TempDb, clock: &Manual, metrics: CensusMetrics, hosts: Fixed) -> Run {
-        let listed: Vec<RelayUrl> = db
+        let every: Vec<RelayUrl> = db
             .postgres()
             .query("SELECT url FROM relay", &[])
             .await
@@ -201,6 +203,17 @@ impl Run {
             .iter()
             .map(|r| canonical(r.get(0)).unwrap())
             .collect();
+        Run::listed(db, clock, metrics, hosts, every).await
+    }
+
+    /// `begin` with `listed` as the list of `[collect] relays`.
+    async fn listed(
+        db: &TempDb,
+        clock: &Manual,
+        metrics: CensusMetrics,
+        hosts: Fixed,
+        listed: Vec<RelayUrl>,
+    ) -> Run {
         let store = db.store_as("census").await;
         let held = cycle::start(&store, clock).await.unwrap();
         let first = held.first();
@@ -1064,7 +1077,7 @@ async fn announced(clock: &Manual) {
 
 /// The application names of the sessions that hold an advisory lock in shared mode in this database, sorted: only
 /// the schema lock is taken in that mode on a named connection. An epoch transaction holds it too, for its `batch` row
-/// (0011_batch_fence.sql), on the connection of a writer, which has no name: it is no hold of a role.
+/// (trigger batch_fence), on the connection of a writer, which has no name: it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<String> {
     db.postgres()
         .query(
@@ -1263,14 +1276,263 @@ fn names(names: &[&str]) -> Fixed {
     hosts
 }
 
+/// Every row of `relay`: (url, state, health, source), in the order of its entry.
+async fn relays_of(db: &TempDb) -> Vec<(String, String, String, String)> {
+    db.postgres()
+        .query(
+            "SELECT url, state, health, discovered_source FROM relay ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
+/// Waits until a session of this database that is not in `seen` waits for a URL lock, and adds it to `seen`. The
+/// session of a run that ended in its wait stays in `pg_locks` until it gets the lock.
+async fn waits_for_a_url(db: &TempDb, seen: &mut Vec<i32>) {
+    let first = Instant::now();
+    loop {
+        // The two-key form has `objsubid` 2, its first key in `classid` (the PostgreSQL manual, "Advisory locks").
+        let waiting = db
+            .postgres()
+            .query_opt(
+                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2 \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND classid = ($1::integer)::oid AND pid <> ALL($2)",
+                &[&URL_LOCK, &*seen],
+            )
+            .await
+            .unwrap();
+        if let Some(row) = waiting {
+            seen.push(row.get(0));
+            return;
+        }
+        assert!(first.elapsed() < DEADLINE, "no session waits for a URL");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// Property: a run enters the URLs of its list at its start, with no start of collect, and its first round checks them.
+// A URL with no row, listed in two spellings, becomes one relay, `active` `unknown` with the source `operator`; a
+// candidate gives way to its relay, which keeps the source `seed`; a `dormant` relay whose re-check is not due and a
+// `blocked` one keep their rows and get no connection. Source of truth: docs/spec/census.md#scope (a listed URL enters
+// "directly as `active` with health `unknown`", at the start of any process that reads the file), #registry-writes (one
+// URL has one row), #url-rules (R2 and R7: the two spellings are one URL), docs/spec/data.md#postgresql (the discovery
+// columns are facts of the first discovery); the rows read with SQL and the upgrades that the replay relays counted.
+#[tokio::test]
+async fn a_run_enters_its_list() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(4, Vec::new())).await.unwrap();
+    let all = ["new", "candidate", "dormant", "blocked"];
+    let urls: Vec<RelayUrl> = all
+        .iter()
+        .enumerate()
+        .map(|(i, name)| canonical(&format!("ws://{name}.test:{}", relays.addr(i).port())).unwrap())
+        .collect();
+    let pg = db.postgres();
+    pg.execute(
+        "INSERT INTO candidate (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+         VALUES ($1, 'clearnet', now(), 'seed', now(), 'waiting')",
+        &[&urls[1].as_str()],
+    )
+    .await
+    .unwrap();
+    relay(&db, urls[2].as_str(), "dormant", "down").await;
+    relay(&db, urls[3].as_str(), "blocked", "unknown").await;
+    let recheck =
+        std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 + 60 * MIN).unwrap());
+    pg.execute(
+        "UPDATE relay SET recheck_at = $1 WHERE state = 'dormant'",
+        &[&recheck],
+    )
+    .await
+    .unwrap();
+
+    let mut listed = urls.clone();
+    listed.push(canonical(&format!("WS://NEW.test:{}/", relays.addr(0).port())).unwrap());
+    let clock = Manual::new(T0);
+    let run = Run::listed(&db, &clock, CensusMetrics::default(), names(&all), listed).await;
+    open_until(&clock, T0 + SLICE_MS).await;
+    let row = |i: usize, state: &str, health: &str, source: &str| {
+        (
+            urls[i].as_str().to_owned(),
+            state.to_owned(),
+            health.to_owned(),
+            source.to_owned(),
+        )
+    };
+    assert_eq!(
+        relays_of(&db).await,
+        [
+            row(2, "dormant", "down", "seed"),
+            row(3, "blocked", "unknown", "seed"),
+            row(0, "active", "unknown", "operator"),
+            row(1, "active", "unknown", "seed"),
+        ]
+    );
+    let candidates: i64 = pg
+        .query_one("SELECT count(*) FROM candidate", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(candidates, 0);
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    run.stop().await.unwrap();
+
+    let ids: Vec<i32> = pg
+        .query(
+            "SELECT id FROM relay WHERE state = 'active' ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let checked: Vec<(i32, u32, String, String)> = census_rows(&db)
+        .await
+        .into_iter()
+        .map(|r| (i32::try_from(r.0).unwrap(), r.1, r.2, r.3))
+        .collect();
+    let ok = |id: i32, kind: &str| (id, 1, kind.to_owned(), "ok".to_owned());
+    assert_eq!(
+        checked,
+        [
+            ok(ids[0], "open"),
+            ok(ids[0], "read"),
+            ok(ids[1], "open"),
+            ok(ids[1], "read")
+        ]
+    );
+    let upgrades: Vec<usize> = (0..4).map(|i| relays.counters(i).upgrades.len()).collect();
+    assert_eq!(upgrades, [1, 1, 0, 0]);
+}
+
+// Property: a run whose list cannot be entered ends with `Err(Store)` before its first round: PostgreSQL refuses the
+// row of the second URL, so no round opens, no relay is dialed, also not the first URL, and no `rounds` row is stored;
+// the next run, once PostgreSQL takes the row, enters both and opens its round. Source of truth:
+// docs/spec/census.md#scope (the census applies the list at its start), a CHECK constraint of the test on `relay`; the
+// rows read with SQL and the upgrades that the replay relays counted.
+#[tokio::test]
+async fn a_list_that_is_refused_ends_the_run() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(2, Vec::new())).await.unwrap();
+    let all = ["taken", "refused"];
+    let urls: Vec<RelayUrl> = all
+        .iter()
+        .enumerate()
+        .map(|(i, name)| canonical(&format!("ws://{name}.test:{}", relays.addr(i).port())).unwrap())
+        .collect();
+    let pg = db.postgres();
+    pg.batch_execute(
+        "ALTER TABLE relay ADD CONSTRAINT of_the_test CHECK (url NOT LIKE 'ws://refused.%')",
+    )
+    .await
+    .unwrap();
+    let clock = Manual::new(T0);
+    let begin = || {
+        Run::listed(
+            &db,
+            &clock,
+            CensusMetrics::default(),
+            names(&all),
+            urls.clone(),
+        )
+    };
+    match begin().await.ended().await {
+        Err(Error::Store(e)) => assert!(e.to_string().contains("relay"), "{e}"),
+        other => panic!("the run went on with a list that is not entered: {other:?}"),
+    }
+    assert_eq!(*clock.deadline().borrow(), None, "a round opened");
+    let upgrades = || {
+        (0..2)
+            .map(|i| relays.counters(i).upgrades.len())
+            .sum::<usize>()
+    };
+    assert_eq!(upgrades(), 0);
+    assert!(rounds(&db).await.is_empty());
+
+    key_free(&db).await;
+    pg.batch_execute("ALTER TABLE relay DROP CONSTRAINT of_the_test")
+        .await
+        .unwrap();
+    let run = begin().await;
+    open_until(&clock, T0 + SLICE_MS).await;
+    assert_eq!(relays_of(&db).await.len(), 2);
+    assert_eq!(upgrades(), 2);
+    run.stop().await.unwrap();
+}
+
+// Property: a run that enters a URL while the start of collect enters it waits for that writer, and takes its row: one
+// URL has one row. No round opens before that row is committed, and a stop or a lost census lock ends the wait. Source
+// of truth: docs/spec/data.md#postgresql ("URL lock": the entry of a listed URL holds it to the end of its
+// transaction); the test is that writer, with the lock and an uncommitted row whose source is `seed`; `pg_locks`, and
+// `relay` read with SQL.
+#[tokio::test]
+async fn a_list_waits_for_another_writer() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let url = canonical(&format!("ws://both.test:{}", relays.addr(0).port())).unwrap();
+    let pg = db.postgres();
+    pg.batch_execute("BEGIN").await.unwrap();
+    pg.execute(
+        "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+        &[&URL_LOCK, &url.as_str()],
+    )
+    .await
+    .unwrap();
+    relay(&db, url.as_str(), "active", "unknown").await;
+
+    let clock = Manual::new(T0);
+    let begin = || {
+        Run::listed(
+            &db,
+            &clock,
+            CensusMetrics::default(),
+            names(&["both"]),
+            vec![url.clone()],
+        )
+    };
+    let mut seen = Vec::new();
+    let stopped = begin().await;
+    waits_for_a_url(&db, &mut seen).await;
+    stopped.stop().await.unwrap();
+    key_free(&db).await;
+    let lost = begin().await;
+    waits_for_a_url(&db, &mut seen).await;
+    end_lock_session(&db).await;
+    assert!(matches!(lost.ended().await, Err(Error::LockLost)));
+    let run = begin().await;
+    waits_for_a_url(&db, &mut seen).await;
+    assert_eq!(*clock.deadline().borrow(), None, "a round opened");
+    assert_eq!(relays.counters(0).upgrades.len(), 0);
+
+    pg.batch_execute("COMMIT").await.unwrap();
+    open_until(&clock, T0 + SLICE_MS).await;
+    let word = str::to_owned;
+    assert_eq!(
+        relays_of(&db).await,
+        [(
+            word(url.as_str()),
+            word("active"),
+            word("unknown"),
+            word("seed")
+        )]
+    );
+    assert_eq!(relays.counters(0).upgrades.len(), 1);
+    run.stop().await.unwrap();
+}
+
 // Property: a run reads the list of `[collect] relays` at its start and keeps it to its end, and the list holds URLs:
 // each round reads the registry again. A run that lists `a` checks only `a` over 35 min of rounds, also after `b`
 // enters the registry `active` in its first round (as `relay add` or a validation would) and is due in a later one.
-// The next run lists `b` and `c`, which has no registry row at its start; `c` enters the registry in the first round
-// of that run, as the start of collect enters a listed URL (`Store::relay_host`, source `operator`). Its rounds check
-// `b` and `c`, each due in them, and no more `a`. Source of truth: docs/spec/census.md#scope (only the listed relays;
-// a listed URL enters the registry as `active`), #cadence (every 30 min), #pace rule 1 (each relay has one check point
-// in any 30 min); the rows read with SQL and the upgrades that the replay relays counted.
+// The next run lists `b` and `c`, `blocked` at its start and `active` from its first round on. Its rounds check `b`
+// and `c`, each due in them, and no more `a`. Source of truth: docs/spec/census.md#scope (only the listed relays; a
+// `blocked` relay is never contacted), #cadence (every 30 min), #pace rule 1 (each relay has one check point in any
+// 30 min); the rows read with SQL and the upgrades that the replay relays counted.
 #[tokio::test]
 async fn a_list_holds_for_its_run() {
     let db = TempDb::new().await;
@@ -1305,10 +1567,17 @@ async fn a_list_holds_for_its_run() {
     let first = upgrades();
     assert_eq!(first[1..], [0, 0]);
 
-    // Round 8 opens with its checks ended; `c` enters after them, so its one check point of rounds 9 to 14 (30 min)
-    // is the first that can reach it.
+    let c = relay(&db, &urls[2], "blocked", "unknown").await;
+    // Round 8 opens with its checks ended: they did not reach `c`.
     let run = begin(vec![url(1), url(2)]).await;
-    let c = db.store().relay_id(&url(2), "operator").await.unwrap();
+    assert_eq!(upgrades()[2], 0);
+    db.postgres()
+        .execute(
+            "UPDATE relay SET state = 'active' WHERE id = $1",
+            &[&i32::try_from(c.0).unwrap()],
+        )
+        .await
+        .unwrap();
     for k in 8..=14 {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }

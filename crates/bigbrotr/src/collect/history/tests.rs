@@ -375,6 +375,8 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The permit pool of the actors.
+    pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
     credit: bigbrotr_core::permit::Credit,
     runner_stop: oneshot::Sender<()>,
@@ -445,7 +447,7 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
-        let (hub, toward) = Hub::new();
+        let (hub, toward, checks) = Hub::new();
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
             want: admit::want_of(Arc::clone(&store)),
@@ -784,7 +786,7 @@ impl Role {
             tapped: Arc::clone(&tapped),
             steps: Arc::clone(&steps),
         });
-        let runner = tokio::spawn(runner.run(runner_stopped).with_subscriber(pages));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
             acks,
             keys: waiting,
@@ -802,6 +804,7 @@ impl Role {
             paused_at,
             actors,
             credit: pool.credit(),
+            pool,
             runner_stop,
             runner,
             stopping,
