@@ -755,10 +755,10 @@ fn reads_its_arguments(args: &[&str]) {
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
-/// value of a later stage, a flag without the one it needs, and a v0.4 command (`author`) exit 2; `schema json
-/// event` prints the schema of `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked
-/// v0.3 with their flags and the release of each value, docs/spec/cli.md#grammar (time arguments and references),
-/// docs/spec/api.md#conventions (`limit` at most 500).
+/// value of a later stage, an earlier name of a sort, a flag without the one it needs, and a v0.4 command (`author`)
+/// exit 2; `schema json event` prints the schema of `bigbrotr.event/1`. Source of truth: the rows of
+/// docs/spec/cli.md#command-tree marked v0.3 with their flags and the release of each value, docs/spec/cli.md#grammar
+/// (time arguments and references), docs/spec/api.md#conventions (`limit` at most 500).
 #[test]
 fn v03_tree() {
     let url = "wss://relay.example.com";
@@ -861,6 +861,8 @@ fn v03_tree() {
     for args in [
         &["author", "x"][..],
         &["relay", "list", "--sort", "unexplained_share"],
+        &["relay", "list", "--sort", "open_ms_p50"],
+        &["relay", "list", "--sort", "last_check"],
         &["relay", "list", "--limit", "0"],
         &["relay", "list", "--limit", "501"],
         &["relay", "list", "--candidates", "--aliases"],
@@ -2262,12 +2264,20 @@ mod doc {
             path.to_str().unwrap().to_owned()
         };
         let credentials = secret("backup_credentials", CREDENTIALS);
+        // `backup verify` reads `disk_free_min` of the file.
+        let config = secret(
+            "bigbrotr.toml",
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\n",
+        );
+        let seeds = common::seeds(100_000).display().to_string();
         let url = format!("s3://{BUCKET}/{}?endpoint={ENDPOINT}", db.name());
         let (ch, pg) = urls(&db);
         let backup = |args: &[&str]| {
             bigbrotr(
                 &[&["backup"], args, &["--json"]].concat(),
                 &[
+                    ("BIGBROTR_CONFIG", &config),
+                    ("BIGBROTR_SEEDS", &seeds),
                     ("BIGBROTR_CLICKHOUSE_URL", &ch),
                     ("BIGBROTR_POSTGRES_URL", &pg),
                     ("BIGBROTR_BACKUP_URL", &url),
