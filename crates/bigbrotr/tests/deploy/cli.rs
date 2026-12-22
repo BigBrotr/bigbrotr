@@ -358,7 +358,7 @@ secrets:
         secret(&dir, &format!("ch_{user}"), &format!("{}\n", password()));
     }
 
-    // Hostile: a missing file, then an unreadable one. The step reads every file before its first change.
+    // Hostile: a missing file, then one of mode 0000. The step reads every file before its first change.
     let census = dir.join("secrets/ch_census");
     let kept = std::fs::read_to_string(&census).unwrap();
     std::fs::remove_file(&census).unwrap();
@@ -373,9 +373,9 @@ secrets:
     std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o000)).unwrap();
     let (code, text) = ended(&restore().output().unwrap());
     std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(code, Some(2), "restore with ch_reader unreadable: {text}");
+    assert_eq!(code, Some(2), "restore with ch_reader of mode 0000: {text}");
     assert!(
-        text.contains("secret file /work/secrets/ch_reader: Permission denied"),
+        text.contains("secret file /work/secrets/ch_reader: mode 0000: "),
         "{text}"
     );
     let passwords = passwords(&dir);

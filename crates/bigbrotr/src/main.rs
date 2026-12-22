@@ -515,6 +515,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             409,
             "bigbrotr doctor",
         ),
+        Error::PruneNoRoom { fix, .. } => (
+            "prune-no-room",
+            "the disk has no room for this prune".into(),
+            507,
+            fix.as_str(),
+        ),
         Error::SchemaHeld { .. } => (
             "schema-locked",
             "the old roles still hold the schema lock".into(),

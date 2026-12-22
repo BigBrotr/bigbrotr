@@ -1,15 +1,13 @@
 ---
 name: Close a milestone
-about: The checklist that closes a milestone. One per milestone; the run writes the report, the owner tags and closes.
+about: The checklist of the one close, of v1.0, in the harden phase; the run writes the report, the owner tags 1.0.0 and closes.
 ---
-<!-- As a file of plan/wave/: Title "Close <milestone>", Labels: needs-owner, Locks: plan, Depends on: *
-     Before the first tag, <previous tag> is the first commit: git rev-list --max-parents=0 HEAD -->
+<!-- As a file of plan/wave/: Title "Close <milestone>", Labels: needs-owner, Locks: plan, Depends on: * -->
 **Goal.** <milestone> is tagged, its artefact runs, and the owner has read the report of the run.
 
 Findings, ideas, the close pass, the sweeps and the soak passes of this milestone are comments
 here (`Dogfood:`, `Simplify:`, `Tests:`, `CI:`, `Sweep <target>:`, `Soak:`, and one
-`Record review: <mechanism>:` per mechanism that this stage completes, `docs/spec/code.md#review-rule`).
-The close pass runs beside the work of later stages; nothing waits for it.
+`Record review: <mechanism>:` per mechanism, `docs/spec/code.md#review-rule`).
 The PRs of the close say `Refs #<this issue>`. The run never tags.
 
 **Acceptance**
@@ -29,6 +27,6 @@ The PRs of the close say `Refs #<this issue>`. The run never tags.
       `main` to tag (`tools/promote`), whose hosted run is green and whose
       artefact installs on a clean target; and the owner's exact commands.
 - [ ] The owner read the report and
-      `git diff --stat <previous tag>..<that commit> -- tests/acceptance .claude tools .github`,
+      `git diff --stat <the tag of 0.10.0>..<that commit> -- tests/acceptance .claude tools .github`,
       then ran its commands: the tag on that commit, pushed; the milestone and
       this issue closed.

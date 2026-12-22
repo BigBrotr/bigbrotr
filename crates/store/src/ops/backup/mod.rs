@@ -1546,21 +1546,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property (restricted): a credentials file of mode 0000, and a file of mode 0600 in a folder of mode 0000, are
-    // refused with exit 2 and the error of the system, which names the file and no byte of it; with the folder 0700
-    // the file is used. Before the fix the text was `cannot be read: permission denied`, with no rule of the loader.
-    // Source of truth: the permissions set here. Not as root, which may open any file.
+    // Property (restricted): a credentials file of mode 0000 is refused by its mode, and a file of mode 0600 in a
+    // folder of mode 0000 with the error of the system, each with exit 2, the name of the file and no byte of it; with
+    // the folder 0700 the file is used. Source of truth: docs/spec/security.md#secrets ("File rules") and the
+    // permissions set here. Not as root, which may open any file.
     #[test]
     fn credentials_unreadable_files() {
         let dir = folder("closed");
         let path = file(&dir, "backup_credentials", MARKED, 0o000);
-        let denied = "Permission denied (os error 13)";
-        assert_eq!(refused(&path), denied);
+        let mode = refused(&path);
+        assert!(mode.starts_with("mode 0000: "), "{mode}");
         std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
         std::fs::set_permissions(&dir, Permissions::from_mode(0o000)).unwrap();
         let inside = credentials_in(&path);
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(rule(&path, inside), denied);
+        assert_eq!(rule(&path, inside), "Permission denied (os error 13)");
         assert!(used(&path).as_bytes() == MARKED);
         std::fs::remove_dir_all(&dir).unwrap();
     }

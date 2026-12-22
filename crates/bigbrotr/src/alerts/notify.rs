@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{Verdict, VerdictState};
+use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, Uri};
@@ -24,7 +25,6 @@ use tokio::sync::mpsc;
 use super::anchor;
 use super::eval::Change;
 use crate::date::unix_ms;
-use crate::key::{Refused, read_secret};
 
 /// The variables that name the two secret files.
 pub(crate) const NOTIFY_FILE: &str = "BIGBROTR_NOTIFY_URL_FILE";

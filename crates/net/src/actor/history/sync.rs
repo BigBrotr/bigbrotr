@@ -17,7 +17,7 @@ use std::collections::HashSet;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -125,7 +125,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // set of those kinds only, so a local id of another kind is no `have` id.
         let kinds = self.ctx.history_kinds.asked();
         let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
-        let mut s = self.open_window(w, session, Method::Neg, kinds).await;
+        let mut s = self.open_window(w, session, None, Method::Neg, kinds).await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
             // of no kind asks no page (`Walk::new`), since some relays read `"kinds":[]` as every kind. The window holds
@@ -608,7 +608,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let at = self.ctx.shared.clock.unix_ms();
         let mut r = self
             .ctx
-            .running(session, Method::Req, Filter::default(), at);
+            .running(session, Access::Anon, Method::Req, Filter::default(), at);
         let mut reserve = Some(answers);
         let mut sub = self.sub();
         let mut inconsistent = false;
