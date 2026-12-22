@@ -3,8 +3,12 @@
 //! `checks` judged by `core::relay_state`, the sessions of collect. Each expected value is stated from the rows that
 //! the test writes (`world`) and the rule of the spec, or read by the test's own SQL, never from a lookup.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CheckStatus, CheckType, Health, MissingWord, Network, RelayState};
+use bigbrotr_core::doc::{
+    CheckStatus, CheckType, Health, MissingWord, Network, RelayDoc, RelayState, RelaysDoc,
+};
 use bigbrotr_core::relay_state::{CheckReason, Words};
 use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::{Access, Method};
@@ -19,8 +23,8 @@ use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
 use crate::world::{
-    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, rounds,
-    status, url,
+    self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, role,
+    rounds, status, url,
 };
 
 async fn reader(db: &TempDb) -> Store {
@@ -525,194 +529,696 @@ async fn open_success_counts() {
     assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
 }
 
-// Property: the list and the relay show the census word of an `active` relay while its latest check is at most 3
-// intervals old, and `unknown` once it is older or when it has none: 30 min for a relay that answers, 60 min on a host
-// of 40 active relays (the host ceiling), 6 h for a `down` relay, 24 h for one that refuses. Its checks are the census
-// rows that are relay evidence: a row of collect, a `skip` and an `unknown` of the census renew nothing. A `down` relay
-// that collect reads (socket `backoff` or `connected`), which the census does not check, is renewed by the `open` and
-// `live` rows of collect; with the socket `probe` the census checks it, so they renew nothing. Boundary: exactly 3
-// intervals keeps the word, 1 ms more does not. Source of truth: docs/spec/api.md (Relay words), docs/spec/census.md
-// #cadence (collect's connection rows are the rounds of a relay that collect reads) and #pace (2 checks an hour per
-// relay under 60 connections an hour per host), with the times below stated by hand.
-#[tokio::test]
-async fn health_unknown_when_checks_stop() {
-    let db = fixture::database().await;
-    // (id, host, health, socket, refusing, the age of its latest census check that ran, the word shown)
-    type Case = (
-        u32,
-        u32,
-        &'static str,
-        &'static str,
-        bool,
-        Option<i64>,
-        Health,
-    );
-    let cases: [Case; 15] = [
-        (1, 1, "up", "", false, Some(90 * MIN), Health::Up),
-        (2, 2, "up", "", false, Some(90 * MIN + 1), Health::Unknown),
-        (3, 3, "flaky", "", false, None, Health::Unknown),
-        (4, 4, "down", "", false, Some(18 * HOUR), Health::Down),
-        (
-            5,
-            5,
-            "down",
-            "",
-            false,
-            Some(18 * HOUR + 1),
-            Health::Unknown,
+/// A census check at `at` of a round stored `unknown`: the failed `open` stored `unknown`, the `read` that it skips.
+fn unknown_round(relay: u32, host: u32, at: i64) -> [Chk; 2] {
+    [
+        Chk::census("open", relay, host, at, "unknown").reason("monitor"),
+        Chk::census("read", relay, host, at, "skip").reason("dependency"),
+    ]
+}
+
+/// A census check at `at` that the pause of the host skipped.
+fn paused_round(relay: u32, host: u32, at: i64) -> [Chk; 2] {
+    [
+        Chk::census("open", relay, host, at, "skip").reason("monitor"),
+        Chk::census("read", relay, host, at, "skip").reason("dependency"),
+    ]
+}
+
+/// A failed connection of collect at `at`.
+fn collect_failed(relay: u32, host: u32, at: i64) -> Chk {
+    Chk::collect("open", relay, host, at, "fail").reason("timeout")
+}
+
+/// An `active` relay with a word of the census, and the word that the surfaces show for it at `NOW`.
+struct Shown {
+    what: &'static str,
+    host: Option<u32>,
+    health: &'static str,
+    status: Status,
+    rows: fn(u32, u32) -> Vec<Chk>,
+    want: Health,
+}
+
+/// A case on a host of its own, with no status row of collect.
+fn shown(
+    what: &'static str,
+    health: &'static str,
+    rows: fn(u32, u32) -> Vec<Chk>,
+    want: Health,
+) -> Shown {
+    Shown {
+        what,
+        host: None,
+        health,
+        status: Status::default(),
+        rows,
+        want,
+    }
+}
+
+impl Shown {
+    fn on(mut self, host: u32) -> Shown {
+        self.host = Some(host);
+        self
+    }
+
+    fn socket(mut self, socket: &'static str) -> Shown {
+        self.status.socket = socket;
+        self
+    }
+
+    /// The end of the pause of the host (`refused_until`).
+    fn pause_end(mut self, at: i64) -> Shown {
+        self.status.socket = "refused";
+        self.status.refused_until = Some(at);
+        self
+    }
+}
+
+/// 3 times the interval of an answering relay on a host of at most 30 `active` relays, of a `down` relay and of a
+/// relay in a pause: 30 min, 6 h and 24 h.
+const FRESH: i64 = 90 * MIN;
+const FRESH_DOWN: i64 = 18 * HOUR;
+const FRESH_PAUSED: i64 = 72 * HOUR;
+/// The slices stored `unknown`, and the time with no `rounds` row: the census stopped at its start and began again 2
+/// min before its end, in the middle of a slice.
+const UNKNOWN: [i64; 2] = [NOW - 2 * HOUR, NOW - 16 * HOUR];
+const GAP: (i64, i64) = (NOW - 4 * HOUR, NOW - 3 * HOUR - 2 * MIN);
+
+/// Every slice of 5 days as a round stored `ok`, but `UNKNOWN` and `GAP`.
+async fn rounds_with_a_gap(db: &TempDb) {
+    rounds(db, NOW - 5 * DAY, GAP.0, &UNKNOWN).await;
+    rounds(db, NOW - 3 * HOUR, NOW, &UNKNOWN).await;
+    world::ch(
+        db,
+        &format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, subjects) \
+             VALUES (1, 1, fromUnixTimestamp64Milli(toInt64({})), fromUnixTimestamp64Milli(toInt64({})), 'ok', 'ok', 1)",
+            GAP.1,
+            NOW - 3 * HOUR
         ),
-        (6, 6, "up", "connected", true, Some(3 * DAY), Health::Up),
-        (
-            7,
-            7,
+    )
+    .await;
+}
+
+/// The evidence of a relay and its age: exactly 3 intervals keep the word, 1 ms more does not.
+fn evidence_cases() -> Vec<Shown> {
+    use Health::{Down, Flaky, Unknown, Up};
+    vec![
+        shown(
+            "up at 3 x 30 min",
             "up",
-            "connected",
-            true,
-            Some(3 * DAY + 1),
-            Health::Unknown,
+            |r, h| answered(r, h, NOW - FRESH).into(),
+            Up,
         ),
-        (8, 40, "up", "", false, Some(180 * MIN), Health::Up),
-        (
-            9,
-            40,
+        shown(
+            "up 1 ms later",
+            "up",
+            |r, h| answered(r, h, NOW - FRESH - 1).into(),
+            Unknown,
+        ),
+        shown(
+            "flaky by a failed check",
             "flaky",
-            "",
-            false,
-            Some(180 * MIN + 1),
-            Health::Unknown,
+            |r, h| vec![Chk::census("open", r, h, NOW - FRESH, "fail").reason("timeout")],
+            Flaky,
         ),
-        (
-            10,
-            10,
+        shown("no check", "flaky", |_, _| Vec::new(), Unknown),
+        shown(
+            "down at 3 x 6 h",
+            "down",
+            |r, h| answered(r, h, NOW - FRESH_DOWN).into(),
+            Down,
+        ),
+        shown(
+            "down 1 ms later",
+            "down",
+            |r, h| answered(r, h, NOW - FRESH_DOWN - 1).into(),
+            Unknown,
+        ),
+        shown(
+            "40 on the host, 3 x 60 min",
             "up",
-            "connected",
-            false,
-            Some(2 * HOUR),
-            Health::Unknown,
-        ),
-        (
-            51,
-            51,
+            |r, h| answered(r, h, NOW - 180 * MIN).into(),
+            Up,
+        )
+        .on(40),
+        shown(
+            "40 on the host, 1 ms later",
+            "flaky",
+            |r, h| answered(r, h, NOW - 180 * MIN - 1).into(),
+            Unknown,
+        )
+        .on(40),
+        // 1,100 relays: 1,800 s x 37 = 66,600 s, above the 6 h of a `down` relay
+        shown(
+            "down, 1,100 on the host, 3 x 18.5 h",
             "down",
-            "backoff",
-            false,
-            Some(19 * HOUR),
-            Health::Down,
-        ),
-        (
-            52,
-            52,
+            |r, h| answered(r, h, NOW - 3 * 66_600_000).into(),
+            Down,
+        )
+        .on(1_100),
+        shown(
+            "down, 1,100 on the host, 1 ms later",
             "down",
-            "connected",
-            false,
-            Some(19 * HOUR),
-            Health::Down,
+            |r, h| answered(r, h, NOW - 3 * 66_600_000 - 1).into(),
+            Unknown,
+        )
+        .on(1_100),
+        shown(
+            "a round stored unknown renews nothing",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - FRESH - 1),
+                    unknown_round(r, h, NOW - 10 * MIN),
+                ]
+                .concat()
+            },
+            Unknown,
         ),
-        (
-            53,
-            53,
+        // collect on an answering relay: its connections are no evidence, the messages of its socket are
+        shown(
+            "up, connections of collect",
+            "up",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - FRESH - 1).to_vec();
+                rows.push(Chk::collect("open", r, h, NOW - 6 * MIN, "ok"));
+                rows.push(Chk::collect("read", r, h, NOW - 6 * MIN, "ok"));
+                rows
+            },
+            Unknown,
+        )
+        .socket("connected"),
+        shown(
+            "up, live from its last message",
+            "up",
+            |r, h| vec![Chk::live(r, h, NOW - FRESH - 4 * MIN, NOW - FRESH)],
+            Up,
+        )
+        .socket("connected"),
+        shown(
+            "up, live 1 ms later",
+            "up",
+            |r, h| vec![Chk::live(r, h, NOW - FRESH - 4 * MIN, NOW - FRESH - 1)],
+            Unknown,
+        )
+        .socket("connected"),
+        shown(
+            "down, live from its last message",
             "down",
-            "backoff",
-            false,
-            Some(19 * HOUR),
-            Health::Unknown,
-        ),
-        (
-            54,
-            54,
+            |r, h| {
+                vec![Chk::live(
+                    r,
+                    h,
+                    NOW - FRESH_DOWN - 4 * MIN,
+                    NOW - FRESH_DOWN,
+                )]
+            },
+            Down,
+        )
+        .socket("connected"),
+        shown(
+            "live in a round stored unknown",
+            "up",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 181 * MIN).to_vec();
+                rows.push(Chk::live(r, h, UNKNOWN[0] - MIN, UNKNOWN[0]));
+                rows
+            },
+            Unknown,
+        )
+        .on(40),
+        // collect on a `down` relay, whatever its socket
+        shown(
+            "down, a failed open, socket probe",
             "down",
-            "probe",
-            false,
-            Some(19 * HOUR),
-            Health::Unknown,
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 19 * HOUR).to_vec();
+                rows.push(collect_failed(r, h, NOW - HOUR));
+                rows
+            },
+            Down,
+        )
+        .socket("probe"),
+        shown(
+            "down, a failed open, socket backoff",
+            "down",
+            |r, h| vec![collect_failed(r, h, NOW - FRESH_DOWN)],
+            Down,
+        )
+        .socket("backoff"),
+        shown(
+            "down, a failed open 1 ms later",
+            "down",
+            |r, h| vec![collect_failed(r, h, NOW - FRESH_DOWN - 1)],
+            Unknown,
+        )
+        .socket("backoff"),
+        shown(
+            "down, a read",
+            "down",
+            |r, h| vec![Chk::collect("read", r, h, NOW - HOUR, "ok")],
+            Down,
+        )
+        .socket("connected"),
+        shown(
+            "down, a failed read",
+            "down",
+            |r, h| vec![Chk::collect("read", r, h, NOW - HOUR, "fail").reason("auth-required")],
+            Down,
+        )
+        .socket("backoff"),
+        shown(
+            "down, an open with no read",
+            "down",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 19 * HOUR).to_vec();
+                rows.push(Chk::collect("open", r, h, NOW - HOUR, "ok"));
+                rows
+            },
+            Unknown,
+        )
+        .socket("backoff"),
+        shown(
+            "down, a round stored unknown",
+            "down",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 19 * HOUR).to_vec();
+                // its first and its last millisecond
+                rows.push(collect_failed(r, h, UNKNOWN[0]));
+                rows.push(collect_failed(r, h, UNKNOWN[0] + world::SLICE - 1));
+                rows
+            },
+            Unknown,
+        )
+        .socket("backoff"),
+        shown(
+            "down, the round after it",
+            "down",
+            |r, h| vec![collect_failed(r, h, UNKNOWN[0] + world::SLICE)],
+            Down,
+        )
+        .socket("backoff"),
+        shown(
+            "down, no round",
+            "down",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 19 * HOUR).to_vec();
+                rows.push(collect_failed(r, h, GAP.0));
+                rows.push(collect_failed(r, h, GAP.1 - 1));
+                rows
+            },
+            Unknown,
+        )
+        .socket("backoff"),
+        shown(
+            "down, the first round after a stop",
+            "down",
+            |r, h| vec![collect_failed(r, h, GAP.1)],
+            Down,
+        )
+        .socket("backoff"),
+    ]
+}
+
+/// The 24 h class: the pause of the host, or its `skip` rows, are newer than the evidence and than the last contact.
+fn pause_cases() -> Vec<Shown> {
+    use Health::{Down, Unknown, Up};
+    vec![
+        shown(
+            "a sibling of a host paused by a 429",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - 130 * MIN),
+                    paused_round(r, h, NOW - 100 * MIN),
+                    paused_round(r, h, NOW - 70 * MIN),
+                ]
+                .concat()
+            },
+            Up,
+        )
+        .pause_end(NOW + 5 * MIN),
+        shown(
+            "its own refused round was limited",
+            "up",
+            |r, h| {
+                let at = NOW - 130 * MIN;
+                let mut rows = refused_round(r, h, at, 429).to_vec();
+                rows.push(Chk::live(r, h, at - MIN, at + MIN));
+                rows
+            },
+            Up,
+        )
+        .pause_end(NOW + 2 * HOUR),
+        shown(
+            "a sibling under the 403 rule, live in each round",
+            "up",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 4 * DAY).to_vec();
+                let mut at = NOW - 4 * DAY;
+                while at < NOW {
+                    let stored_ok =
+                        !UNKNOWN.contains(&at) && !(GAP.0..NOW - 3 * HOUR).contains(&at);
+                    if stored_ok {
+                        rows.push(Chk::live(r, h, at + 1_000, at + 200_000));
+                    }
+                    at += world::SLICE;
+                }
+                rows
+            },
+            Up,
+        )
+        .pause_end(NOW + 20 * HOUR),
+        shown(
+            "a sibling under the 403 rule, no socket, 3 x 24 h",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - FRESH_PAUSED),
+                    paused_round(r, h, NOW - HOUR),
+                ]
+                .concat()
+            },
+            Up,
+        )
+        .pause_end(NOW + 20 * HOUR),
+        shown(
+            "a sibling under the 403 rule, no socket, 1 ms later",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - FRESH_PAUSED - 1),
+                    paused_round(r, h, NOW - HOUR),
+                ]
+                .concat()
+            },
+            Unknown,
+        )
+        .pause_end(NOW + 20 * HOUR),
+        shown(
+            "the 403 rule ended: the skip row keeps the class",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - 2 * DAY),
+                    paused_round(r, h, NOW - HOUR),
+                ]
+                .concat()
+            },
+            Up,
         ),
-        (55, 55, "up", "", false, Some(2 * HOUR), Health::Unknown),
-    ];
+        shown(
+            "down, the pause end alone",
+            "down",
+            |r, h| answered(r, h, NOW - FRESH_DOWN - 1).into(),
+            Down,
+        )
+        .pause_end(NOW - 17 * HOUR - 1)
+        .socket("backoff"),
+        shown(
+            "up, a connection of collect after the pause",
+            "up",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - 4 * HOUR).to_vec();
+                rows.push(Chk::collect("open", r, h, NOW - HOUR, "ok"));
+                rows.push(Chk::collect("read", r, h, NOW - HOUR, "ok"));
+                rows
+            },
+            Up,
+        )
+        .pause_end(NOW - 90 * MIN),
+        // no class: the host interval, or the 6 h of a `down` relay
+        shown(
+            "evidence after the pause end",
+            "up",
+            |r, h| answered(r, h, NOW - FRESH - 1).into(),
+            Unknown,
+        )
+        .pause_end(NOW - 2 * HOUR),
+        shown(
+            "evidence at the pause end",
+            "up",
+            |r, h| answered(r, h, NOW - FRESH - 1).into(),
+            Unknown,
+        )
+        .pause_end(NOW - FRESH - 1),
+        shown(
+            "evidence after the skip row",
+            "up",
+            |r, h| {
+                [
+                    paused_round(r, h, NOW - 3 * HOUR),
+                    answered(r, h, NOW - FRESH - 1),
+                ]
+                .concat()
+            },
+            Unknown,
+        ),
+        shown(
+            "an unknown round after the evidence, no pause",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - FRESH - 1),
+                    unknown_round(r, h, NOW - HOUR),
+                ]
+                .concat()
+            },
+            Unknown,
+        ),
+        shown(
+            "an unknown round after the pause",
+            "up",
+            |r, h| {
+                [
+                    answered(r, h, NOW - FRESH - 1),
+                    paused_round(r, h, NOW - 80 * MIN),
+                    unknown_round(r, h, NOW - 30 * MIN),
+                ]
+                .concat()
+            },
+            Unknown,
+        )
+        .pause_end(NOW - HOUR),
+        shown(
+            "a skip of another reason",
+            "up",
+            |r, h| {
+                let mut rows = answered(r, h, NOW - FRESH - 1).to_vec();
+                rows.push(
+                    Chk::census("open", r, h, NOW - 10 * MIN, "skip").reason("not-applicable"),
+                );
+                rows
+            },
+            Unknown,
+        ),
+        shown(
+            "down, live after the skip row",
+            "down",
+            |r, h| {
+                let live = NOW - FRESH_DOWN - 1;
+                let mut rows = [
+                    answered(r, h, NOW - 30 * HOUR),
+                    paused_round(r, h, NOW - 20 * HOUR),
+                ]
+                .concat();
+                rows.push(Chk::live(r, h, live - MIN, live));
+                rows
+            },
+            Unknown,
+        )
+        .socket("connected"),
+        shown(
+            "down, an outage after the pause",
+            "down",
+            |r, h| {
+                vec![
+                    collect_failed(r, h, NOW - FRESH_DOWN - 1),
+                    collect_failed(r, h, UNKNOWN[1] + MIN),
+                ]
+            },
+            Unknown,
+        )
+        .pause_end(NOW - 17 * HOUR)
+        .socket("backoff"),
+    ]
+}
+
+// Property: while the census runs, the list and the relay show the census word of an `active` relay up to 3 times its
+// longest interval after its newest evidence, and `unknown` 1 ms later or with no evidence. Evidence: a census row
+// `ok` or `fail`; a `live` row of collect at its last message; for a `down` relay, whatever its socket, a failed
+// `open` or a `read` of collect; a row of collect only inside a round stored `ok` (`[started, finished)`). The longest
+// interval: 30 min, stretched by the active relays of the host; 6 h for a `down` relay; 24 h while the end of the
+// pause or a census `open` `skip` `monitor` row is newer than the evidence and than the last contact. `--health` reads
+// the shown word. Source of truth: docs/spec/api.md#conventions (Relay words), with the times of each case by hand.
+#[tokio::test]
+async fn health_unknown_when_the_evidence_is_old() {
+    let db = fixture::database().await;
+    rounds_with_a_gap(&db).await;
+    let mut cases = evidence_cases();
+    cases.extend(pause_cases());
+    let name = |id: u32, host: u32| format!("wss://h{host:04}.example/r{id:04}");
+    let cases: Vec<(u32, u32, Shown)> = (1..)
+        .zip(cases)
+        .map(|(id, c)| (id, c.host.unwrap_or(id + 2_000), c))
+        .collect();
     let mut relays: Vec<R> = cases
         .iter()
-        .map(|(id, host, health, ..)| {
-            R::active(*id, &format!("wss://h{id:02}.example"), *host, health)
-        })
+        .map(|(id, host, c)| R::active(*id, &name(*id, *host), *host, c.health))
         .collect();
-    // 38 more active relays on host 40, checked a minute ago: 40 there with 8 and 9
-    relays.extend((11..=48).map(|id| R::active(id, &format!("wss://h{id:02}.example"), 40, "up")));
-    registry(&db, &relays).await;
-    let mut rows = Vec::new();
-    for (id, host, _, socket, refusing, age, _) in cases {
-        if !socket.is_empty() {
-            let s = Status {
-                socket,
-                refused_since: refusing.then_some(NOW - 8 * DAY),
-                at: NOW - MIN,
-                ..Status::default()
-            };
-            status(&db, id, &s).await;
-        }
-        if let Some(age) = age {
-            rows.extend(answered(id, host, NOW - age));
+    // hosts 40 and 1,100 hold as many active relays as their number says
+    let mut id = 100;
+    for host in [40, 1_100] {
+        let has = cases.iter().filter(|c| c.1 == host).count();
+        for _ in u32::try_from(has).unwrap()..host {
+            relays.push(R::active(id, &name(id, host), host, "up"));
+            id += 1;
         }
     }
-    // relay 10, which answers: a collect row and a skip of the census a minute ago renew nothing
-    rows.push(Chk::collect("open", 10, 10, NOW - MIN, "ok"));
-    rows.push(Chk::census("open", 10, 10, NOW - MIN, "skip").reason("monitor"));
-    // collect reads 51 and 52: a failed attempt of its ladder an hour ago, a live session whose last event came 10
-    // minutes ago; 53 last failed as long ago as its census check; 54 is in `probe`, so the census checks it
-    rows.push(Chk::collect("open", 51, 51, NOW - HOUR, "fail").reason("timeout"));
-    rows.push(Chk::live(52, 52, NOW - 2 * HOUR, NOW - 10 * MIN));
-    rows.push(Chk::collect("open", 53, 53, NOW - 19 * HOUR, "fail").reason("timeout"));
-    rows.push(Chk::collect("open", 54, 54, NOW - HOUR, "fail").reason("timeout"));
-    // relay 55: a round whose canary failed a minute ago is no evidence on it
-    rows.push(Chk::census("open", 55, 55, NOW - MIN, "unknown").reason("timeout"));
-    rows.push(Chk::census("read", 55, 55, NOW - MIN, "skip").reason("dependency"));
-    for id in 11..=48 {
-        rows.extend(answered(id, 40, NOW - MIN));
+    registry(&db, &relays).await;
+    let mut rows = Vec::new();
+    for (id, host, c) in &cases {
+        if !c.status.socket.is_empty() {
+            let s = Status {
+                at: NOW - MIN,
+                ..c.status.clone()
+            };
+            status(&db, *id, &s).await;
+        }
+        rows.extend((c.rows)(*id, *host));
     }
     world::checks(&db, &rows).await;
     let store = reader(&db).await;
     let collect = discovered();
-    let filter = RelayFilter {
-        scope: Scope::Known,
-        ..RelayFilter::default()
+    let words = |health: Vec<Health>| {
+        let (store, collect) = (&store, &collect);
+        async move {
+            let filter = RelayFilter {
+                scope: Scope::Known,
+                health,
+                ..RelayFilter::default()
+            };
+            let list = lookup::relays(store, collect, &filter, 2_000, None, NOW)
+                .await
+                .unwrap();
+            let words: BTreeMap<String, Health> =
+                list.items.into_iter().map(|i| (i.url, i.health)).collect();
+            words
+        }
     };
-    let list = lookup::relays(&store, &collect, &filter, 100, None, NOW)
-        .await
-        .unwrap();
-    for (id, .., want) in cases {
-        let u = format!("wss://h{id:02}.example");
-        let item = list.items.iter().find(|i| i.url == u).unwrap();
-        assert_eq!(item.health, want, "list {u}");
+    let list = words(Vec::new()).await;
+    for (id, host, c) in &cases {
+        let u = name(*id, *host);
+        assert_eq!(list[&u], c.want, "list: {}", c.what);
         let doc = lookup::relay(&store, &url(&u), &collect, NOW)
             .await
             .unwrap();
-        assert_eq!(doc.health, want, "show {u}");
+        assert_eq!(doc.health, c.want, "show: {}", c.what);
     }
-    let host_40 = |u: &str| ("wss://h11.example"..="wss://h48.example").contains(&u);
-    assert!(
-        list.items
-            .iter()
-            .filter(|i| host_40(&i.url))
-            .all(|i| i.health == Health::Up)
-    );
-    // the filter reads the shown word: `--health down` holds the relays that collect still renews
-    let down = RelayFilter {
-        health: vec![Health::Down],
-        ..filter
-    };
-    let urls: Vec<String> = lookup::relays(&store, &collect, &down, 100, None, NOW)
-        .await
-        .unwrap()
-        .items
-        .into_iter()
-        .map(|i| i.url)
+    let down: BTreeMap<String, Health> = cases
+        .iter()
+        .filter(|(_, _, c)| c.want == Health::Down)
+        .map(|(id, host, _)| (name(*id, *host), Health::Down))
         .collect();
-    assert_eq!(
-        urls,
-        [
-            "wss://h04.example",
-            "wss://h51.example",
-            "wss://h52.example"
-        ]
-    );
+    assert_eq!(words(vec![Health::Down]).await, down);
+}
+
+// Property: every `active` relay reads `unknown` when the census does not run at the caller's `now_ms`: no status row,
+// a row `stopped`, or a heartbeat more than 30 s old; a row of another role is none of it, and an `idle` census runs.
+// The list and the relay agree. Hostile: a row whose `fields` are no object, which `role_status::list` refuses, keeps
+// the word. Restricted: a PostgreSQL role with no right on `role_status` gets the error, never the stored word. A race
+// has no window: the word and the heartbeat come from one statement. Source of truth: docs/spec/api.md#conventions
+// (Relay words: no row, `stopped`, older than 3 ticks, 30 s).
+#[tokio::test]
+async fn health_unknown_when_the_census_does_not_run() {
+    let db = fixture::database().await;
+    registry(
+        &db,
+        &[
+            R::active(1, "wss://up.example", 1, "up"),
+            R::active(2, "wss://down.example", 2, "down"),
+        ],
+    )
+    .await;
+    let rows = [
+        answered(1, 1, NOW - MIN),
+        refused_round(2, 2, NOW - MIN, 500),
+    ]
+    .concat();
+    world::checks(&db, &rows).await;
+    let collect = discovered();
+    let filter = RelayFilter {
+        sort: Sort::Url,
+        ..RelayFilter::default()
+    };
+    // the words of wss://down and wss://up in the list, then in the show
+    let read = |store: Store| {
+        let (collect, filter) = (&collect, &filter);
+        async move {
+            let list = lookup::relays(&store, collect, filter, 10, None, NOW).await;
+            let mut shown = Vec::new();
+            for u in ["wss://down.example", "wss://up.example"] {
+                shown.push(lookup::relay(&store, &url(u), collect, NOW).await);
+            }
+            (list, shown)
+        }
+    };
+    let words = |(list, shown): (
+        Result<RelaysDoc, LookupError>,
+        Vec<Result<RelayDoc, LookupError>>,
+    )| {
+        let list: Vec<Health> = list.unwrap().items.iter().map(|i| i.health).collect();
+        let shown: Vec<Health> = shown.into_iter().map(|d| d.unwrap().health).collect();
+        assert_eq!(list, shown);
+        list
+    };
+    let stored = [Health::Down, Health::Up];
+    let none = [Health::Unknown; 2];
+    for (at, state, want) in [
+        (NOW, "running", stored),
+        (NOW - 30_000, "running", stored),
+        (NOW - 30_001, "running", none),
+        (NOW - 30_000, "idle", stored),
+        (NOW, "stopped", none),
+    ] {
+        role(&db, "census", at, state).await;
+        assert_eq!(words(read(reader(&db).await).await), want, "{state} {at}");
+    }
+    world::pg(&db, "DELETE FROM role_status").await;
+    role(&db, "maintain", NOW, "running").await;
+    assert_eq!(words(read(reader(&db).await).await), none, "no row");
+
+    role(&db, "census", NOW, "running").await;
+    world::pg(
+        &db,
+        "ALTER TABLE role_status DROP CONSTRAINT role_status_fields_check; \
+         UPDATE role_status SET fields = '[7]'",
+    )
+    .await;
+    assert_eq!(words(read(reader(&db).await).await), stored, "fields");
+
+    // a login of this database that is no superuser and reads every table but `role_status`
+    world::pg(
+        &db,
+        &format!(
+            "GRANT SELECT ON ALL TABLES IN SCHEMA public TO pg_monitor; \
+             REVOKE SELECT ON role_status FROM pg_monitor; \
+             ALTER DATABASE {} SET role = 'pg_monitor'",
+            db.name()
+        ),
+    )
+    .await;
+    let (list, shown) = read(reader(&db).await).await;
+    let denied = |e: Option<LookupError>| format!("{e:?}").contains("permission denied");
+    assert!(denied(list.err()), "list");
+    for doc in shown {
+        assert!(denied(doc.err()), "show");
+    }
+    world::pg(&db, "GRANT SELECT ON role_status TO pg_monitor").await;
+    assert_eq!(words(read(reader(&db).await).await), stored, "granted");
 }
 
 // Property: the candidate queue pages in byte order of the URL (`-` before letters, which a locale order would not

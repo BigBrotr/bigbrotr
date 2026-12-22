@@ -268,11 +268,17 @@ pub(super) struct Facts {
     /// rows of a check ran).
     pub(super) last_ms: Option<i64>,
     pub(super) last: (String, String),
-    /// The latest census `open` or `read` that is relay evidence (`ok` or `fail`; an `unknown` of a round whose canary
-    /// failed is not), and the latest `open` or `live` row of collect that is (a live session by its last event).
-    /// The health read rule reads them (`relay::health`).
+    /// What the health read rule reads (`relay::health`; docs/spec/api.md#conventions, Relay words). The newest
+    /// evidence of the census: its `open` or `read` that is `ok` or `fail`.
     pub(super) checked_ms: Option<i64>,
+    /// The newest evidence of collect, only of rows in the slice of a round stored `ok`: the `last_at` of a `live` row;
+    /// and an `open` that failed or a `read` (a successful `open` with no `read` proves no answer).
+    pub(super) live_ms: Option<i64>,
     pub(super) collect_ms: Option<i64>,
+    /// The newest census `open` that the pause of its host skipped (reason `monitor`), and the newest `open` or `read`
+    /// of collect in any round.
+    pub(super) paused_ms: Option<i64>,
+    pub(super) contact_ms: Option<i64>,
     /// The `ok` census `open` and `read` checks of 24 h, and the median `ms` of each (nearest rank).
     pub(super) opens: u64,
     pub(super) open_p50: u32,
@@ -314,7 +320,9 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
 }
 
 /// The `Facts` of every relay with an `open`, `read` or `live` row, or of the relay `one` (id, host), at `now_ms`, from one
-/// read of `checks`. The medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`.
+/// read of `checks`, each row beside the newest round stored `ok` that started at or before it: the row lies in that
+/// round when the round ended after it. The medians are of the nearest rank (`quantileExactLow`), so a median is a
+/// measured `ms`.
 pub(super) async fn facts(
     reads: &Reads<'_>,
     one: Option<(u32, u32)>,
@@ -336,14 +344,23 @@ pub(super) async fn facts(
                argMaxIf(tuple(toString(status), toString(reason)), tuple(at, toInt8(type)), \
                         census AND status != 'skip') AS last, \
                toUnixTimestamp64Milli(maxIfOrNull(at, census AND status IN ('ok', 'fail'))) AS checked_ms, \
-               toUnixTimestamp64Milli(maxIfOrNull(coalesce(last_at, at), NOT census AND type IN ('open', 'live') \
-                                                 AND status IN ('ok', 'fail'))) AS collect_ms, \
+               toUnixTimestamp64Milli(maxIfOrNull(seen, type = 'live' AND in_round)) AS live_ms, \
+               toUnixTimestamp64Milli(maxIfOrNull(at, NOT census AND in_round AND ((type = 'open' AND status = 'fail') \
+                                                 OR (type = 'read' AND status IN ('ok', 'fail'))))) AS collect_ms, \
+               toUnixTimestamp64Milli(maxIfOrNull(at, census AND type = 'open' AND status = 'skip' \
+                                                 AND reason = 'monitor')) AS paused_ms, \
+               toUnixTimestamp64Milli(maxIfOrNull(at, NOT census AND type IN ('open', 'read'))) AS contact_ms, \
                countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
                argMaxIf(CAST(cdn AS String), at, census AND type = 'open' AND status IN ('ok', 'fail')) AS cdn \
-             FROM (SELECT *, method < {COLLECT_METHOD} AND type != 'live' AS census FROM checks \
-                   WHERE type IN ('open', 'read', 'live') AND relay != 0 {only}) \
+             FROM (SELECT c.*, c.seen < r.finished AS in_round \
+                   FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, cdn, 1 AS one, \
+                                coalesce(last_at, at) AS seen, \
+                                method < {COLLECT_METHOD} AND type != 'live' AS census \
+                         FROM checks WHERE type IN ('open', 'read', 'live') AND relay != 0 {only}) AS c \
+                   ASOF LEFT JOIN (SELECT started, finished, 1 AS one FROM rounds WHERE status = 'ok') AS r \
+                     ON c.one = r.one AND c.seen >= r.started) \
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
         ))

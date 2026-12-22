@@ -29,6 +29,8 @@ const OPEN_READ_S: u32 = 1_800;
 const DAILY_S: u32 = 86_400;
 /// New connections per host in an hour from all roles together (start value, docs/spec/collect.md#limits).
 const HOST_CEILING_PER_H: u32 = 60;
+/// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
+const CENSUS_STALE_MS: i64 = 30_000;
 /// `SoleSourceHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 const SOLE_SOURCE_HIGH: f32 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
@@ -281,14 +283,10 @@ fn host_interval_s(host_active: u64) -> u32 {
     u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
 }
 
-/// The health that a surface shows at `now_ms` (docs/spec/api.md, Relay words): the word of the census, or `unknown`
-/// for an `active` relay whose latest check is older than 3 times the longest interval of its checks, or that has
-/// none. Its checks are the census `open` and `read` rows that are relay evidence (`ok` or `fail`), and for a `down`
-/// relay that collect reads (socket `connected` or `backoff`), which the census does not check, the `open` and
-/// `live` rows of collect too: they are its rounds (docs/spec/census.md#cadence). The longest interval is the one of
-/// its host with `host_active` active relays for a relay that answers, a day for one that refuses, and the last step
-/// of the failure ladder for a `down` one, so a word that the census still renews stays. The relay list and the relay
-/// show it alike.
+/// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
+/// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
+/// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
+/// alike.
 pub(super) fn health(
     r: &Registered,
     facts: Option<&Facts>,
@@ -298,23 +296,30 @@ pub(super) fn health(
     if r.state != RelayState::Active {
         return r.health;
     }
-    let collect_reads =
-        r.health == Health::Down && matches!(r.socket, Some(Socket::Connected | Socket::Backoff));
-    let last = facts.and_then(|f| {
-        if collect_reads {
-            f.checked_ms.max(f.collect_ms)
-        } else {
-            f.checked_ms
-        }
-    });
-    let longest_s = if r.refused_since_ms.is_some() {
-        DAILY_S
-    } else if r.health == Health::Down {
-        u32::try_from(retry::LATE_S).unwrap_or(u32::MAX)
-    } else {
-        host_interval_s(host_active)
+    let census_runs = r
+        .census_at_ms
+        .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS);
+    let Some(f) = facts.filter(|_| census_runs) else {
+        return Health::Unknown;
     };
-    match last {
+    let down = r.health == Health::Down;
+    // the census does not check a `down` relay that collect reads, so the connections of collect count for it alone
+    let (collect_ms, contact_ms) = if down {
+        (f.collect_ms, f.contact_ms)
+    } else {
+        (None, None)
+    };
+    let evidence_ms = f.checked_ms.max(f.live_ms).max(collect_ms);
+    let contact_ms = f.last_ms.max(contact_ms);
+    let paused_ms = r.refused_until_ms.max(f.paused_ms);
+    let mut longest_s = host_interval_s(host_active);
+    if paused_ms > evidence_ms.max(contact_ms) {
+        longest_s = longest_s.max(DAILY_S);
+    }
+    if down {
+        longest_s = longest_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX));
+    }
+    match evidence_ms {
         Some(at) if now_ms - at <= 3 * i64::from(longest_s) * 1_000 => r.health,
         _ => Health::Unknown,
     }

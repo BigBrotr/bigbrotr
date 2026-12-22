@@ -74,6 +74,10 @@ pub(super) struct Registered {
     pub(super) sole_source: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     pub(super) auth_required: bool,
+    /// The heartbeat of the census (`role_status`): none before its first tick and after a clean stop. It comes in the
+    /// statement that gives `health`, so the word and the census that computes it are from one state. The rows of
+    /// `checks` are read after it: a round that lands between them is newer evidence, never an older one.
+    pub(super) census_at_ms: Option<i64>,
 }
 
 impl Registered {
@@ -97,11 +101,12 @@ impl Registered {
 
 const COLUMNS: &str = "r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
      r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, s.sole_source, \
-     s.auth_required \
+     s.auth_required, t.at \
      FROM relay r \
      JOIN host h ON h.id = r.host \
      LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
      LEFT JOIN relay_status s ON s.relay = r.id \
+     LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped' \
      LEFT JOIN LATERAL (SELECT g.reason FROM relay_state_log g \
                         WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state \
                         ORDER BY g.at DESC LIMIT 1) l ON true";
@@ -191,6 +196,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         refused_since_ms: ms(15)?,
         sole_source: get(r, 16, at)?,
         auth_required: get::<Option<bool>>(r, 17, at)? == Some(true),
+        census_at_ms: ms(18)?,
     })
 }
 
