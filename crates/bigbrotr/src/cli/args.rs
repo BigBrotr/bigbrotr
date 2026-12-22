@@ -1,8 +1,9 @@
-//! The arguments of the v0.3 commands of lane app and deploy (docs/spec/cli.md#command-tree). Each handler is the
-//! work of its own issue; this file fixes only what each command reads.
+//! The arguments of the commands of lane app and deploy (docs/spec/cli.md#command-tree); the read commands of v0.4 are
+//! in `read`. Each handler is the work of its own issue; this file fixes only what each command reads.
 
 use std::path::PathBuf;
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
 use crate::date::Date;
@@ -79,7 +80,8 @@ pub(crate) struct Page {
     #[arg(long, value_parser = clap::value_parser!(u16).range(1..=500))]
     pub(crate) limit: Option<u16>,
     /// The next value of the page before
-    #[arg(long)]
+    // An empty value is a script whose page before had no `next`: never the first page again.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub(crate) cursor: Option<String>,
 }
 
@@ -105,6 +107,23 @@ pub(crate) struct RelayShowArgs {
     pub(crate) until: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
+}
+
+/// `relay alias <url> --of <url>` · `relay alias <url> --none`.
+#[derive(clap::Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).args(["of", "none"])))]
+pub(crate) struct RelayAliasArgs {
+    /// The address
+    pub(crate) url: String,
+    /// The relay that the address becomes an alias of
+    #[arg(long, value_name = "URL")]
+    pub(crate) of: Option<String>,
+    /// Make the address a relay of its own again
+    #[arg(long)]
+    pub(crate) none: bool,
+    /// The address, in a script
+    #[arg(long, value_name = "URL")]
+    pub(crate) confirm: Option<String>,
 }
 
 /// `relay add <url>… [--file F|-]`.
@@ -264,6 +283,26 @@ pub(crate) enum Time {
     },
 }
 
+impl Time {
+    /// The first second of a start: a day or a month from midnight UTC, a duration back from `now_ms`.
+    pub(crate) fn first_second(self, now_ms: i64) -> i64 {
+        match self {
+            Time::Day(day) | Time::Month(day) => day.days() * 86_400,
+            Time::Instant { ms } => ms.div_euclid(1000),
+            Time::Back { hours } => (now_ms - i64::from(hours) * 3_600_000).div_euclid(1000),
+        }
+    }
+
+    /// The last second of an end, which the range includes: the end of the day, or of the month.
+    pub(crate) fn last_second(self, now_ms: i64) -> i64 {
+        match self {
+            Time::Day(day) => day.next_day().days() * 86_400 - 1,
+            Time::Month(month) => month.next_month().days() * 86_400 - 1,
+            Time::Instant { .. } | Time::Back { .. } => self.first_second(now_ms),
+        }
+    }
+}
+
 /// `--since`: a day, a month or a duration back from now.
 pub(crate) fn parse_since(text: &str) -> Result<Time, String> {
     day_or_month(text).or_else(|| back(text)).ok_or_else(|| {
@@ -282,6 +321,33 @@ pub(crate) fn parse_at(text: &str) -> Result<Time, String> {
     day_or_month(text).or_else(|| instant(text)).ok_or_else(|| {
         format!("\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM or a UTC time as 2027-05-14T09:41:12Z")
     })
+}
+
+/// `--arrived-since` and `--arrived-until`: every form of docs/spec/api.md#time-values but `now`. An integer is
+/// seconds; one after the year 3000 is a value in milliseconds.
+pub(crate) fn parse_arrived(text: &str) -> Result<Time, String> {
+    const YEAR_3001: i64 = 32_535_216_000;
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return match text.parse::<i64>() {
+            Ok(s) if s < YEAR_3001 => Ok(Time::Instant { ms: s * 1000 }),
+            _ => Err(format!(
+                "{text} is after the year 3000: an integer is seconds"
+            )),
+        };
+    }
+    // The axis is in milliseconds: a finer instant is refused, never cut.
+    let whole_ms = text
+        .split_once('.')
+        .is_none_or(|(_, fraction)| fraction.len() <= "250Z".len());
+    day_or_month(text)
+        .or_else(|| back(text))
+        .or_else(|| instant(text).filter(|_| whole_ms))
+        .ok_or_else(|| {
+            format!(
+                "\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM, a UTC time as 2027-05-14T09:41:12Z, Unix \
+                 seconds or a duration as 24h or 30d"
+            )
+        })
 }
 
 fn day_or_month(text: &str) -> Option<Time> {
@@ -354,8 +420,9 @@ mod tests {
     use super::*;
 
     // Property: each time form of the grammar parses to its value, and every other text is refused. Source of truth:
-    // docs/spec/cli.md#grammar and #event (`--at`); the instant 2027-05-14T09:41:12.104Z is 1810287672104 ms, from
-    // `date -u -d 2027-05-14T09:41:12Z +%s` = 1810287672 of GNU coreutils.
+    // docs/spec/cli.md#grammar, #event (`--at`) and docs/spec/api.md#time-values (`--arrived-since`); the instant
+    // 2027-05-14T09:41:12.104Z is 1810287672104 ms, from `date -u -d 2027-05-14T09:41:12Z +%s` = 1810287672 of GNU
+    // coreutils, which gives 1795874591 for 2026-11-28T14:03:11Z and 32535216000 for the start of 3001.
     #[test]
     fn time_forms() {
         let day = |t| Date::parse_day(t).map(Time::Day);
@@ -408,6 +475,20 @@ mod tests {
         ] {
             assert!(parse_at(bad).is_err(), "{bad}");
         }
+        for bad in ["1795874591000", "32535216000", "now", "all", "", "-1", "+1"] {
+            assert!(parse_arrived(bad).is_err(), "{bad}");
+        }
+        for (text, ms) in [
+            ("0", 0),
+            ("1795874591", 1_795_874_591_000),
+            ("32535215999", 32_535_215_999_000),
+            ("2026-11-28T14:03:11.250Z", 1_795_874_591_250),
+        ] {
+            assert_eq!(parse_arrived(text), Ok(Time::Instant { ms }));
+        }
+        assert!(parse_arrived("2026-11-28T14:03:11.2501Z").is_err());
+        assert_eq!(parse_arrived("24h"), Ok(Time::Back { hours: 24 }));
+        assert_eq!(parse_arrived("2026-11-28").ok(), day("2026-11-28"));
         assert_eq!(parse_version("0.5.0"), Ok("0.5.0".to_owned()));
         for bad in ["v0.5.0", "0.5", "0.05.0", "0.5.0-rc1", "0..0"] {
             assert!(parse_version(bad).is_err(), "{bad}");

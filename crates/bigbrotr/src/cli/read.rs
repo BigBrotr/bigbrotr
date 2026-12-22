@@ -1,0 +1,291 @@
+//! The arguments of the read commands of v0.4: `author`, `coverage`, `query` and `stats`
+//! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
+//! so clap refuses it.
+
+use bigbrotr_core::doc::{CountBy as Counted, Question};
+use bigbrotr_core::session::Status;
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
+use clap::{Subcommand, ValueEnum};
+
+use super::args::{Network, Page, State, Time, parse_arrived, parse_until};
+use crate::date::Date;
+
+/// `author <hex|npub|nprofile>`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct AuthorArgs {
+    /// hex, npub1… or nprofile1…
+    // Text, not a parsed value, as the reference of `event`: the input can be an nsec1… key.
+    pub(crate) author: String,
+}
+
+/// `coverage`: the filters of `GET /v1/coverage` (docs/spec/api.md#res-coverage).
+#[derive(clap::Args, Debug)]
+pub(crate) struct CoverageArgs {
+    /// One row per relay and method, or one row per month
+    #[arg(long, value_enum, default_value_t = By::Relay)]
+    pub(crate) by: By,
+    /// One relay
+    #[arg(long, value_name = "URL")]
+    pub(crate) relay: Option<String>,
+    /// Networks, comma-separated
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) network: Vec<Network>,
+    /// State words, comma-separated
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) state: Vec<State>,
+    /// How the windows were read
+    #[arg(long, value_enum)]
+    pub(crate) method: Option<Method>,
+    /// Statuses of a window, comma-separated
+    #[arg(long, value_delimiter = ',', value_parser = status())]
+    pub(crate) status: Vec<Status>,
+    #[command(flatten)]
+    pub(crate) range: Range,
+    #[command(flatten)]
+    pub(crate) page: Page,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum By {
+    Relay,
+    Month,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Method {
+    Req,
+    Neg,
+}
+
+/// The words of `core::session::Status`.
+fn status() -> impl TypedValueParser<Value = Status> {
+    PossibleValuesParser::new(Status::ALL.map(Status::as_str)).try_map(|word| {
+        Status::ALL
+            .into_iter()
+            .find(|s| s.as_str() == word)
+            .ok_or("no status of a session")
+    })
+}
+
+/// `--since`, `--until` and `--month` on `created_at`: days or months only, both ends included
+/// (docs/spec/api.md#time-values).
+#[derive(clap::Args, Debug)]
+pub(crate) struct Range {
+    /// The first created_at: a day YYYY-MM-DD or a month YYYY-MM (UTC)
+    #[arg(long, value_name = "D", value_parser = parse_until)]
+    pub(crate) since: Option<Time>,
+    /// The last created_at: a day or a month, to its end
+    #[arg(long, value_name = "D", value_parser = parse_until)]
+    pub(crate) until: Option<Time>,
+    /// One month YYYY-MM, in place of --since and --until
+    #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with_all = ["since", "until"])]
+    pub(crate) month: Option<Date>,
+}
+
+fn parse_month(text: &str) -> Result<Date, String> {
+    Date::parse_month(text).ok_or_else(|| format!("\"{text}\" is not a month YYYY-MM"))
+}
+
+/// `query '<NIP-01 filter>'`: one walk of the event list, or its count (docs/spec/api.md#pagination, #counts).
+#[derive(clap::Args, Debug)]
+pub(crate) struct QueryArgs {
+    /// A NIP-01 filter: one JSON object, in quotes
+    #[arg(value_parser = NonEmptyStringValueParser::new())]
+    pub(crate) filter: String,
+    /// created_at: newest first (the default); arrived_ms: as the events arrived here, to follow new data
+    #[arg(long, value_enum)]
+    pub(crate) sort: Option<EventSort>,
+    /// Start the walk by arrival here: a day, a month, a UTC time, Unix seconds, a span (24h, 30d) or now
+    #[arg(long, value_name = "T", value_parser = parse_arrived_since)]
+    pub(crate) arrived_since: Option<ArrivedSince>,
+    /// End the walk by arrival here: the same forms but now
+    #[arg(long, value_name = "T", value_parser = parse_arrived)]
+    pub(crate) arrived_until: Option<Time>,
+    #[command(flatten)]
+    pub(crate) page: Page,
+    /// Print the exact count of the filter in place of the events
+    #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor"])]
+    pub(crate) count: bool,
+}
+
+/// The value names the field that orders the walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum EventSort {
+    CreatedAt,
+    ArrivedMs,
+}
+
+/// `--arrived-since`: `now` is the end of the data, not a time of a clock (docs/spec/api.md#arrival).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrivedSince {
+    Now,
+    At(Time),
+}
+
+fn parse_arrived_since(text: &str) -> Result<ArrivedSince, String> {
+    if text == "now" {
+        return Ok(ArrivedSince::Now);
+    }
+    parse_arrived(text).map(ArrivedSince::At)
+}
+
+/// `stats <question>`: the questions of v0.4, and `delay`, whose table comes with v0.5.
+#[derive(Subcommand, Debug)]
+pub(crate) enum StatsCmd {
+    /// How many events, per day or month and kind
+    Events {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        /// The period of a row
+        #[arg(long, value_enum)]
+        period: Option<EventsPeriod>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// On how many relays the events of a month were seen
+    Replication {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        /// What is counted per event: the relays seen holding it at any time, or the distinct content groups
+        #[arg(long, value_enum, default_value_t = CountBy::SeenAtAnyTime)]
+        count_by: CountBy,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Active authors per day, week and month, the gift-wrap keys apart
+    ActiveAuthors {
+        #[command(flatten)]
+        asked: Asked,
+        /// The period of a row
+        #[arg(long, value_enum)]
+        period: Option<Period>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// How long after its created_at an event first arrives (from v0.5)
+    Delay {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        kinds: Kinds,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Deletion and vanish requests, and the stored events that they mark
+    Deletions {
+        #[command(flatten)]
+        asked: Asked,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// Which relays hold the same events
+    Overlap {
+        #[command(flatten)]
+        asked: Asked,
+        /// The pairs of one relay
+        #[arg(long, value_name = "URL")]
+        relay: Option<String>,
+        /// One pair, with --relay-b
+        #[arg(long, value_name = "URL", requires = "relay_b")]
+        relay_a: Option<String>,
+        /// One pair, with --relay-a
+        #[arg(long, value_name = "URL", requires = "relay_a")]
+        relay_b: Option<String>,
+        /// The containment, both ways, that joins two relays in one content group: 0 to 1 (default 0.99)
+        #[arg(long, value_name = "SHARE", value_parser = parse_share)]
+        group_containment: Option<f64>,
+        /// The least number of shared events that joins them (default 10000)
+        #[arg(long, value_name = "N")]
+        group_min_shared: Option<u64>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// The statistics of one relay
+    Relay {
+        /// The relay URL
+        url: String,
+        #[command(flatten)]
+        asked: Asked,
+    },
+}
+
+impl StatsCmd {
+    /// The question in the words of the documents, and what every question takes.
+    pub(crate) fn asked(&self) -> (Question, &Asked) {
+        match self {
+            StatsCmd::Events { asked, .. } => (Question::Events, asked),
+            StatsCmd::Replication {
+                asked, count_by, ..
+            } => (Question::Replication((*count_by).into()), asked),
+            StatsCmd::ActiveAuthors { asked, .. } => (Question::ActiveAuthors, asked),
+            StatsCmd::Delay { asked, .. } => (Question::Delay, asked),
+            StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
+            StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
+            StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
+        }
+    }
+}
+
+/// The flags of every question.
+#[derive(clap::Args, Debug)]
+pub(crate) struct Asked {
+    #[command(flatten)]
+    pub(crate) range: Range,
+    /// The answer as it was with this insert day, YYYY-MM-DD, as the last one included
+    #[arg(long, value_name = "DAY", value_parser = parse_insert_day)]
+    pub(crate) as_of: Option<Date>,
+}
+
+fn parse_insert_day(text: &str) -> Result<Date, String> {
+    Date::parse_day(text).ok_or_else(|| format!("\"{text}\" is not an insert day YYYY-MM-DD"))
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct Kinds {
+    /// Kinds, comma-separated
+    #[arg(long, value_name = "KIND", value_delimiter = ',')]
+    pub(crate) kinds: Vec<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum EventsPeriod {
+    Day,
+    Month,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Period {
+    Day,
+    Week,
+    Month,
+}
+
+/// The counts of v0.4; `held_at_last_audit` is v0.5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum CountBy {
+    SeenAtAnyTime,
+    ContentGroups,
+}
+
+impl From<CountBy> for Counted {
+    fn from(count_by: CountBy) -> Counted {
+        match count_by {
+            CountBy::SeenAtAnyTime => Counted::SeenAtAnyTime,
+            CountBy::ContentGroups => Counted::ContentGroups,
+        }
+    }
+}
+
+/// A share: 0 to 1, never NaN.
+fn parse_share(text: &str) -> Result<f64, String> {
+    text.parse()
+        .ok()
+        .filter(|share| (0.0..=1.0).contains(share))
+        .ok_or_else(|| format!("\"{text}\" is not a share from 0 to 1"))
+}

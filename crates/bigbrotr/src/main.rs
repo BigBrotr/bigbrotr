@@ -15,6 +15,7 @@ mod maintain;
 mod metrics;
 mod probe;
 mod prune;
+mod read;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
 #[cfg(test)]
 #[path = "../tests/common/record.rs"]
@@ -26,6 +27,7 @@ mod status;
 use std::process::ExitCode;
 
 use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{Facts, OpsCmd};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
@@ -121,6 +123,15 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
+        // #705: the decision and the reload of the relay map.
+        Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
+        // #702: the documents of the query core.
+        Command::Author(args) => ended(read::author(&args), out),
+        Command::Coverage(args) => ended(read::coverage(&args), out),
+        Command::Query(args) => ended(read::query(&args), out),
+        Command::Stats(cmd) => ended(read::stats(&cmd), out),
+        // No command yet: the first one of `IoCmd` (#712, #2005) gets its arm here.
+        Command::Jobs(JobsCmd::Io(cmd)) => match cmd {},
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain { cmd: None } => maintain::role(global, out),

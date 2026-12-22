@@ -17,6 +17,7 @@ publish = false
 [workspace.dependencies]
 bigbrotr-census = { path = "crates/census" }
 bigbrotr-core = { path = "crates/core" }
+bigbrotr-jobs = { path = "crates/jobs" }
 bigbrotr-net = { path = "crates/net" }
 bigbrotr-replay = { path = "crates/replay" }
 bigbrotr-store = { path = "crates/store" }
