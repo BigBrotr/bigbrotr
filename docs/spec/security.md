@@ -63,7 +63,7 @@ Release: v0.1 onward, as in the table.
 | NIP-11 document | 1 MiB | check `fail`, nothing stored past the limit | [census.md#checks](census.md#checks) |
 | Relay URL | 2,048 characters, URL rules v1 | rejected | [census.md#url-rules](census.md#url-rules) |
 | Event reference on the command line or in the web box | hex, `note`, `nevent`, `naddr`, `kind:pubkey:d`, `npub`, `nprofile`; 1 KiB | exit 2 or `400 invalid-filter` | [cli.md#event](cli.md#event) |
-| HTTP request line and headers | 8 KiB URL, 16 KiB headers; header read timeout 10 s (start values) | 414, 431, or connection closed | this file |
+| HTTP request line and headers | 8 KiB URL, 16 KiB headers; header read timeout 10 s (start values) | 414, 431; the connection is closed when the head passes 64 KiB or its time | this file |
 | POST body | 64 KiB | `413 body-too-large` | [api.md#errors](api.md#errors) |
 | Filter lists | 1,000 values per list (start value); `limit` at most 500 | `400 invalid-filter` | this file; `limit` in [api.md#pagination](api.md#pagination) |
 | Cursor | at most 512 bytes after decoding (start value); the filter hash must match | `400 cursor-filter-mismatch` or `400 invalid-filter` | this file; hash in [api.md#pagination](api.md#pagination) |
@@ -177,7 +177,7 @@ Rules:
 - The ClickHouse user `reader` is read-only (`readonly = 2`), has fixed memory and threads per query, at most 16 concurrent queries, and the `reads` workload, which gets at most half of the CPU slots ([flow.md#reader-limits](flow.md#reader-limits), [api.md#sql-limits](api.md#sql-limits)). `bigbrotr sql`, the CLI reads and `serve` for requests with a token run as `reader`. Anonymous requests in `public` mode run as the second read-only user `reader_public` (password in the secret file `ch_reader_public`), with lower limits of its own; nobody else gets its password ([api.md#sql-limits](api.md#sql-limits)).
 - Feeds and active authors read lookup and statistics tables; no API path scans the record ([api.md#read-paths](api.md#read-paths)).
 - Quotas in rows read per minute: per token when the tokens file sets one; per client address for anonymous requests in `public` mode; at most 4 requests at once per address in `public` mode ([api.md#access](api.md#access)).
-- HTTP timeouts: header read 10 s, idle keep-alive 60 s; at most 1,024 open connections per `serve` (start value).
+- HTTP timeouts: header read 10 s, body read 10 s, idle keep-alive 60 s, and 60 s without a byte read by a client whose answer is written; at most 1,024 open connections per `serve` (start values). A connection above the limit waits until another one ends.
 - A reader cannot hold a query id of the writer. ClickHouse keeps a query id unique across all users, and a reader chooses the id of its own query. So each chain query id of collect ends in a token that lives in PostgreSQL, where a reader has no user, and no read-only user can read a query id of another user: `system.processes`, `system.errors` and the `system.*_log` tables are never granted to `census`, `reader` or `reader_public`. `doctor` and the prune count a query as an insert of the chain only by its whole id ([data.md#writer-stopped](data.md#writer-stopped)).
 - Agents read through the official ClickHouse MCP server, which the documentation shows with the `reader` user, so it inherits every limit above. Own MCP tools are a later row ([ROADMAP.md](../../ROADMAP.md)).
 

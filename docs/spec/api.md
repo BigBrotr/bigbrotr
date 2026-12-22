@@ -149,7 +149,7 @@ Release: v0.4 (operator values, core and CLI); v0.6 (`reader_public`, the queues
 | Unknown is not zero | A value that was not measured is `null`, never `0` and never absent. |
 | Missing words | Every document that can hold a missing value has the field `missing`: an object from the path of each `null` field that is missing for a known cause to one word of a closed list, `not recorded` (provenance off), `not collected` (the kind is `skip`, the relay is outside the collected set, or the installation runs only the census), `not audited` (no `ok` audit covers it), `not measured` (the census or the job that measures it is off, or an input kind is stored at `meta`, which keeps no tags), `not kept per insert day` (an `as_of` before the current cut asks for a part whose table keeps only its last state, [Citing a number](#cut)). Example: `"missing": {"sightings": "not recorded", "presence": "not recorded"}`. An empty object when nothing is missing. The CLI and web text print the word from this field and never work it out again ([web.md#states](web.md#states)). |
 | Content types | `application/json`; errors `application/problem+json`; the relay NIP-11 document `application/nostr+json`; the relay list as CSV `text/csv; charset=utf-8`; HTML `text/html; charset=utf-8`. |
-| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`. Every resource: `etag`, the BLAKE3 of the body without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
+| Headers | Every response: `x-request-id` (also in the logs and in the error body), `x-bigbrotr-as-of-ms`, `x-content-type-options: nosniff`, `vary: authorization, cookie, accept-encoding, origin` (one URL has a body for each class of caller). Every resource: `etag`, weak (`W/"…"`), the BLAKE3 of the body that this caller gets, without `as_of_ms`; a request with a matching `if-none-match` gets `304`. Operator resources and token requests: `cache-control: no-store`. Anonymous responses in `public` mode: `cache-control: public, max-age=60`, so the reverse proxy can cache them. |
 
 Release: v0.3 (the words and the input forms on the CLI); v0.4 (`not kept per insert day`); v0.6 (headers).
 
@@ -425,7 +425,8 @@ $ curl -si http://localhost:7070/v1/events/note1n5ku2g4lx5m8twwn5sx9cwfzsmsyg4pf
 HTTP/1.1 200 OK
 content-type: application/json
 cache-control: no-store
-etag: "6b1e0c41d40f"
+etag: W/"6b1e0c41d40f"
+vary: authorization, cookie, accept-encoding, origin
 x-request-id: 01JEZ6Q4T8M2V9K3R7C5N1B0XA
 x-bigbrotr-as-of-ms: 1796812937104
 
@@ -1231,6 +1232,8 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | `index-incomplete` | 503 | not found while a lookup table is rebuilt for an insert day, or a search while the text index is `building` ([Text search](#search)); `detail` names the day or the index, and the progress | wait for `Retry-After` |
 | `busy` | 503 | the query queue of the caller's class is full | wait for `Retry-After` |
 | `store-unavailable` | 503 | ClickHouse does not answer | see `/v1/status` |
+
+An error of HTTP itself, which no type above names, has the type `about:blank` of RFC 9457, whose title is the phrase of its status: `405` with `allow` (the route does not take the method), `408` (the body did not arrive in time), `414` and `431` (the limits of [security.md#input-limits](security.md#input-limits)).
 
 The 422 says why, how much it would cost and which fields to add. The `503 index-incomplete` keeps "not indexed yet" from looking like "does not exist". An error body echoes input only as JSON strings, cut at 256 characters. On the CLI a 4xx type never exits 1, the class that a script retries: a retry of a too-broad filter never succeeds (exit codes in [cli.md#exit-codes](cli.md#exit-codes)).
 
