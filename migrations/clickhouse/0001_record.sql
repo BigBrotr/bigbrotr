@@ -914,15 +914,24 @@ CREATE OR REPLACE VIEW bb.presence (
 WITH
   {at:DateTime64(3)} AS t,
   unhex({id:String}) AS eid,
-  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the author
-  (SELECT (count(), any(created_at), any(kind), any(pubkey), any(pref)) FROM (
-     SELECT kind, created_at, pubkey, pref FROM (
-       SELECT kind, created_at, pubkey, 0 AS pref FROM bb.event_by_id(id = {id:String})
-       UNION ALL
-       SELECT kind, created_at, lower(hex(pk4)) AS pubkey, 1 AS pref FROM bigbrotr.id_index
-       WHERE id8 = substring(eid, 1, 8))
-     ORDER BY pref, created_at LIMIT 1)) AS e,
-  e.1 AS known, e.2 AS ca, e.3 AS k, e.4 AS author, e.5 AS gone,
+  -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
+  -- bb.event_by_id. A text that is no whole id names no event.
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
+     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
+  (SELECT groupUniqArray((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4), pubkey, id)) FROM bigbrotr.events
+   WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
+          OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
+     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS b,
+  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the
+  -- author. A locator row of a stored event with another id is not that row.
+  arrayFilter(x -> x.5 = eid, b) AS body,
+  arrayFilter(x -> NOT has(arrayMap(y -> (y.1, y.2, y.3), b), x), l) AS lost,
+  empty(body) AS gone,
+  gone = 0 OR notEmpty(lost) AS known,
+  if(gone, lost[1].2, body[1].2) AS ca,
+  if(gone, lost[1].1, body[1].1) AS k,
+  lower(if(gone, hex(lost[1].3), hex(body[1].4))) AS author,
   toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
   -- the actions that removed the event or its sightings: how many, the last start day of one that still runs (0: none
   -- runs), and the newest. An id row names the event, so it holds also when no table knows the id any more. A kind row

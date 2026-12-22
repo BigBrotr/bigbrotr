@@ -45,7 +45,8 @@ pub struct Alert {
 /// Writes `a` as the row of its rule: a new row, or every column of the row that has it.
 pub async fn put(c: &impl GenericClient, a: &Alert) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO alert_state (alert, severity, state, since, value, resolved_at, notified_at, notify_error, reading) \
+        "INSERT INTO alert_state \
+           (alert, severity, state, since, value, resolved_at, notified_at, notify_error, reading) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (alert) DO UPDATE SET severity = EXCLUDED.severity, state = EXCLUDED.state, \
            since = EXCLUDED.since, value = EXCLUDED.value, resolved_at = EXCLUDED.resolved_at, \

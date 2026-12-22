@@ -267,10 +267,10 @@ fn plain_counts_are_refused() {
         findings(&root),
         [
             "crates/jobs/src/day.sql:1: a plain count of events",
+            "crates/net/src/limit/load.rs:1: a plain count of events",
             "crates/net/src/limit.rs:11: a plain count of events",
             "crates/net/src/limit.rs:21: a plain count of events",
-            "crates/net/src/limit.rs:33: a plain count of events",
-            "crates/net/src/limit/load.rs:1: a plain count of events",
+            "crates/net/src/limit.rs:32: a plain count of events",
             "crates/net/src/tests.rs:1: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:4: a plain count of sightings",

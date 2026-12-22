@@ -52,7 +52,8 @@ pub async fn last_whole(c: &impl GenericClient, to: i32) -> Result<Option<i32>, 
     let at = "read the last checked insert day";
     let row = c
         .query_one(
-            "SELECT max(ins) FROM (SELECT ins FROM invariant_day WHERE ins <= $1 GROUP BY ins HAVING count(*) = 2) AS whole",
+            "SELECT max(ins) FROM \
+               (SELECT ins FROM invariant_day WHERE ins <= $1 GROUP BY ins HAVING count(*) = 2) AS whole",
             &[&to],
         )
         .await

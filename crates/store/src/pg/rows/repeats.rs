@@ -1,6 +1,6 @@
 //! `repeats`: the harm counters of each record partition (docs/spec/data.md#compaction). The writer adds the repeated
-//! rows in the epoch transaction; maintain marks a prune and takes the counters of a compacted partition off. When to compact is
-//! maintain's rule, not this one.
+//! rows in the epoch transaction; maintain marks a prune, and takes off what it read when it has compacted the
+//! partition. When to compact is maintain's rule, not this one.
 
 use std::time::SystemTime;
 

@@ -266,8 +266,8 @@ fn tables(rewrite: &str) -> Vec<String> {
 }
 
 /// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
-/// row, a restore since the last migration, then the manifests at the target. No backup with the tag is exit 2, before anything is written; with `--plan`
-/// it is `Missing`.
+/// row, a restore since the last migration, then the manifests at the target. No backup with the tag is exit 2, before
+/// anything is written; with `--plan` it is `Missing`.
 pub(super) async fn backup_check(
     store: &Store,
     o: &Options<'_>,
