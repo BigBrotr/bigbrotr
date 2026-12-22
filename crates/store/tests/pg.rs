@@ -118,7 +118,7 @@ async fn until_blocked<T: std::fmt::Debug>(
 // Source of truth: docs/spec/data.md#postgresql (`wanted`, its key (id, relay)) and the rows read here with SQL.
 #[tokio::test]
 async fn want_inserts_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let store = db.store();
     let r = relays(&db, 2).await;
     let (a, b) = (r[0], r[1]);
@@ -174,7 +174,7 @@ async fn want_inserts_rows() {
 // Source of truth: the reference `wanted.relay REFERENCES relay(id)` of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn want_refuses_a_relay_outside_the_registry() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let store = db.store();
     let a = relays(&db, 1).await[0];
     let unknown = RelayId(a.0 + 1);
@@ -204,7 +204,7 @@ async fn want_refuses_a_relay_outside_the_registry() {
 #[tokio::test]
 async fn want_above_the_relay_cap_keeps_every_id() {
     const CAP: u32 = 1_000_000;
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let all = ids(0..CAP + 1_000);
     assert_eq!(
@@ -242,7 +242,7 @@ async fn want_above_the_relay_cap_keeps_every_id() {
 // Source of truth: the key (id, relay) of docs/spec/data.md#postgresql, and the sets of ids named here.
 #[tokio::test]
 async fn want_races_on_the_same_ids() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let other = db.store_as("collect").await;
 
@@ -277,7 +277,7 @@ async fn want_races_on_the_same_ids() {
 // the announcement", and the ids named here.
 #[tokio::test]
 async fn want_survives_a_kill() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let all = ids(0..25_000);
 
@@ -342,12 +342,12 @@ async fn want_survives_a_kill() {
     assert_eq!(rows(&db, a).await, want);
 }
 
-// Property: the door works for the store of collect, opened as its ClickHouse user `collect`; PostgreSQL has one role,
+// Property: the door works in a second store of the database and asks nothing of ClickHouse; PostgreSQL has one role,
 // so the engine refuses the door only by a refusal of the table, and then no row of the call is written.
 // Source of truth: docs/spec/code.md#isolation (the one PostgreSQL role) and the rows read here with SQL.
 #[tokio::test]
 async fn want_as_collect_and_refused() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let collect = db.store_as("collect").await;
     assert_eq!(collect.want(a, t(DAY_START), &ids(0..3)).await.unwrap(), 3);
@@ -375,7 +375,7 @@ async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
     u64::try_from(n).unwrap()
 }
 
-// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as the store of collect reads it: 0 for
+// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as a second store reads it: 0 for
 // a relay with none, for a relay that is not in the registry, and again after its last row left; the rows of another
 // relay never count; an id dropped at its third failed fetch leaves the count. A count while another connection
 // adds or deletes rows in an open transaction reads the committed rows only, and the change after its commit; a
@@ -383,7 +383,7 @@ async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
 // (id, relay) of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_count_counts_the_rows_of_the_relay() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (a, b) = (r[0], r[1]);
     let collect = db.store_as("collect").await;
@@ -458,11 +458,11 @@ async fn wanted_by_key(db: &TempDb) -> BTreeMap<wanted::Key, (SystemTime, i16)> 
 // their time and attempts, also when the relay has 1,000,000 rows: 10 of its ids give their 10 rows. An id with a row
 // of another relay only, an id with no row, an id named twice and an empty list add no row; 25,000 ids named twice,
 // over the ends of the statements, give their rows once each, in id order; a relay id outside the key range is refused
-// as no relay. Read by the SQL user collect, with its real grants. Source of truth: the rows that the test wrote by
-// SQL, each value a function of its id, and the key (id, relay) of docs/spec/data.md#postgresql.
+// as no relay. Source of truth: the rows that the test wrote by SQL, each value a function of its id, and the key
+// (id, relay) of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_gives_the_rows_of_given_ids() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (a, b) = (r[0], r[1]);
     let collect = db.store_as("collect").await;
@@ -538,11 +538,10 @@ async fn wanted_gives_the_rows_of_given_ids() {
 // holds an open transaction gives the committed rows: a row that it deleted still comes, one that it added does not.
 // Ids of 31 and 33 bytes never come and hold no page back: 9 of them in a row, more than a page, between the rows of
 // id(4) and id(5), so a statement reads only such rows; the page with them still has 7 rows, up to id(6). A limit of 0
-// gives no row. Read by the SQL user collect. Source of truth: the rows by SQL, and the key order of
-// docs/spec/data.md#postgresql.
+// gives no row. Source of truth: the rows by SQL, and the key order of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn wanted_after_pages_each_row_once() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 3).await;
     let collect = db.store_as("collect").await;
     collect.want(r[0], t(DAY_START), &ids(0..30)).await.unwrap();
@@ -699,13 +698,13 @@ async fn plan_of_last(
 // a page after a key. The table holds 100,000 rows in random key order with fresh statistics, so a page of 8,000 (the
 // page of the sweep of collect) is 8% of it, and a statement that the planner cannot run on the key order is planned
 // as a scan of the whole table and a sort: so it was with the test of the id length in the statement (#1931; 5.27 M
-// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys. Read by the SQL user collect.
+// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys.
 // Source of truth: the plan of PostgreSQL (`EXPLAIN`) for the text that `pg_stat_activity` shows for the connection
 // of the store, with the values of the call; the keys by SQL.
 #[tokio::test]
 async fn wanted_after_reads_on_the_primary_key() {
     const PAGE: u32 = 8_000;
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r: Vec<i32> = relays(&db, 20).await.into_iter().map(key).collect();
     db.postgres()
         .execute(
@@ -719,9 +718,7 @@ async fn wanted_after_reads_on_the_primary_key() {
         .batch_execute("VACUUM ANALYZE wanted")
         .await
         .unwrap();
-    let store = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "pages"))
-        .await
-        .unwrap();
+    let store = db.store_on("collect", &pg_url_as(&db, "pages")).await;
     let limit = i64::from(PAGE);
     let by_key = |plan: &str| {
         assert!(
@@ -779,7 +776,7 @@ async fn connect(db: &TempDb) -> tokio_postgres::Client {
 // rows as stored. Source of truth: the rows written here with SQL (docs/spec/data.md#postgresql, `relay`).
 #[tokio::test]
 async fn registry_gives_every_relay() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     pg.execute(
         "INSERT INTO host (name, network) VALUES ('relay.example.com', 'clearnet')",
@@ -910,12 +907,12 @@ async fn read_hosts(store: &Store) -> BTreeMap<i32, u32> {
 // Property: the host of a relay as collect reads it, at its start (`relay_host`, `relay_id`) and in each registry read
 // (`relays`), is the host of the relay's row: two relays on one host give the id of that host, a relay on another host
 // the id of its own, and the `import` pseudo relay, which has no host, gives 0. A second call for a listed URL gives the
-// same pair, and `relay_id` its relay. Both reads run on a store of collect, as collect opens it.
+// same pair, and `relay_id` its relay.
 // Source of truth: `SELECT id, host FROM relay` and `SELECT id FROM host WHERE name = ...`, written here
 // (docs/spec/data.md#postgresql: `relay.host` references `host(id)` and is NULL for import pseudo relays).
 #[tokio::test]
 async fn relay_host_equals_sql() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let collect = db.store_as("collect").await;
     let import: i32 = db
         .postgres()
@@ -968,7 +965,7 @@ async fn relay_host_equals_sql() {
 // writer copies the relay with host 0. Source of truth: the rows written and changed here with SQL.
 #[tokio::test]
 async fn relay_host_reads_the_row_at_each_call() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let collect = db.store_as("collect").await;
     let late = canonical("wss://late.example.com").unwrap();
@@ -1043,7 +1040,7 @@ async fn relay_host_reads_the_row_at_each_call() {
 // inserts the row itself. Source of truth: the row that the open transaction of the test wrote, read with SQL.
 #[tokio::test]
 async fn relay_host_races_an_insert_of_the_same_url() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let collect = db.store_as("collect").await;
     // The host row is committed first: the call waits on the relay row alone.
@@ -1175,7 +1172,7 @@ async fn probe_fields_read_and_write() {
     use bigbrotr_store::pg::Probe;
     use bigbrotr_store::pg::rows::relay_status::{self, Tick};
 
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 3).await;
     let (full, none) = (r[0], r[2]);
     // Every column set, the probe fields at the ends of their types.
@@ -1351,7 +1348,7 @@ async fn attempts(db: &TempDb, id: EventId) -> BTreeMap<i32, i16> {
 // deletes every wanted row of the id").
 #[tokio::test]
 async fn wanted_doors() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 3).await;
     let (a, b, c) = (r[0], r[1], r[2]);
     let collect = db.store_as("collect").await;
@@ -1486,7 +1483,7 @@ async fn until_waiting<A: std::fmt::Debug, B: std::fmt::Debug>(
 // Source of truth: the rows by SQL, and the count of calls made here.
 #[tokio::test]
 async fn fetch_failed_races_and_cancel() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let (one, two) = (db.store_as("collect").await, db.store_as("collect").await);
     assert_eq!(one.want(a, t(DAY_START), &ids(1..4)).await.unwrap(), 3);
@@ -1594,13 +1591,12 @@ async fn deletes(db: &TempDb) -> i64 {
 // row of another relay with a named id stays, an id with no row deletes nothing, and the same call again deletes
 // nothing. 1,200 ids that have rows, named in reverse order and twice, delete their 1,200 rows once in three
 // statements (each id once, 500 keys a statement), and the same ids of another relay keep their rows. A relay id
-// outside the key range is refused as no relay, deletes nothing and sends no statement. Called by the store of
-// collect, with its real grants. Source of truth: the rows that the test wrote and read with SQL, the statements
-// counted by a trigger of the test, the key (id, relay) of docs/spec/data.md#postgresql, and the 500 keys a
-// statement of docs/spec/flow.md#wanted-delete.
+// outside the key range is refused as no relay, deletes nothing and sends no statement. Source of truth: the rows
+// that the test wrote and read with SQL, the statements counted by a trigger of the test, the key (id, relay) of
+// docs/spec/data.md#postgresql, and the 500 keys a statement of docs/spec/flow.md#wanted-delete.
 #[tokio::test]
 async fn unwant_deletes_only_named_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (relay, b) = (r[0], r[1]);
     let collect = db.store_as("collect").await;
@@ -1647,7 +1643,7 @@ async fn unwant_deletes_only_named_rows() {
 // transaction over two statements; a call again deletes what is left), and the rows by SQL.
 #[tokio::test]
 async fn unwant_statements_empty_and_huge() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (relay, b) = (r[0], r[1]);
     let collect = db.store_as("collect").await;
@@ -1720,7 +1716,7 @@ async fn unwant_statements_empty_and_huge() {
 // by SQL.
 #[tokio::test]
 async fn unwant_stopped_between_statements() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (relay, b) = (r[0], r[1]);
     let all = ids(0..1_200);
@@ -1786,7 +1782,7 @@ async fn unwant_stopped_between_statements() {
 // whole, so a run again deletes each row once.
 #[tokio::test]
 async fn unwant_deadlock_runs_again() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let relay = relays(&db, 1).await[0];
     let collect = db.store_as("collect").await;
     let pg = db.postgres();
@@ -1859,7 +1855,7 @@ fn deadlock(e: &Error) -> bool {
 // deletes what is left).
 #[tokio::test]
 async fn unwant_races_want_and_the_epoch() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let r = relays(&db, 2).await;
     let (relay, b) = (r[0], r[1]);
     let (failed, next) = (db.store_as("collect").await, db.store_as("collect").await);
@@ -1975,8 +1971,8 @@ async fn unwant_refused_to_the_reader() {
 #[tokio::test]
 async fn collect_locked_follows_the_holder() {
     const KEY: i64 = 0x6262636f6c6c6563;
-    let db = TempDb::new().await;
-    let elsewhere = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
+    let elsewhere = TempDb::postgres_only().await;
     let reader = db.store_as("collect").await;
     assert!(!reader.collect_locked().await.unwrap());
 
@@ -2100,9 +2096,7 @@ async fn tick(store: &Store, governor: &mut Governor, at: SystemTime) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopens_after_terminate() {
     let db = TempDb::new().await;
-    let store = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "store"))
-        .await
-        .unwrap();
+    let store = db.store_on("collect", &pg_url_as(&db, "store")).await;
     let mut c = Coordination::connect(&pg_url_as(&db, "coordination"))
         .await
         .unwrap();
@@ -2242,13 +2236,9 @@ async fn reopens_after_terminate() {
 // Source of truth: `pg_stat_activity` (the backends of the store that started after the end), the `wanted` rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_in_flight_share_one_new_connection() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
-    let store = Arc::new(
-        Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "race"))
-            .await
-            .unwrap(),
-    );
+    let store = Arc::new(db.store_on("collect", &pg_url_as(&db, "race")).await);
     for round in 0..20_u32 {
         let mut calls = tokio::task::JoinSet::new();
         for i in 0..32_u32 {
@@ -2471,7 +2461,7 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
 // SQL.
 #[tokio::test]
 async fn no_second_count() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let proxy = Proxy::start().await;
     let c = Coordination::connect(&proxy.url(&db, "")).await.unwrap();
@@ -2535,11 +2525,9 @@ async fn no_second_count() {
 // against `pg_locks`), `pg_stat_activity`, and a TCP proxy that stops and hangs.
 #[tokio::test]
 async fn lock_never_taken_again_and_postgres_down() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
-    let holder = Store::connect(&ch_url(&db, Some("collect")), &pg_url_as(&db, "holder"))
-        .await
-        .unwrap();
+    let holder = db.store_on("collect", &pg_url_as(&db, "holder")).await;
     let lock = holder.collect_lock().await.unwrap();
     let other = db.store_as("collect").await;
     assert!(other.collect_locked().await.unwrap());
@@ -2556,9 +2544,7 @@ async fn lock_never_taken_again_and_postgres_down() {
 
     let proxy = Proxy::start().await;
     let url = proxy.url(&db, "connect_timeout=1");
-    let store = Store::connect(&ch_url(&db, Some("collect")), &url)
-        .await
-        .unwrap();
+    let store = db.store_on("collect", &url).await;
     let mut c = Coordination::connect(&url).await.unwrap();
     let at = t(DAY_START);
     proxy.set(Fault::Stopped);
@@ -2606,16 +2592,12 @@ async fn lock_never_taken_again_and_postgres_down() {
 // is only in the message (a wall-clock assertion is not allowed in the gate).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hung_server_one_connect_for_the_calls_that_wait() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let a = relays(&db, 1).await[0];
     let proxy = Proxy::start().await;
     // Long enough that the 9 calls wait before the first connect ends, also on a loaded host.
     let url = proxy.url(&db, "connect_timeout=2");
-    let store = Arc::new(
-        Store::connect(&ch_url(&db, Some("collect")), &url)
-            .await
-            .unwrap(),
-    );
+    let store = Arc::new(db.store_on("collect", &url).await);
     let c = Arc::new(Coordination::connect(&url).await.unwrap());
     let at = t(DAY_START);
     proxy.set(Fault::Hung);

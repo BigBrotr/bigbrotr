@@ -77,7 +77,7 @@ async fn wanted_of(pg: &tokio_postgres::Client, relay: i32) -> Vec<Wanted> {
 // here.
 #[tokio::test]
 async fn wanted_round_trip() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (_, r) = host(&db, "wanted.example", 2).await;
     let (a, b) = (r[0], r[1]);
@@ -167,7 +167,7 @@ async fn wanted_round_trip() {
 // the sum, and count the rows of the relay twice. Source of truth: the three rows written here.
 #[tokio::test]
 async fn wanted_recount_beside_a_fold() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (_, r) = host(&db, "counts.example", 1).await;
     for n in 1..=3 {
@@ -228,7 +228,7 @@ pub(crate) fn gov(at: u64) -> Governor {
 // written here.
 #[tokio::test]
 async fn governor_upsert_keeps_one_row() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     assert_eq!(governor::read(pg).await.unwrap(), None);
 
@@ -278,7 +278,7 @@ async fn governor_upsert_keeps_one_row() {
 // docs/spec/data.md#postgresql and the marks written here.
 #[tokio::test]
 async fn marked_day_is_idempotent() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     assert!(
         marked_day::mark(pg, Locator::Tags, DAY, t(DAY_START))
@@ -329,7 +329,7 @@ async fn marked_day_is_idempotent() {
 // Source of truth: the counts made here, summed by hand, and the day counter rule of docs/spec/data.md#postgresql.
 #[tokio::test]
 async fn host_pause_reaches_every_relay() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (h1, r) = host(&db, "paused.example", 3).await;
     let (h2, other) = host(&db, "other.example", 2).await;
@@ -493,7 +493,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
 // than `at` changed; it never touches the counters. Source of truth: the values written here.
 #[tokio::test]
 async fn tick_writes_only_changed_rows() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let (_, r) = host(&db, "tick.example", 2).await;
     relay_status::count_connection(pg, r[0], t(DAY_START))
@@ -642,7 +642,7 @@ pub(crate) fn sample(b: u8, session: u64) -> Sample {
 // here byte by byte, and the rows read with SQL.
 #[tokio::test]
 async fn epoch_journal_round_trip() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     assert_eq!(epoch_journal::max_epoch(pg).await.unwrap(), 0);
     assert_eq!(epoch_journal::read(pg).await.unwrap(), []);

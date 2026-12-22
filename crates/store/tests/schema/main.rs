@@ -21,16 +21,12 @@ mod statistics;
 mod users;
 mod views;
 
-#[path = "../common/cases.rs"]
-mod cases;
-
 use std::path::{Path, PathBuf};
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::{Migration, Target, list, statements};
 use bigbrotr_store::testkit::TempDb;
-
-use cases::Cases;
 
 /// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: no password,
 /// only from inside the ClickHouse container, `SELECT` on the map table only. An installation defines it in the
@@ -261,7 +257,6 @@ async fn rewriting_alter_is_declared_heavy() {
         undeclared_rewrites_pg(&db, &planted).await,
         ["9998_retyped.sql"],
     );
-    t.end();
 }
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
