@@ -603,14 +603,19 @@ async fn refuses_non_empty() {
     t.end();
 }
 
-// Property (test `restore::removes_events_without_sighting`, docs/spec/data.md#write-chain "After a restore"): an
-// event written after `sightings` was copied and before `events` is in the backup with no sighting; restore removes
-// it, counts it in `orphans_removed`, and marks its insert day for each of the four locators; an event without a
-// sighting on a later insert day whose provenance was `off` stays, and `doctor` leaves that day out: it counts 0
-// `events_without_sighting` and exits 0. Source of truth: the two events planted here in the pause of the backup,
-// the `off` row planted with them, and the cut (`epoch.ins` of the manifest).
+// Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
+// after `sightings` was copied and before `events`: restore removes it, counts it in `orphans_removed`, and marks its
+// insert day for each of the four locators; an event without a sighting on a later insert day whose provenance was
+// `off` stays, and `doctor` leaves that day out: it counts 0 `events_without_sighting`. Source of truth: the two events
+// planted here in the pause of the backup, the `off` row planted with them, and the cut (`epoch.ins` of the manifest).
+//
+// Property (test `restore::rows_written_during_the_backup`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
+// a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
+// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, and
+// `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
+// in the pause of the backup, and the sequences of B read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn removes_events_without_sighting() {
+async fn rows_written_during_the_backup() {
     let a = seeded().await;
     let target = target(&a).await;
     let cut: i32 = a
@@ -650,75 +655,6 @@ async fn removes_events_without_sighting() {
             .execute()
             .await
             .unwrap();
-    };
-    let backup = run_with(
-        a.store(),
-        &target,
-        plan(start()),
-        Hooks::awaiting(Point::Counted("events"), plant),
-    )
-    .await
-    .unwrap();
-    let m = manifest(&target, &backup.id).await;
-    assert_eq!(m.epoch.ins, Some(cut));
-
-    let b = TempDb::unmigrated().await;
-    let (secrets, out) = (
-        Folder::new(&format!("{}_secrets", b.name())),
-        Folder::new(&format!("{}_out", b.name())),
-    );
-    let user = User::new(&b, &secrets);
-    let users = [user.name.as_str()];
-    let toml = out.0.join("bigbrotr.toml.restored");
-    let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let doc = restore_into(&b, &target, &r).await;
-    assert_eq!(doc.orphans_removed, 1, "{doc:?}");
-    let left: Vec<String> = b
-        .clickhouse()
-        .query("SELECT lower(hex(id)) FROM events WHERE id IN (unhex(?), unhex(?))")
-        .bind(hex::encode(orphan.id.0))
-        .bind(hex::encode(later.id.0))
-        .fetch_all()
-        .await
-        .unwrap();
-    assert_eq!(left, [hex::encode(later.id.0)]);
-    let marks: Vec<(String, i32)> = b
-        .postgres()
-        .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    for locator in ["by_author", "by_time", "id_index", "tags"] {
-        assert!(marks.contains(&(locator.to_owned(), cut)), "{marks:?}");
-        assert!(!marks.contains(&(locator.to_owned(), cut + 1)), "{marks:?}");
-    }
-    // `doctor` leaves out the day of provenance `off` (#2161): the event kept there is no fault, and the restore left
-    // no other, so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
-    let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-        .await
-        .unwrap();
-    assert_eq!(doc.invariants.unwrap().events_without_sighting, 0);
-    assert_eq!(
-        OpsReport::Doctor(Box::new(doc.clone())).exit_code(),
-        0,
-        "{:?}",
-        doc.findings
-    );
-    clean(&target).await;
-}
-
-// Property (test `restore::ids_above_stored`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
-// a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
-// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, and
-// `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
-// in the pause of the backup, and the sequences of B read with SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ids_above_stored() {
-    let a = seeded().await;
-    let target = target(&a).await;
-    let plant = async {
         for sql in [
             "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
@@ -735,6 +671,8 @@ async fn ids_above_stored() {
     )
     .await
     .unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(m.epoch.ins, Some(cut));
     let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -744,7 +682,37 @@ async fn ids_above_stored() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
-    restore_into(&b, &target, &r).await;
+    let doc = restore_into(&b, &target, &r).await;
+    let mut t = Cases::default();
+
+    t.case("an event without sighting");
+    t.eq(doc.orphans_removed, 1);
+    let left: Vec<String> = b
+        .clickhouse()
+        .query("SELECT lower(hex(id)) FROM events WHERE id IN (unhex(?), unhex(?))")
+        .bind(hex::encode(orphan.id.0))
+        .bind(hex::encode(later.id.0))
+        .fetch_all()
+        .await
+        .unwrap();
+    t.eq(left, [hex::encode(later.id.0)]);
+    let marks: Vec<(String, i32)> = b
+        .postgres()
+        .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    for locator in ["by_author", "by_time", "id_index", "tags"] {
+        let has = |ins| marks.contains(&(locator.to_owned(), ins));
+        t.ok(
+            has(cut) && !has(cut + 1),
+            format!("{locator} of {cut}: {marks:?}"),
+        );
+    }
+
+    t.case("a relay and a session above the sequences");
     let pg = b.postgres();
     let relay: i64 = pg
         .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
@@ -761,7 +729,13 @@ async fn ids_above_stored() {
     let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
         .await
         .unwrap();
+    // `doctor` leaves out the day of provenance `off`: the event kept there is no fault, and the restore left no other,
+    // so it exits 0 on this record (docs/spec/deploy.md#restore, step 9).
+    t.case("doctor");
+    let report = OpsReport::Doctor(Box::new(doctor.clone()));
+    t.ok(report.exit_code() == 0, format!("{:?}", doctor.findings));
     let inv = doctor.invariants.unwrap();
+    t.eq(inv.events_without_sighting, 0);
     assert_eq!(
         (
             inv.cursors_beyond_acknowledged,
@@ -771,6 +745,7 @@ async fn ids_above_stored() {
         "{inv:?}"
     );
     clean(&target).await;
+    t.end();
 }
 
 // Property: a restore that cannot write `bigbrotr.toml.restored` stops while the engines are empty, so the same command
