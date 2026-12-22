@@ -36,7 +36,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::policy::{PolicyError, Selector};
 use bigbrotr_core::url::RelayUrl;
@@ -204,7 +204,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         }
         Err(Ended::Engine(host)) => no_address(&host, "collect").print(out),
         Err(Ended::SchemaLost(why)) => Failure::unavailable(
-            "schema-lost",
+            ProblemType::SchemaLost,
             "collect lost its schema lock and ended with no clean stop".into(),
             format!(
                 "{why}; its last epoch would be written with no hold of the schema lock (docs/spec/deploy.md#upgrade)"
@@ -792,6 +792,7 @@ fn governed_flow(
         steer: flow::Steer::new(
             summary.pool.credit(),
             wanted,
+            neg,
             actors,
             shares,
             chain.cold_per_relay,
@@ -808,7 +809,6 @@ fn governed_flow(
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
-        neg,
     }
 }
 
@@ -1014,7 +1014,7 @@ pub(crate) async fn engine_addresses(
 /// The problem of an engine host with no address, for `who`, the command that dials no relay without it.
 pub(crate) fn no_address(host: &str, who: &str) -> Failure {
     Failure::unavailable(
-        "store-unavailable",
+        ProblemType::StoreUnavailable,
         format!("the engine host {host} has no address"),
         format!(
             "{who} dials no relay before it knows every address of the engines (docs/spec/collect.md#dial-guard)"

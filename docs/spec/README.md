@@ -445,6 +445,7 @@ client accepts a value that it does not know.
 | check type | `type` | `open`, `read`, `write`, `stored`, `retained`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, `live` | yes |
 | check status | `status` | `ok`, `fail`, `skip`, `unknown` | no |
 | check reason | `reason` | the list of `census.md#checks`, with hyphens: `timeout`, `port-closed`, `rate-limited`, `after-auth`, … | yes |
+| address family | `family` of an `open` check | `v4`, `v6` | no |
 | refusal words | `refused.words` | `paused`, `refuses`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_covered`, `below_retention` | yes |

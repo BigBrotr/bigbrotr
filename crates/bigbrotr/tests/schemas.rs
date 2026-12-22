@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use bigbrotr_core::doc::removed_or_retyped;
 use serde_json::Value;
@@ -42,15 +42,18 @@ fn schema_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// What `bigbrotr schema json` prints for the file `<name>-<major>.json`; the name has its words joined by dots.
+fn schema_json(name: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["schema", "json"])
+        .args(name)
+        .output()
+        .unwrap()
+}
+
+/// What `bigbrotr schema json` prints for the file `<name>-<major>.json`.
 fn printed(file: &str) -> Value {
     let name = file.rsplit_once('-').unwrap().0;
-    let words: Vec<&str> = name.split('.').collect();
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["schema", "json"])
-        .args(&words)
-        .output()
-        .unwrap();
+    let out = schema_json(&[name]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -104,13 +107,45 @@ fn committed_equals_printed() {
     }
 }
 
-/// `schema json` of a name that no command prints exits 2 (docs/spec/cli.md#short-commands).
-#[test]
-fn unknown_command_exits_2() {
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["schema", "json", "nosuch"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+mod schema {
+    use std::collections::BTreeSet;
+
+    use super::{committed, schema_dirs, schema_json};
+
+    /// Property: `schema json` with no name prints the name of every document, one per line and each once, and each
+    /// of them is a name that `schema json` takes; a name that no document has, an earlier name among them, and the
+    /// words of a name one by one exit 2 with nothing on stdout. Source of truth: the names of the committed schemas,
+    /// docs/spec/api.md#documents (`backups` and `keys` in place of `backup.list` and `key.show`) and
+    /// docs/spec/cli.md#short-commands ("no second spelling").
+    #[test]
+    fn json_lists_every_name() {
+        let out = schema_json(&[]);
+        assert_eq!(out.status.code(), Some(0));
+        let text = String::from_utf8(out.stdout).unwrap();
+        let names: Vec<&str> = text.lines().collect();
+        let once: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(once.len(), names.len(), "{names:?}");
+        for (file, _) in committed(&schema_dirs()) {
+            let name = file.rsplit_once('-').unwrap().0;
+            assert!(once.contains(name), "{name} is not in {names:?}");
+        }
+        for name in ["backups", "keys", "key.new", "backup.run", "problem"] {
+            assert!(once.contains(name), "{name} is not in {names:?}");
+        }
+        for name in names {
+            assert_eq!(schema_json(&[name]).status.code(), Some(0), "{name}");
+        }
+        for bad in [
+            &["nosuch"][..],
+            &["backup.list"],
+            &["key.show"],
+            &[""],
+            &["backups/1"],
+            &["key", "new"],
+        ] {
+            let out = schema_json(bad);
+            assert_eq!(out.status.code(), Some(2), "{bad:?}");
+            assert!(out.stdout.is_empty(), "{bad:?}");
+        }
+    }
 }

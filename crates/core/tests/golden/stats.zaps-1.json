@@ -1,5 +1,9 @@
 {
   "format": "bigbrotr.stats.zaps/1",
+  "meaning": "\"Receipt amounts (unverified)\": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
+  "params": {},
+  "top10_signer_share": 0.87,
+  "verified": false,
   "items": [
     {
       "month": "2026-11",
@@ -7,7 +11,7 @@
       "target": "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
       "receipts": 18204,
       "msat": 9402331000,
-      "msat_median": 100000,
+      "p50_msat": 100000,
       "invalid": 41,
       "repeated": 12,
       "implausible": 2,
@@ -26,7 +30,7 @@
       "target": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
       "receipts": 7402,
       "msat": 1204119000,
-      "msat_median": 50000,
+      "p50_msat": 50000,
       "invalid": 3,
       "repeated": 0,
       "implausible": 0,
@@ -45,7 +49,7 @@
       "target": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
       "receipts": 0,
       "msat": 0,
-      "msat_median": null,
+      "p50_msat": null,
       "invalid": 7,
       "repeated": 0,
       "implausible": 1,
@@ -59,15 +63,15 @@
       }
     }
   ],
-  "top10_signer_share": 0.87,
-  "verified": false,
-  "meaning": "\"Receipt amounts (unverified)\": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
-  "params": {},
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -77,8 +81,7 @@
     "schema": 8,
     "software": "0.10.0"
   },
-  "cite": "bigbrotr 0.10.0 · zaps 2026-11, target_type p · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats zaps --month 2026-11 --target-type p --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · zaps 2026-11, target_type p · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats zaps --month 2026-11 --target-type p --as-of 2026-12-09",
   "next": null,
-  "plan": "stats.zaps",
-  "as_of_ms": 1796863312104
+  "plan": "stats.zaps"
 }

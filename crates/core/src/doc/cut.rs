@@ -1,6 +1,8 @@
 //! The cut of a statistics answer and its one `cite` line (docs/spec/api.md#cut), and the keys that every
 //! statistics answer has (docs/spec/api.md#res-stats).
 
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
     /// The last insert day included, `YYYY-MM-DD`.
-    pub ins_max: String,
+    pub as_of: String,
+    pub source: Source,
     /// The version of the relay map that the tables were built with.
     pub canon: u32,
     /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
@@ -22,12 +25,32 @@ pub struct Cut {
     pub software: String,
 }
 
+/// The installation that the numbers come from: two installations give two numbers for one question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Source {
+    /// `[identity] name`; null when the operator set none.
+    pub name: Option<String>,
+    /// The public part of the identity key; null with no key file.
+    pub npub: Option<String>,
+}
+
+impl fmt::Display for Source {
+    /// The start of a `cite` line: `<name> (<npub>)`, the one of the two that is there, or `unnamed installation`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.name, &self.npub) {
+            (Some(name), Some(npub)) => write!(f, "{name} ({npub})"),
+            (Some(one), None) | (None, Some(one)) => f.write_str(one),
+            (None, None) => f.write_str("unnamed installation"),
+        }
+    }
+}
+
 /// A statistics question as the CLI names it, with whether its tables keep each insert day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Question {
     Events,
     Replication(CountBy),
-    ActiveAuthors,
+    Authors,
     /// v0.5.
     Delay,
     Deletions,
@@ -35,7 +58,7 @@ pub enum Question {
     /// `stats relay <url>`.
     Relay,
     ArrivalSpread,
-    IdChecks,
+    SpotChecks,
     DeletionCompliance,
     NoHolderLeft,
     SelectiveAbsence,
@@ -49,13 +72,13 @@ impl Question {
         match self {
             Question::Events => "events",
             Question::Replication(_) => "replication",
-            Question::ActiveAuthors => "active-authors",
+            Question::Authors => "authors",
             Question::Delay => "delay",
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
             Question::Relay => "relay",
             Question::ArrivalSpread => "arrival-spread",
-            Question::IdChecks => "id-checks",
+            Question::SpotChecks => "spot-checks",
             Question::DeletionCompliance => "deletion-compliance",
             Question::NoHolderLeft => "no-holder-left",
             Question::SelectiveAbsence => "selective-absence",
@@ -67,11 +90,11 @@ impl Question {
     /// Whether an answer at an earlier insert day is exact: false for the questions that keep only their last state
     /// ("Where it is not" of docs/spec/api.md#cut), which answer `as_of` with `422`. `deletions` and `relay` take
     /// `as_of`: with an `as_of` before the current cut, their parts from such tables are null with
-    /// `not kept per insert day`.
+    /// `not_kept_per_insert_day`.
     pub fn per_insert_day(self) -> bool {
         match self {
             Question::Replication(count_by) => count_by == CountBy::SeenAtAnyTime,
-            Question::ActiveAuthors
+            Question::Authors
             | Question::Overlap
             | Question::DeletionCompliance
             | Question::NoHolderLeft
@@ -82,7 +105,7 @@ impl Question {
             | Question::Deletions
             | Question::Relay
             | Question::ArrivalSpread
-            | Question::IdChecks
+            | Question::SpotChecks
             | Question::Zaps => true,
         }
     }
@@ -126,10 +149,10 @@ pub struct Cited<'a> {
 
 impl Cut {
     /// The one `cite` format of docs/spec/api.md#cut:
-    /// `bigbrotr <version> · <question> <filter> · cut ins ≤ <ins_max> · map <canon>[ (removed months
+    /// `<source> · bigbrotr <version> · <question> <filter> · as of insert day <as_of> · map <canon>[ (removed months
     /// <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI
-    /// command that repeats the answer>`. The command ends with `--as-of <ins_max>` only for a question kept per
-    /// insert day, as any other gets `422` for it.
+    /// command that repeats the answer>`. The command ends with `--as-of <as_of>` only for a question kept per
+    /// insert day, as any other gets `422 cut-not-kept` for it.
     pub fn cite(&self, cited: &Cited<'_>) -> String {
         let word = cited.question.word();
         let removed = self
@@ -152,17 +175,18 @@ impl Cut {
             Denominator::None => "denominator none".to_owned(),
             Denominator::Params(pairs) => pairs.to_owned(),
         };
-        let as_of = if cited.question.per_insert_day() {
-            format!(" --as-of {}", self.ins_max)
+        let repeat = if cited.question.per_insert_day() {
+            format!(" --as-of {}", self.as_of)
         } else {
             String::new()
         };
         format!(
-            "bigbrotr {software} · {asked} · cut ins ≤ {ins_max} · map {canon}{removed} · imports {imports} · \
-             config {config} · schema {schema} · {denominator} · {command}{as_of}",
+            "{source} · bigbrotr {software} · {asked} · as of insert day {as_of} · map {canon}{removed} · \
+             imports {imports} · config {config} · schema {schema} · {denominator} · {command}{repeat}",
+            source = self.source,
             software = self.software,
             asked = joined(word, cited.filter),
-            ins_max = self.ins_max,
+            as_of = self.as_of,
             canon = self.canon,
             config = self.config_hash,
             schema = self.schema,
@@ -194,16 +218,32 @@ pub fn thousands(n: u64) -> String {
     out
 }
 
-/// The keys of every statistics answer (docs/spec/api.md#res-stats): how complete its tables are, and its cut.
+/// How complete the tables of a statistics answer are (docs/spec/api.md#res-stats).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Answer {
-    /// The last insert day that the job finished, `YYYY-MM-DD`.
+pub struct Complete {
+    /// The last insert day that the job finished, `YYYY-MM-DD`: the newest `as_of` that can be asked.
     pub complete_to: String,
     /// Null unless a table of the answer is being rebuilt; then the answer is its last good state.
     pub rebuilding: Option<Rebuilding>,
+}
+
+/// What to cite of a statistics answer (docs/spec/api.md#cut).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Citation {
     pub cut: Cut,
     /// The line to cite the answer with: [`Cut::cite`].
     pub cite: String,
+}
+
+/// A month that a removal of its source kept as it was computed before (docs/spec/statistics.md#month-kept).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeptMonth {
+    /// `YYYY-MM`.
+    pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`.
+    pub as_of: String,
+    /// `computed on <as_of>, before the removal of its source`.
+    pub note: String,
 }
 
 /// A table being rebuilt: the answer holds its last good state (docs/spec/statistics.md#rebuild).

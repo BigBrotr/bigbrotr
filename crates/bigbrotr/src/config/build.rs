@@ -4,8 +4,11 @@
 //! (`collect::role`).
 
 /// Why this build does not apply the row `key` that `config check` prints, whatever its value; `None` when it does
-/// what the row says. No key of `RELEASE` waits for its issue now: one that the file gets before a role applies it has
-/// its line here.
-pub(super) fn not_applied(_key: &str) -> Option<&'static str> {
-    None
+/// what the row says.
+pub(super) fn not_applied(key: &str) -> Option<&'static str> {
+    match key {
+        "identity.name" => Some("no document of this build names its source (#702)"),
+        "identity.licence" => Some("this build writes no export folder (#2397)"),
+        _ => None,
+    }
 }

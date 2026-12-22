@@ -28,7 +28,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Ack, Hot, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
@@ -39,7 +39,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
-use super::super::flow::{self, Acting, Actors};
+use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::metrics;
 use super::super::relays::Sockets;
 use super::*;
@@ -471,6 +471,8 @@ struct Role {
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
     credit: bigbrotr_core::permit::Credit,
+    /// What gives the runner its credit and its `neg` in the role, and wakes it; `Steer::wanted` is `Wiring::credit`.
+    steer: Arc<Steer>,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
     stopping: oneshot::Sender<()>,
@@ -816,6 +818,16 @@ impl Role {
         } else {
             governor::Neg::MayStart
         });
+        let wanted = Pool::new(0, CREDIT, 0).credit();
+        wanted.set(wiring.credit);
+        let steer = Arc::new(Steer::new(
+            pool.credit(),
+            wanted,
+            neg_tx,
+            Arc::clone(&actors),
+            Shares::default(),
+            config::COLD_PER_RELAY,
+        ));
         let mut tasks = vec![forward, tap, finals_task];
         if let Some(bound) = wiring.wanted_max {
             let mut governor = Governor::new(
@@ -835,21 +847,21 @@ impl Role {
             .with_wanted_max(bound);
             let store = db.store_as("collect").await;
             let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
-            let every = wiring.every;
+            let (every, steer) = (wiring.every, Arc::clone(&steer));
             // As `flow::Flow::tick`: each tick sends the runner its `neg`. The loop ends with the runner.
             tasks.push(tokio::spawn(async move {
                 let mut tick = tokio::time::interval(every);
                 loop {
                     tokio::select! {
-                        () = neg_tx.closed() => return,
+                        () = steer.neg.closed() => return,
                         _ = tick.tick() => {}
                     }
                     if let Ok(state) = governor.tick(&store, SystemTime::now()).await
-                        && *neg_tx.borrow() != state.neg
+                        && *steer.neg.borrow() != state.neg
                     {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().neg.push((state.neg, step));
-                        neg_tx.send_replace(state.neg);
+                        steer.credit(&ColdBytes::default(), Some(state.neg));
                     }
                 }
             }));
@@ -931,6 +943,7 @@ impl Role {
             shares,
             cold,
             credit: pool.credit(),
+            steer,
             pool,
             runner_stop,
             runner,
@@ -2201,7 +2214,7 @@ async fn down_relay_waits() {
     }
     let wiring = Wiring {
         step_s: STEP,
-        every: Duration::from_millis(100),
+        every: Duration::from_millis(20),
         down: BTreeSet::from([relays[0].1.host().to_owned()]),
         ..Wiring::default()
     };
@@ -2510,6 +2523,7 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod credit;
 mod endpoints;
 mod months;
 mod neg;

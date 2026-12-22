@@ -267,6 +267,7 @@ async fn guard_closes_subscriptions() {
     let mut steer = Steer::new(
         pool.credit(),
         Pool::new(0, 1, 0).credit(),
+        watch::channel(governor::State::START.neg).0,
         Arc::clone(&actors),
         shares.clone(),
         config::COLD_PER_RELAY,
@@ -414,17 +415,18 @@ fn cold_hold_keeps_the_governor_credit() {
     let steer = Steer::new(
         pool.credit(),
         wanted.clone(),
+        watch::channel(governor::State::START.neg).0,
         Arc::default(),
         Shares::default(),
         config::COLD_PER_RELAY,
     );
     let mut cold = ColdBytes::default();
     wanted.set(800);
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     let before = pool.try_take(PoolKind::History, 300).unwrap();
 
     cold.hold = true;
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert_eq!(pool.credit().get(), 0);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(
@@ -434,12 +436,12 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     // A tick during the hold: the governor raises its credit, the pool stays at 0.
     wanted.set(1_000);
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(wanted.get(), 1_000);
 
     cold.hold = false;
-    steer.credit(&cold);
+    steer.credit(&cold, None);
     assert_eq!(
         pool.credit().get(),
         1_000,
@@ -447,6 +449,98 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     drop(before);
     assert!(pool.try_take(PoolKind::History, 1_000).is_some());
+}
+
+// Property: the history runner is woken exactly when it may start what it could not before: the credit of the pool
+// rises from 0, or `neg` goes to `may_start`; the credit is set by then. Race: a credit that comes, goes and comes
+// before the runner looks wakes it once. Restricted: `wanted` above its bound, so the credit comes and `neg` stays
+// `hold`; a first tick that is not calm, so `neg` comes and the credit stays 0. Hostile: a cold hold that ends gives
+// the credit back between two ticks. Source of truth: docs/spec/flow.md#history-start and #cold-quota (item 1), each
+// case worked by hand.
+#[test]
+fn history_is_woken_when_it_may_start_more() {
+    use governor::Neg::{Hold, MayStart};
+    let pool = Pool::new(1, 1_000, 1);
+    let wanted = Pool::new(0, 1_000, 0).credit();
+    let (neg, mut runner) = watch::channel(governor::State::START.neg);
+    let steer = Steer::new(
+        pool.credit(),
+        wanted.clone(),
+        neg,
+        Arc::default(),
+        Shares::default(),
+        config::COLD_PER_RELAY,
+    );
+    // What comes before the runner looks, each as the governor's credit, whether the cold total holds, and the `neg` of
+    // a tick; then whether the runner is woken, and the credit that it finds.
+    type Change = (u64, bool, Option<governor::Neg>);
+    let cases: [(&str, &[Change], bool, u64); 12] = [
+        (
+            "no read of the engines",
+            &[(0, false, Some(Hold))],
+            false,
+            0,
+        ),
+        (
+            "a first tick that is not calm",
+            &[(0, false, Some(MayStart))],
+            true,
+            0,
+        ),
+        ("the credit comes", &[(50, false, Some(MayStart))], true, 50),
+        (
+            "the credit grows",
+            &[(100, false, Some(MayStart))],
+            false,
+            100,
+        ),
+        ("both go", &[(0, false, Some(Hold))], false, 0),
+        (
+            "the credit comes, `wanted` holds",
+            &[(50, false, Some(Hold))],
+            true,
+            50,
+        ),
+        (
+            "`wanted` is under its bound",
+            &[(50, false, Some(MayStart))],
+            true,
+            50,
+        ),
+        ("a cold hold", &[(50, true, None)], false, 0),
+        (
+            "a tick in the hold",
+            &[(100, true, Some(MayStart))],
+            false,
+            0,
+        ),
+        ("the hold ends", &[(100, false, None)], true, 100),
+        (
+            "the credit goes, comes, goes and comes",
+            &[
+                (0, false, Some(Hold)),
+                (50, false, Some(MayStart)),
+                (50, true, None),
+                (50, false, None),
+            ],
+            true,
+            50,
+        ),
+        ("`neg` stops", &[(50, false, Some(Hold))], false, 50),
+    ];
+    for (case, changes, woken, credit) in cases {
+        for &(credit, hold, neg) in changes {
+            wanted.set(credit);
+            let cold = ColdBytes {
+                hold,
+                ..ColdBytes::default()
+            };
+            steer.credit(&cold, neg);
+        }
+        assert_eq!(runner.has_changed().unwrap(), woken, "{case}");
+        assert_eq!(pool.credit().get(), credit, "{case}");
+        runner.mark_unchanged();
+    }
 }
 
 /// The id of number `n`: distinct for each `n`.

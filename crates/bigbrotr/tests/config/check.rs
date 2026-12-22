@@ -1212,6 +1212,142 @@ fn live_first_under_memory() {
     }
 }
 
+/// Property: `[identity] name` and `licence` are keys of this release: each prints with its line, and an empty or
+/// absent one has no row; a name has at most 64 characters on one line; a licence is an identifier of the SPDX list,
+/// in its letters; `contact` and `nip05` are refused with the release that reads them. Source of truth: the table and
+/// the Release line of docs/spec/config.md#identity; the identifiers it gives as examples, and four that
+/// https://spdx.org/licenses/ marks as deprecated or does not have.
+#[test]
+fn identity_keys_of_v04() {
+    let file = |identity: &str| {
+        format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n{identity}"
+        )
+    };
+    let row = |doc: &Value, key: &str| -> Option<(Value, String)> {
+        doc["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["key"] == key)
+            .map(|v| (v["value"].clone(), v["origin"].as_str().unwrap().to_owned()))
+    };
+    let longest = "é".repeat(64);
+    for (name, identity, want_name, want_licence) in [
+        ("no-table", String::new(), None, None),
+        ("empty-table", "[identity]\n".into(), None, None),
+        (
+            "empty-keys",
+            "[identity]\nname = \"\"\nlicence = \"\"\n".into(),
+            None,
+            None,
+        ),
+        (
+            "both",
+            "[identity]\nname = \"Example Observatory\"\nlicence = \"CC0-1.0\"\n".into(),
+            Some("Example Observatory"),
+            Some("CC0-1.0"),
+        ),
+        (
+            "longest",
+            format!("[identity]\nname = \"{longest}\"\nlicence = \"CC-BY-4.0\"\n"),
+            Some(longest.as_str()),
+            Some("CC-BY-4.0"),
+        ),
+    ] {
+        let (code, doc) = check(&named(&format!("identity-{name}"), &file(&identity)), &[]);
+        assert_eq!(code, 0, "{name}: {doc}");
+        let at = |line: u32| format!("bigbrotr.toml:{line}");
+        assert_eq!(
+            row(&doc, "identity.name"),
+            want_name.map(|v| (Value::from(v), at(6))),
+            "{name}"
+        );
+        assert_eq!(
+            row(&doc, "identity.licence"),
+            want_licence.map(|v| (Value::from(v), at(7))),
+            "{name}"
+        );
+    }
+    for (name, line, rule, says) in [
+        (
+            "long",
+            format!("name = \"{longest}x\""),
+            "identity-name",
+            "65 characters",
+        ),
+        (
+            "two-lines",
+            "name = \"a\\nb\"".into(),
+            "identity-name",
+            "one line",
+        ),
+        ("number", "name = 7".into(), "type", "in quotes"),
+        (
+            "cc0",
+            "licence = \"cc0-1.0\"".into(),
+            "licence",
+            "did you mean \"CC0-1.0\"?",
+        ),
+        (
+            "free-text",
+            "licence = \"public domain\"".into(),
+            "licence",
+            "SPDX",
+        ),
+        (
+            "deprecated",
+            "licence = \"GPL-3.0\"".into(),
+            "licence",
+            "SPDX",
+        ),
+        (
+            "expression",
+            "licence = \"MIT OR Apache-2.0\"".into(),
+            "licence",
+            "SPDX",
+        ),
+        ("comment", "licence = \"# The\"".into(), "licence", "SPDX"),
+        (
+            "list",
+            "licence = [\"CC0-1.0\"]".into(),
+            "type",
+            "in quotes",
+        ),
+        (
+            "contact",
+            "contact = \"https://example.org\"".into(),
+            "later-release",
+            "v0.5",
+        ),
+        (
+            "nip05",
+            "nip05 = \"ops@example.org\"".into(),
+            "later-release",
+            "v0.5",
+        ),
+        (
+            "license",
+            "license = \"CC0-1.0\"".into(),
+            "unknown-key",
+            "did you mean `licence`?",
+        ),
+    ] {
+        let path = named(
+            &format!("identity-refused-{name}"),
+            &file(&format!("[identity]\n{line}\n")),
+        );
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 2, "{name}: {doc}");
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 1, "{name}: {doc}");
+        assert_eq!(errors[0]["rule"], rule, "{name}: {doc}");
+        assert_eq!(errors[0]["line"], 6, "{name}: {doc}");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains(says), "{name}: {message}");
+    }
+}
+
 /// Property: on the default file every value has the origin of the example, the `setup` line names only the open
 /// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3. Source of
 /// truth: the default file of docs/spec/config.md#example-default and the output of the example of
@@ -1500,10 +1636,17 @@ fn errors_v03() {
         ),
         (
             "later table",
-            format!("[collect]\n{relays}{res}[identity]\nname = \"ops\"\n"),
+            format!("[collect]\n{relays}{res}[serve]\naccess = \"public\"\n"),
             "later-release",
             5,
-            "[identity]",
+            "[serve]",
+        ),
+        (
+            "later identity key",
+            format!("[collect]\n{relays}{res}[identity]\ncontact = \"mailto:ops@example.org\"\n"),
+            "later-release",
+            6,
+            "contact in [identity]",
         ),
         (
             "later census key",

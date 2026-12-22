@@ -42,7 +42,7 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::relay::NormalizeDoc),
         },
         Document {
-            name: "key.show",
+            name: "keys",
             major: 1,
             schema: || schemars::schema_for!(crate::key::ShowDoc),
         },

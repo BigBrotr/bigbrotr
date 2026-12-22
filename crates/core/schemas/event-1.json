@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.event/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "EventDoc",
   "description": "One event, its storage level, its presence summary and the author's write relays at its `created_at`.",
@@ -10,7 +11,7 @@
     "format": {
       "$ref": "#/$defs/EventFormat"
     },
-    "ins": {
+    "insert_day": {
       "description": "The insert day of the first copy, `YYYY-MM-DD`.",
       "type": "string"
     },
@@ -91,9 +92,14 @@
     "event",
     "level",
     "verified",
-    "ins",
+    "insert_day",
     "provenance",
+    "sightings",
+    "presence",
+    "write_relays",
     "marks",
+    "versions",
+    "references",
     "missing",
     "links"
   ],
@@ -145,7 +151,8 @@
           "minimum": 0
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "kind": {
           "type": "integer",
@@ -154,13 +161,15 @@
           "minimum": 0
         },
         "pubkey": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "sig": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "pattern": "^[0-9a-f]{128}$"
         },
         "tags": {
           "type": [
@@ -179,7 +188,10 @@
         "id",
         "pubkey",
         "created_at",
-        "kind"
+        "kind",
+        "tags",
+        "content",
+        "sig"
       ]
     },
     "EventFormat": {
@@ -218,6 +230,26 @@
           "type": "integer",
           "format": "int64"
         },
+        "gone": {
+          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit\n(v0.5).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "gone_by_cause": {
+          "description": "`gone` by removal cause; null with `gone`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoneByCause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "relays": {
           "description": "The collected relays at `at`.",
           "type": "integer",
@@ -228,26 +260,6 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
-        },
-        "stopped": {
-          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit\n(v0.5).",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "stopped_by_cause": {
-          "description": "`stopped` by removal cause; null with `stopped`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StoppedByCause"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "unknown": {
           "type": "integer",
@@ -264,15 +276,61 @@
         "served",
         "announced",
         "absent",
+        "gone",
         "unknown",
+        "gone_by_cause",
         "unknown_by_reason"
+      ]
+    },
+    "GoneByCause": {
+      "description": "The removal causes of docs/spec/statistics.md#removal-causes.",
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expired": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_classifiable": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "retention": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "superseded": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unexplained": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "retention",
+        "superseded",
+        "deleted",
+        "expired",
+        "not_classifiable",
+        "unexplained"
       ]
     },
     "Marks": {
       "description": "`replaced` comes from the direct current-state path from v0.3; the other marks need the `current` and\n`deletion` tables and are null before v0.4.",
       "type": "object",
       "properties": {
-        "deleted": {
+        "deletion_requested": {
           "description": "A kind 5 by the same author targets it.",
           "type": [
             "boolean",
@@ -290,7 +348,7 @@
           "description": "A newer version of a replaceable or addressable event exists.",
           "type": "boolean"
         },
-        "vanished": {
+        "vanish_requested": {
           "description": "A kind 62 of the author covers it.",
           "type": [
             "boolean",
@@ -299,6 +357,9 @@
         }
       },
       "required": [
+        "deletion_requested",
+        "expired",
+        "vanish_requested",
         "replaced"
       ]
     },
@@ -309,32 +370,32 @@
       }
     },
     "MissingWord": {
-      "description": "The words of docs/spec/api.md#conventions (\"Missing words\") for a `null` that is missing for a known cause.",
+      "description": "The tokens of docs/spec/api.md#conventions (\"Missing words\") for a `null` that is missing for a known cause.",
       "oneOf": [
         {
           "description": "Provenance off.",
           "type": "string",
-          "const": "not recorded"
+          "const": "not_recorded"
         },
         {
           "description": "The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.",
           "type": "string",
-          "const": "not collected"
+          "const": "not_collected"
         },
         {
           "description": "No `ok` audit covers it.",
           "type": "string",
-          "const": "not audited"
+          "const": "not_audited"
         },
         {
           "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
           "type": "string",
-          "const": "not measured"
+          "const": "not_measured"
         },
         {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
           "type": "string",
-          "const": "not kept per insert day"
+          "const": "not_kept_per_insert_day"
         }
       ]
     },
@@ -407,51 +468,8 @@
       "required": [
         "rows",
         "first_seen_ms",
+        "first_live_ms",
         "by_method"
-      ]
-    },
-    "StoppedByCause": {
-      "description": "The removal causes of docs/spec/statistics.md#removal-causes.",
-      "type": "object",
-      "properties": {
-        "deleted": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "expired": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "not_classifiable": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "retention": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "superseded": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "unexplained": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "retention",
-        "superseded",
-        "deleted",
-        "expired",
-        "not_classifiable",
-        "unexplained"
       ]
     },
     "Stored": {

@@ -474,10 +474,10 @@ Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
+| `name` | one line of text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
-| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) of the SPDX License List in the binary, without the deprecated ones | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
@@ -871,7 +871,7 @@ collect.auth                          off                                       
 census.publish.enabled                false                                              default
 rank.seeds                            none: no ranking                                   default
 rank.publish.enabled                  false                                              default
-resources.memory                      11GB                                               bigbrotr.toml:44
+resources.memory                      11GB                                               bigbrotr.toml:45
 resources.connections                 2,212 → 1,812 live + 400 history                   computed: active relays, bandwidth
 resources.disk_free_min               10 GB                                              computed: auto, the 10 GB floor (no partition yet)
 resources.bandwidth                   5MB/s                                              default
@@ -917,7 +917,7 @@ $ bigbrotr config check
 [rank.publish]
   enabled       false                                     default
 [resources]
-  memory        11GB                                      bigbrotr.toml:44
+  memory        11GB                                      bigbrotr.toml:45
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -1287,7 +1287,7 @@ The smallest memory with the whole network (the error of [Shares](#shares)):
 
 ```
 $ bigbrotr config check
-error: bigbrotr.toml:44:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
+error: bigbrotr.toml:45:10: memory = "6GB" gives collect 1.08 GB; with relays = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need 1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20, history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays live), memory >= "11GB" (every relay live), or relays = the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)
 1 error. Nothing was started.
 ```
 
@@ -1355,6 +1355,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # name = ""                          # who runs this installation; nobody is named unless you write it
 # contact = ""                       # https:, mailto: or nostr:npub1…; added to the User-Agent relays see
 # nip05 = ""
+# licence = ""                      # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
 
 [census]
 # canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days

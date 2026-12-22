@@ -388,6 +388,8 @@ pub(super) struct Steer {
     /// The credit that the governor sets: a register outside the pool, so that a cold hold sets the pool to 0 while
     /// the governor's value stays (docs/spec/flow.md#cold-quota, item 1).
     pub(super) wanted: Credit,
+    /// The governor's `neg`, for the history runner, which it also wakes (`Steer::credit`).
+    pub(super) neg: watch::Sender<Neg>,
     pub(super) actors: Actors,
     pub(super) shares: Shares,
     /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
@@ -399,6 +401,7 @@ impl Steer {
     pub(super) fn new(
         credit: Credit,
         wanted: Credit,
+        neg: watch::Sender<Neg>,
         actors: Actors,
         shares: Shares,
         cold_per_relay: u64,
@@ -406,6 +409,7 @@ impl Steer {
         Steer {
             credit,
             wanted,
+            neg,
             actors,
             shares,
             cold_per_relay,
@@ -413,10 +417,19 @@ impl Steer {
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while the cold total holds.
-    pub(super) fn credit(&self, cold: &ColdBytes) {
-        self.credit
+    /// The history pool takes the governor's credit, or 0 while the cold total holds; then the runner gets `neg`, when
+    /// a tick gives one. The runner is woken once both are set, and only when it may start what it could not before:
+    /// the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
+    pub(super) fn credit(&self, cold: &ColdBytes, neg: Option<Neg>) {
+        let before = self.credit.get();
+        let credit = self
+            .credit
             .set(if cold.hold { 0 } else { self.wanted.get() });
+        self.neg.send_if_modified(|now| {
+            let held = *now == Neg::Hold;
+            *now = neg.unwrap_or(*now);
+            (before == 0 && credit > 0) || (held && *now == Neg::MayStart)
+        });
     }
 
     /// Each relay at `cold_per_relay` cold bytes or more stops its reads; below, it reads again.
@@ -546,8 +559,6 @@ pub(super) struct Flow {
     pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
-    /// The governor's `neg`, for the history runner (docs/spec/flow.md#neg).
-    pub(super) neg: watch::Sender<Neg>,
 }
 
 /// The name of the role on the connection of its schema lock: `migrate` names the holders (docs/spec/deploy.md#upgrade).
@@ -779,7 +790,7 @@ impl Flow {
     fn on_cold(&mut self) {
         let cold = self.cold.borrow_and_update().clone();
         self.steer.cold(&cold);
-        self.steer.credit(&cold);
+        self.steer.credit(&cold, None);
     }
 
     /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it
@@ -819,9 +830,7 @@ impl Flow {
                 Neg::Hold
             }
         };
-        self.neg
-            .send_if_modified(|now| std::mem::replace(now, neg) != neg);
-        self.steer.credit(&self.cold.borrow());
+        self.steer.credit(&self.cold.borrow(), Some(neg));
         self.schema.read(store).await;
     }
 

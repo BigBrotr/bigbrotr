@@ -3,8 +3,9 @@
 //! this build does not answer them yet.
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::{ProblemField, Question};
+use bigbrotr_core::doc::{Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought};
 use bigbrotr_core::nip19::{Input, decode};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 use crate::cli::read::{
     ArrivedSince, Asked, AuthorArgs, CoverageArgs, EventSort, QueryArgs, Range, StatsCmd,
@@ -46,7 +47,8 @@ pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
     let (question, asked) = cmd.asked();
     let command = format!("stats {}", question.word());
     if question == Question::Delay {
-        return Err(Failure::usage(
+        return Err(Failure::not_found(
+            Sought::Question,
             format!("bigbrotr {command} comes with v0.5"),
             "the table that it reads is not in this release; nothing was read".into(),
             vec!["bigbrotr stats --help".into()],
@@ -68,6 +70,25 @@ pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
         relay_url(url)?;
     }
     Err(Failure::unbuilt(&command))
+}
+
+/// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
+/// of a later release is not found); `None` for another error of clap.
+pub(crate) fn no_question(e: &clap::Error) -> Option<Failure> {
+    // The usage line is where clap names the command that the word was given to.
+    let of_stats = e.kind() == ErrorKind::InvalidSubcommand
+        && matches!(
+            e.get(ContextKind::Usage),
+            Some(ContextValue::StyledStr(line)) if line.to_string().contains("bigbrotr stats")
+        );
+    of_stats.then(|| {
+        Failure::not_found(
+            Sought::Question,
+            "stats has no such question".into(),
+            "the word after stats is no question of this release".into(),
+            vec!["bigbrotr stats --help".into()],
+        )
+    })
 }
 
 /// The reference of `author`: a key, never an event. The reason of a refusal never holds the input: it can be a
@@ -109,7 +130,6 @@ pub(crate) fn starts_before_end(
     let [start, end] = names.map(|name| format!("--{}", name.replace('_', "-")));
     Err(invalid_filter(
         (names[0], format!("after {}", names[1])),
-        400,
         format!("{start} is after {end}"),
         "a range starts at or before its end".into(),
         format!("give a {start} that is not after {end}"),
@@ -120,16 +140,14 @@ pub(crate) fn starts_before_end(
 /// the reason.
 fn invalid_filter(
     (field, reason): (&str, String),
-    status: u16,
     title: String,
     detail: String,
     fix: String,
 ) -> Failure {
     let mut failure = Failure::new(
         Class::Usage,
-        "invalid-filter",
+        ProblemType::InvalidFilter,
         title,
-        status,
         detail,
         vec![fix],
     );
@@ -142,25 +160,22 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
     let Some(day) = asked.as_of.filter(|_| !question.per_insert_day()) else {
         return Ok(());
     };
-    let (instead, fix) = match question {
-        Question::ActiveAuthors => (
-            "SQL recipe 12 gives the number at a cut from the record",
-            format!("bigbrotr {command}"),
-        ),
-        Question::Overlap => (
-            "SQL recipe 13 gives the number of one pair at a cut from the record",
-            format!("bigbrotr {command}"),
-        ),
+    let ask = format!("bigbrotr {command}");
+    let (ask, instead) = match question {
+        Question::Authors => (ask, Instead::Recipe(12)),
+        Question::Overlap => (ask, Instead::Recipe(13)),
         _ => (
-            "the statistics reference has its definition, replication_month",
-            format!("bigbrotr {command} --count-by seen_at_any_time --as-of {day}"),
+            format!("{ask} --count-by seen_at_any_time --as-of {day}"),
+            Instead::Methods("statistics.md#replication-month"),
         ),
     };
-    Err(invalid_filter(
-        ("as_of", "not kept per insert day".into()),
-        422,
-        format!("--as-of: this answer of {command} is not kept per insert day"),
-        format!("its table keeps only its last state; {instead}"),
-        fix,
-    ))
+    Err(Failure {
+        class: Class::Usage,
+        problem: Box::new(ProblemDoc::cut_not_kept(
+            day.to_string(),
+            None,
+            ask,
+            instead,
+        )),
+    })
 }
