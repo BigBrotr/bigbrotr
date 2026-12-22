@@ -11,10 +11,13 @@ use serde_json::{Value, json};
 use crate::fixture::{self, Ev, Rec, Sg, Ss, hex_of};
 use crate::world::{self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, discovered, registry, url};
 
-/// One row of numbers read as the administrator.
+/// One row of numbers read as the administrator. A subquery is Nullable to the engine; a `NULL` would come back as
+/// 2^64 - 1, which is no count of the fixture.
 async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
     db.clickhouse()
-        .query_raw(&format!("SELECT arrayMap(x -> toUInt64(x), [{select}])"))
+        .query_raw(&format!(
+            "SELECT arrayMap(x -> ifNull(toUInt64(x), toUInt64(-1)), [{select}])"
+        ))
         .fetch_one::<Vec<u64>>()
         .await
         .unwrap_or_else(|e| panic!("{select}: {e}"))

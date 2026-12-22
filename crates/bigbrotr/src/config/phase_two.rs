@@ -390,15 +390,6 @@ impl File {
                 origin(&key),
             ));
         }
-        // A key of `[identity]` has no default, so a file without it has no value to print.
-        for (key, value) in [
-            ("identity.name", &config.identity.name),
-            ("identity.licence", &config.identity.licence),
-        ] {
-            if let Some(value) = value {
-                values.push(setting(key, json!(value), origin(key)));
-            }
-        }
         let c = &derived.collect;
         let disk = match config.disk_free_min {
             DiskFreeMin::Auto => (
@@ -422,6 +413,17 @@ impl File {
                 json!(config.max_event_size),
                 origin("collect.max_event_size"),
             ),
+        ]);
+        // A key of `[identity]` has no default, so a file without it has no value to print.
+        for (key, value) in [
+            ("identity.name", &config.identity.name),
+            ("identity.licence", &config.identity.licence),
+        ] {
+            if let Some(value) = value {
+                values.push(setting(key, json!(value), origin(key)));
+            }
+        }
+        values.extend([
             setting(
                 "census.canary",
                 json!(
