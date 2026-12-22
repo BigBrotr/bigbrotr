@@ -28,10 +28,7 @@ pub(crate) struct Handles {
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
     // The reference needs no placeholder series of this crate: every series exists from the start.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "collect counts into it with #1286")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "#2282 reads it or removes it"))]
     pub(crate) bigbrotr: BigbrotrMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
 }

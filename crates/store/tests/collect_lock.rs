@@ -616,6 +616,20 @@ async fn no_fence_row_is_no_lock() {
     assert!(matches!(e, Error::Postgres { .. }), "{e}");
 }
 
+/// The statements of the PostgreSQL schema file that make `table` and write its one row.
+fn made(table: &str) -> String {
+    let made: Vec<&str> =
+        bigbrotr_store::migrations::statements(bigbrotr_store::migrations::POSTGRES[0].sql)
+            .into_iter()
+            .filter(|s| {
+                s.starts_with(&format!("CREATE TABLE {table} ("))
+                    || s.starts_with(&format!("INSERT INTO {table} "))
+            })
+            .collect();
+    assert_eq!(made.len(), 2, "{table}: {made:?}");
+    made.join(";\n")
+}
+
 // Property: a writer that took its lock before `migrate` made `collect_fence` (an older database) holds it as before,
 // and is fenced at its first take after the table is there: a prune may have run in between. Source of truth:
 // `pg_locks`, the `batch` rows, the table dropped and made again with the SQL of the migration.
@@ -631,11 +645,10 @@ async fn writer_before_the_fence_table_is_fenced_after_it() {
     w.commit(&empty(1)).await.unwrap();
     end_holder(&db).await;
     commit_after_end(&mut w, &empty(2)).await.unwrap();
-    let file = bigbrotr_store::migrations::POSTGRES
-        .iter()
-        .find(|m| m.name == "collect_fence")
+    db.postgres()
+        .batch_execute(&made("collect_fence"))
+        .await
         .unwrap();
-    db.postgres().batch_execute(file.sql).await.unwrap();
     end_holder(&db).await;
     assert!(fenced(commit_after_end(&mut w, &empty(3)).await));
     assert_eq!(epochs(&db).await, 2);
@@ -1120,11 +1133,10 @@ async fn no_mark_row_is_no_lock() {
         .unwrap();
     let lock = db.store().collect_lock().await.unwrap();
     assert!(holder(&db).await.is_some());
-    let file = bigbrotr_store::migrations::POSTGRES
-        .iter()
-        .find(|m| m.name == "collect_stop")
+    db.postgres()
+        .batch_execute(&made("collect_stop"))
+        .await
         .unwrap();
-    db.postgres().batch_execute(file.sql).await.unwrap();
     assert!(!clean(&db).await);
     drop(lock);
 }

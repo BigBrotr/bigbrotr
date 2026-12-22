@@ -373,8 +373,8 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
 
 // Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and exits 0
 // on a migrated database. Source of truth: system.disks as the admin user gives the size of the disk of the record
-// and derived policies, which does not change while the test runs; before the grants of 0004_disk_reads.sql the
-// engine refused the read with ACCESS_DENIED (issue #1180).
+// and derived policies, which does not change while the test runs; without the grants on the two system
+// tables the engine refuses the read with ACCESS_DENIED (issue #1180).
 #[tokio::test]
 async fn collect_runs_doctor() {
     let db = TempDb::new().await;
@@ -410,8 +410,8 @@ async fn collect_runs_doctor() {
 // stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
 // The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
 // the bytes of the record in `stages.store`, equal to the sum of the active parts of the `record` tables by SQL as the
-// admin user; before the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and
-// system.events with ACCESS_DENIED (issue #1185).
+// admin user; without its grants the engine refuses system.parts, system.metrics and system.events with
+// ACCESS_DENIED (issue #1185).
 #[tokio::test]
 async fn collect_runs_governor() {
     const GB: u64 = 1_000_000_000;
@@ -502,9 +502,9 @@ async fn collect_runs_governor() {
 
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
 // and census and reader, which no migration grants a system table, get the engine's ACCESS_DENIED. Source of truth:
-// a part of `checks` detached by the admin user, and system.detached_parts as the admin user; before the grant of
-// 0010_detached_reads.sql the engine refused the read as collect too (code 497, issue #1529). Every test database
-// migrates the shared engine, so the GRANT of this file has run again many times before this test reads it.
+// a part of `checks` detached by the admin user, and system.detached_parts as the admin user; without the grant the
+// engine refuses the read as collect too (code 497, issue #1529). Every test database migrates the shared engine, so
+// the GRANT has run again many times before this test reads it.
 #[tokio::test]
 async fn collect_reads_detached_parts() {
     const COUNT: &str =
@@ -585,13 +585,14 @@ async fn collect_reads_error_counts() {
     let admin: u64 = ch.query(NOT_ENOUGH_SPACE).fetch_one().await.unwrap();
     assert!(admin >= after, "admin {admin}, collect {after}");
 
-    let file = bigbrotr_store::migrations::CLICKHOUSE
-        .iter()
-        .find(|m| m.name == "errors_reads")
-        .unwrap();
+    let grant =
+        bigbrotr_store::migrations::statements(bigbrotr_store::migrations::CLICKHOUSE[0].sql)
+            .into_iter()
+            .find(|s| s.contains(" ON system.errors TO collect"))
+            .unwrap();
     let again = async {
         for _ in 0..20 {
-            ch.query_raw(file.sql).execute().await.unwrap();
+            ch.query_raw(grant).execute().await.unwrap();
         }
     };
     let reads = async {
@@ -825,40 +826,41 @@ impl Drop for OwnClickHouse {
     }
 }
 
-/// What the migrations and the user step give each SQL user of `USERS`, as the admin user reads it: the user with its
-/// profiles, its grants, the two settings profiles, the CPU resource and the workloads.
+/// The names of the objects of one kind that SQL made on the server (`users`, `settings_profiles`), not those of its
+/// configuration files.
+async fn made_by_sql(ch: &clickhouse::Client, table: &str) -> Vec<String> {
+    ch.query(&format!(
+        "SELECT name FROM system.{table} WHERE storage = 'local_directory' ORDER BY name"
+    ))
+    .fetch_all()
+    .await
+    .unwrap_or_else(|e| panic!("system.{table}: {e}"))
+}
+
+/// What the schema file and the user step give the whole server, as the admin user reads it: each SQL user with its
+/// profile list and its grants, each settings profile, the CPU resource and the workloads. The names come from the
+/// system tables, so an object that an edit of the file adds is in the answer.
 async fn access_state(ch: &clickhouse::Client) -> Vec<String> {
-    let mut out = Vec::new();
-    for user in USERS {
-        for sql in [
-            format!("SHOW CREATE USER {user}"),
-            format!("SHOW GRANTS FOR {user}"),
-        ] {
-            let rows: Vec<String> = ch
-                .query(&sql)
-                .fetch_all()
-                .await
-                .unwrap_or_else(|e| panic!("{sql}: {e}"));
-            out.extend(rows);
-        }
+    let mut sqls = Vec::new();
+    for user in made_by_sql(ch, "users").await {
+        sqls.push(format!("SHOW CREATE USER `{user}`"));
+        sqls.push(format!("SHOW GRANTS FOR `{user}`"));
     }
-    for profile in ["bb_reader", "bb_reader_modes"] {
-        let sql = format!("SHOW CREATE SETTINGS PROFILE {profile}");
+    for profile in made_by_sql(ch, "settings_profiles").await {
+        sqls.push(format!("SHOW CREATE SETTINGS PROFILE `{profile}`"));
+    }
+    for table in ["resources", "workloads"] {
+        sqls.push(format!(
+            "SELECT create_query FROM system.{table} ORDER BY name"
+        ));
+    }
+    let mut out = Vec::new();
+    for sql in sqls {
         let rows: Vec<String> = ch
             .query(&sql)
             .fetch_all()
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
-        out.extend(rows);
-    }
-    for table in ["resources", "workloads"] {
-        let rows: Vec<String> = ch
-            .query(&format!(
-                "SELECT create_query FROM system.{table} ORDER BY name"
-            ))
-            .fetch_all()
-            .await
-            .unwrap();
         out.extend(rows);
     }
     out
@@ -966,4 +968,131 @@ async fn user_step_repairs_after_a_power_loss() {
         login_at(&url, "census", "census-1").await.is_some(),
         "the old password of census"
     );
+}
+
+/// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
+/// each settings profile one other setting, each resource the master thread alone, each workload another weight
+/// under its parent, and each user that `state` shows with a profile list the list `default`.
+async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
+    let mut sqls = Vec::new();
+    for profile in made_by_sql(ch, "settings_profiles").await {
+        sqls.push(format!(
+            "ALTER SETTINGS PROFILE `{profile}` SETTINGS max_result_rows = 1"
+        ));
+    }
+    let resources: Vec<String> = ch
+        .query("SELECT name FROM system.resources ORDER BY name")
+        .fetch_all()
+        .await
+        .unwrap();
+    for resource in resources {
+        sqls.push(format!(
+            "CREATE OR REPLACE RESOURCE `{resource}` (MASTER THREAD)"
+        ));
+    }
+    let workloads: Vec<(String, String)> = ch
+        .query("SELECT name, parent FROM system.workloads ORDER BY name")
+        .fetch_all()
+        .await
+        .unwrap();
+    for (name, parent) in workloads {
+        let within = if parent.is_empty() {
+            String::new()
+        } else {
+            format!(" IN `{parent}`")
+        };
+        sqls.push(format!(
+            "CREATE OR REPLACE WORKLOAD `{name}`{within} SETTINGS weight = 3"
+        ));
+    }
+    for user in made_by_sql(ch, "users").await {
+        let listed = state
+            .iter()
+            .any(|l| l.starts_with(&format!("CREATE USER {user} ")) && l.contains(" SETTINGS "));
+        if listed {
+            sqls.push(format!("ALTER USER `{user}` SETTINGS PROFILE 'default'"));
+        }
+    }
+    for sql in sqls {
+        ch.query(&sql)
+            .execute()
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+}
+
+// Property: a server that holds another definition of an object of the whole server holds the one of the schema file
+// after `migrate`, by both ways that run the statements of the file: the user step of a start with nothing pending,
+// and a new database on that server, as each test database on the shared engines
+// (docs/spec/data.md#global-objects). So an edit of the file reaches a server that an earlier content of it made.
+// Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
+// definition, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
+// grants that the file gave the new server, as the admin user read them before the change. On a server of its own:
+// the shared one has every test on these objects.
+#[tokio::test]
+async fn earlier_objects_take_the_file() {
+    let own = OwnClickHouse::start();
+    let url = own.url();
+    let first = TempDb::unmigrated().await;
+    let dir = secrets(&first);
+    for user in USERS {
+        secret_file(
+            &dir,
+            &format!("ch_{user}"),
+            format!("{user}-1\n").as_bytes(),
+            0o600,
+        );
+    }
+    migrate_and_users(&url, &first, &dir).await;
+    let ch = admin(&url);
+    let file = access_state(&ch).await;
+    for kind in [
+        "CREATE SETTINGS PROFILE ",
+        "CREATE RESOURCE ",
+        "CREATE WORKLOAD ",
+        " SETTINGS PROFILE ",
+    ] {
+        assert!(
+            file.iter().any(|l| l.contains(kind)),
+            "the file makes no {kind}: {file:?}"
+        );
+    }
+
+    other_definitions(&ch, &file).await;
+    let changed = access_state(&ch).await;
+    assert_eq!(changed.len(), file.len());
+    let same: Vec<&String> = changed
+        .iter()
+        .zip(&file)
+        .filter(|(c, f)| {
+            c == f
+                && (f.contains(" PROFILE ")
+                    || f.starts_with("CREATE RESOURCE ")
+                    || f.starts_with("CREATE WORKLOAD "))
+        })
+        .map(|(c, _)| c)
+        .collect();
+    assert!(same.is_empty(), "not changed: {same:?}");
+    migrate_and_users(&url, &first, &dir).await;
+    assert_eq!(access_state(&ch).await, file, "after the user step");
+
+    other_definitions(&ch, &file).await;
+    ch.query("CREATE DATABASE second").execute().await.unwrap();
+    let second = TempDb::unmigrated().await;
+    let store = Store::connect(
+        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/second"),
+        &second.postgres_url(),
+    )
+    .await
+    .unwrap();
+    bigbrotr_store::migrations::migrate(&store, bigbrotr_store::migrations::Mode::Apply)
+        .await
+        .unwrap();
+    // The grants on the second database come beside those of the first.
+    let after: Vec<String> = access_state(&ch)
+        .await
+        .into_iter()
+        .filter(|l| !l.contains(" ON second."))
+        .collect();
+    assert_eq!(after, file, "after the migrate of a second database");
 }

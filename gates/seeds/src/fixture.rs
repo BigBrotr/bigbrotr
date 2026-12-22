@@ -528,7 +528,7 @@ pub async fn run() -> Result<String, String> {
     let (text, summary) = build::build(ch, (f, t), staging, now).await?;
     check_list(&text, &served, &events, (f, t), now, staging)?;
 
-    // The reader user, with its real grants (migrations/clickhouse/0006_reader.sql): it reads the record but may
+    // The reader user, with its real grants (migrations/clickhouse/0001_record.sql): it reads the record but may
     // not create the scratch database, so the run fails and an old file stays whole.
     let dir = file::scratch("build")?;
     let out = dir.join("seeds.txt");
