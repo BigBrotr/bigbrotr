@@ -396,7 +396,7 @@ A name of this section is the name that a surface takes. Where a built document,
 |---|---|---|---|---|---|---|
 | manifest | the last file of an export folder; it says what the folder is | `MANIFEST.json`, `bigbrotr.export/1` | — | `export` | X C | "index", "metadata" |
 | source | where data came from: the installation that made a cut or a folder; the name of an import; how a URL entered the registry | `cut.source`, `source {name, npub, …}`; `imports[].source`; `discovered.source` | "imported from <source> on <day>"; "declared by <source>" | `import <path> --source <name>` | A X C W | `src`; "origin" (a CORS word); "the only relay that gave an event" |
-| public export | a folder written by the rules of `public` mode | `"access_mode": "public"`, `left_out` | — | `export --public` | X C | "anonymized", "sanitized" (they promise more) |
+| public export | a folder that may leave the machine: no secret relay path, and no content of an event that is marked when the folder is written; every kind as it is stored | `"access_mode": "public"`, `left_out` | — | `export --public` | X C | "anonymized", "sanitized" (they promise more) |
 | delta | an export of the rows that entered after the cut of another manifest | `cut.after`, `cut.base_sha256` | "next time: bigbrotr export --after …" | `export --after <manifest>` | X C | "incremental backup", "diff" |
 | data dictionary | the list of every table and column with its meaning | `SCHEMA.md`; `tables.<t>.columns`; `bb.help` | — | `schema docs` | X S D | "codebook" |
 | licence | one optional SPDX word for the observations of this installation; events belong to their authors | `licence`; `[identity] licence` | "no licence stated" | — | X F | "terms", "copyright" |
