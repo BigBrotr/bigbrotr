@@ -113,10 +113,12 @@ impl Window {
         let ch = store.clickhouse();
         let mut local: HashMap<RelayId, Vec<u32>> =
             relays.iter().map(|&r| (r, Vec::new())).collect();
-        // Sorted as the key of sightings, so the rows of one id are adjacent and its index is the last one.
+        // The order names the whole id, so the rows of one id are adjacent and its index is the last one. No
+        // `DISTINCT`: ClickHouse runs it in that order at 50 to 60 us per id. So a relay can have more than one row of
+        // an id (another method, a part not merged), with other relays between them, and its set takes the index once.
         let mut rows = ch
             .query(
-                "SELECT DISTINCT created_at, id, relay, src, kind FROM sightings \
+                "SELECT created_at, id, relay, src, kind FROM sightings \
                  WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id",
             )
             .bind(from)
@@ -131,6 +133,7 @@ impl Window {
             let at = w.index(s.created_at, s.id, s.kind);
             if s.src == 0
                 && let Some(set) = local.get_mut(&RelayId(s.relay))
+                && set.last() != Some(&at)
             {
                 set.push(at);
             }

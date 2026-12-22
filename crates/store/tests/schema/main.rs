@@ -5,6 +5,7 @@ mod docs;
 mod exact;
 mod fixture;
 mod layout;
+mod no_trail;
 mod overflow;
 mod pg;
 mod presence;
@@ -183,7 +184,7 @@ async fn undeclared_rewrites_pg(db: &TempDb, list: &[Migration]) -> Vec<String> 
 
 // Property: every file whose statements rewrite data declares itself heavy (docs/spec/code.md#migrations,
 // docs/spec/deploy.md#upgrade). Source of truth: what the engine itself records for each file: the mutations that
-// ClickHouse counts, the new data files of PostgreSQL tables. Three planted files after the chain of each engine: an
+// ClickHouse counts, the new data files of PostgreSQL tables. Three planted files after the file of each engine: an
 // online ADD COLUMN passes, an online type change is found, the same change declared heavy passes.
 #[tokio::test]
 async fn rewriting_alter_is_declared_heavy() {

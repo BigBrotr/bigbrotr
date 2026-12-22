@@ -79,5 +79,5 @@ number behind it; it does not: no PR. Either way one comment on PR P, first line
 Every plan PR changes only lock `plan` files (a probe or tool
 change: its own PR, no "Plan" title), first deletes each file
 that `tools/publish-issues --dry-run plan/wave` skips as "published from
-this file", and fixes what it refuses. On a `fix` line: each must-fix of the last `Review:`. Report: the longest chain, the bottleneck, empty lanes. An owner decision:
+this file", and fixes what it refuses. On a `fix` line: each must-fix of the last `Review:`, or the failed tests of "pr-tests red: <jobs>" (`gh run view <id> --log-failed`). Report: the longest chain, the bottleneck, empty lanes. An owner decision:
 a `needs-owner` file.

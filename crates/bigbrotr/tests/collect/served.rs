@@ -76,15 +76,19 @@ fn fallen(samples: &HashMap<String, f64>, then: &HashMap<String, f64>) -> Vec<St
         .collect()
 }
 
+const LIVE_LAG: &str = "bb_bigbrotr_live_lag_seconds";
+const ADMITTED_NEW: &str = "bb_bigbrotr_admitted_total{result=\"new\"}";
+const ADMITTED_KNOWN: &str = "bb_bigbrotr_admitted_total{result=\"known\"}";
 const CONNECTIONS: &str = "bb_net_connections_opened_total";
 const EVENTS_ROWS: &str = "bb_store_epoch_rows_total{table=\"events\"}";
 const SIGHTINGS_ROWS: &str = "bb_store_epoch_rows_total{table=\"sightings\"}";
 
-// Property: the net and store counts of a collect run are on the registry that its `/metrics` serves. Two replay
-// relays push the same 100 events live: a scrape before the stop has `bb_net_connections_opened_total` at least 2
-// (one socket per relay), and the rows that acknowledged epochs inserted into `events` and `sightings` equal the rows
-// of those tables. A scrape at the start lists the counters; scrapes while the relays flood get whole answers
-// whose counters never fall; no sample names a relay, an address, an event id or a key.
+// Property: the counts of a collect run are on the registry that its `/metrics` serves. Two replay relays push the same
+// 100 events live: a scrape before the stop has `bb_net_connections_opened_total` at least 2 (one socket per relay),
+// 100 `new` and 100 `known` copies admitted, and the rows that acknowledged epochs inserted into `events` and
+// `sightings` equal the rows of those tables. A scrape at the start lists the counters, the verdicts at 0; scrapes
+// while the relays flood get whole answers whose counters never fall; no sample names a relay, an address, an event id
+// or a key.
 // Source of truth: the push list of the replay server (100 ids, 200 copies); `count()` of `events` and `sightings`
 // without FINAL, which shows a repeated row; one live socket per listed relay (docs/spec/collect.md#live).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -95,6 +99,9 @@ async fn role_counts_in_served_metrics() {
     let addr = listening(&c).await;
     let first = scrape(addr).await.unwrap();
     assert!(first.contains_key(CONNECTIONS), "{first:?}");
+    for name in [ADMITTED_NEW, ADMITTED_KNOWN, LIVE_LAG] {
+        assert_eq!(first.get(name).copied(), Some(0.0), "{name}: {first:?}");
+    }
     live_open(&db, &c, 2).await;
 
     let events = recent(100);
@@ -115,6 +122,9 @@ async fn role_counts_in_served_metrics() {
     .await;
     let samples = last.into_inner().unwrap();
     assert!(samples[CONNECTIONS] >= 2.0, "{samples:?}");
+    for name in [ADMITTED_NEW, ADMITTED_KNOWN] {
+        assert_eq!(samples.get(name).copied(), Some(100.0), "{samples:?}");
+    }
     let in_events = count(&db, "SELECT count() FROM events").await;
     assert_eq!(in_events, 100);
     assert_eq!(
@@ -135,6 +145,64 @@ async fn role_counts_in_served_metrics() {
         assert!(!words.iter().any(|w| name.contains(w.as_str())), "{name}");
     }
 
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+// Property: the live lag that `/metrics` serves is above 0 while an epoch with a live copy is held, also while a pause
+// waits for that epoch, 0 once the role has paused, and the admission counts go on after the resume on the same series.
+// A prune takes `prune_pause` while PostgreSQL refuses the `batch` row, so the clean stop of the pause waits for the
+// last epoch after the last tick of the run.
+// Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: the age of the oldest live copy with no
+// confirmed epoch, 0 when none waits); docs/spec/collect.md#prune-pause (the pause comes after the last epoch, the
+// resume after the lock is free); the two events that the relay pushes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_lag_through_a_held_epoch_and_a_pause() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    let addr = listening(&c).await;
+    let sample = |name: &'static str| async move { scrape(addr).await.unwrap()[name] };
+    live_open(&db, &c, 1).await;
+    let events = recent(2);
+
+    db.refuse_insert_postgres("batch").await;
+    net.publish(0, events[0].clone());
+    wait_until("the lag of the held epoch", &c, || async {
+        sample(LIVE_LAG).await > 0.0
+    })
+    .await;
+    db.postgres()
+        .execute("SELECT pg_advisory_lock(hashtext('prune_pause'))", &[])
+        .await
+        .unwrap();
+    wait_until("collect pauses", &c, || async {
+        c.count("collect pauses for a prune") > 0
+    })
+    .await;
+    assert!(sample(LIVE_LAG).await > 0.0, "the last epoch is held");
+    assert_eq!(c.count("collect paused for a prune"), 0);
+    db.allow_insert_postgres("batch").await;
+    wait_until("no lag in the pause", &c, || async {
+        c.count("collect paused for a prune") > 0 && sample(LIVE_LAG).await == 0.0
+    })
+    .await;
+    assert_eq!(sample(ADMITTED_NEW).await, 1.0);
+
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock(hashtext('prune_pause'))", &[])
+        .await
+        .unwrap();
+    wait_until("collect resumes", &c, || async {
+        c.count("collect starts") > 1
+    })
+    .await;
+    live_open(&db, &c, 1).await;
+    net.publish(0, events[1].clone());
+    wait_until("the copy after the resume counts", &c, || async {
+        sample(ADMITTED_NEW).await == 2.0
+    })
+    .await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
