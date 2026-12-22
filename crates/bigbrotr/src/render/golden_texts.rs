@@ -233,14 +233,14 @@ fn attic_event() -> (EventDoc, SightingsDoc) {
                    "tags": [["t", "attic"], ["client", "nostrudel"]],
                    "content": "first light from the relay in the attic. bigbrotr on an old laptop, 100 relays, 6GB",
                    "sig": "00".repeat(64) },
-        "level": "full", "verified": { "id": true, "sig": true, "at": "admission" }, "ins": "2027-05-14",
+        "level": "full", "verified": { "id": true, "sig": true, "at": "admission" }, "insert_day": "2027-05-14",
         "provenance": "all",
         "sightings": { "rows": 5, "first_seen_ms": 1_810_285_102_104_i64, "first_live_ms": 1_810_285_102_104_i64,
                        "by_method": { "live": 4, "req": 0, "neg": 1, "import": 0 } },
         "presence": event_presence,
         "write_relays": { "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 4,
                           "served": 3, "announced": 0, "absent": 1, "unknown": 0 },
-        "marks": { "deleted": null, "expired": null, "vanished": null, "replaced": false },
+        "marks": { "deletion_requested": null, "expired": null, "vanish_requested": null, "replaced": false },
         "references": null, "missing": {}, "links": { "sightings": "/v1/events/a095f20f…5f18/sightings" }
     });
     let seen = |relay: &str, presence: &str, method: &str, first: i64, delay: Option<i64>| {

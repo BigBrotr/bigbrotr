@@ -9,24 +9,24 @@
 // clippy.toml allows unwrap and panic in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    ActiveAuthorsDoc, AnnouncedAnswers, Answer, ArrivalSpread, ArrivalSpreadDoc, AuthorCell,
-    AuthorDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Cited, ClaimedAbsentAnswers, CountBy,
-    CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
-    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventsDoc, GoneByCause,
-    IdChecksDoc, IdChecksParams, KBand, Late, Limited, LimitedRounds, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc, RelayReachParams,
-    RelaysDoc, RemovalCause, Removals, ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceParams, SessionsDoc, Sighting, SightingsDoc, SpreadBucket, StatedLimit,
-    StatsDelayDoc, StatsEventsDoc, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
-    WriteRelays, ZapsDoc, keys,
+    AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
+    CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
+    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventsDoc, GoneByCause, KBand,
+    Late, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip85Surface,
+    NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page,
+    Phases, Presence, PresenceCounts, ProblemDoc, Proof, Question, RankDoc, RankState, RankSurface,
+    RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Sighting,
+    SightingsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit,
+    StatsDelayDoc, StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason,
+    WriteRelayCounts, WriteRelays, ZapsDoc, keys,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -136,13 +136,13 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "coverage" => through::<CoverageDoc>(text, pretty),
         "stats.events" => through::<StatsEventsDoc>(text, pretty),
         "stats.replication" => through::<ReplicationDoc>(text, pretty),
-        "stats.active_authors" => through::<ActiveAuthorsDoc>(text, pretty),
+        "stats.authors" => through::<AuthorsDoc>(text, pretty),
         "stats.delay" => through::<StatsDelayDoc>(text, pretty),
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
         "stats.relay" => through::<StatsRelayDoc>(text, pretty),
         "stats.arrival_spread" => through::<ArrivalSpreadDoc>(text, pretty),
-        "stats.id_checks" => through::<IdChecksDoc>(text, pretty),
+        "stats.spot_checks" => through::<SpotChecksDoc>(text, pretty),
         "stats.deletion_compliance" => through::<DeletionComplianceDoc>(text, pretty),
         "stats.no_holder_left" => through::<NoHolderLeftDoc>(text, pretty),
         "stats.selective_absence" => through::<SelectiveAbsenceDoc>(text, pretty),
@@ -572,6 +572,213 @@ fn names_of_the_vocabulary() {
     }
 }
 
+/// The documents of the events, the counts, the authors and the coverage, and every statistic.
+fn v04_documents() -> Vec<&'static str> {
+    let names: Vec<&str> = DOCUMENTS
+        .iter()
+        .map(|d| d.name)
+        .filter(|n| {
+            ["events", "count", "author", "coverage"].contains(n) || n.starts_with("stats.")
+        })
+        .collect();
+    assert_eq!(names.len(), 18, "{names:?}");
+    names
+}
+
+/// Property: the documents of v0.4 have the names of the vocabulary: each golden document reads and writes back
+/// unchanged with them, its schema names it in `$id`, and with a key of before it fails its schema. A schema takes a
+/// key that it does not know (docs/spec/api.md#versioning), so `as_of_ms` and `period`, which left with nothing in
+/// their place, are in no schema of a statistic, and a document that has one does not get it back.
+/// Source of truth: the tables of docs/spec/README.md#vocabulary, whose names and refused names are written here by
+/// hand.
+#[test]
+fn v04_names_of_the_vocabulary() {
+    for name in v04_documents() {
+        reads_back(name, &golden(name));
+        let schema = (DOCUMENTS.iter().find(|d| d.name == name).unwrap().schema)().to_value();
+        assert_eq!(schema["$id"], json!(format!("bigbrotr.{name}/1")));
+        if !name.starts_with("stats.") {
+            continue;
+        }
+        earlier_name_fails(name, "/cut", "as_of", "ins_max");
+        assert!(schema["properties"].get("as_of_ms").is_none(), "{name}");
+        let mut earlier: Value = serde_json::from_str(&golden(name)).unwrap();
+        earlier["as_of_ms"] = json!(1_796_812_937_104_i64);
+        let back = round_trip(name, &earlier.to_string()).unwrap();
+        assert!(!back.contains("as_of_ms"), "{name}");
+    }
+    for (name, parent, new, old) in [
+        ("author", "/relay_list/0", "relay", "url"),
+        ("author", "/relay_list/0", "seen", "seen_90d"),
+        ("author", "/relay_list/0", "expected", "expected_90d"),
+        ("author", "/relay_list/0", "share", "share_90d"),
+        ("author", "/found_on/0", "relay", "url"),
+        ("author", "/counts", "notes", "posts"),
+        ("coverage", "/items/0", "weighted_share", "weighted_ratio"),
+        ("stats.replication", "/items/0", "relays_min", "relays_from"),
+        ("stats.replication", "/items/0", "relays_max", "relays_to"),
+        ("stats.deletions", "/targets", "coordinate", "address"),
+        ("stats.relay", "", "seen_on_no_other", "seen_only_here"),
+        ("stats.arrival_spread", "/items/1/p50_ms", "from_ms", "from"),
+        ("stats.arrival_spread", "/items/1/max_ms", "to_ms", "to"),
+        (
+            "stats.spot_checks",
+            "/items/0/announced",
+            "not_served_share",
+            "not_served_rate",
+        ),
+        (
+            "stats.spot_checks",
+            "/items/0/claimed_absent",
+            "served_share",
+            "served_rate",
+        ),
+        (
+            "stats.relay_reach",
+            "/items/0",
+            "reachable_share",
+            "availability",
+        ),
+        ("stats.zaps", "/items/0", "p50_msat", "msat_median"),
+        (
+            "relays",
+            "/items/0/reach",
+            "reachable_share",
+            "availability",
+        ),
+        ("relays", "/items/0/reach", "measured_s", "judged_s"),
+    ] {
+        earlier_name_fails(name, parent, new, old);
+    }
+    // The document of before: the event fields beside `level` and `marks`, the path in the words of `basis`, the
+    // period in each item.
+    let mut events: Value = serde_json::from_str(&golden("events")).unwrap();
+    let Value::Object(event) = events["items"][0]["event"].take() else {
+        panic!("an event is an object")
+    };
+    let item = events["items"][0].as_object_mut().unwrap();
+    item.remove("event");
+    item.extend(event);
+    assert!(!schema_errors("events", &events).is_empty());
+    assert!(round_trip("events", &events.to_string()).is_err());
+    let mut count: Value = serde_json::from_str(&golden("count")).unwrap();
+    for basis in ["distinct ids, tags path", "stats.events", "distinct ids"] {
+        count["basis"] = json!(basis);
+        assert!(!schema_errors("count", &count).is_empty(), "{basis}");
+        assert!(round_trip("count", &count.to_string()).is_err(), "{basis}");
+    }
+    for name in ["stats.events", "stats.authors"] {
+        let doc: Value = serde_json::from_str(&golden(name)).unwrap();
+        assert!(doc["params"]["period"].is_string(), "{name}");
+        for item in doc["items"].as_array().unwrap() {
+            assert!(item["start"].is_string(), "{name}");
+            assert!(item.get("period").is_none(), "{name}");
+        }
+        let mut other = doc.clone();
+        other["params"]["period"] = json!("year");
+        assert!(!schema_errors(name, &other).is_empty(), "{name}");
+        assert!(round_trip(name, &other.to_string()).is_err(), "{name}");
+    }
+    // The questions have one name: no document of before is left.
+    for old in ["stats.active_authors", "stats.id_checks"] {
+        assert!(DOCUMENTS.iter().all(|d| d.name != old), "{old}");
+    }
+}
+
+/// Property: every statistics document has its keys in the one order of docs/spec/api.md#res-stats: `meaning` and
+/// `params` after `format`, the fields of the question before its `items`, `kept` on the three month questions and on
+/// no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
+/// that section.
+#[test]
+fn statistics_keys_in_order() {
+    let covered = ["events", "replication", "authors"];
+    let month = ["deletion_compliance", "no_holder_left", "selective_absence"];
+    let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("replication", &["count_by"][..]),
+        ("authors", &["gift_wrap_keys"]),
+        ("deletions", &["targets", "marked"]),
+        ("overlap", &["groups", "not_stored"]),
+        (
+            "relay",
+            &[
+                "relay",
+                "since",
+                "days",
+                "kinds",
+                "seen_on_no_other",
+                "arrival_delay",
+                "removals",
+                "overlap",
+                "reach",
+            ],
+        ),
+        ("selective_absence", &["authors", "explanations"]),
+        ("zaps", &["top10_signer_share", "verified"]),
+    ]);
+    let mut questions = 0;
+    for doc in DOCUMENTS {
+        let Some(question) = doc.name.strip_prefix("stats.") else {
+            continue;
+        };
+        questions += 1;
+        let mut want = vec!["format", "meaning", "params"];
+        want.extend(fields.get(question).copied().unwrap_or_default());
+        if question != "relay" {
+            want.push("items");
+        }
+        if covered.contains(&question) {
+            want.push("coverage");
+        }
+        want.extend(["missing", "complete_to", "rebuilding"]);
+        if month.contains(&question) {
+            want.push("kept");
+        }
+        want.extend(["cut", "cite"]);
+        if question != "relay" {
+            want.push("next");
+        }
+        want.push("plan");
+        let printed = printed(doc.name, &golden(doc.name), true).unwrap();
+        assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
+        // The schema has the same keys and no other, each required: a null is written.
+        let schema = (doc.schema)().to_value();
+        let keys: BTreeSet<&str> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, want.iter().copied().collect(), "{}", doc.name);
+        let required: BTreeSet<&str> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        assert_eq!(required, keys, "{}", doc.name);
+    }
+    assert_eq!(questions, 14);
+
+    // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
+    let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
+    let kept = &doc["kept"][0];
+    assert_eq!(
+        kept["note"],
+        json!(format!(
+            "computed on {}, before the removal of its source",
+            kept["as_of"].as_str().unwrap()
+        ))
+    );
+    for name in ["stats.deletion_compliance", "stats.selective_absence"] {
+        let doc: Value = serde_json::from_str(&golden(name)).unwrap();
+        assert_eq!(doc["kept"], json!([]), "{name}");
+        let mut null = doc.clone();
+        null["kept"] = Value::Null;
+        assert!(!schema_errors(name, &null).is_empty(), "{name}");
+        assert!(round_trip(name, &null.to_string()).is_err(), "{name}");
+    }
+}
+
 /// Whether the schema `node` takes `null`.
 fn nullable(root: &Value, node: &Value) -> bool {
     let mut errors = Vec::new();
@@ -625,8 +832,8 @@ fn optional_keys_of_the_convention() -> Vec<String> {
         .collect()
 }
 
-/// Property: in the documents of the event and of the relays a key that can hold `null` is always there, so its
-/// schema requires it, and the optional keys are those of the convention: a document without a key that is `null` in
+/// Property: in every document of the event, the relays, the counts, the author, the coverage and the statistics a key
+/// that can hold `null` is always there, so its schema requires it, and the optional keys are those of the convention: a document without a key that is `null` in
 /// it fails its schema.
 /// Source of truth: the list of optional keys in api.md#conventions, "Unknown is not zero", parsed here.
 #[test]
@@ -640,6 +847,15 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
+        ("events", vec!["arrived_ms"]),
+        ("count", vec!["complete_to", "cut"]),
+        ("author", vec!["rank_state"]),
+        ("coverage", vec![]),
+        ("stats.relay_reach", vec!["network"]),
+        ("stats.replication", vec![]),
+        ("stats.selective_absence", vec![]),
+        ("stats.relay", vec![]),
+        ("stats.zaps", vec![]),
     ] {
         let optional = optional_keys(name, &copied);
         let (copies, own): (Vec<&str>, Vec<&str>) = optional
@@ -649,13 +865,18 @@ fn no_value_absent_zero() {
         let own: BTreeSet<&str> = own.iter().map(|k| k.split_once('.').unwrap().1).collect();
         want.sort_unstable();
         assert_eq!(own.into_iter().collect::<Vec<_>>(), want, "{name}");
-        assert_eq!(copies.is_empty(), want.is_empty(), "{name}: {copies:?}");
+        assert_eq!(
+            copies.is_empty(),
+            !["relay", "checks"].contains(&name),
+            "{name}: {copies:?}"
+        );
         for key in want.into_iter().chain(["limitation", "retention"]) {
             assert!(convention.iter().any(|c| c == key), "{key}: {convention:?}");
         }
     }
     // Each `null` of a golden document: the document without its key fails the schema.
-    for name in V03_DOCUMENTS {
+    let mut with_null = BTreeSet::new();
+    for name in V03_DOCUMENTS.into_iter().chain(v04_documents()) {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         let mut nulls = Vec::new();
         null_paths(&doc, "", &mut nulls);
@@ -666,8 +887,12 @@ fn no_value_absent_zero() {
             object.as_object_mut().unwrap().remove(key);
             assert!(!schema_errors(name, &without).is_empty(), "{name}{path}");
         }
-        assert_eq!(nulls.is_empty(), name == "sessions", "{name}");
+        if !nulls.is_empty() {
+            with_null.insert(name);
+        }
     }
+    assert!(!with_null.contains("sessions") && !with_null.contains("count"));
+    assert!(with_null.len() > 18, "{with_null:?}");
 }
 
 /// The JSON pointer of each `null` of `value`.
@@ -779,8 +1004,8 @@ fn string_paths(value: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Property: every value of a closed list in the golden documents of the event and of the relays is a value of that
-/// list, written as a snake_case token; a check reason and a state reason keep their hyphens. A value that no list has
+/// Property: every value of a closed list in the golden documents of the event, the relays, the counts, the author, the
+/// coverage and the statistics is a value of that list, written as a snake_case token; a check reason and a state reason keep their hyphens. A value that no list has
 /// is refused by the type and by the schema wherever the field has the type of its list; the fields that hold the
 /// text of a row are named here.
 /// Source of truth: the table of docs/spec/README.md#closed-lists, parsed here.
@@ -804,7 +1029,7 @@ fn closed_lists_are_tokens() {
     }
     let mut visited = BTreeSet::new();
     let mut texts = BTreeSet::new();
-    for name in V03_DOCUMENTS {
+    for name in V03_DOCUMENTS.into_iter().chain(v04_documents()) {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         let mut paths = Vec::new();
         string_paths(&doc, "", &mut paths);
@@ -848,6 +1073,10 @@ fn closed_lists_are_tokens() {
         "check status",
         "check reason",
         "missing word",
+        "outbox reason",
+        "period",
+        "replication count",
+        "count basis",
     ] {
         assert!(visited.contains(list), "{list}: {visited:?}");
     }
@@ -1084,7 +1313,7 @@ fn value_without_source_is_null() {
     assert_eq!(back, Ok(stats.clone()));
     assert_eq!(schema_errors("stats.relay", &stats), Vec::<String>::new());
     let (stats, back) = golden_with("stats.relay", |d| {
-        d["reach"] = json!({ "availability": 0.971 });
+        d["reach"] = json!({ "reachable_share": 0.971 });
     });
     assert!(back.is_err());
     assert!(!schema_errors("stats.relay", &stats).is_empty());
@@ -2084,7 +2313,7 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <ins_max>` only for a question kept per insert day; the slot of a
+/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; the slot of a
 /// v0.8 question is its `params` as `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
 /// cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
@@ -2136,7 +2365,7 @@ fn cite_format() {
 
     // A question that keeps only its last state gets 422 for `as_of`, so its command has none.
     for question in [
-        Question::ActiveAuthors,
+        Question::Authors,
         Question::Overlap,
         Question::Replication(CountBy::HeldAtLastAudit),
         Question::Replication(CountBy::ContentGroups),
@@ -2150,7 +2379,7 @@ fn cite_format() {
             ..replication
         });
         assert!(!c.contains("--as-of"), "{c}");
-        assert!(c.starts_with(&format!("bigbrotr 0.4.0 · {} 2026-11", question.word())));
+        assert!(c.contains(&format!(" · bigbrotr 0.4.0 · {} 2026-11", question.word())));
     }
     for question in [
         Question::Events,
@@ -2158,7 +2387,7 @@ fn cite_format() {
         Question::Deletions,
         Question::Relay,
         Question::ArrivalSpread,
-        Question::IdChecks,
+        Question::SpotChecks,
         Question::Zaps,
     ] {
         let c = cut.cite(&Cited {
@@ -2185,8 +2414,11 @@ fn cite_format() {
     };
     assert_eq!(
         edges.cite(&overlap),
-        "bigbrotr 0.4.0 · overlap · cut ins ≤ 2026-12-09 · map 14 · imports none · config e67d23e7820c · \
-         schema 8 · denominator none · bigbrotr stats overlap"
+        format!(
+            "{} · bigbrotr 0.4.0 · overlap · as of insert day 2026-12-09 · map 14 · imports none · config \
+             e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap",
+            cut.source
+        )
     );
     let two = Cut {
         imports: vec![1, 301],
@@ -2217,7 +2449,7 @@ fn cite_format() {
     // The slot of the v0.8 questions: the `params` of the answer as `name value` pairs joined as the example of the
     // table joins them, or `params none` for `{}` (the table of api.md#cut).
     let none = NoParams {}.slot();
-    let min_answers = IdChecksParams { min_answers: 20 }.slot();
+    let min_answers = SpotChecksParams { min_answers: 20 }.slot();
     let shares = SelectiveAbsenceParams {
         author_share: 0.9,
         relay_share: 0.1,
@@ -2238,12 +2470,12 @@ fn cite_format() {
     assert_eq!(shares, "author_share 0.9 · relay_share 0.1");
     assert!(
         cut.cite(&Cited {
-            question: Question::IdChecks,
+            question: Question::SpotChecks,
             filter: "",
             args: "",
             denominator: Denominator::Params(&min_answers),
         })
-        .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats id-checks --as-of 2026-12-09")
+        .ends_with(" · schema 8 · min_answers 20 · bigbrotr stats spot-checks --as-of 2026-12-09")
     );
 
     // Each golden statistics document holds the line that its cut and its question give.
@@ -2251,9 +2483,9 @@ fn cite_format() {
         ("stats.events", events),
         ("stats.replication", replication),
         (
-            "stats.active_authors",
+            "stats.authors",
             Cited {
-                question: Question::ActiveAuthors,
+                question: Question::Authors,
                 filter: "2026-10..2026-11, period month",
                 args: "--period month --since 2026-10 --until 2026-11",
                 denominator: Denominator::Covered {
@@ -2311,9 +2543,9 @@ fn cite_format() {
             },
         ),
         (
-            "stats.id_checks",
+            "stats.spot_checks",
             Cited {
-                question: Question::IdChecks,
+                question: Question::SpotChecks,
                 filter: "2026-11",
                 args: "--month 2026-11",
                 denominator: Denominator::Params(&min_answers),
@@ -2368,6 +2600,86 @@ fn cite_format() {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         let cut: Cut = serde_json::from_value(doc["cut"].clone()).unwrap();
         assert_eq!(doc["cite"], cut.cite(&cited), "{name}");
+    }
+}
+
+mod cut {
+    use super::*;
+
+    /// Property: the `cite` line of every question starts with the installation that the numbers come from, and
+    /// names the day of the cut: with the name and the `npub`, with the one of the two that is there, and with
+    /// `unnamed installation` for neither. The questions are those of the statistics documents.
+    /// Source of truth: the text of api.md#cut ("`<source>` is") and the example cut there.
+    #[test]
+    fn cite_names_its_source() {
+        let text = section("api.md", "cut");
+        let cut: Cut = serde_json::from_str(&quoted_value(&text, "cut")).unwrap();
+        assert!(text.contains(
+            "`<source>` is `<name> (<npub>)`; with no name it is the `npub`, with no key the name, and with neither \
+             the words `unnamed installation`"
+        ));
+        let (name, npub) = (
+            cut.source.name.clone().unwrap(),
+            cut.source.npub.clone().unwrap(),
+        );
+        assert!(npub.starts_with("npub1"));
+        let questions = [
+            Question::Events,
+            Question::Replication(CountBy::SeenAtAnyTime),
+            Question::Authors,
+            Question::Delay,
+            Question::Deletions,
+            Question::Overlap,
+            Question::Relay,
+            Question::ArrivalSpread,
+            Question::SpotChecks,
+            Question::DeletionCompliance,
+            Question::NoHolderLeft,
+            Question::SelectiveAbsence,
+            Question::RelayReach,
+            Question::Zaps,
+        ];
+        let words: BTreeSet<String> = questions
+            .iter()
+            .map(|q| q.word().replace('-', "_"))
+            .collect();
+        let documents: BTreeSet<String> = DOCUMENTS
+            .iter()
+            .filter_map(|d| d.name.strip_prefix("stats."))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(words, documents);
+        for question in questions {
+            for (name, npub, start) in [
+                (Some(&name), Some(&npub), format!("{name} ({npub}) · ")),
+                (None, Some(&npub), format!("{npub} · ")),
+                (Some(&name), None, format!("{name} · ")),
+                (None, None, "unnamed installation · ".to_owned()),
+            ] {
+                let cut = Cut {
+                    source: Source {
+                        name: name.cloned(),
+                        npub: npub.cloned(),
+                    },
+                    ..cut.clone()
+                };
+                let line = cut.cite(&Cited {
+                    question,
+                    filter: "2026-11",
+                    args: "--month 2026-11",
+                    denominator: Denominator::None,
+                });
+                let rest = line
+                    .strip_prefix(&start)
+                    .unwrap_or_else(|| panic!("{start}: {line}"));
+                let asked = format!("bigbrotr 0.4.0 · {} 2026-11 · ", question.word());
+                assert!(rest.starts_with(&asked), "{line}");
+                assert!(
+                    rest[asked.len()..].starts_with("as of insert day 2026-12-09 · map 14 · "),
+                    "{line}"
+                );
+            }
+        }
     }
 }
 
@@ -2445,7 +2757,7 @@ fn v04_examples_of_api_md() {
     let mut count: Value = serde_json::from_str(&golden("count")).unwrap();
     assert!(count.get("cut").is_none() && count.get("complete_to").is_none());
     let replication: Value = serde_json::from_str(&golden("stats.replication")).unwrap();
-    count["basis"] = json!("stats.events");
+    count["basis"] = json!("statistics");
     count["complete_to"] = replication["complete_to"].clone();
     count["cut"] = replication["cut"].clone();
     let back = round_trip("count", &count.to_string()).unwrap();
@@ -2465,7 +2777,7 @@ fn v04_examples_of_api_md() {
         "coverage",
         "stats.events",
         "stats.replication",
-        "stats.active_authors",
+        "stats.authors",
         "stats.deletions",
         "stats.overlap",
     ] {
@@ -2484,7 +2796,9 @@ fn v04_examples_of_api_md() {
     // Each document describes itself in its schema: no flattened part lends it its description.
     let parts = [
         schemars::schema_for!(Page).to_value()["description"].clone(),
-        schemars::schema_for!(Answer).to_value()["description"].clone(),
+        schemars::schema_for!(StatsPage).to_value()["description"].clone(),
+        schemars::schema_for!(Complete).to_value()["description"].clone(),
+        schemars::schema_for!(Citation).to_value()["description"].clone(),
     ];
     for doc in DOCUMENTS {
         let schema = (doc.schema)().to_value();
@@ -2532,7 +2846,7 @@ fn null_with_word(name: &str, edit: impl FnOnce(&mut Value), paths: &[&str], wor
     assert_eq!(schema_errors(name, &back), Vec::<String>::new(), "{name}");
 }
 
-/// The golden `name` as the answer whose `as_of`, 2026-12-01, is before its current cut (`ins_max` 2026-12-09): its
+/// The golden `name` as the answer whose `as_of`, 2026-12-01, is before its current cut (2026-12-09): its
 /// cut and its `cite` (with `cited`, `denominator none` for `relay` by the table of api.md#cut) name that day,
 /// `paths` are `null`, and `missing` is the object `missing`, its words in the order of the fields. The text that
 /// the type prints reads and prints the same bytes, keeps the order of `missing`, holds each path as `null` (never
@@ -2544,7 +2858,7 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
         json!({}),
         "{name}: the golden misses nothing"
     );
-    doc["cut"]["ins_max"] = json!("2026-12-01");
+    doc["cut"]["as_of"] = json!("2026-12-01");
     let cut: Cut = serde_json::from_value(doc["cut"].clone()).unwrap();
     doc["cite"] = json!(cut.cite(cited));
     for path in paths {
@@ -2585,7 +2899,7 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 
 /// Property: every count of `AuthorDoc`, `CoverageDoc` and the statistics documents that the spec allows to be
 /// unknown is `null` with a reason, never `0`. Source of truth, each with its reason:
-/// - api.md#res-author: `seen_90d`, `expected_90d` and `share_90d` of a `relay_list` row are `null` with `reason`
+/// - api.md#res-author: `seen`, `expected` and `share` of a `relay_list` row are `null` with `reason`
 ///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_covered`,
 ///   `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no kind 3 or 10002 is
 ///   stored at `full` or `lean`, and `found_on` needs provenance `all`: `missing` names them (api.md#conventions).
@@ -2611,21 +2925,21 @@ fn unknown_is_never_zero() {
     }
     let refused: [(usize, &str, Value); 13] = [
         // A covered relay with no reason: 0 events expected is never a bare 0.
-        (0, "/expected_90d", json!(0)),
-        (0, "/seen_90d", json!(null)),
-        (0, "/share_90d", json!(null)),
+        (0, "/expected", json!(0)),
+        (0, "/seen", json!(null)),
+        (0, "/share", json!(null)),
         (0, "/reason", json!("not_covered")),
         // More seen than expected, or a share past 1.
-        (0, "/seen_90d", json!(62)),
-        (0, "/share_90d", json!(5.0)),
+        (0, "/seen", json!(62)),
+        (0, "/share", json!(5.0)),
         // A `read` relay is never counted, and only a `read` relay is `not_declared_for_writes`.
-        (1, "/seen_90d", json!(0)),
+        (1, "/seen", json!(0)),
         (1, "/reason", json!(null)),
         (1, "/reason", json!("not_collected")),
         (0, "/reason", json!("not_declared_for_writes")),
         // A relay whose events were not covered has counts of 0, never null, and no share.
-        (2, "/expected_90d", json!(null)),
-        (2, "/share_90d", json!(0.0)),
+        (2, "/expected", json!(null)),
+        (2, "/share", json!(0.0)),
         (2, "/reason", json!(null)),
     ];
     for (i, path, value) in refused {
@@ -2655,8 +2969,8 @@ fn unknown_is_never_zero() {
         ("", json!(0), json!(12), json!(0.0), json!(null)),
     ] {
         let mut doc = author.clone();
-        doc["relay_list"][2] = json!({ "url": "wss://paid.example.net", "marker": marker, "seen_90d": seen,
-            "expected_90d": expected, "share_90d": share, "reason": reason });
+        doc["relay_list"][2] = json!({ "relay": "wss://paid.example.net", "marker": marker, "seen": seen,
+            "expected": expected, "share": share, "reason": reason, "declared_since": null });
         let back =
             round_trip("author", &doc.to_string()).unwrap_or_else(|e| panic!("{reason}: {e}"));
         assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), doc);
@@ -2763,7 +3077,7 @@ fn unknown_is_never_zero() {
         ("coverage", "/items/0/weighted_share"),
         ("stats.events", "/coverage/0/weighted_share"),
         ("stats.replication", "/coverage/0/weighted_share"),
-        ("stats.active_authors", "/coverage/1/weighted_share"),
+        ("stats.authors", "/coverage/1/weighted_share"),
         ("stats.relay", "/seen_on_no_other/0/weighted_share"),
     ] {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -3457,9 +3771,9 @@ proptest! {
         let absent = ClaimedAbsentAnswers::new(served, not_served, not_checkable, min_answers);
         let classified = served + not_served;
         let rated = classified >= min_answers && classified > 0;
-        prop_assert_eq!(announced.not_served_rate.is_some(), rated);
-        prop_assert_eq!(absent.served_rate.is_some(), rated);
-        if let (Some(a), Some(c)) = (announced.not_served_rate, absent.served_rate) {
+        prop_assert_eq!(announced.not_served_share.is_some(), rated);
+        prop_assert_eq!(absent.served_share.is_some(), rated);
+        if let (Some(a), Some(c)) = (announced.not_served_share, absent.served_share) {
             let d = float(classified);
             prop_assert!((a * d - float(not_served)).abs() <= d * f64::EPSILON, "{}", a);
             prop_assert!((c * d - float(served)).abs() <= d * f64::EPSILON, "{}", c);
@@ -3470,15 +3784,15 @@ proptest! {
         prop_assert_eq!(absent.counts, announced.counts);
         // `not_checkable` is beside the rate, never in it.
         let other = AnnouncedAnswers::new(served, not_served, other_not_checkable, min_answers);
-        prop_assert_eq!(other.not_served_rate, announced.not_served_rate);
+        prop_assert_eq!(other.not_served_share, announced.not_served_share);
         let other = ClaimedAbsentAnswers::new(served, not_served, other_not_checkable, min_answers);
-        prop_assert_eq!(other.served_rate, absent.served_rate);
+        prop_assert_eq!(other.served_share, absent.served_share);
 
-        let mut doc: Value = serde_json::from_str(&golden("stats.id_checks")).unwrap();
+        let mut doc: Value = serde_json::from_str(&golden("stats.spot_checks")).unwrap();
         doc["params"]["min_answers"] = json!(min_answers);
         doc["items"] = json!([{ "relay": "wss://relay.example.com", "month": "2026-11",
             "announced": announced, "claimed_absent": absent }]);
-        let back: Value = serde_json::from_str(&round_trip("stats.id_checks", &doc.to_string()).unwrap()).unwrap();
+        let back: Value = serde_json::from_str(&round_trip("stats.spot_checks", &doc.to_string()).unwrap()).unwrap();
         // `serde_json` reads a float of 16 or 17 digits up to one unit in the last place away from the printed one
         // (measured: 0.9999999999999891 read as 0.9999999999999892), so a rate reads back that near, and a `null`
         // as `null`.
@@ -3487,11 +3801,11 @@ proptest! {
             (None, None) => read.is_null(),
             _ => false,
         };
-        prop_assert!(near(&back["items"][0]["announced"]["not_served_rate"], announced.not_served_rate));
-        prop_assert!(near(&back["items"][0]["claimed_absent"]["served_rate"], absent.served_rate));
+        prop_assert!(near(&back["items"][0]["announced"]["not_served_share"], announced.not_served_share));
+        prop_assert!(near(&back["items"][0]["claimed_absent"]["served_share"], absent.served_share));
         if rated {
             doc["params"]["min_answers"] = json!(classified + 1);
-            prop_assert!(round_trip("stats.id_checks", &doc.to_string()).is_err());
+            prop_assert!(round_trip("stats.spot_checks", &doc.to_string()).is_err());
         }
     }
 }
@@ -3503,7 +3817,7 @@ proptest! {
 /// length of `s`), the 2^53 bound of api.md#conventions, and the three cases of #833.
 #[test]
 fn spread_bucket_bounds() {
-    let bounds = |b: i8| SpreadBucket::from_b(b).map(|k| (k.from, k.to));
+    let bounds = |b: i8| SpreadBucket::from_b(b).map(|k| (k.from_ms, k.to_ms));
     assert_eq!(bounds(0), Some((0, 1)));
     assert_eq!(bounds(1), Some((1, 2)));
     assert_eq!(bounds(10), Some((512, 1024)));
@@ -3538,12 +3852,15 @@ fn spread_bucket_bounds() {
     let mut end = 0;
     for b in 0..=52 {
         let bucket = SpreadBucket::from_b(b).unwrap();
-        assert_eq!(bucket.from, end, "b {b}");
-        end = bucket.to;
+        assert_eq!(bucket.from_ms, end, "b {b}");
+        end = bucket.to_ms;
         let text = serde_json::to_string(&bucket).unwrap();
         assert_eq!(
             text,
-            format!(r#"{{"from":{},"to":{}}}"#, bucket.from, bucket.to)
+            format!(
+                r#"{{"from_ms":{},"to_ms":{}}}"#,
+                bucket.from_ms, bucket.to_ms
+            )
         );
         assert_eq!(serde_json::from_str::<SpreadBucket>(&text).unwrap(), bucket);
     }
@@ -3560,8 +3877,8 @@ fn spread_bucket_bounds() {
         (512, 1023),
         (1_u64 << 52, 1_u64 << 53),
     ] {
-        let err =
-            serde_json::from_value::<SpreadBucket>(json!({ "from": from, "to": to })).unwrap_err();
+        let err = serde_json::from_value::<SpreadBucket>(json!({ "from_ms": from, "to_ms": to }))
+            .unwrap_err();
         assert!(
             err.to_string().contains("a bucket of the spread"),
             "[{from}, {to}): {err}"
@@ -3669,17 +3986,17 @@ fn month_not_recorded<R: MonthRow>(name: &str) {
 #[test]
 fn v08_unknown_is_never_zero() {
     // The rates: one `null` and one `0.0` in the golden, both kept as they are.
-    let (_, back) = golden_with("stats.id_checks", |_| {});
+    let (_, back) = golden_with("stats.spot_checks", |_| {});
     let back = back.unwrap();
     let quiet = back["items"][1].as_object().unwrap();
-    assert_eq!(quiet["announced"]["not_served_rate"], Value::Null);
+    assert_eq!(quiet["announced"]["not_served_share"], Value::Null);
     assert!(
         quiet["announced"]
             .as_object()
             .unwrap()
-            .contains_key("not_served_rate")
+            .contains_key("not_served_share")
     );
-    assert_eq!(quiet["claimed_absent"]["served_rate"], json!(0.0));
+    assert_eq!(quiet["claimed_absent"]["served_share"], json!(0.0));
     // 20 classified answers have a rate under `min_answers` 20 and none under 21; with 21 a rate is refused, and so
     // is a `0` or a `null` that hides the rate of 20 answers.
     let twenty = |min: u64| {
@@ -3687,24 +4004,27 @@ fn v08_unknown_is_never_zero() {
             "announced": AnnouncedAnswers::new(15, 5, 9, min),
             "claimed_absent": ClaimedAbsentAnswers::new(15, 5, 9, min) })
     };
-    assert_eq!(twenty(20)["announced"]["not_served_rate"], json!(0.25));
-    assert_eq!(twenty(20)["claimed_absent"]["served_rate"], json!(0.75));
-    assert_eq!(twenty(21)["announced"]["not_served_rate"], Value::Null);
+    assert_eq!(twenty(20)["announced"]["not_served_share"], json!(0.25));
+    assert_eq!(twenty(20)["claimed_absent"]["served_share"], json!(0.75));
+    assert_eq!(twenty(21)["announced"]["not_served_share"], Value::Null);
     for (min, item, fits) in [
         (20, twenty(20), true),
         (21, twenty(21), true),
         (21, twenty(20), false),
         (20, twenty(21), false),
     ] {
-        let (doc, back) = golden_with("stats.id_checks", |d| {
+        let (doc, back) = golden_with("stats.spot_checks", |d| {
             d["params"]["min_answers"] = json!(min);
             d["items"] = json!([item]);
         });
         assert_eq!(back.is_ok(), fits, "min_answers {min}: {}", doc["items"]);
-        assert_eq!(schema_errors("stats.id_checks", &doc), Vec::<String>::new());
+        assert_eq!(
+            schema_errors("stats.spot_checks", &doc),
+            Vec::<String>::new()
+        );
     }
-    let (_, back) = golden_with("stats.id_checks", |d| {
-        d["items"][0]["announced"]["not_served_rate"] = json!(0);
+    let (_, back) = golden_with("stats.spot_checks", |d| {
+        d["items"][0]["announced"]["not_served_share"] = json!(0);
     });
     assert!(back.is_err());
 
@@ -3773,7 +4093,7 @@ fn v08_rows_fit_together() {
         (
             "stats.arrival_spread",
             "/items/1/p50_ms",
-            json!({ "from": 8192, "to": 16384 }),
+            json!({ "from_ms": 8192, "to_ms": 16384 }),
         ),
         ("stats.arrival_spread", "/items/1/k_band", json!(4)),
         ("stats.arrival_spread", "/items/1/events", json!(0)),
@@ -3843,42 +4163,43 @@ fn v08_rows_fit_together() {
         // A rate that its counts do not give, one with `not_checkable` counted as not served, a `null` rate over
         // `min_answers`, a rate under it.
         (
-            "stats.id_checks",
-            "/items/0/announced/not_served_rate",
+            "stats.spot_checks",
+            "/items/0/announced/not_served_share",
             json!(0.05),
         ),
         (
-            "stats.id_checks",
-            "/items/0/announced/not_served_rate",
+            "stats.spot_checks",
+            "/items/0/announced/not_served_share",
             json!(60.0 / 1212.0),
         ),
         (
-            "stats.id_checks",
-            "/items/0/claimed_absent/served_rate",
+            "stats.spot_checks",
+            "/items/0/claimed_absent/served_share",
             Value::Null,
         ),
         (
-            "stats.id_checks",
-            "/items/1/announced/not_served_rate",
+            "stats.spot_checks",
+            "/items/1/announced/not_served_share",
             json!(0.2),
         ),
-        ("stats.id_checks", "/params/min_answers", json!(1201)),
+        ("stats.spot_checks", "/params/min_answers", json!(1201)),
     ] {
         let (_, back) = golden_with(name, |d| *d.pointer_mut(path).unwrap() = value.clone());
         assert!(back.is_err(), "{name}{path} = {value}");
     }
-    for name in DOCUMENTS
-        .iter()
-        .map(|d| d.name)
-        .filter(|n| n.starts_with("stats."))
-    {
+    for name in [
+        "stats.arrival_spread",
+        "stats.spot_checks",
+        "stats.deletion_compliance",
+        "stats.no_holder_left",
+        "stats.selective_absence",
+        "stats.relay_reach",
+        "stats.zaps",
+    ] {
         let (_, back) = golden_with(name, |d| {
-            if d.get("meaning").is_some() {
-                d["meaning"] = json!("the relays that lose events");
-            }
+            d["meaning"] = json!("the relays that lose events");
         });
-        let v08 = serde_json::from_str::<Value>(&golden(name)).unwrap()["meaning"].is_string();
-        assert_eq!(back.is_err(), v08, "{name}: another meaning");
+        assert!(back.is_err(), "{name}: another meaning");
     }
 
     // A row twice, a cell twice, a month not recorded beside a row of its month or twice: each is refused; the same
@@ -3889,7 +4210,7 @@ fn v08_rows_fit_together() {
         "stats.no_holder_left",
         "stats.selective_absence",
     ];
-    for name in month_rows.iter().chain(&["stats.id_checks"]) {
+    for name in month_rows.iter().chain(&["stats.spot_checks"]) {
         let (_, back) = golden_with(name, |d| {
             let items = d["items"].as_array_mut().unwrap();
             items.push(items.last().unwrap().clone());
@@ -3954,7 +4275,7 @@ fn v08_rows_fit_together() {
             .clone()
     };
     let mut spread = row("stats.arrival_spread", "/items/1");
-    spread["max_ms"] = json!({ "from": 1024, "to": 2048 });
+    spread["max_ms"] = json!({ "from_ms": 1024, "to_ms": 2048 });
     let mut compliance = row("stats.deletion_compliance", "/items/0");
     compliance["removed"] = json!(3651);
     let mut holders = row("stats.no_holder_left", "/items/1");
@@ -4033,7 +4354,7 @@ fn without_links(text: &str) -> String {
 fn v08_words_of_their_sections() {
     for (name, anchor) in [
         ("stats.arrival_spread", "arrival-spread"),
-        ("stats.id_checks", "id-checks"),
+        ("stats.spot_checks", "id-checks"),
         ("stats.deletion_compliance", "deletion-compliance"),
         ("stats.no_holder_left", "no-holder-left"),
         ("stats.selective_absence", "selective-absence"),
@@ -4066,9 +4387,10 @@ fn v08_words_of_their_sections() {
     );
 }
 
-/// Property: the v0.8 and v0.10 documents have the keys that api.md#res-stats lists for them, in its order: the keys of
-/// a page of each, the keys of `stated_limit` and of a cell of `authors`. Source of truth: the text of
-/// api.md#res-stats.
+/// Property: the statistics documents have the keys of the one sentence of api.md#res-stats, in its order: every key
+/// that the sentence leaves to no question is in each document, and the fields of the questions, `coverage` and
+/// `kept` are in the documents that the section names; also the keys of `stated_limit` and of a cell of `authors`.
+/// Source of truth: the text of api.md#res-stats.
 #[test]
 fn v08_keys_of_api_md() {
     let text = section("api.md", "res-stats");
@@ -4079,42 +4401,50 @@ fn v08_keys_of_api_md() {
             .map(str::to_owned)
             .collect()
     };
-    let page = |release: &str| {
-        let line = between(
-            &text,
-            &format!("The keys of a {release} page, in order: "),
-            ". ",
-        );
-        quoted(
-            &line
-                .replace(" (`selective-absence` only)", "")
-                .replace(" (`zaps` only)", ""),
-        )
-    };
-    let (v08, v010) = (page("v0.8"), page("v0.10"));
+    let start = "**The keys of every statistics document**, in this order: ";
+    let order = between(&text, start, ". The fields of a question");
+    let (before, after) = order.split_once("the fields of the question").unwrap();
+    let (before, after) = (quoted(before), quoted(after));
     let limit = between(&text, "`stated_limit` is `", "`");
     let cell = quoted(between(&text, "A cell of `authors` has ", ".\n"));
-    for doc in DOCUMENTS
-        .iter()
-        .filter(|d| serde_json::from_str::<Value>(&golden(d.name)).unwrap()["meaning"].is_string())
-    {
-        let Ordered::Object(keys) = serde_json::from_str::<Ordered>(&golden(doc.name)).unwrap()
-        else {
-            panic!("{}: not an object", doc.name)
-        };
-        let keys: Vec<String> = keys.into_iter().map(|(k, _)| k).collect();
-        let page = if ["stats.relay_reach", "stats.zaps"].contains(&doc.name) {
-            &v010
-        } else {
-            &v08
-        };
-        let only = |question: &str, k: &str| match k {
-            "authors" | "explanations" => question == "stats.selective_absence",
-            "top10_signer_share" | "verified" => question == "stats.zaps",
-            _ => true,
-        };
-        let want: Vec<String> = page.iter().filter(|k| only(doc.name, k)).cloned().collect();
+    let own = between(
+        &text,
+        "The fields of a question are its own keys beside `items`: ",
+        ". `coverage`",
+    );
+    let kept = quoted(between(
+        &text,
+        "`kept` is on the three month questions of v0.8 only (",
+        ")",
+    ));
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
+        let word = doc.name["stats.".len()..].replace('_', "-");
+        let keys = keys_in_order(&golden(doc.name));
+        let fields: Vec<String> = keys[before.len()..]
+            .iter()
+            .take_while(|k| !after.contains(k))
+            .cloned()
+            .collect();
+        let want: Vec<String> = before
+            .iter()
+            .chain(&fields)
+            .chain(after.iter().filter(|k| match k.as_str() {
+                "kept" => kept.contains(&word),
+                "coverage" => keys.contains(k),
+                // One object, no page.
+                "items" | "next" => word != "relay",
+                _ => true,
+            }))
+            .cloned()
+            .collect();
         assert_eq!(keys, want, "{}", doc.name);
+        // `stats relay` has the parts of its example and `deletions` the two of its row; the sentence has the rest.
+        if !["relay", "deletions"].contains(&word.as_str()) {
+            for field in fields {
+                assert!(own.contains(&format!("`{field}`")), "{word}: {field}");
+            }
+        }
     }
     let doc: Value = serde_json::from_str(&golden("stats.selective_absence")).unwrap();
     let stated = doc["items"][1]["stated_limit"].as_object().unwrap();
@@ -4223,8 +4553,8 @@ fn arrival_spread_empty_page() {
 /// Property: a relay or month with no id check answers `"items": []`, a page that reads, prints again to the same
 /// bytes and validates. Source of truth: api.md#pagination (`items` is a list, of any length).
 #[test]
-fn id_checks_empty_page() {
-    empty_page("stats.id_checks", &["items"]);
+fn spot_checks_empty_page() {
+    empty_page("stats.spot_checks", &["items"]);
 }
 
 /// Property: a filter of recorded months with no deletion request answers `"items": []`, a page that reads, prints
@@ -4307,8 +4637,8 @@ fn v08_params_slot_is_params() {
                 .slot(),
         ),
         (
-            "stats.id_checks",
-            serde_json::from_str::<IdChecksDoc>(&golden("stats.id_checks"))
+            "stats.spot_checks",
+            serde_json::from_str::<SpotChecksDoc>(&golden("stats.spot_checks"))
                 .unwrap()
                 .params
                 .slot(),
@@ -4534,7 +4864,7 @@ fn rank_state_words() {
             let read: T = serde_json::from_value(json!(word)).unwrap();
             assert_eq!(serde_json::to_value(&read).unwrap(), json!(word));
         }
-        for other in ["", "none", "No seeds", "ready ", "served, pushed", "on"] {
+        for other in ["", "none", "no seeds", "ready ", "served, pushed", "on"] {
             assert!(
                 serde_json::from_value::<T>(json!(other)).is_err(),
                 "{other}"
@@ -4574,7 +4904,7 @@ fn rank_state_words() {
     assert_eq!(schema_errors("status", &doc), Vec::<String>::new());
     let (_, back) = golden_with("status", |d| {
         d["roles"]["maintain"]["rank"] = run.clone();
-        d["roles"]["maintain"]["rank"]["state"] = json!("not in the graph");
+        d["roles"]["maintain"]["rank"]["state"] = json!("not_in_graph");
     });
     assert!(back.is_err());
 }
@@ -4635,35 +4965,35 @@ fn v010_words_of_their_sections() {
     assert!(!schema_errors("stats.zaps", &doc).is_empty());
 }
 
-/// Property: `availability` of a relay is `reachable_s / (reachable_s + unreachable_s)`, and `null`, never `0`, under
+/// Property: `reachable_share` of a relay is `reachable_s / (reachable_s + unreachable_s)`, and `null`, never `0`, under
 /// `min_checks` checks and with no judged second; another value, a relay twice and a unit in the place of the share
 /// are refused; unknown and refused seconds change nothing. Source of truth: statistics.md#relay-reach, by hand.
 #[test]
 fn relay_reach_rows() {
     let reach = |edit: &dyn Fn(&mut Value)| golden_with("stats.relay_reach", |d| edit(d));
-    let item = |reachable: u64, unreachable: u64, checks: u64, availability: Value| {
+    let item = |reachable: u64, unreachable: u64, checks: u64, share: Value| {
         move |d: &mut Value| {
             let item = &mut d["items"][0];
             item["reachable_s"] = json!(reachable);
             item["unreachable_s"] = json!(unreachable);
             item["checks"] = json!(checks);
-            item["availability"] = availability.clone();
+            item["reachable_share"] = share.clone();
         }
     };
-    for (reachable, unreachable, checks, availability) in [
+    for (reachable, unreachable, checks, share) in [
         (3, 1, 5, json!(0.75)),
         (0, 7, 5, json!(0.0)),
         (7, 0, 5, json!(1.0)),
         (3, 1, 4, Value::Null),
         (0, 0, 1000, Value::Null),
     ] {
-        let edit = item(reachable, unreachable, checks, availability.clone());
+        let edit = item(reachable, unreachable, checks, share.clone());
         let (doc, back) = reach(&edit);
-        assert_eq!(back, Ok(doc), "{availability}");
+        assert_eq!(back, Ok(doc), "{share}");
         for wrong in [json!(0.5), json!(75.0), Value::Null, json!(0.0)] {
-            if wrong != availability {
+            if wrong != share {
                 let edit = item(reachable, unreachable, checks, wrong.clone());
-                assert!(reach(&edit).1.is_err(), "{wrong} for {availability}");
+                assert!(reach(&edit).1.is_err(), "{wrong} for {share}");
             }
         }
     }
@@ -4672,7 +5002,7 @@ fn relay_reach_rows() {
     assert!(back.is_err(), "a relay with 3 checks is measured now");
     let (doc, back) = reach(&|d| {
         d["params"]["min_checks"] = json!(3);
-        d["items"][2]["availability"] = json!(1.0);
+        d["items"][2]["reachable_share"] = json!(1.0);
     });
     assert_eq!(back, Ok(doc));
     let (_, back) = reach(&|d| {
@@ -4706,7 +5036,7 @@ fn zaps_rows() {
             let item = &mut d["items"][0];
             item["receipts"] = json!(receipts);
             item["msat"] = json!(msat);
-            item["msat_median"] = median;
+            item["p50_msat"] = median;
         })
     };
     for (receipts, msat, median) in [

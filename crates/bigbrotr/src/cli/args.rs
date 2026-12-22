@@ -163,7 +163,7 @@ pub(crate) enum Requires {
     Payment,
 }
 
-/// The orders of v0.3; `unexplained_share` is v0.5, `availability` v0.10.
+/// The orders of v0.3; `unexplained_share` is v0.5, `reachable_share` v0.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum Sort {

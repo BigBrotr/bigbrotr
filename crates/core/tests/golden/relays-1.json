@@ -74,8 +74,8 @@
         "last_status": "ok"
       },
       "reach": {
-        "availability": 0.971,
-        "judged_s": 2505600,
+        "reachable_share": 0.971,
+        "measured_s": 2505600,
         "unknown_s": 86400
       },
       "missing": {},

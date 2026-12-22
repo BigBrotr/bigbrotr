@@ -1,5 +1,7 @@
 {
   "format": "bigbrotr.stats.no_holder_left/1",
+  "meaning": "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
+  "params": {},
   "items": [
     {
       "month": "2026-09",
@@ -41,12 +43,22 @@
       "not_audited": 9800120
     }
   ],
-  "meaning": "\"No audited holder still has it\": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.",
-  "params": {},
+  "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
+  "kept": [
+    {
+      "month": "2026-10",
+      "as_of": "2026-11-30",
+      "note": "computed on 2026-11-30, before the removal of its source"
+    }
+  ],
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -56,8 +68,7 @@
     "schema": 8,
     "software": "0.8.0"
   },
-  "cite": "bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.8.0 · no-holder-left 2026-09..2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · params none · bigbrotr stats no-holder-left --since 2026-09 --until 2026-11",
   "next": null,
-  "plan": "stats.no_holder_left",
-  "as_of_ms": 1796812937104
+  "plan": "stats.no_holder_left"
 }

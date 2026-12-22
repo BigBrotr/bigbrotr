@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, MonthRow, NotRecorded, PageItem, same_share, share, sum};
-use crate::doc::{Answer, Missing, MissingWord, Page};
+use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(SelectiveAbsenceFormat, "bigbrotr.stats.selective_absence/1");
 
@@ -23,18 +23,24 @@ sentence!(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SelectiveAbsenceDoc {
     pub format: SelectiveAbsenceFormat,
-    pub items: Items<SelectiveAbsenceItem>,
+    pub meaning: SelectiveAbsenceMeaning,
+    pub params: SelectiveAbsenceParams,
     /// The cells of the items of this page with at least 20 expected events on at least 5 distinct `created_at`
     /// days whose missing share is at least `params.author_share` while the share of their item is below
     /// `params.relay_share`.
     pub authors: Items<AuthorCell>,
-    pub meaning: SelectiveAbsenceMeaning,
-    pub params: SelectiveAbsenceParams,
     pub explanations: Explanations,
+    pub items: Items<SelectiveAbsenceItem>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
+    /// The months that a removal of their source kept as they were (docs/spec/statistics.md#month-kept); `[]` when
+    /// none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// The read parameters of `selective-absence` (docs/spec/api.md#res-stats).

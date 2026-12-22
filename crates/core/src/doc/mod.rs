@@ -55,12 +55,14 @@ pub use author::{
     DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
     OutboxReason, Profile, RankState,
 };
-pub use count::{CountDoc, CountFormat};
+pub use count::{CountBasis, CountDoc, CountFormat};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
     RelayCoverage, Window,
 };
-pub use cut::{Answer, Cited, CountBy, Cut, Denominator, Question, Rebuilding};
+pub use cut::{
+    Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,
+};
 
 pub use event::{
     AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
@@ -70,7 +72,7 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use meta::{Nip85Surface, RankSurface};
-pub use page::Page;
+pub use page::{Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
@@ -92,24 +94,24 @@ pub use relay::{
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, AnalyticsError, AnnouncedAnswers,
-    ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat,
-    ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell, AuthorCellFields, ClaimedAbsentAnswers,
+    AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
+    ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
+    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsPerPeriod, ClaimedAbsentAnswers,
     ContentGroups, DelayBucket, DelayFields, DeletionCompliance, DeletionComplianceDoc,
     DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
     DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod,
-    Explanation, Explanations, Form, IdCheckCounts, IdChecks, IdChecksDoc, IdChecksDocFields,
-    IdChecksFormat, IdChecksMeaning, IdChecksParams, Items, KBand, KindMonth, Late, Marked,
-    MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc,
-    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
-    NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapPair, PageItem, Period, RelayOverlap,
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams, Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence,
-    SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem,
-    SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit,
-    StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
-    StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
-    ZapsDocFields, ZapsFormat, ZapsMeaning,
+    Explanation, Explanations, Form, Items, KBand, KindMonth, Late, Marked, MonthCoverage,
+    MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields,
+    NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored,
+    OverlapDoc, OverlapFormat, OverlapPair, OverlapParams, PageItem, Period, PeriodParams,
+    RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
+    RelayReachMeaning, RelayReachParams, Replication, ReplicationDoc, ReplicationFormat,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat,
+    SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams, SpotCheckCounts,
+    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
+    SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields, StatsDelayDoc,
+    StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc, StatsRelayFormat, Targets,
+    Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
 };
 pub use status::{
     AccessMode, Alert, BackupStatus, CensusRelays, CensusStatus, CollectRelays, CollectStatus,
@@ -202,9 +204,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ReplicationDoc>,
     },
     Document {
-        name: "stats.active_authors",
+        name: "stats.authors",
         major: 1,
-        schema: schema_of::<ActiveAuthorsDoc>,
+        schema: schema_of::<AuthorsDoc>,
     },
     Document {
         name: "stats.delay",
@@ -232,9 +234,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<ArrivalSpreadDoc>,
     },
     Document {
-        name: "stats.id_checks",
+        name: "stats.spot_checks",
         major: 1,
-        schema: schema_of::<IdChecksDoc>,
+        schema: schema_of::<SpotChecksDoc>,
     },
     Document {
         name: "stats.deletion_compliance",

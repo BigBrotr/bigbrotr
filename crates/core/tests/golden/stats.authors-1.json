@@ -1,0 +1,55 @@
+{
+  "format": "bigbrotr.stats.authors/1",
+  "meaning": "Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author.",
+  "params": {
+    "period": "month"
+  },
+  "gift_wrap_keys": 2940117,
+  "items": [
+    {
+      "start": "2026-10-01",
+      "authors": 412004
+    },
+    {
+      "start": "2026-11-01",
+      "authors": 431877
+    }
+  ],
+  "coverage": [
+    {
+      "month": "2026-10",
+      "relays_covered": 1316,
+      "relays_collected": 1508,
+      "weighted_share": 0.92,
+      "low_coverage": false
+    },
+    {
+      "month": "2026-11",
+      "relays_covered": 1294,
+      "relays_collected": 1482,
+      "weighted_share": 0.91,
+      "low_coverage": false
+    }
+  ],
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.4.0"
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · authors 2026-10..2026-11, period month · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats authors --period month --since 2026-10 --until 2026-11",
+  "next": null,
+  "plan": "stats.authors"
+}

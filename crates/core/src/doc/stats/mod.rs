@@ -1,8 +1,8 @@
-//! The statistics documents (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`. Each
-//! carries the keys of [`Answer`] (how complete its tables are, the cut and the `cite` line); a document whose
-//! numbers depend on what was asked carries its coverage, one item per month (docs/spec/api.md#denominators). The
-//! analytics documents of v0.8 and the documents of v0.10 carry beside their rows the words of their section:
-//! `meaning`, `params` and, for `selective-absence`, `explanations`.
+//! The statistics documents (docs/spec/api.md#res-stats), one per question: `bigbrotr.stats.<question>/1`. They have
+//! one key order: `format`, `meaning`, `params`, the fields of the question, `items`, `coverage` (the documents whose
+//! numbers depend on what was asked, docs/spec/api.md#denominators), `missing`, how complete the tables are
+//! ([`Complete`](super::Complete)), `kept` (the three month questions of v0.8), what to cite
+//! ([`Citation`](super::Citation)), `next` and `plan`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,26 +39,26 @@ macro_rules! sentence {
     };
 }
 
-mod active_authors;
 mod arrival_spread;
+mod authors;
 mod delay;
 mod deletion_compliance;
 mod deletions;
 mod events;
-mod id_checks;
 mod no_holder_left;
 mod overlap;
 mod relay;
 mod relay_reach;
 mod replication;
 mod selective_absence;
+mod spot_checks;
 mod zaps;
 
-pub use active_authors::{ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat};
 pub use arrival_spread::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem,
     ArrivalSpreadMeaning, KBand, SpreadBounds, SpreadBucket,
 };
+pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod};
 pub use delay::{DelayBucket, DelayFields, Late, StatsDelayDoc, StatsDelayFormat};
 pub use deletion_compliance::{
     DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
@@ -66,16 +66,13 @@ pub use deletion_compliance::{
 };
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
-pub use id_checks::{
-    AnnouncedAnswers, ClaimedAbsentAnswers, IdCheckCounts, IdChecks, IdChecksDoc,
-    IdChecksDocFields, IdChecksFormat, IdChecksMeaning, IdChecksParams,
-};
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
     NoHolderLeftMeaning,
 };
 pub use overlap::{
     ContentGroups, Form, MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapPair,
+    OverlapParams,
 };
 pub use relay::{ArrivalDelay, KindMonth, RelayOverlap, StatsRelayDoc, StatsRelayFormat};
 pub use relay_reach::{
@@ -87,6 +84,10 @@ pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
     SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
     SelectiveAbsenceParams, StatedLimit, StatedLimitFields,
+};
+pub use spot_checks::{
+    AnnouncedAnswers, ClaimedAbsentAnswers, SpotCheckCounts, SpotChecks, SpotChecksDoc,
+    SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
 };
 pub use zaps::{
     Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning,
@@ -117,7 +118,7 @@ pub struct MonthKindCoverage {
     pub low_coverage: bool,
 }
 
-/// A period of `events` and `active-authors`, by `created_at`.
+/// A period of `events` and `authors`, by `created_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
@@ -126,7 +127,13 @@ pub enum Period {
     Month,
 }
 
-/// `params` of a v0.8 or v0.10 question without read parameters: `{}`.
+/// `params` of a question whose one read parameter is `period`: an item has only its `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PeriodParams {
+    pub period: Period,
+}
+
+/// `params` of a question without read parameters: `{}`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NoParams {}
 

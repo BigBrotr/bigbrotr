@@ -218,8 +218,9 @@ pub struct History {
 /// The relay's item of `/v1/stats/relay-reach` with the default read parameters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Reach {
-    pub availability: f64,
-    pub judged_s: u64,
+    /// The reachable seconds over the measured ones.
+    pub reachable_share: f64,
+    pub measured_s: u64,
     pub unknown_s: u64,
 }
 

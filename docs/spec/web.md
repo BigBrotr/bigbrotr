@@ -561,7 +561,7 @@ Each page says "complete to <insert day>". The form field `as_of` shows the numb
 - `/stats/overlap`: per relay, the five largest containments as a ranked list ("70.8 % of the events of relay.damus.io are also on nos.lol"); the matrix of the 30 relays with the most events; the pairs with their Jaccard index and both containments; the distinct content groups (connected components of the pairs contained both ways) formed with the thresholds in the form (defaults containment 0.99 both ways, 10,000 shared events, start values); changing a threshold changes the URL, never a stored fact. Two form fields `relay_a` and `relay_b` (two relay URLs) show the stored pair of these two relays with each one's events; a pair outside the stored set says "not in the stored set" and links SQL recipe 13 ([api.md#res-stats](api.md#res-stats)). On a phone the ranked list stands in place of the matrix.
 - `/stats/delay` (data from v0.5): delay of the first live arrival by kind, with the late first live arrivals by class.
 - The analytics pages of v0.8 ([statistics.md#v08](statistics.md#v08)): `/stats/arrival-spread` (a histogram of the buckets per band of k, one band per chart, never pooled, "live arrivals at this host only"); `/stats/spot-checks` (the two rates per relay, each with its counts, sorted by the `sort` parameter: `not_served_share`, the default, `served_share` or `relay`); `/stats/deletion-compliance` (per relay: told, still served, still announced, removed, unknown); `/stats/no-holder-left` (per month and kind: none left, caused, not audited, with the line "relays outside this installation may still hold these events"); `/stats/selective-absence` (per relay and kind with denominators and `missing_share`, the missing share of the relay for the kind, then the author cells; the page heading is "Author-selective absence", the list of other explanations is under the heading, and the words "censorship" and "evidence" appear on no number).
-- `/stats/relay-reach` and `/stats/zaps` arrive at v0.10. The zaps page is titled "Receipt amounts (unverified)" and says under the title that receipts are claims of their publishers. The amounts in msat have their median beside them (`msat_p50`); the class sums (implausible, self and receiver-signed receipts) are counts with their msat, shown apart, with no median; the line "N% of these receipts were signed by 10 servers" heads the page. The relay reach page and the reach of the relay page name the latency medians "Open, median" and "Read, median"; the window (`days`, 30 by default) is in the title of the page and of the block.
+- `/stats/relay-reach` and `/stats/zaps` arrive at v0.10. The zaps page is titled "Receipt amounts (unverified)" and says under the title that receipts are claims of their publishers. The amounts in msat have their median beside them (`p50_msat`); the class sums (implausible, self and receiver-signed receipts) are counts with their msat, shown apart, with no median; the line "N% of these receipts were signed by 10 servers" heads the page. The relay reach page and the reach of the relay page name the latency medians "Open, median" and "Read, median"; the window (`days`, 30 by default) is in the title of the page and of the block.
 
 <a id="stats-summary"></a>**The headline numbers over time, `/stats/summary`.** One row per headline number of the home, one column per month. Each month has two values: the first one that the log has for it (the first cut after the month ended) and the value at the current cut. A number quoted in March can so be read again in June, also for the tables that keep only their last state. Each row has its small series; the page has `format=csv`. It reads the headline log (q-108: `bb.headline_log`) through `/v1/stats/summary` (fields provisional: the document).
 
@@ -729,26 +729,17 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 
 | Name in this file | In `api.md` today |
 |---|---|
-| `/v1/stats/authors`, `/stats/authors` | `/v1/stats/active-authors` |
-| `/v1/stats/spot-checks`, `/stats/spot-checks` | `/v1/stats/id-checks` |
 | `/v1/events/{id}/relays` | `/v1/events/{id}/sightings` |
 | `/v1/events/count` | `/v1/count` |
 | `…/-/nip11` | `…/-/docs` |
 | `coordinates` (the filter) | `addresses` |
-| `notes` | `posts` |
-| `cut.as_of` | `cut.ins_max` |
 | `levels` in the periods of `collect` of `/v1/meta` | `levels` of `/v1/meta` |
-| `not_served_share`, `served_share`, `sort=not_served_share` | `not_served_rate`, `served_rate`, `sort=not_served_rate` |
 | `422 search-unavailable` | `422 invalid-filter` |
-| `msat_p50` | `msat_median` |
-| `relay_a`, `relay_b` (the parameters of the overlap) | `a`, `b` |
-| `reachable_share`, `sort=reachable_share`, `measured_s` | `availability`, `sort=availability`, `judged_s` |
 | `transitions[].change` | `transitions[].state` |
-| `seen`, `expected`, `share` with `"last": "90d"` | `seen_90d`, `expected_90d`, `share_90d` |
-| `deletion_request {id, created_at}`, `declared_since`, `first_insert_day` of an item of `found_on` | no field yet |
+| `deletion_request {id, created_at}` | no field yet |
 | the `missing` word `over_budget` | no word yet |
 | a token with the scope `ops` (Status, Config, the verdict and the hashes of the context line, the full paths of relays with `secret_path`); every other token has the scope `read` | one kind of token, which opens everything |
-| `GET /v1/stats` with `theme` and `now` (with `change` and `series`) per question, `format=csv` and `compare=` on a statistics route, `meaning` on every statistics document | not there yet |
+| `GET /v1/stats` with `theme` and `now` (with `change` and `series`) per question, `format=csv` and `compare=` on a statistics route | not there yet |
 | `/robots.txt`, the font files and the icon without a token in `private` mode | `api.md#access` names `/login`, `/healthz` and the stylesheet |
 
 | Label on the page | Field |

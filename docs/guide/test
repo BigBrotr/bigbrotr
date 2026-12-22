@@ -231,18 +231,18 @@ class Build(unittest.TestCase):
         self.assertEqual(status, real)
 
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
-        # The source of truth: the schema name bigbrotr.stats.active_authors/1 of docs/spec/api.md#documents, and the
+        # The source of truth: the schema name bigbrotr.stats.authors/1 of docs/spec/api.md#documents, and the
         # schema that the binary prints for its words.
-        real = json.loads(subprocess.run([str(BIN), "schema", "json", "stats", "active_authors"], capture_output=True,
+        real = json.loads(subprocess.run([str(BIN), "schema", "json", "stats", "authors"], capture_output=True,
                                          text=True, check=True).stdout)
-        file = self.site / "docs/dev/reference/schemas/stats.active_authors.json"
+        file = self.site / "docs/dev/reference/schemas/stats.authors.json"
         self.assertEqual(json.loads(file.read_text()), real)
-        self.assertIn("bigbrotr stats active_authors", (self.site / "docs/dev/reference/schemas.html").read_text())
+        self.assertIn("bigbrotr stats authors", (self.site / "docs/dev/reference/schemas.html").read_text())
 
     def test_a_document_name_that_is_no_schema_name_writes_no_file(self):
         # The source of truth: each schema name of docs/spec/api.md#documents is lower-case words of letters, digits
         # and "_", and the build makes a file of the site from it: a path, a flag or a word with "-" never passes.
-        for bad in ("../../x", "a/b", "x.y", "-h", "Status", "stats active-authors"):
+        for bad in ("../../x", "a/b", "x.y", "-h", "Status", "stats spot-checks"):
             with self.subTest(bad):
                 out = Path(tempfile.mkdtemp(dir=self.tmp))
                 with self.assertRaises(SystemExit) as e:

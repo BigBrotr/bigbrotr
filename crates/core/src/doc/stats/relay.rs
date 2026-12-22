@@ -4,9 +4,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::NoParams;
 use super::overlap::Form;
 use super::relay_reach::RelayReach;
-use crate::doc::{Answer, DayEvents, Missing, Removals, SeenOnNoOther};
+use crate::doc::{Citation, Complete, DayEvents, Missing, Removals, SeenOnNoOther};
 
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 
@@ -15,6 +16,10 @@ format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsRelayDoc {
     pub format: StatsRelayFormat,
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    /// The question has no read parameter: `{}`.
+    pub params: NoParams,
     pub relay: String,
     /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
     /// months; the other parts follow the filter.
@@ -34,8 +39,11 @@ pub struct StatsRelayDoc {
     pub reach: Option<RelayReach>,
     pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
-    pub as_of_ms: i64,
+    pub complete: Complete,
+    #[serde(flatten)]
+    pub citation: Citation,
+    /// The read path the plan chose; one object is no page, so it has no `next`.
+    pub plan: String,
 }
 
 /// One log2 bucket of the delay of the first live arrival on the relay after the first live arrival anywhere,

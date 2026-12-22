@@ -1,29 +1,31 @@
 {
   "format": "bigbrotr.stats.replication/1",
+  "meaning": "Events by kind and month of created_at, by the number of relays on which this installation saw each one.",
+  "params": {},
+  "count_by": "seen_at_any_time",
   "items": [
     {
       "month": "2026-11",
       "kind": 1,
-      "relays_from": 1,
-      "relays_to": 1,
+      "relays_min": 1,
+      "relays_max": 1,
       "events": 4620117
     },
     {
       "month": "2026-11",
       "kind": 1,
-      "relays_from": 2,
-      "relays_to": 2,
+      "relays_min": 2,
+      "relays_max": 2,
       "events": 2190044
     },
     {
       "month": "2026-11",
       "kind": 1,
-      "relays_from": 3,
-      "relays_to": 5,
+      "relays_min": 3,
+      "relays_max": 5,
       "events": 3108771
     }
   ],
-  "count_by": "seen_at_any_time",
   "coverage": [
     {
       "month": "2026-11",
@@ -34,10 +36,15 @@
       "low_coverage": false
     }
   ],
+  "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
   "cut": {
-    "ins_max": "2026-12-09",
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
     "canon": 14,
     "canon_removed": null,
     "imports": [
@@ -47,8 +54,7 @@
     "schema": 8,
     "software": "0.4.0"
   },
-  "cite": "bigbrotr 0.4.0 · replication 2026-11, kinds 1 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": "eyJrIjpbIjIwMjYtMTEiLDEsMyw1XSwiZiI6ImIxZDA3ZTRhOWMzZjI2NTgifQ",
-  "plan": "stats.replication",
-  "as_of_ms": 1796812937104
+  "plan": "stats.replication"
 }

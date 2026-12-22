@@ -1,4 +1,4 @@
-//! `bigbrotr.stats.relay_reach/1`: the availability and the latency of each relay from this installation
+//! `bigbrotr.stats.relay_reach/1`: the reachable_share and the latency of each relay from this installation
 //! (`relay_reach`, docs/spec/statistics.md#relay-reach). The two are apart in every item, never one score.
 
 use std::collections::BTreeSet;
@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, same_share, share, sum};
-use crate::doc::{Answer, Missing, Network, Page};
+use crate::doc::{Citation, Complete, Missing, Network, StatsPage};
 
 format_word!(RelayReachFormat, "bigbrotr.stats.relay_reach/1");
 
@@ -17,24 +17,26 @@ sentence!(
     "Two numbers per relay, each \"from this installation\", never combined into one score. Availability: reachable time over judged time. Latency: the median of the census open and read times of the window."
 );
 
-/// A page of the reach of the relays, as given; `RelayReachDoc::try_from` checks each `availability` against its
+/// A page of the reach of the relays, as given; `RelayReachDoc::try_from` checks each `reachable_share` against its
 /// seconds and `params.min_checks`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayReachDocFields {
     pub format: RelayReachFormat,
-    /// By `availability`, highest first, then `relay`; a relay not measured last. Null with `not_measured` in
-    /// `missing` when the census is off.
-    pub items: Option<Vec<RelayReach>>,
     pub meaning: RelayReachMeaning,
     pub params: RelayReachParams,
+    /// By `reachable_share`, highest first, then `relay`; a relay not measured last. Null with `not_measured` in
+    /// `missing` when the census is off.
+    pub items: Option<Vec<RelayReach>>,
     pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
-/// A page of the reach of the relays: one item per relay, whose `availability` is the one its seconds, its checks and
+/// A page of the reach of the relays: one item per relay, whose `reachable_share` is the one its seconds, its checks and
 /// `params.min_checks` give.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "RelayReachDocFields", into = "RelayReachDocFields")]
@@ -70,11 +72,11 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
                 return bad("no two items have one relay");
             }
             if !same_share(
-                item.availability,
-                item.measured_availability(f.params.min_checks),
+                item.reachable_share,
+                item.measured_share(f.params.min_checks),
             ) {
                 return bad(
-                    "availability is reachable_s / (reachable_s + unreachable_s), and null under \
+                    "reachable_share is reachable_s / (reachable_s + unreachable_s), and null under \
                      params.min_checks checks or with no judged second",
                 );
             }
@@ -88,7 +90,7 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
 pub struct RelayReachParams {
     /// The window: this many closed days; start value 30.
     pub days: u32,
-    /// An availability needs at least this many checks; start value 5.
+    /// An reachable_share needs at least this many checks; start value 5.
     pub min_checks: u64,
     /// The one network of the items; absent when the answer has every network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,7 +133,7 @@ pub struct RelayReach {
     pub refused_s: u64,
     /// `reachable_s / (reachable_s + unreachable_s)`; null under `min_checks` checks or with no judged second: not
     /// measured.
-    pub availability: Option<f64>,
+    pub reachable_share: Option<f64>,
     /// The census `open` checks of the window that ran.
     pub checks: u64,
     /// The median of the census `open` times; null with no value.
@@ -143,8 +145,8 @@ pub struct RelayReach {
 }
 
 impl RelayReach {
-    /// The `availability` that the seconds and the checks give with `min_checks`.
-    pub fn measured_availability(&self, min_checks: u64) -> Option<f64> {
+    /// The `reachable_share` that the seconds and the checks give with `min_checks`.
+    pub fn measured_share(&self, min_checks: u64) -> Option<f64> {
         if self.checks < min_checks {
             return None;
         }

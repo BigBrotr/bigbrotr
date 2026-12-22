@@ -335,7 +335,7 @@ def documents(binary):
         raise SystemExit("build: bigbrotr schema json no longer lists its documents: %r" % detail)
     names = [d.strip() for d in detail[len(prefix):].split(",") if d.strip()]
     for name in names:
-        # The words of a schema name: lower case, digits and "_" (bigbrotr.stats.active_authors/1, api.md#documents).
+        # The words of a schema name: lower case, digits and "_" (bigbrotr.stats.authors/1, api.md#documents).
         # The name is a file of the site, so no other character passes.
         if not re.fullmatch(r"[a-z0-9_]+( [a-z0-9_]+)*", name):
             raise SystemExit("build: bigbrotr schema json names a document %r that is not the words of a schema name"
