@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::go_ahead;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
@@ -93,7 +95,8 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         disk_free: 212_118_002_176,
         wanted: 1204,
         reason: "calm: credit up".to_owned(),
-        stages: json!({ "transfer": {}, "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64 },
+        stages: json!({ "transfer": {}, "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                                                   "disk_free_min_bytes": 10_000_000_000u64 },
                         "collect": part(at_ms) }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
@@ -467,7 +470,8 @@ async fn relay_url_valid_unchanged() {
 /// `collect` as its part.
 fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
     let mut stages = json!({ "transfer": {},
-                             "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64 } });
+                             "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                                        "disk_free_min_bytes": 10_000_000_000u64 } });
     if let Some(c) = collect {
         stages["collect"] = c;
     }
@@ -524,7 +528,8 @@ fn null_at(doc: &Value, paths: &[&str]) {
 // `lag.chain_s` are null; without `stages.collect` the lags of collect and the memory reading of collect are null too;
 // the values with no v0.2 source are null on both; the document is valid under the committed schema, which refuses
 // it without one of these keys, and `--why credit` says "not read" for the same values. A `store` part without
-// `record_bytes` or `volume_bytes` exits 1 with `status-row` and its title, never `disk.used_bytes` 0. Source of truth:
+// `record_bytes`, `volume_bytes` or `disk_free_min_bytes` exits 1 with `status-row` and its title, never
+// `disk.used_bytes` 0 nor the thresholds of the file. Source of truth:
 // docs/spec/api.md#res-status ("Not read is null"), the `DECISIONS.md` row of "not read", and the title as the binary
 // gave it before #1671 (a change with no change of behavior).
 #[tokio::test]
@@ -605,7 +610,7 @@ async fn not_read_is_null() {
     assert_eq!(doc["lag"]["epoch_s"], 2.0);
     assert!(credit(&no_part).starts_with("governor  credit not read"));
 
-    for key in ["record_bytes", "volume_bytes"] {
+    for key in ["record_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let db = TempDb::new().await;
         let mut g = unread_row(now, Some(part(ms(now))));
         g.stages["store"].as_object_mut().unwrap().remove(key);
@@ -629,6 +634,64 @@ async fn not_read_is_null() {
             problem["detail"].as_str().unwrap().contains(key),
             "{problem}"
         );
+    }
+}
+
+// Property: `status` prints the thresholds of the row that a governor wrote on the engines, not those of the file, which
+// says "auto" (the shipped example file): 180 GB gives the first column of the table, and "auto" on a database with no
+// partition above 8.3 GB its floor. The text of `--why disk` has the alert threshold, which the document does not carry.
+// A row of an older build (no `disk_free_min_bytes`) exits 1 until the next governor tick writes it.
+// Source of truth: the table of docs/spec/flow.md#disk (180, 240, 300 and 360 GB) and its 10 GB floor, x 4/3, x 5/3
+// and x 2 by hand; docs/spec/api.md#res-status (`status-row`).
+#[tokio::test]
+async fn thresholds_a_governor_wrote() {
+    let db = TempDb::new().await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let mut old = unread_row(SystemTime::now(), None);
+    let store = old.stages["store"].as_object_mut().unwrap();
+    store.remove("disk_free_min_bytes");
+    row::upsert(db.postgres(), &old).await.unwrap();
+    let (code, kind, _) = problem(&["status"], &env);
+    assert_eq!(
+        (code, kind.as_str()),
+        (Some(1), "/docs/problems#status-row")
+    );
+    for (min, [refuse, collection, history, alert]) in [
+        (
+            DiskFreeMin::Bytes(180_000_000_000),
+            [
+                180_000_000_000_u64,
+                240_000_000_000,
+                300_000_000_000,
+                360_000_000_000,
+            ],
+        ),
+        (
+            DiskFreeMin::Auto,
+            [
+                10_000_000_000,
+                13_333_333_333,
+                16_666_666_666,
+                20_000_000_000,
+            ],
+        ),
+    ] {
+        go_ahead(db.store(), min).await;
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+        assert_valid(&doc);
+        assert_eq!(
+            [
+                &doc["disk"]["refuse_bytes"],
+                &doc["disk"]["collection_stop_bytes"],
+                &doc["disk"]["history_stop_bytes"]
+            ],
+            [refuse, collection, history],
+            "{min:?}"
+        );
+        let why = stdout(&bigbrotr(&["status", "--why", "disk"], &env));
+        assert!(why.contains(&format!("alert\t{alert}\t")), "{min:?}: {why}");
     }
 }
 

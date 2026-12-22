@@ -308,7 +308,7 @@ fn rules_match_spec() {
     assert_eq!(holding(&base), Vec::<&str>::new());
     let disk_free_min = {
         let view = status::build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
-        view.limits.refuse as f64
+        view.governor.disk_free_min_bytes as f64
     };
     for (name, index, set) in PROBES {
         let r = rule(name);
@@ -466,8 +466,8 @@ fn conditions_at_start_values() {
         ),
     ];
     let base = calm();
-    // The limit of the shipped example file: `disk_free_min = "auto"`, 10 GB before the first partition.
-    assert_eq!(base.disk_alert, 20_000_000_000);
+    // The `disk_free_min` of the row is 10 GB.
+    assert_eq!(base.disk_alert, Some(20_000_000_000));
     for (name, meets, under, value) in cases {
         let mut i = base.clone();
         meets(&mut i);
