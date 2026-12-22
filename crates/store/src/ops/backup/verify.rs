@@ -713,7 +713,7 @@ async fn scratch_schema(
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
     // A scratch copy is no live table: no trigger of the migrations acts on it. The fence of `batch`
-    // (0011_batch_fence.sql) takes the schema lock of the live database, so beside a `migrate` it would refuse the
+    // (trigger batch_fence) takes the schema lock of the live database, so beside a `migrate` it would refuse the
     // copy, and before one it would hold that `migrate` off until the proof ends.
     let fired = pg
         .query(

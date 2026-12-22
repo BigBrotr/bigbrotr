@@ -1723,7 +1723,7 @@ async fn batch_epochs(db: &TempDb) -> Vec<i64> {
 }
 
 // Property: a `batch` row is written only while no session holds the schema lock in exclusive mode
-// (0011_batch_fence.sql, docs/spec/deploy.md#upgrade, #1898): beside a role's shared hold it is written; beside an
+// (trigger batch_fence, docs/spec/deploy.md#upgrade, #1898): beside a role's shared hold it is written; beside an
 // exclusive hold, as a `migrate` that applies, it is refused with SQLSTATE 55P03 and nothing of its statement stays,
 // for collect and for an import; a transaction that wrote one holds off an exclusive take until it ends. Hostile: one
 // statement of two rows, the first of them before any refusal, refused whole. Race: the exclusive take while the

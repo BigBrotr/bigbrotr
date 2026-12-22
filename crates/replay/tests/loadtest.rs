@@ -1887,7 +1887,7 @@ impl Drop for TempPg {
 // Property: row 5 reads the `relay_status` table of PostgreSQL as the migration makes it, through the `postgresql()`
 // table function of the harness (`stack::RELAY_STATUS`) on ClickHouse 26.8: `class` (text) as the class, a
 // `depth_limit` (bigint) as set, `broad_filters_refused` (boolean) as true or false, and NULL values and a relay with
-// no row as not set. Source of truth: the rows written here by psql into the table of migrations/postgres/0001_record.sql.
+// no row as not set. Source of truth: the rows written here by psql into the table of the PostgreSQL schema file.
 #[test]
 fn row5_reads_relay_status_from_postgresql() {
     use bigbrotr_replay::loadtest::row5;

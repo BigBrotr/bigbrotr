@@ -93,7 +93,7 @@ async fn schema_md_is_fresh() {
 // Property (restricted): the user reader, with only its grants, reads the same views as the admin user, and `bb.` and
 // `bigbrotr.` in a comment read as the migration wrote them, not as the names of the test database. A user that may
 // read the ledger and no view gets the refusal of the engine, never a short reference. Source of truth: the admin
-// read of the same database, the text of migrations/clickhouse/0006_reader.sql, and the grants written here.
+// read of the same database, the text of migrations/clickhouse/0001_record.sql, and the grants written here.
 #[tokio::test]
 async fn reader_reads_what_admin_reads() {
     let db = TempDb::new().await;

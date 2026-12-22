@@ -790,7 +790,7 @@ async fn doctor_reports_the_cycle() {
 const SCHEMA_LOCK: i64 = 0x6262_7363_6865_6d61;
 
 // Property (must-fix 1 of the review of PR #2054 at a3b18946): the fence of the live `batch`
-// (migrations/postgres/0011_batch_fence.sql) does not act on the copy of `batch` that the PostgreSQL proof of
+// (migrations/postgres/0001_record.sql) does not act on the copy of `batch` that the PostgreSQL proof of
 // `backup verify` loads into its scratch schema, which the same migrations make. So a good backup passes `pg:batch`
 // while another session holds the schema lock in exclusive mode, as a `migrate` that applies. The copy never asks for
 // that lock in any mode: beside the hold a try would be refused and a wait would hang; so a verify never holds a

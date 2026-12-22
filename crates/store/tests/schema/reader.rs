@@ -196,8 +196,8 @@ async fn reader_cannot_raise_limits() {
     assert!(refused(time.as_deref(), "TIMEOUT_EXCEEDED"), "{time:?}");
 }
 
-/// The statements of the schema file that make the user `reader`, with `user` in place of `reader`. Users are global on the
-/// shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
+/// The statements of the schema file that make the user `reader`, with `user` in place of `reader`. Users are global
+/// on the shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
     statements(CLICKHOUSE[0].sql)
@@ -263,11 +263,11 @@ async fn remove_user(db: &TempDb, user: &str, profile: Option<&str>) {
 // Property: after the user statements of the schema file ran, the user logs in with the password of the engine URL and
 // with no other, also when it was there before with other passwords; and it has the profile list of the file, whole,
 // also when it had another: a profile of an earlier list goes, with its limit (docs/spec/data.md#global-objects).
-// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user before the run is the one that made every reader
-// login of a full gate fail with AUTHENTICATION_FAILED (the train log of #1332): a reader that a hand made on the
-// shared engine with another password, which `CREATE USER IF NOT EXISTS` leaves as it is. Here it has two passwords,
-// as `ADD IDENTIFIED` gives, and a second profile that the file does not name, with one limit that bb_reader does not
-// set.
+// Source of truth: the logins that the engine accepts or refuses, and system.settings_profile_elements. The user
+// before the run is the one that made every reader login of a full gate fail with AUTHENTICATION_FAILED (the train
+// log of #1332): a reader that a hand made on the shared engine with another password, which `CREATE USER IF NOT
+// EXISTS` leaves as it is. Here it has two passwords, as `ADD IDENTIFIED` gives, and a second profile that the file
+// does not name, with one limit that bb_reader does not set.
 #[tokio::test]
 async fn stale_reader_takes_the_url_password() {
     let db = TempDb::new().await;
@@ -320,8 +320,8 @@ async fn stale_reader_takes_the_url_password() {
     assert_eq!(profiles.unwrap(), ["bb_reader", "bb_reader_modes"]);
 }
 
-// Property: a session of the user logs in and has its limits at every moment while the file `reader` runs again and
-// again beside it, as the migrations of other test databases and other checkouts do on the shared engine: no login
+// Property: a session of the user logs in and has its limits at every moment while the user statements of the schema
+// file run again and again beside it, as the migrations of other test databases and other checkouts do on the shared engine: no login
 // is refused and no session is without the profile. Source of truth: the engine's answer to each login of two tasks,
 // 300 each at least, which log in until two other tasks have run the user statements 100 times each. A form that
 // removes the user and makes it again fails here: one of two runs at once finds the user of the other.

@@ -291,7 +291,7 @@ impl TempDb {
     /// first reader made after its database is gone removes it.
     ///
     /// Only of a migrated pair: the user takes the settings profiles `bb_reader` and `bb_reader_modes`, which
-    /// migrations 0006 and 0009 make for the whole server. On an unmigrated pair it would be made only where an earlier
+    /// the schema file makes for the whole server. On an unmigrated pair it would be made only where an earlier
     /// test had migrated, and on a fresh engine its `CREATE USER` fails with code 180 (`THERE_IS_NO_PROFILE`).
     pub async fn reader(&self) -> String {
         assert!(

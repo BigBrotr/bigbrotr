@@ -373,8 +373,8 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
 
 // Property: doctor as the user collect, which runs it in the collect container, reads the disk volume and exits 0
 // on a migrated database. Source of truth: system.disks as the admin user gives the size of the disk of the record
-// and derived policies, which does not change while the test runs; before the grants of 0004_disk_reads.sql the
-// engine refused the read with ACCESS_DENIED (issue #1180).
+// and derived policies, which does not change while the test runs; without the grants on the two system
+// tables the engine refuses the read with ACCESS_DENIED (issue #1180).
 #[tokio::test]
 async fn collect_runs_doctor() {
     let db = TempDb::new().await;
@@ -410,8 +410,8 @@ async fn collect_runs_doctor() {
 // stopped (one part each), and system.disks as the admin user, equal within 1 GB as other tests write beside this one.
 // The first tick writes no row when a read fails, so a row with P, M and L known proves that every read passed, also
 // the bytes of the record in `stages.store`, equal to the sum of the active parts of the `record` tables by SQL as the
-// admin user; before the grants of 0005_governor_reads.sql the engine refused system.parts, system.metrics and
-// system.events with ACCESS_DENIED (issue #1185).
+// admin user; without its grants the engine refuses system.parts, system.metrics and system.events with
+// ACCESS_DENIED (issue #1185).
 #[tokio::test]
 async fn collect_runs_governor() {
     const GB: u64 = 1_000_000_000;
@@ -502,9 +502,9 @@ async fn collect_runs_governor() {
 
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
 // and census and reader, which no migration grants a system table, get the engine's ACCESS_DENIED. Source of truth:
-// a part of `checks` detached by the admin user, and system.detached_parts as the admin user; before the grant of
-// 0010_detached_reads.sql the engine refused the read as collect too (code 497, issue #1529). Every test database
-// migrates the shared engine, so the GRANT of this file has run again many times before this test reads it.
+// a part of `checks` detached by the admin user, and system.detached_parts as the admin user; without the grant the
+// engine refuses the read as collect too (code 497, issue #1529). Every test database migrates the shared engine, so
+// the GRANT has run again many times before this test reads it.
 #[tokio::test]
 async fn collect_reads_detached_parts() {
     const COUNT: &str =
