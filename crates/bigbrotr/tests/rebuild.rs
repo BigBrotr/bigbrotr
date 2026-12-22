@@ -477,8 +477,10 @@ async fn interrupted_then_again() {
         .batch_execute("DROP VIEW governor; ALTER TABLE governor_row RENAME TO governor")
         .await
         .unwrap();
-    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["stop"]["state"], "safe", "{doc}");
     assert_eq!(id_index(&db).await, expected(&db).await);
     assert_eq!(state(&db).await.2, ["id_index/ok"]);
 }

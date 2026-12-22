@@ -2389,6 +2389,24 @@ async fn backup_run_needs_disk_free_min() {
         2
     );
     assert_eq!(backup_jobs(&db).await, 1);
+    // `--all` runs long, so its plan and its document say whether a person may stop it; one step has neither
+    // (docs/spec/cli.md#output).
+    for all in [true, false] {
+        let verify = BackupCmd::Verify {
+            id: Some(done.id.clone()),
+            all,
+            facts: checked(&facts, &file),
+        };
+        let mut plans = 0;
+        let doc = verify.run(db.store(), &mut |_| plans += 1).await.unwrap();
+        assert_eq!(plans, u32::from(all));
+        let doc = serde_json::to_value(&doc).unwrap();
+        let stop = serde_json::json!({
+            "state": "safe",
+            "detail": "the proofs of the partitions done stay; run again, it proves the others first"
+        });
+        assert_eq!(doc.get("stop"), all.then_some(&stop), "{doc}");
+    }
     std::fs::remove_file(&file).unwrap();
     std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
