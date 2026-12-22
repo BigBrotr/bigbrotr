@@ -5,6 +5,9 @@
 //! The checks are SQL and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/clock.rs"]
+mod clock;
+
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -30,6 +33,7 @@ use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CheckKind;
+use clock::{LongWait, Virtual};
 use tokio::time::Instant as Tick;
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
@@ -48,32 +52,6 @@ impl Resolve for Fixed {
     }
 }
 
-/// The clock of the table: the time of the census clock plus each wait of the table and of the pass, which ends at
-/// once. So the waits of a pass (the pace, the gap between two starts on a host) pass with no sleep, and the pause of
-/// a refused answer ends when the census clock passes it.
-struct Virtual {
-    census: Manual,
-    waited_ms: AtomicU64,
-}
-
-impl Clock for Virtual {
-    fn now(&self) -> Duration {
-        let ms =
-            u64::try_from(self.census.now() - T0).unwrap() + self.waited_ms.load(Ordering::SeqCst);
-        Duration::from_millis(ms)
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.census.now() + i64::try_from(self.waited_ms.load(Ordering::SeqCst)).unwrap()
-    }
-
-    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
-        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
-        Box::pin(async {})
-    }
-}
-
 /// The census of a test: its store as the user `census`, its lock, its dialer and its clock.
 struct Census {
     store: bigbrotr_store::Store,
@@ -87,10 +65,7 @@ impl Census {
     /// docs/spec/census.md#pace, rule 6).
     async fn new(db: &TempDb, hosts: Fixed) -> Census {
         let clock = Manual::new(T0);
-        let table_clock: Arc<dyn Clock> = Arc::new(Virtual {
-            census: clock.clone(),
-            waited_ms: AtomicU64::new(0),
-        });
+        let table_clock: Arc<dyn Clock> = Arc::new(Virtual::new(&clock));
         let store = db.store_as("census").await;
         let lock = store.census_lock().await.unwrap();
         let net = Net::new(
@@ -1456,22 +1431,6 @@ struct Strict {
     waited_ms: AtomicU64,
 }
 
-/// A wait that is pending at its first poll, as a real one, and fails the test at its second: the wait went on. It
-/// asks for that second poll itself, so a test whose dial waits fails at once, with no time limit.
-struct LongWait {
-    polled: bool,
-}
-
-impl Future for LongWait {
-    type Output = ();
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        assert!(!self.polled, "a dial waits for the next hour");
-        self.polled = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-}
-
 impl Clock for Strict {
     fn now(&self) -> Duration {
         let ms =
@@ -1485,7 +1444,7 @@ impl Clock for Strict {
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         if wait >= Duration::from_secs(300) {
-            return Box::pin(LongWait { polled: false });
+            return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
         self.waited_ms.fetch_add(ms, Ordering::SeqCst);

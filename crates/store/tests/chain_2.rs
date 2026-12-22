@@ -93,27 +93,34 @@ mod chain {
 
     /// The events that the epochs of `announced_needs_known_id` take their copies and announcements from: small
     /// enough that most announcements cite an id of an earlier epoch.
-    const ANNOUNCE_POOL: usize = 75;
+    const ANNOUNCE_POOL: usize = 120;
 
     #[derive(Clone, Debug)]
     struct Announce {
-        /// `(event, relay)`: a copy that `relay` served.
-        copies: Vec<(usize, usize)>,
+        /// `(event, relay, copies, lost)`: `copies` relays, from `relay` on, served the event. `lost`: the map holds
+        /// its id no more, also when the store has it, so its body comes again.
+        served: Vec<(usize, usize, usize, bool)>,
         /// `(event, relay, auth)`: an id that `relay` announced in a NIP-77 set.
         announced: Vec<(usize, usize, bool)>,
+        /// The step whose right is revoked for the first commit; `None`: no failure.
         fault: Option<usize>,
+        new_relay: bool,
     }
 
     fn announce() -> impl Strategy<Value = Announce> {
+        let (event, relay) = (0..ANNOUNCE_POOL, 0..64usize);
+        let lost = prop::bool::weighted(0.25);
         (
-            prop::collection::vec((0..ANNOUNCE_POOL, 0..3usize), 0..12),
-            prop::collection::vec((0..ANNOUNCE_POOL, 0..3usize, any::<bool>()), 0..12),
+            prop::collection::vec((event.clone(), relay.clone(), 1..4usize, lost), 0..20),
+            prop::collection::vec((event, relay, any::<bool>()), 0..12),
             prop::option::weighted(0.9, 0..STEPS.len()),
+            any::<bool>(),
         )
-            .prop_map(|(copies, announced, fault)| Announce {
-                copies,
+            .prop_map(|(served, announced, fault, new_relay)| Announce {
+                served,
                 announced,
                 fault,
+                new_relay,
             })
     }
 
@@ -127,12 +134,14 @@ mod chain {
         number: u64,
     }
 
-    // Property: a `neg` sighting is written only through a `KnownId` that the dedupe map gave: the `neg` and
+    // Property: no sighting is without its body, and a `neg` sighting is written only through a `KnownId` that the
+    // dedupe map gave. Over 50 random epochs (`rounds::rounds`) with a failure at a random step or none, each retried,
+    // `sightings_without_event` stays 0 after every failed and every acknowledged commit: with copies of new ids, of
+    // ids that the map knows (the sighting alone) and of stored ids that the map lost (the body again), from relays old
+    // and new to the writer, and also when an id is announced in the epoch that brings its body. The `neg` and
     // `neg_auth` rows of the record are exactly the announcements of ids the map knew, by the access of the session,
-    // and an id the map did not know leaves no row. Over 50 random epochs (`rounds::rounds`) with a failure at a
-    // random step or none, each retried, `sightings_without_event` stays 0 after every failed and every acknowledged
-    // commit, also when an id is announced in the epoch that brings its body. Source of truth: the anti-join of
-    // data.md#write-chain run by ClickHouse, and the announcements the test made.
+    // and an id the map did not know leaves no row. Source of truth: the anti-join of data.md#write-chain run by
+    // ClickHouse, and the announcements the test made.
     #[test]
     fn announced_needs_known_id() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -141,7 +150,7 @@ mod chain {
             .unwrap();
         let pool = synthetic(ANNOUNCE_POOL);
         let db = rt.block_on(TempDb::without_fsync());
-        let relays = rt.block_on(relays(&db, 3));
+        let relays = RefCell::new(rt.block_on(relays(&db, 3)));
         let writer = RefCell::new(rt.block_on(db.writer()));
         let map = RefCell::new(Map::new());
         let model = RefCell::new(Model::default());
@@ -155,30 +164,48 @@ mod chain {
             .run(&announce(), |c| {
                 let (mut w, mut map, mut m) =
                     (writer.borrow_mut(), map.borrow_mut(), model.borrow_mut());
+                let mut relays = relays.borrow_mut();
                 m.number += 1;
                 let n = m.number;
-                let mut epoch = testkit::epoch(n);
-                for &(i, r) in &c.copies {
-                    let a = copy(&pool[i], relays[r], 1_796_860_000_000);
-                    let seen = map.enter(&a, n, bigbrotr_store::dedupe::Hold::Arrival);
-                    epoch.push(a, seen);
+                // A relay new to the writer, so that a failure of the relays step has a copy to refuse.
+                let fresh = c.new_relay || c.fault.is_some_and(|f| STEPS[f] == "relays");
+                if fresh {
+                    let new = rt.block_on(relays_of(&db, &format!("epoch{n}.example.com"), 1));
+                    relays.extend(new);
                 }
+                let last = relays.len() - 1;
+                let mut epoch = testkit::epoch(n);
+                for &(i, r, copies, lost) in &c.served {
+                    for k in 0..copies {
+                        let r = if fresh && k == 0 {
+                            last
+                        } else {
+                            (r + k) % relays.len()
+                        };
+                        let a = copy(&pool[i], relays[r], 1_796_860_000_000);
+                        let seen = if lost {
+                            Seen::New
+                        } else {
+                            map.enter(&a, n, bigbrotr_store::dedupe::Hold::Arrival)
+                        };
+                        epoch.push(a, seen);
+                    }
+                }
+                epoch.push_session(session(n, relays[last], 0, 1, Status::Ok));
                 for &(i, r, auth) in &c.announced {
                     let Some(id) = map.known_id(&pool[i].id) else {
                         m.unknown += 1;
                         continue;
                     };
+                    let relay = relays[r % relays.len()];
                     let (access, method) = if auth {
                         (Access::Auth, "neg_auth")
                     } else {
                         (Access::Anon, "neg")
                     };
-                    epoch.push_announced(id, relays[r], access, 1_796_860_000_000);
-                    m.neg.insert((
-                        hex::encode_upper(pool[i].id.0),
-                        relays[r].0,
-                        method.to_owned(),
-                    ));
+                    epoch.push_announced(id, relay, access, 1_796_860_000_000);
+                    m.neg
+                        .insert((hex::encode_upper(pool[i].id.0), relay.0, method.to_owned()));
                 }
                 testkit::seal(&mut epoch, SEAL_MS, W_MS);
                 rt.block_on(async {

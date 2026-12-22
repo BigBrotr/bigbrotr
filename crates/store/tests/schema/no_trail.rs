@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::migrations::statements;
 use regex::Regex;
 
@@ -391,30 +392,15 @@ fn no_trail() {
 // with two blanks, one cut by a line end, one after another statement on its line, and one after a comment; a
 // document name with the number 2 in a source file and in the name of a schema file; an API prefix with the number
 // 2 in the API specification and in a template of serve; a word of the list in a configuration key; the lint dead_code allowed with a reason,
-// expected over several lines, and allowed for a whole module after another lint; each planted in a copy of the
-// files in memory. Source of truth: the planted line of each case.
+// expected over several lines, and allowed for a whole module after another lint. All are planted in one copy of the
+// files in memory, and the checks read it once: a case owns the findings on its planted lines, and no finding is on
+// another line. Source of truth: the planted line of each case.
 #[test]
 fn no_trail_finds_each_planted_case() {
-    let clean = files(root());
-    let base: BTreeSet<String> = findings(&clean).into_iter().collect();
-    let with = |path: &str, added: &str| {
-        let mut planted = clean.clone();
-        match planted.iter_mut().find(|(p, _)| p == path) {
-            Some((_, text)) => text.push_str(added),
-            None => planted.push((path.to_owned(), added.to_owned())),
-        }
-        let lines = planted
-            .iter()
-            .find(|(p, _)| p == path)
-            .map_or(0, |(_, t)| t.lines().count());
-        let new: Vec<String> = findings(&planted)
-            .into_iter()
-            .filter(|f| !base.contains(f))
-            .collect();
-        (new, lines)
-    };
     // The marks and the word are put together here, so that this file holds none of them.
     let schema = "migrations/clickhouse/0001_record.sql";
+    let source = "crates/store/src/planted.rs";
+    let test = "crates/store/tests/planted.rs";
     let version = format!("// bigbrotr.status/{}\n", 2);
     let prefix = format!("`GET /v{}/events`\n", 2);
     let word = ["leg", "acy"].concat();
@@ -426,103 +412,154 @@ fn no_trail_finds_each_planted_case() {
         "#[cfg_attr(\n    not(test),\n    expect(\n        {lint},\n        reason = \"planted\"\n    )\n)]\n"
     );
     let whole_module = format!("#![allow(unused, {lint})]\n");
-    // (file, planted text, the line of the finding counted from the first planted line, rule, a word of the finding)
-    let cases = [
+    let schema_file = format!("crates/store/schemas/planted-{}.json", 2);
+    // (case, file, planted text, its finding: the line counted from the first planted line, the rule, a word of it)
+    type Planted<'a> = (&'a str, &'a str, &'a str, Option<(usize, u8, &'a str)>);
+    let cases: [Planted; 18] = [
         (
+            "a second migration file",
             "migrations/postgres/0002_planted.sql",
             "-- online\n",
-            0,
-            1,
-            "a second migration file",
+            Some((0, 1, "a second migration file")),
         ),
         (
+            "an ALTER TABLE with two blanks",
             schema,
             "ALTER  TABLE events ADD COLUMN planted UInt8;\n",
-            0,
-            1,
-            alter,
+            Some((0, 1, alter)),
         ),
         (
+            "an ALTER TABLE cut by a line end",
             schema,
             "alter\ntable events ADD COLUMN planted UInt8;\n",
-            0,
-            1,
-            alter,
+            Some((0, 1, alter)),
         ),
         (
+            "an ALTER TABLE after another statement on its line",
             schema,
             "SELECT 1; ALTER TABLE events ADD COLUMN planted UInt8;\n",
-            0,
-            1,
-            alter,
+            Some((0, 1, alter)),
         ),
-        (schema, "-- a comment\nDROP TABLE events;\n", 1, 1, "DROP"),
         (
-            "crates/store/src/planted.rs",
-            version.as_str(),
-            0,
-            2,
-            "document name",
+            "a DROP after a comment",
+            schema,
+            "-- a comment\nDROP TABLE events;\n",
+            Some((1, 1, "DROP")),
         ),
-        ("docs/spec/api.md", prefix.as_str(), 0, 2, "API path prefix"),
         (
+            "a document name in a source file",
+            source,
+            &version,
+            Some((0, 2, "document name")),
+        ),
+        (
+            "an API prefix in the API specification",
+            "docs/spec/api.md",
+            &prefix,
+            Some((0, 2, "API path prefix")),
+        ),
+        (
+            "an API prefix in a template of serve",
             "crates/serve/templates/planted.html",
-            prefix.as_str(),
-            0,
-            2,
-            "API path prefix",
-        ),
-        ("config/planted.toml", named.as_str(), 0, 3, word.as_str()),
-        (
-            "crates/store/src/planted.rs",
-            with_reason.as_str(),
-            0,
-            4,
-            "dead code",
+            &prefix,
+            Some((0, 2, "API path prefix")),
         ),
         (
-            "crates/store/src/planted.rs",
-            over_lines.as_str(),
-            3,
-            4,
-            "dead code",
+            "a word of the list in a configuration key",
+            "config/planted.toml",
+            &named,
+            Some((0, 3, &word)),
         ),
         (
-            "crates/store/src/planted.rs",
-            whole_module.as_str(),
-            0,
-            4,
-            "dead code",
+            "dead code allowed with a reason",
+            source,
+            &with_reason,
+            Some((0, 4, "dead code")),
         ),
+        (
+            "dead code expected over several lines",
+            source,
+            &over_lines,
+            Some((3, 4, "dead code")),
+        ),
+        (
+            "dead code allowed for a whole module",
+            source,
+            &whole_module,
+            Some((0, 4, "dead code")),
+        ),
+        // Its name is the mark, read as the line 0 of the file.
+        (
+            "the name of a schema file",
+            &schema_file,
+            "",
+            Some((0, 2, "the mark committed schema file")),
+        ),
+        // No mark of the product: a relay path in a source file and in the census specification, and every mark in a
+        // test file.
+        (
+            "a relay path in a source file",
+            "crates/census/src/planted.rs",
+            &prefix,
+            None,
+        ),
+        (
+            "a relay path in the census specification",
+            "docs/spec/census.md",
+            &prefix,
+            None,
+        ),
+        ("a document name in a test file", test, &version, None),
+        ("a word of the list in a test file", test, &named, None),
+        ("dead code allowed in a test file", test, &with_reason, None),
     ];
-    for (path, added, down, rule, what) in cases {
-        let (new, lines) = with(path, added);
-        let line = lines + 1 - added.lines().count() + down;
-        let want = format!("{path}:{line}: rule {rule}: ");
-        assert!(
-            new.len() == 1 && new[0].starts_with(&want) && new[0].contains(what),
-            "planted {added:?} in {path}: want one finding {want}…{what}…, got {new:?}"
-        );
+    let clean = files(root());
+    let mut planted = clean.clone();
+    // The lines of each case: from its first planted line up to the line after its last.
+    let lines = cases.map(|(_, path, added, _)| {
+        let text = match planted.iter_mut().position(|(p, _)| p == path) {
+            Some(at) => &mut planted[at].1,
+            None => {
+                planted.push((path.to_owned(), String::new()));
+                &mut planted.last_mut().unwrap().1
+            }
+        };
+        let first = text.lines().count() + 1;
+        text.push_str(added);
+        if added.is_empty() {
+            0..1
+        } else {
+            first..text.lines().count() + 1
+        }
+    });
+    let base: BTreeSet<String> = findings(&clean).into_iter().collect();
+    let mut new = findings(&planted);
+    new.retain(|f| !base.contains(f));
+
+    let mut t = Cases::default();
+    for ((case, path, _, want), lines) in cases.into_iter().zip(lines) {
+        t.case(case);
+        let of_case: Vec<String> = new
+            .extract_if(.., |f| {
+                let line = f
+                    .strip_prefix(&format!("{path}:"))
+                    .and_then(|f| f.split(':').next()?.parse().ok());
+                line.is_some_and(|l| lines.contains(&l))
+            })
+            .collect();
+        match want {
+            Some((down, rule, what)) => {
+                let want = format!("{path}:{}: rule {rule}: ", lines.start + down);
+                t.ok(
+                    of_case.len() == 1
+                        && of_case[0].starts_with(&want)
+                        && of_case[0].contains(what),
+                    format!("want one finding {want}…{what}…, got {of_case:?}"),
+                );
+            }
+            None => t.eq(of_case, Vec::<String>::new()),
+        }
     }
-    // The name of a schema file is read as its line 0.
-    let (new, _) = with(&format!("crates/store/schemas/planted-{}.json", 2), "{}\n");
-    assert!(
-        new.len() == 1 && new[0].contains(":0: rule 2: the mark committed schema file"),
-        "a schema file with the number 2 in its name: {new:?}"
-    );
-    // No mark of the product: a relay path in a source file and in the census specification, and every mark in a
-    // test file.
-    for (path, added) in [
-        ("crates/census/src/planted.rs", prefix.as_str()),
-        ("docs/spec/census.md", prefix.as_str()),
-        ("crates/store/tests/planted.rs", version.as_str()),
-        ("crates/store/tests/planted.rs", named.as_str()),
-        ("crates/store/tests/planted.rs", with_reason.as_str()),
-    ] {
-        let (new, _) = with(path, added);
-        assert!(
-            new.is_empty(),
-            "planted {added:?} in {path}: no finding, got {new:?}"
-        );
-    }
+    t.case("no finding outside of the planted lines");
+    t.eq(new, Vec::<String>::new());
 }

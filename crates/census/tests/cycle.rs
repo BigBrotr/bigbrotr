@@ -5,20 +5,27 @@
 //! manual, and replay counters, never read from the loop.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/clock.rs"]
+mod clock;
+mod common;
+
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_census::Error;
 use bigbrotr_census::checks::{Checks, Net};
-use bigbrotr_census::cycle::{self, SLICE_MS};
+use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Hostile, Rate, Server, fixtures};
@@ -28,11 +35,14 @@ use bigbrotr_store::migrations::{
     self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
-use bigbrotr_store::writer::{CensusEpoch, CheckKind, CheckRow, Round, RoundRow};
+use bigbrotr_store::writer::{CensusAck, CensusEpoch, CheckKind, CheckRow, RoundRow};
 use prometheus_client::registry::Registry;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
+
+use clock::Virtual;
+use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
 const T0: i64 = 1_796_854_500_000;
@@ -52,45 +62,103 @@ const DEADLINE: Duration = Duration::from_secs(180);
 /// again one tick later on its clock.
 const TICK_MS: i64 = 10_000;
 
-/// The census chain of `db`, and the sender of its rows. Its clock never moves, so it seals no epoch on its own: it
-/// commits what it holds when the sender is dropped.
-async fn chain(db: &TempDb) -> (mpsc::Sender<CensusEpoch>, JoinHandle<()>) {
-    let writer = db.census_writer().await.with_inputs(Inputs {
-        clock: Arc::new(Manual::new(T0)),
-        ..Inputs::default()
-    });
-    let (tx, rx) = mpsc::channel(1);
-    let (acks, _) = watch::channel(None);
-    (tx, tokio::spawn(chain::census::run(rx, writer, acks)))
+/// The clock of a census chain whose epochs are due at once: a wait for the end of an epoch lasts 5 ms.
+struct Quick;
+
+impl chain::Clock for Quick {
+    fn now_ms(&self) -> i64 {
+        T0
+    }
+
+    fn until(&self, _at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::time::sleep(Duration::from_millis(5)))
+    }
 }
 
-/// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, whose rows go to `rows`;
-/// its checks know no relay name. Only the loop waits on `clock`, so the deadline of `clock` is the end of its open
-/// round, set once the checks of that round have ended: the test knows that a round closed, and that the loop started,
+/// A census chain of `db` on the clock `Quick`, so a loop of rounds never waits for the 10 s of an epoch.
+struct Chain {
+    rows: mpsc::Sender<CensusEpoch>,
+    acked: watch::Receiver<Option<CensusAck>>,
+    task: JoinHandle<()>,
+}
+
+impl Chain {
+    async fn start(db: &TempDb) -> Chain {
+        let writer = db.census_writer().await.with_inputs(Inputs {
+            clock: Arc::new(Quick),
+            ..Inputs::default()
+        });
+        let (rows, taken) = mpsc::channel(1);
+        let (acks, acked) = watch::channel(None);
+        Chain {
+            rows,
+            acked,
+            task: tokio::spawn(chain::census::run(taken, writer, acks)),
+        }
+    }
+
+    /// Returns once the chain has committed what it holds; the loops on it have ended.
+    async fn end(self) {
+        drop(self.rows);
+        self.task.await.unwrap();
+    }
+}
+
+/// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
+/// the loop waits on `clock`, so the deadline of `clock` is the end of its open round, set once the checks of that
+/// round have ended, then the time of its judgement: the test knows that a round closed, and that the loop started,
 /// from it.
 struct Loop {
+    first: u32,
     metrics: CensusMetrics,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), Error>>,
 }
 
 impl Loop {
-    async fn start(db: &TempDb, clock: &Manual, rows: &mpsc::Sender<CensusEpoch>) -> Loop {
+    /// A loop whose checks know no relay name, once its first round is open.
+    async fn start(db: &TempDb, clock: &Manual, chain: &Chain) -> Loop {
+        Loop::begin(db, clock, &chain.rows, &chain.acked, Fixed::default(), None).await
+    }
+
+    /// A loop whose checks resolve the names of `hosts`, with `listed` as the list of `[collect] relays`, once its
+    /// first round is open with its checks ended.
+    async fn begin(
+        db: &TempDb,
+        clock: &Manual,
+        rows: &mpsc::Sender<CensusEpoch>,
+        acked: &watch::Receiver<Option<CensusAck>>,
+        hosts: Fixed,
+        listed: Option<Vec<RelayUrl>>,
+    ) -> Loop {
         let store = db.store_as("census").await;
         let held = cycle::start(&store, clock).await.unwrap();
-        let net = dialer(db, Fixed::default()).await;
+        let first = held.first();
+        let net = dialer(db, clock, hosts).await;
         let metrics = CensusMetrics::default();
         let (stop, stopped) = oneshot::channel();
-        let (run, rows, of_run) = (clock.clone(), rows.clone(), metrics.clone());
+        let (run, of_run) = (clock.clone(), metrics.clone());
+        let mut epochs = Epochs::new(rows.clone(), acked.clone(), first);
+        let mut canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, None);
-            cycle::rounds(&store, &held, &mut checks, &run, &rows, &of_run, async {
-                let _ = stopped.await;
-            })
+            let mut checks = Checks::new(&net, listed.as_deref());
+            cycle::rounds(
+                &store,
+                &held,
+                &mut checks,
+                &mut canary,
+                &mut epochs,
+                &run,
+                &of_run,
+                async {
+                    let _ = stopped.await;
+                },
+            )
             .await
         });
         open_until(clock, cycle::slice_end(clock.now())).await;
         Loop {
+            first,
             metrics,
             stop,
             task,
@@ -106,10 +174,9 @@ impl Loop {
 /// A census run of `cycle::start` and `cycle::run` on the database of `db` as the user `census`, with the rounds on
 /// `clock` and the census chain on the wall clock (10 s epochs). Only the loop waits on `clock`, so the deadline of
 /// `clock` is the end of the open round, set once the checks of that round have ended; in a pause for a migration it
-/// is the next read of the announcement. The waits of the dialer (the pace, the gap between two starts on a host) are
-/// on the wall clock. The governor ticks of the run are the ones that the test sends (`Run::tick`). The runs of this
-/// file have a list in `[collect] relays`: they validate none, so no validation pass shares the connection of the
-/// store with the reads of their rounds.
+/// is the next read of the announcement. The governor ticks of the run are the ones that the test sends (`Run::tick`).
+/// The runs of this file have a list in `[collect] relays`: they validate none, so no validation pass shares the
+/// connection of the store with the reads of their rounds.
 struct Run {
     first: u32,
     fields: watch::Receiver<Map<String, Value>>,
@@ -159,7 +226,8 @@ impl Run {
         let (stop, stopped) = oneshot::channel();
         let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
-        let net = dialer(db, hosts).await;
+        let net = dialer(db, clock, hosts).await;
+        let canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
             let stop = async {
                 let _ = stopped.await;
@@ -169,6 +237,7 @@ impl Run {
                 held,
                 &net,
                 Some(&listed),
+                canary,
                 &run,
                 &of_run,
                 ticked,
@@ -220,10 +289,10 @@ impl Resolve for Fixed {
     }
 }
 
-/// The dialer of a run with `hosts`, paced at the census gap of the default key (200 ms, docs/spec/census.md#pace,
-/// rule 6).
-async fn dialer(db: &TempDb, hosts: Fixed) -> Net<Fixed> {
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+/// The dialer of a run on `clock` with `hosts`, paced at the census gap of the default key (200 ms,
+/// docs/spec/census.md#pace, rule 6). Each of its waits ends at once and moves its own time only, never `clock`.
+async fn dialer(db: &TempDb, clock: &Manual, hosts: Fixed) -> Net<Fixed> {
+    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock).no_hour());
     Net::new(
         Guard::default(),
         hosts,
@@ -339,19 +408,10 @@ async fn open_until(clock: &Manual, end: i64) {
         .unwrap();
 }
 
-/// Waits until `bb_census_relays` in `registry` has `pairs` series: a read of the registry counts has ended.
-async fn series(registry: &Registry, pairs: usize) {
-    let first = Instant::now();
-    while relay_series(registry).len() != pairs {
-        assert!(first.elapsed() < DEADLINE, "{:?}", relay_series(registry));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// Moves `clock` to `at_ms`, where a round closes, and waits until the loop has sent it and opened the round that
-/// ends at `next_end`.
+/// Moves `clock` past `at_ms`, where a round closes, to its judgement, and waits until the loop has sent it and opened
+/// the round that ends at `next_end`.
 async fn close_at(clock: &Manual, at_ms: i64, next_end: i64) {
-    clock.set(at_ms);
+    clock.set(at_ms + EVIDENCE_WAIT_MS);
     open_until(clock, next_end).await;
 }
 
@@ -368,23 +428,25 @@ async fn rounds(db: &TempDb) -> Vec<(u32, u16, i64, i64, String, String)> {
 }
 
 // Property: over 1 simulated hour from a slice boundary, `rounds` has 12 rows with `monitor` 1, numbered from 1 on an
-// empty database, each `started` equal to the `finished` before, each 5 min long and stored `ok` (no canary yet); a
-// stop of 10 simulated minutes leaves a gap that no row overlaps, the open round at the stop is not stored, and the
-// next run numbers on from the last stored round, read by `Store::last_round` from `rounds` alone (no census `checks`
-// row and no `relay_state_log` row exists). Source of truth: docs/spec/census.md#canary ("Round": a slice of 5 min;
-// "Gaps": a time with no rounds row judges nothing); docs/spec/census.md#check-result (counted from 1, never reset);
-// docs/spec/data.md#census-tables (`monitor` 1, one census per database); the times written here by hand.
+// empty database, each `started` equal to the `finished` before, each 5 min long and stored `ok` (the canary relays
+// answer); a stop of 10 simulated minutes leaves a gap that no row overlaps, the open round at the stop is not stored,
+// and the next run numbers on from the last stored round, read by `Store::last_round` from `rounds` alone (no census
+// `checks` row and no `relay_state_log` row exists). Source of truth: docs/spec/census.md#canary ("Round": a slice of 5
+// min; "Gaps": a time with no rounds row judges nothing); docs/spec/census.md#check-result (counted from 1, never
+// reset); docs/spec/data.md#census-tables (`monitor` 1, one census per database); the times written here by hand.
 #[tokio::test]
 async fn rounds_tile_time() {
     let db = TempDb::new().await;
     let clock = Manual::new(T0);
 
-    let first = Run::start(&db, &clock).await;
+    let chain = Chain::start(&db).await;
+    let first = Loop::start(&db, &clock, &chain).await;
     assert_eq!(first.first, 1);
     for k in 1..=12 {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }
-    first.stop().await.unwrap();
+    first.stop().await;
+    chain.end().await;
     key_free(&db).await;
     clock.set(T0 + 70 * MIN);
     assert_eq!(
@@ -392,12 +454,14 @@ async fn rounds_tile_time() {
         (12, 0, 0, 0),
         "only rounds holds a round number"
     );
-    let second = Run::start(&db, &clock).await;
+    let chain = Chain::start(&db).await;
+    let second = Loop::start(&db, &clock, &chain).await;
     assert_eq!(second.first, 13);
     close_at(&clock, T0 + 75 * MIN, T0 + 80 * MIN).await;
     clock.set(T0 + 77 * MIN);
     let metrics = second.metrics.clone();
-    second.stop().await.unwrap();
+    second.stop().await;
+    chain.end().await;
     assert_eq!(
         metrics.last_round_timestamp_seconds.get(),
         (T0 + 75 * MIN) / 1_000
@@ -512,51 +576,6 @@ async fn lost_lock_ends_a_read_of_the_counts() {
     pg.batch_execute("ROLLBACK").await.unwrap();
 }
 
-// Property: `bb_census_relays` holds the registry counts from the start of a run, and after a stored round the counts
-// of that time: a pair that has no relay any more has no series. Source of truth: the census rows of
-// docs/spec/flow.md#metrics; `SELECT state, health, count(*) FROM relay GROUP BY 1, 2`, run here on the seeded rows.
-#[tokio::test]
-async fn relay_counts_follow_the_registry() {
-    let db = TempDb::new().await;
-    db.postgres()
-        .batch_execute(
-            "INSERT INTO host (name, network) VALUES ('h.example.com', 'clearnet'); \
-             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-               discovered_source) \
-             SELECT 'wss://h.example.com/' || n, 1, (SELECT id FROM host), 'clearnet', \
-               CASE WHEN n <= 3 THEN 'active' ELSE 'dormant' END, CASE WHEN n = 1 THEN 'up' ELSE 'down' END, \
-               now(), now(), 'seed' \
-             FROM generate_series(1, 6) AS n",
-        )
-        .await
-        .unwrap();
-    let clock = Manual::new(T0);
-    let mut registry = Registry::default();
-    let metrics = bigbrotr_census::metrics::register(&mut registry);
-    let run = Run::start_with(&db, &clock, metrics, Fixed::default()).await;
-    series(&registry, 3).await;
-    assert_eq!(relay_series(&registry), registry_counts(&db).await);
-    assert_eq!(
-        relay_series(&registry),
-        [
-            ("active".to_owned(), "down".to_owned(), 2),
-            ("active".to_owned(), "up".to_owned(), 1),
-            ("dormant".to_owned(), "down".to_owned(), 3)
-        ]
-    );
-
-    db.postgres()
-        .execute("UPDATE relay SET health = 'down' WHERE health = 'up'", &[])
-        .await
-        .unwrap();
-    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
-    // The chain stores the round within its 10 s epoch, then the run reads the registry again.
-    series(&registry, 2).await;
-    assert_eq!(rounds(&db).await.len(), 1);
-    assert_eq!(relay_series(&registry), registry_counts(&db).await);
-    run.stop().await.unwrap();
-}
-
 /// The `active` relays of `relay` by the words of `roles.census.relays` at T0, the import pseudo relays left out
 /// (docs/spec/data.md#import: no relay evidence): the health word, or `refusing` when the run of refused rounds is
 /// 7 days or more (docs/spec/census.md#refusals). Then the addresses and the CDN addresses that the test knows.
@@ -589,16 +608,18 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
     Value::Object(fields.borrow_and_update().clone())
 }
 
-// Property: a run reads the fields of `roles.census` at its start and again after a stored round, each time equal to
-// the SQL of this test over the registry: the `active` relays by health, a relay that refuses for 7 days or more in
+// Property: a run reads the registry at its start and again after a stored round: `bb_census_relays` holds its counts,
+// and a pair that has no relay any more has no series; and the fields of `roles.census` are each time equal to the SQL
+// of this test over the registry: the `active` relays by health, a relay that refuses for 7 days or more in
 // `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
 // with the CDN apart, and the newest check. No relay of another state and no import pseudo relay counts. An empty
 // registry gives 0 in each count and no check, which is a value that was read; before the first read the fields are
 // empty. With the keys that the row has as columns they are `roles.census` of the document. Source of truth:
-// docs/spec/api.md#res-status (`roles.census`), docs/spec/census.md#refusals (the table) and #reading (addresses);
-// the SQL of `role_relays`, and the addresses and times written here.
+// the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
+// docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts` and `role_relays`,
+// and the counts, addresses and times written here.
 #[tokio::test]
-async fn role_fields_equal_the_registry() {
+async fn relay_counts_and_role_fields_follow_the_registry() {
     let db = TempDb::new().await;
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
@@ -687,14 +708,9 @@ async fn role_fields_equal_the_registry() {
     };
     checked(T0 - 5 * MIN).await.unwrap();
 
-    let mut run = Run::listed(
-        &db,
-        &clock,
-        CensusMetrics::default(),
-        Fixed::default(),
-        Vec::new(),
-    )
-    .await;
+    let mut registry = Registry::default();
+    let metrics = bigbrotr_census::metrics::register(&mut registry);
+    let mut run = Run::listed(&db, &clock, metrics, Fixed::default(), Vec::new()).await;
     // The task of the run has not run yet: this test has one thread.
     assert!(run.fields.borrow().is_empty());
     let read = next_fields(&mut run.fields).await;
@@ -707,6 +723,25 @@ async fn role_fields_equal_the_registry() {
         read,
         json!({"last_check_ms": T0 - 5 * MIN, "relays": relays})
     );
+    let series = |counts: &[(&str, &str, u64)]| -> Vec<(String, String, u64)> {
+        let owned = |c: &(&str, &str, u64)| (c.0.to_owned(), c.1.to_owned(), c.2);
+        counts.iter().map(owned).collect()
+    };
+    // The metric is set before the fields of the same read.
+    let counted = relay_series(&registry);
+    assert_eq!(counted, registry_counts(&db).await);
+    assert_eq!(
+        counted,
+        series(&[
+            ("active", "down", 1),
+            ("active", "flaky", 1),
+            ("active", "unknown", 2),
+            ("active", "up", 4),
+            ("alias", "up", 1),
+            ("blocked", "up", 1),
+            ("dormant", "down", 1),
+        ])
+    );
     let mut role = read;
     for (key, value) in [
         ("state", json!("running")),
@@ -718,10 +753,10 @@ async fn role_fields_equal_the_registry() {
     let doc: bigbrotr_core::doc::CensusStatus = serde_json::from_value(role.clone()).unwrap();
     assert_eq!(serde_json::to_value(doc).unwrap(), role);
 
-    // A user blocks a relay, one goes down and one comes back between two rounds.
+    // A user blocks a relay and the one alias, one relay goes down and one comes back between two rounds.
     open_until(&clock, T0 + SLICE_MS).await;
     pg.batch_execute(
-        "UPDATE relay SET state = 'blocked' WHERE url = 'wss://up2.test'; \
+        "UPDATE relay SET state = 'blocked' WHERE url IN ('wss://up2.test', 'wss://alias.test'); \
          UPDATE relay SET health = 'down' WHERE url = 'wss://up1.test'; \
          UPDATE relay_status SET refused_since = NULL",
     )
@@ -736,6 +771,20 @@ async fn role_fields_equal_the_registry() {
         json!({"up": 2, "flaky": 1, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
     );
     assert_eq!(read, json!({"last_check_ms": T0 + MIN, "relays": relays}));
+    let counted = relay_series(&registry);
+    assert_eq!(counted, registry_counts(&db).await);
+    assert_eq!(
+        counted,
+        series(&[
+            ("active", "down", 2),
+            ("active", "flaky", 1),
+            ("active", "unknown", 2),
+            ("active", "up", 2),
+            ("blocked", "up", 3),
+            ("dormant", "down", 1),
+        ])
+    );
+    assert_eq!(rounds(&db).await.len(), 1);
     run.stop().await.unwrap();
 }
 
@@ -747,14 +796,14 @@ async fn role_fields_equal_the_registry() {
 async fn a_late_wake_leaves_a_gap() {
     let db = TempDb::new().await;
     let clock = Manual::new(T0 + 2 * MIN);
-    let (tx, chain) = chain(&db).await;
+    let chain = Chain::start(&db).await;
 
-    let run = Loop::start(&db, &clock, &tx).await;
-    close_at(&clock, T0 + 27 * MIN, T0 + 30 * MIN).await;
+    let run = Loop::start(&db, &clock, &chain).await;
+    clock.set(T0 + 27 * MIN);
+    open_until(&clock, T0 + 30 * MIN).await;
     close_at(&clock, T0 + 30 * MIN, T0 + 35 * MIN).await;
     run.stop().await;
-    drop(tx);
-    chain.await.unwrap();
+    chain.end().await;
 
     let spans: Vec<(u32, i64, i64)> = rounds(&db)
         .await
@@ -770,34 +819,35 @@ async fn a_late_wake_leaves_a_gap() {
     );
 }
 
-// Property: a stop ends the loop at once also while the chain holds the send of a closed round, and that round is
-// not sent; a chain that ended is `ChainEnded` at the first closed round, never a loop that runs on with no writer.
-// Source of truth: docs/spec/census.md#canary ("Gaps": a round that is not stored judges nothing);
-// docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime of the test has one thread, so the loop,
-// woken by the clock with the checks of its round ended, runs into the send before the test sends the stop.
+// Property: a stop ends the loop at once also while the chain has not acknowledged the round before: that round is the
+// last one sent, and the round that waits for it is not. A chain that ended is `ChainEnded` at the first closed round,
+// never a loop that runs on with no writer. Source of truth: docs/spec/census.md#canary ("Gaps": a round that is not
+// stored judges nothing); docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime of the test has
+// one thread, so the loop, woken by the clock with the checks of its round ended, runs into the wait for the chain
+// before the test sends the stop.
 #[tokio::test]
 async fn stop_and_chain_end() {
     let db = TempDb::new().await;
     let clock = Manual::new(T0);
     let (rows, mut held) = mpsc::channel(1);
-    rows.send(CensusEpoch::new()).await.unwrap();
-    let Loop {
-        metrics,
-        stop,
-        task,
-    } = Loop::start(&db, &clock, &rows).await;
-    clock.set(T0 + SLICE_MS);
+    let (acks, acked) = watch::channel(None);
+    let run = Loop::begin(&db, &clock, &rows, &acked, Fixed::default(), None).await;
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    clock.set(T0 + 2 * SLICE_MS + EVIDENCE_WAIT_MS);
     tokio::task::yield_now().await;
-    stop.send(()).unwrap();
-    assert!(task.await.unwrap().is_ok());
-    assert!(held.try_recv().unwrap().is_empty());
+    let metrics = run.metrics.clone();
+    run.stop().await;
+    assert!(!held.try_recv().unwrap().is_empty());
     assert!(held.try_recv().is_err());
-    assert_eq!(metrics.last_round_timestamp_seconds.get(), 0);
+    assert_eq!(
+        metrics.last_round_timestamp_seconds.get(),
+        (T0 + SLICE_MS) / 1_000
+    );
 
     key_free(&db).await;
-    drop(held);
-    let run = Loop::start(&db, &clock, &rows).await;
-    clock.set(T0 + 2 * SLICE_MS);
+    drop((held, acks));
+    let run = Loop::begin(&db, &clock, &rows, &acked, Fixed::default(), None).await;
+    clock.set(T0 + 3 * SLICE_MS + EVIDENCE_WAIT_MS);
     assert!(matches!(within(run.task).await, Err(Error::ChainEnded)));
 }
 
@@ -890,7 +940,8 @@ async fn checks_stored() {
     let clock = Manual::new(T0);
     // Each round is open once its checks have ended: 2 hours of closed rounds, then the stop in the first round whose
     // checks reached a relay.
-    let run = Run::start_with(&db, &clock, CensusMetrics::default(), hosts).await;
+    let chain = Chain::start(&db).await;
+    let run = Loop::begin(&db, &clock, &chain.rows, &chain.acked, hosts, None).await;
     let mut k = 0;
     let mut closed = upgrades();
     loop {
@@ -902,7 +953,8 @@ async fn checks_stored() {
         }
         closed = reached;
     }
-    run.stop().await.unwrap();
+    run.stop().await;
+    chain.end().await;
 
     // Rounds 1 to k are stored, each its slice; round k + 1 was open at the stop.
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
@@ -984,8 +1036,10 @@ async fn a_check_after_its_round_is_late() {
         !relays.counters(1).reqs.is_empty()
     })
     .await;
-    clock.set(T0 + SLICE_MS);
+    let judged = T0 + SLICE_MS + EVIDENCE_WAIT_MS;
+    clock.set(judged);
     relays.publish(1, fixtures::synthetic(1).remove(0));
+    relays.closed(1, "error: done");
     // Round 2 is open once its checks have ended: the late one among them.
     open_until(&clock, T0 + 2 * SLICE_MS).await;
     assert_eq!(relays.counters(0).upgrades.len(), 1);
@@ -1000,8 +1054,8 @@ async fn a_check_after_its_round_is_late() {
         [
             ok(a, 1, "open", T0),
             ok(a, 1, "read", T0),
-            ok(b, 2, "open", T0 + SLICE_MS),
-            ok(b, 2, "read", T0 + SLICE_MS)
+            ok(b, 2, "open", judged),
+            ok(b, 2, "read", judged)
         ]
     );
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
@@ -1017,8 +1071,8 @@ async fn a_check_after_its_round_is_late() {
 // Property: a round whose registry cannot be read is not stored: no `rounds` row covers its time, the run goes on, and
 // the next round, which reads the registry again, is stored with the number that the failed one did not use. Source of
 // truth: docs/spec/census.md#canary ("Gaps": a time with no rounds row judges nothing), #check-result (round numbers
-// counted from 1); a table lock of the test, the read that `pg_locks` shows waiting on it, and `pg_cancel_backend` of
-// that read (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"), and `rounds` read with SQL.
+// counted from 1); a table lock of the test, the reads that `pg_locks` shows waiting on it, and `pg_cancel_backend` of
+// them (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"), and `rounds` read with SQL.
 #[tokio::test]
 async fn a_round_that_cannot_read_is_a_gap() {
     let db = TempDb::new().await;
@@ -1028,29 +1082,33 @@ async fn a_round_that_cannot_read_is_a_gap() {
         .unwrap();
     let clock = Manual::new(T0);
     let mut run = Run::begin(&db, &clock, CensusMetrics::default(), Fixed::default()).await;
-    // The registry read of the first round waits on the lock, the only read of `relay_status` before it ends; cancelled
-    // there, it fails, and the round waits for its end. `pg_locks` is read live in the transaction of the lock, where
-    // `pg_stat_activity` would keep its first snapshot.
+    // Two registry reads wait on the lock, one after the other on the connection of the run: that of the first round and
+    // that of the counts at the start of the run, either one first. Each is cancelled, until the round, whose read
+    // failed, waits for its end. `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would
+    // keep its first snapshot.
     let waiting = "SELECT pid FROM pg_locks WHERE relation = 'relay_status'::regclass AND NOT granted \
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let first = Instant::now();
-    let pid: i32 = loop {
+    let asked = clock.deadline();
+    let mut cancelled = 0;
+    while *asked.borrow() != Some(T0 + SLICE_MS) {
         if let Some(row) = pg.query_opt(waiting, &[]).await.unwrap() {
-            break row.get(0);
+            let pid: i32 = row.get(0);
+            pg.execute("SELECT pg_cancel_backend($1)", &[&pid])
+                .await
+                .unwrap();
+            cancelled += 1;
         }
         if run.task.is_finished() {
             panic!("the run ended: {:?}", (&mut run.task).await);
         }
-        assert!(first.elapsed() < DEADLINE, "no registry read waits");
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the first round does not wait for its end after {cancelled} cancelled reads"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    let cancelled: bool = pg
-        .query_one("SELECT pg_cancel_backend($1)", &[&pid])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(cancelled);
-    open_until(&clock, T0 + SLICE_MS).await;
+    }
+    assert!(cancelled > 0, "no registry read waited on the lock");
     pg.batch_execute("ROLLBACK").await.unwrap();
     close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
     close_at(&clock, T0 + 2 * SLICE_MS, T0 + 3 * SLICE_MS).await;
@@ -1066,12 +1124,12 @@ async fn a_round_that_cannot_read_is_a_gap() {
     );
 }
 
-// Property: a round whose copies cannot be read is not stored, and the `dormant` relay that it checked stays due: a
-// relay with `recheck_at` in the past (`relay unblock` writes now) is checked again in the next round, and that check
-// is stored with the first stored round of the run. A dropped round that kept its check as done would leave the relay
-// unchecked for the rest of the run. Source of truth: docs/spec/census.md#canary ("Gaps": a time with no rounds row
-// judges nothing), #life-cycle (`relay unblock`: "the dormant re-check runs at once"); a table lock of the test on
-// `host`, which the copies read and the check does not, the read that `pg_locks` shows waiting on it, and
+// Property: a round whose evidence cannot be read at its end is not stored, and the `dormant` relay that it checked
+// stays due: a relay with `recheck_at` in the past (`relay unblock` writes now) is checked again in the next round, and
+// that check is stored with the first stored round of the run. A dropped round that kept its check as done would leave
+// the relay unchecked for the rest of the run. Source of truth: docs/spec/census.md#canary ("Gaps": a time with no
+// rounds row judges nothing), #life-cycle (`relay unblock`: "the dormant re-check runs at once"); a table lock of the
+// test on `host`, taken once the check has ended, the registry read that `pg_locks` shows waiting on it, and
 // `pg_cancel_backend` of that read (the PostgreSQL manual, "Table-level Locks", "Server Signaling Functions"); the
 // requests and upgrades that the replay relay counted, and the rows read with SQL.
 #[tokio::test]
@@ -1098,12 +1156,18 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
         relays.counters(0).reqs.len() == 1
     })
     .await;
-    // The registry of the round is read; its copies are read after the check, and wait on the lock.
+    relays.publish(0, fixtures::synthetic(1).remove(0));
+    relays.closed(0, "error: done");
+    open_until(&clock, T0 + SLICE_MS).await;
+    // The counts at the start of the run are a registry read too: it has ended before the lock, so the one that waits on
+    // the lock is that of the round.
+    next_fields(&mut run.fields).await;
     let pg = db.postgres();
     pg.batch_execute("BEGIN; LOCK TABLE host IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
-    relays.publish(0, fixtures::synthetic(1).remove(0));
+    let judged = T0 + SLICE_MS + EVIDENCE_WAIT_MS;
+    clock.set(judged);
     let waiting = "SELECT pid FROM pg_locks WHERE relation = 'host'::regclass AND NOT granted \
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let first = Instant::now();
@@ -1114,7 +1178,7 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
         if run.task.is_finished() {
             panic!("the run ended: {:?}", (&mut run.task).await);
         }
-        assert!(first.elapsed() < DEADLINE, "no copies read waits");
+        assert!(first.elapsed() < DEADLINE, "no registry read waits");
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let cancelled: bool = pg
@@ -1123,11 +1187,9 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
         .unwrap()
         .get(0);
     assert!(cancelled);
-    open_until(&clock, T0 + SLICE_MS).await;
     pg.batch_execute("ROLLBACK").await.unwrap();
 
     // The next round checks the relay again, or has no check and is open at once.
-    clock.set(T0 + SLICE_MS);
     let asked = clock.deadline();
     until("the next round checks the relay or opens", || {
         relays.counters(0).reqs.len() == 2 || *asked.borrow() == Some(T0 + 2 * SLICE_MS)
@@ -1139,13 +1201,14 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
         "the dormant relay is not checked again"
     );
     relays.publish(0, fixtures::synthetic(2).remove(1));
+    relays.closed(0, "error: done");
     open_until(&clock, T0 + 2 * SLICE_MS).await;
     close_at(&clock, T0 + 2 * SLICE_MS, T0 + 3 * SLICE_MS).await;
     run.stop().await.unwrap();
 
     // Two checks reached the relay; only the one of the stored round is stored.
     assert_eq!(relays.counters(0).upgrades.len(), 2);
-    let ok = |kind: &str| (d.0, 1, kind.to_owned(), "ok".to_owned(), T0 + SLICE_MS);
+    let ok = |kind: &str| (d.0, 1, kind.to_owned(), "ok".to_owned(), judged);
     assert_eq!(census_rows(&db).await, [ok("open"), ok("read")]);
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();
     assert_eq!(spans, [(1, T0 + SLICE_MS, T0 + 2 * SLICE_MS)]);
@@ -1267,7 +1330,7 @@ async fn paused_for_a_migration() {
                 run.tick().await;
                 holders_are(&db, &["bigbrotr maintain"]).await;
                 // Paused: the open round [T0 + 5 min, T0 + 10 min) is never stored; the next read is a tick later.
-                open_until(&clock, T0 + SLICE_MS + TICK_MS).await;
+                open_until(&clock, clock.now() + TICK_MS).await;
             } => {}
         }
         first_clock.set(300_000);
@@ -1293,7 +1356,7 @@ async fn paused_for_a_migration() {
             announced(&applies).await;
             run.tick().await;
             holders_are(&db, &["bigbrotr maintain"]).await;
-            open_until(&clock, T0 + 15 * MIN + TICK_MS).await;
+            open_until(&clock, clock.now() + TICK_MS).await;
         } => {}
     }
     other.release().await.unwrap();
@@ -1303,7 +1366,7 @@ async fn paused_for_a_migration() {
         .unwrap();
     assert_eq!(doc.applied.len(), 1);
     assert_eq!(doc.applied[0].name, "census_pause_probe");
-    clock.set(T0 + 15 * MIN + TICK_MS);
+    clock.set(clock.now() + TICK_MS);
     match run.ended().await {
         Err(Error::Store(e)) => assert_eq!(e.exit_code(), 2, "{e}"),
         other => panic!("the census ran on a newer schema: {other:?}"),
@@ -1658,35 +1721,30 @@ async fn a_list_holds_for_its_run() {
     let a = relay(&db, &urls[0], "active", "up").await;
     let clock = Manual::new(T0);
 
-    let run = Run::listed(
-        &db,
-        &clock,
-        CensusMetrics::default(),
-        names(&all),
-        vec![url(0)],
-    )
-    .await;
-    open_until(&clock, T0 + SLICE_MS).await;
+    let chain = Chain::start(&db).await;
+    let begin = |listed| {
+        Loop::begin(
+            &db,
+            &clock,
+            &chain.rows,
+            &chain.acked,
+            names(&all),
+            Some(listed),
+        )
+    };
+    let run = begin(vec![url(0)]).await;
     let b = relay(&db, &urls[1], "active", "up").await;
     for k in 1..=7 {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }
-    run.stop().await.unwrap();
+    run.stop().await;
     key_free(&db).await;
     let first = upgrades();
     assert_eq!(first[1..], [0, 0]);
 
     let c = relay(&db, &urls[2], "blocked", "unknown").await;
-    let run = Run::listed(
-        &db,
-        &clock,
-        CensusMetrics::default(),
-        names(&all),
-        vec![url(1), url(2)],
-    )
-    .await;
     // Round 8 opens with its checks ended: they did not reach `c`.
-    open_until(&clock, T0 + 8 * SLICE_MS).await;
+    let run = begin(vec![url(1), url(2)]).await;
     assert_eq!(upgrades()[2], 0);
     db.postgres()
         .execute(
@@ -1698,7 +1756,8 @@ async fn a_list_holds_for_its_run() {
     for k in 8..=14 {
         close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
     }
-    run.stop().await.unwrap();
+    run.stop().await;
+    chain.end().await;
 
     // The relays with stored rows in the rounds of each run: 1 to 7, then 8 to 14.
     let rows = census_rows(&db).await;
@@ -1788,9 +1847,9 @@ async fn round_subjects() {
 // a round stored `unknown` with `canary` `fail` keeps the relays of its `open` rows that ran, the `fail` row that the
 // canary stores `unknown` `monitor` too; a relay whose check is made again inside the round counts once; a relay of a
 // paused host, whose rows are `skip` `monitor`, is no subject, nor a row that the epoch refuses (a relay with no
-// registry row: it is not stored). No canary exists before #1759: the test writes the round as the canary of
-// docs/spec/census.md#canary would (its census `fail` rows `unknown` `monitor`, the round `unknown`), through
-// `Held::epoch` and the census writer. Source of truth: docs/spec/data.md#census-tables (`subjects`),
+// registry row: it is not stored). The test writes the round as the loop does after a failed probe
+// (docs/spec/census.md#canary: its census `fail` rows `unknown` `monitor`, the round `unknown`), through `Epochs` and
+// the census writer. Source of truth: docs/spec/data.md#census-tables (`subjects`),
 // docs/spec/census.md#check-result (`skip`: the check did not run; `unknown`: the round failed the canary), #canary;
 // the rows read with SQL.
 #[tokio::test]
@@ -1814,7 +1873,7 @@ async fn round_subjects_unknown() {
     let clock = Manual::new(T0);
     let store = db.store_as("census").await;
     let held = cycle::start(&store, &clock).await.unwrap();
-    let net = dialer(&db, names(&["r0", "r1", "r2"])).await;
+    let net = dialer(&db, &clock, names(&["r0", "r1", "r2"])).await;
     let mut rows = Checks::new(&net, None)
         .round(&store, &clock, T0, T0 + SLICE_MS)
         .await
@@ -1843,24 +1902,24 @@ async fn round_subjects_unknown() {
         ..open.clone()
     };
     rows.push(gone);
-    let round = Round::open(held.first(), cycle::MONITOR);
-    let (mut epoch, subjects_of) = held.epoch(&round, rows).await.unwrap();
-    epoch.push_round(
-        round,
-        RoundRow {
-            started_ms: T0,
-            finished_ms: T0 + SLICE_MS,
-            canary_ok: false,
-            unknown: true,
-            subjects: subjects_of,
-            families: None,
-            vantage: String::new(),
-            vantage_asn: None,
-        },
-    );
+    let (epochs, mut sent) = mpsc::channel(1);
+    let mut epochs = Epochs::new(epochs, watch::channel(None).1, held.first());
+    let mut round = epochs.open().await.unwrap();
+    round.checks(held.lock(), rows).await.unwrap();
+    let row = RoundRow {
+        started_ms: T0,
+        finished_ms: T0 + SLICE_MS,
+        canary_ok: false,
+        unknown: true,
+        subjects: round.subjects(),
+        families: None,
+        vantage: String::new(),
+        vantage_asn: None,
+    };
+    round.send(row, |_| Health::Unknown).await.unwrap();
     db.census_writer()
         .await
-        .commit_census(&mut epoch)
+        .commit_census(&mut sent.try_recv().unwrap())
         .await
         .unwrap();
 

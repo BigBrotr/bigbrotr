@@ -518,14 +518,19 @@ async fn canon_loader(db: &TempDb) {
 
 /// The answer of `bb.presence` for `e` on the canonical relay `url` at `at_ms`, read as the reader of the test
 /// (`TempDb::reader`): presence, reason and proof.
-async fn presence(db: &TempDb, url: &str, e: &Event, at_ms: i64) -> (String, String, String) {
+async fn presence(
+    db: &TempDb,
+    url: &str,
+    e: &Event,
+    at_ms: i64,
+) -> (String, Option<String>, String) {
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
     db.clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
-            "SELECT presence, reason, proof FROM bb.presence(relay_url = '{url}', id = '{}', at = {at_ms})",
+            "SELECT presence, reason, proof FROM bb.presence(relay = '{url}', id = '{}', at = {at_ms})",
             hex::encode(e.id.0)
         )))
         .fetch_one()
@@ -704,8 +709,8 @@ async fn skip_rule_never_proves_absence() {
 
         let (word, reason, proof) = presence(&db, canonical, skipped, at_ms).await;
         assert_eq!(
-            (word.as_str(), reason.as_str()),
-            ("unknown", "not_provable"),
+            (word.as_str(), reason.as_deref()),
+            ("unknown", Some("not_provable")),
             "{proof}"
         );
         let proof: serde_json::Value = serde_json::from_str(&proof).unwrap();
