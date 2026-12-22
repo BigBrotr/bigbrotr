@@ -257,8 +257,8 @@ prune() {
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
-# binary (100 to 160 s against 35 to 70 s), and the share that draws postgres::tcp_answers_right_after_up_wait (120
-# PostgreSQL starts, 137 to 262 s) runs it beside 1/N of every other test. A cut by test pays when no test takes
+# binary (100 to 160 s against 35 to 70 s), and the share that drew postgres::tcp_answers_right_after_up_wait (then 120
+# PostgreSQL starts, 137 to 262 s; 6 since #2379) ran it beside 1/N of every other test. A cut by test pays when no test takes
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='

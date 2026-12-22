@@ -58,7 +58,7 @@ On the staging stack (`/work/staging`), not the stack of the gate.
 | 2 | Live oracle: a client with no product code listens to the first 4 tracer relays for 3,600 s ([code.md](spec/code.md#acceptance)) | it ran at least 3,540 s; each logged pair inside a covering live session (2 s margin; [data.md](spec/data.md#sessions)) has a `live` or `live_auth` sighting: 0 missing, 0 found only by another method; each relay reached has sightings; covered pairs at least 90% (start value) | `v0.1-oracle.sh` |
 | 3 | Scrub of every stored event ([cli.md](spec/cli.md#short-commands)) | `checked` at least events, events above 0, `bad` 0 | `v0.1-scrub.sh` |
 | 4 | Verification vectors ([code.md](spec/code.md#tests)) | `vectors: 38 checked, 0 wrong` | `v0.1-verify.sh` |
-| 5 | Hosted CI on `dev` ([code.md](spec/code.md#ci)) | the newest 5 green push runs each under 600 s; the artefact prints `bigbrotr 0.1.0` | `v0.1-ci.sh` |
+| 5 | Hosted CI on `dev` ([code.md](spec/code.md#ci)) | the newest 5 green push runs each under 600 s; the artefact prints `bigbrotr 0.1.0`, `+` and the first 7 digits of the commit of its run | `v0.1-ci.sh` |
 | 6 | Security exit tests of v0.1 ([security.md](spec/security.md#exit-tests)) | each passes in `tools/gate full`; no open fuzz crash | gate |
 
 Why: the tracer relays are among the busiest; 2 of 20 may be down for the hour; a relay that drops `collect` but not the oracle, on the same address, for over 6 minutes of the hour is a defect to read.
