@@ -793,7 +793,7 @@
         },
         "state": {
           "description": "The word of `surfaces.rank` of `bigbrotr.meta/1`.",
-          "type": "string"
+          "$ref": "#/$defs/RankSurface"
         }
       },
       "required": [
@@ -802,6 +802,28 @@
         "passes",
         "converged",
         "state"
+      ]
+    },
+    "RankSurface": {
+      "description": "`surfaces.rank`: whether a rank can be read, or the first reason why not.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "no converged run",
+            "ready"
+          ]
+        },
+        {
+          "description": "`[rank] seeds` is empty.",
+          "type": "string",
+          "const": "no seeds"
+        },
+        {
+          "description": "The graph needs more than `memory` / 16, so the job does not run.",
+          "type": "string",
+          "const": "over the memory bound"
+        }
       ]
     },
     "RoleState": {
@@ -934,6 +956,11 @@
           "description": "No `heartbeat_url`.",
           "type": "string",
           "const": "heartbeat"
+        },
+        {
+          "description": "No `[rank] seeds` (v0.10).",
+          "type": "string",
+          "const": "ranking"
         }
       ]
     },
