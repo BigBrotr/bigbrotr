@@ -309,7 +309,7 @@
           "minimum": 0
         },
         "events_without_sighting": {
-          "description": "Event keys of `events` with no row in `sightings`. Provenance is `all` at v0.1: the key `provenance` starts at\nv0.3, and with it the periods this check leaves out. From v0.2 a key that an `epoch_journal` row holds after\nthe writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).",
+          "description": "Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of\nthe day (`config_log`) are left out: collect writes no sighting then. From v0.2 a key that an `epoch_journal`\nrow holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
