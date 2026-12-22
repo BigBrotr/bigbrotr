@@ -1,0 +1,148 @@
+# The tests of the crates that a pull request touches, on hosted runners: the check "pr-tests" (DECISIONS.md,
+# "The tests of a pull request run on GitHub"). The development host is shared by every agent of the run, and a
+# whole crate tested there by each of them took the engines from the others; hosted runners are free for a public
+# repository and run side by side. The gate of a merge stays the merge train (ci.yml): this check proves a push,
+# not a merge, and tools/merge-train does not read it. The agent waits for it and the reviewer reads it.
+# - When: every push to a pull request into dev. A new push cancels the run of the push before it.
+# - What runs (job scope, from the diff that the pull request brings to dev):
+#   - a path that every crate depends on (EVERY, below): every test of the workspace;
+#   - else the tests of each workspace member with a changed file under its directory;
+#   - else nothing: a plan, design or process pull request is green in seconds.
+# - How: the lines of tools/gate itself, read from the file at run time: its engines (compose.yaml), their test
+#   addresses, its test threads, its limit of one test and its call of nextest (the function nextest: the flags, one
+#   retry, the test groups of .config/nextest.toml). So a share of the train and this job cannot drift apart; the
+#   job fails loudly when tools/gate no longer has these lines. tools/gate has no way to choose crates, and this
+#   check must not add one to the tool that decides merges: the choice is the filter of nextest, package(...).
+#   The build is the build of a share: every test binary of the workspace, so every crate has the features that it
+#   has in the train.
+# - Jobs: scope, then 1 test job, or 4 (HEAVY, below: the test seconds of WEIGHTS in tools/gate; nextest gives each
+#   job one part of the tests by count), then the job pr-tests, the one result. So at most 4 jobs at once and 6 in
+#   all for a pull request; a train takes 6 at once (ci.yml), and the plan of a public repository runs 20.
+# - No secret, and a token that only reads: a pull request from a fork gets no more from GitHub either.
+# Action tags and the version of nextest: as in ci.yml.
+name: pr-tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [dev]
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+      filter: ${{ steps.scope.outputs.filter }}
+      docs: ${{ steps.scope.outputs.docs }}
+      parts: ${{ steps.scope.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2                      # the merge commit of the pull request and its first parent, the tip of dev
+      - id: scope
+        name: The crates that the diff touches
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import glob, json, os, subprocess, sys, tomllib
+
+          # A change here can break a test of any crate: the schema, the dependencies and their lock, the toolchain,
+          # the cargo settings, the test groups, the engines, the lists built into the binary, the gates and the gate.
+          EVERY = ("migrations/", "gates/", "config/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+                   ".config/nextest.toml", "compose.yaml", "tools/gate")
+          HEAVY = {"bigbrotr", "bigbrotr-store"}  # over 2,000 test seconds each: 4 jobs; any other crate: 1 job
+          diff = subprocess.run(["git", "diff", "--name-only", "HEAD^1", "HEAD"], check=True, stdout=subprocess.PIPE, text=True)
+          files = [f for f in diff.stdout.splitlines() if f]
+          members = {}  # the directory of a workspace member -> (its package name, it has a library)
+          for pattern in tomllib.load(open("Cargo.toml", "rb"))["workspace"]["members"]:
+              for d in glob.glob(pattern):
+                  name = tomllib.load(open(os.path.join(d, "Cargo.toml"), "rb"))["package"]["name"]
+                  members[d.rstrip("/") + "/"] = (name, os.path.exists(os.path.join(d, "src", "lib.rs")))
+          every = [f for f in files if any(f.startswith(e) if e.endswith("/") else f == e for e in EVERY)]
+          touched = sorted({members[d] for f in files for d in members if f.startswith(d)})
+          if every:
+              names, test_filter, docs = ["every crate"], "all()", "--workspace"
+          else:
+              names = [n for n, _ in touched]
+              test_filter = " | ".join("package(=%s)" % n for n in names)
+              docs = " ".join("-p " + n for n, lib in touched if lib)
+          parts = 4 if every or HEAVY & set(names) else 1
+          print("run=" + ("true" if names else "false"))
+          print("filter=" + test_filter)
+          print("docs=" + docs)
+          print("parts=" + json.dumps(list(range(1, parts + 1))))
+          why = " (%s)" % ", ".join(every[:5]) if every else ""
+          print("pr-tests: %d changed files; tests of: %s%s; %d job(s)" % (len(files), ", ".join(names) or "nothing", why, parts if names else 0), file=sys.stderr)
+          EOF
+
+  # timeout-minutes: the cold build of every test binary (about 4 minutes in a share) and the slowest part of the
+  # tests; nextest stops one test at 240 s, so this limit stops only a job that hangs outside a test.
+  tests:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.scope.outputs.parts) }}
+    name: crate tests ${{ matrix.part }}/${{ strategy.job-total }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2          # the dependencies that the push run of dev saved; this run saves none
+        with:
+          shared-key: workspace
+          cache-on-failure: false
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
+      - name: Part ${{ matrix.part }}/${{ strategy.job-total }} of the tests of the touched crates, as a share of the train runs them
+        env:
+          FILTER: ${{ needs.scope.outputs.filter }}
+          DOCS: ${{ needs.scope.outputs.docs }}
+          PART: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.com
+          # The lines of tools/gate: ENGINES, BB_TEST_CLICKHOUSE, BB_TEST_POSTGRES, RUST_TEST_THREADS, BUDGET, PERIODS, nextest().
+          eval "$(grep -E '^(ENGINES|BUDGET|PERIODS)=|^export BB_TEST_(CLICKHOUSE|POSTGRES)=|^ +export RUST_TEST_THREADS=' tools/gate)"
+          eval "$(sed -n '/^nextest() {$/,/^}$/p' tools/gate)"
+          if [ -z "${ENGINES:-}" ] || [ -z "${BB_TEST_CLICKHOUSE:-}" ] || [ -z "${BB_TEST_POSTGRES:-}" ] || [ -z "${RUST_TEST_THREADS:-}" ] ||
+             [ -z "${BUDGET:-}" ] || [ -z "${PERIODS:-}" ] || ! type nextest > /dev/null 2>&1; then
+            echo "pr-tests: tools/gate no longer has a line that this job reads: change .github/workflows/pr-tests.yml with it" >&2; exit 1
+          fi
+          # shellcheck disable=SC2086 # the services split into words
+          docker compose up -d --no-recreate $ENGINES > "$RUNNER_TEMP/up.log" 2>&1 &
+          up=$!
+          cargo test --workspace --locked --no-run  # the build of a share, while the engines start
+          wait "$up" || { echo "pr-tests: the start of the engines failed:" >&2; cat "$RUNNER_TEMP/up.log" >&2; exit 1; }
+          # shellcheck disable=SC2086
+          docker compose up -d --wait --no-recreate $ENGINES
+          red=0
+          nextest --no-fail-fast -E "$FILTER" --partition "count:$PART" || red=$?
+          # shellcheck disable=SC2086 # the packages split into words
+          if [ "${PART%%/*}" = 1 ] && [ -n "$DOCS" ]; then cargo test --locked --no-fail-fast --doc $DOCS || red=$?; fi
+          exit "$red"
+
+  # The one result of the run, under one name: an agent and the reviewer read this check, whatever the number of jobs.
+  pr-tests:
+    if: ${{ !cancelled() }}                   # a run that a newer push cancelled gives no result
+    needs: [scope, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Green when the scope is known and every test job passed, or there was nothing to run
+        run: |
+          echo "scope: ${{ needs.scope.result }}; tests: ${{ needs.tests.result }}"
+          [ "${{ needs.scope.result }}" = success ] || exit 1
+          case "${{ needs.tests.result }}" in success|skipped) ;; *) exit 1 ;; esac

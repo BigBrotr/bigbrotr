@@ -12,12 +12,14 @@ You get issue numbers and the branch that the start line names (a second
 one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
-Every test of a crate, as the gate runs them:
+Before a push: `tools/gate fast` and the tests of your change (the test
+binaries you touched or that cover your code); a whole crate only by
 `cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
-then `cargo test --locked --doc -p <crate>` when the crate has a library
-(`bigbrotr` has none). Never a plain `cargo test -p <crate>`: the test
-groups of `.config/nextest.toml` (heavy tests, one or two at a time) hold
-only under nextest. The PR body has the line `Tests of: <the crates>`.
+never a plain `cargo test -p` (the test groups of `.config/nextest.toml`).
+After a push the hosted check `pr-tests` runs every test of each crate the
+diff touches: read `gh pr view <N> --json statusCheckRollup` until it has a
+result; red: fix the test that `gh run view <run> --log-failed` names,
+push again. Report its state.
 
 **Issues.**
 
@@ -96,8 +98,8 @@ chooses your model. Every push gets a review of its diff.
    must-fix, add the reviewer's failing input as a test; a defect in your
    diff is fixed here, never a new issue. An open box:
    do it, or name its open leftover issue on the box line.
-5. Run `tools/gate fast`, the failed test and every test of each crate the
-   PR touches. Push once:
+5. Run `tools/gate fast` and the test that failed. Push once, then
+   `pr-tests` as above:
    `git push origin HEAD:<headRefName>`.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and

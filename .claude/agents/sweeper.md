@@ -81,10 +81,10 @@ build sha, the numbers and the command that shows them. Only
 closed ones: a new issue that names the newest (a regression). The
 comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
-Run `tools/gate fast` and every test of each crate you changed
-(`cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
-then `cargo test --locked --doc -p <crate>` when it has a library; never a
-plain `cargo test -p`).
-Push once.
+Run `tools/gate fast` and the tests of what you changed (a whole crate only
+by `cargo nextest run --locked --test-threads "$RUST_TEST_THREADS" -p <crate>`,
+never a plain `cargo test -p`). Push once; then read the check `pr-tests`
+of your PR until it has a result (`gh pr view <N> --json statusCheckRollup`)
+and fix a red one.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.
