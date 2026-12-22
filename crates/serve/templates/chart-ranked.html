@@ -1,0 +1,9 @@
+<table class="tbl rows ranked" id="nums-{{ id }}" aria-label="{{ what }}"><thead><tr><th>{{ ranking.things }}</th><th class="num">{{ ranking.unit }}</th><th class="num">Share</th><th class="barc hide-n"></th>
+{%- if let Some((words, period)) = since -%}<th class="num">{{ words }} <span class="d">{{ period }}</span></th>{%- endif -%}
+</tr></thead><tbody>
+{%- for row in rows -%}
+<tr><td class="lead wrap"><span class="pos d">{% if let Some(at) = row.at %}{{ at }}{% endif %}</span> {% if let Some(link) = row.link %}<a href="{{ link }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</td><td class="num r">{{ row.value }}</td><td class="num" data-k="share">{{ row.share }}</td><td class="barc hide-n"><svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true"><rect x="0" y="0" width="{{ row.bar }}" height="8" class="bar"/></svg></td>
+{%- if let Some((words, period)) = since -%}<td class="num"{% if row.at.is_some() %} data-k="{{ words }} {{ period }}"{% endif %}>{{ row.compared }}</td>{%- endif -%}
+</tr>
+{%- endfor -%}
+</tbody></table>
