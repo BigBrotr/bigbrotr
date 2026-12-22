@@ -38,6 +38,8 @@ async fn exec(db: &TempDb, sql: &str) {
 fn job(db: &TempDb) -> Job<'_> {
     Job {
         store: db.store(),
+        // No test here takes a job lock.
+        postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
     }
 }

@@ -69,6 +69,15 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &swap, table, "exchange").await
 }
 
+/// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
+/// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
+/// (docs/spec/statistics.md#working-new).
+pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
+    exchange(store, next(store, table).await?).await?;
+    let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_old").await
+}
+
 async fn run(store: &Store, sql: &str, table: &str, what: &str) -> Result<(), Error> {
     let kind = format!("{table}.{what}");
     open(store, sql, &[], &kind)?

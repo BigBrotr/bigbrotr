@@ -6,6 +6,7 @@
 //! holds the job lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
 
 pub mod place;
+mod session;
 mod slices;
 
 use std::time::Duration;
@@ -19,6 +20,8 @@ use serde_json::Value;
 
 use crate::Error;
 
+pub use session::Session;
+pub(crate) use session::pg_failed;
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -28,6 +31,8 @@ const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy)]
 pub struct Job<'s> {
     pub store: &'s Store,
+    /// The PostgreSQL URL of `store`: a job lock lives on a session of its own (`Session`).
+    pub postgres_url: &'s str,
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
