@@ -12,5 +12,5 @@ Lane: app
 **Acceptance**
 - [ ] `schema::config_lists_every_key`: every key that the parser of `bigbrotr.toml` accepts in this build is one row with its type, unit and default, and no row names a key that the parser refuses; the defaults equal `docs/spec/config.md#defaults`
 - [ ] `schema::alerts_lists_every_rule`: one row per rule and warning of `RULES`, each cell equal to its field; the names equal the rows of `docs/spec/flow.md#alerts` that this build has
-- [ ] `schema::references_as_documents`: `schema config --json` and `schema alerts --json` validate against the schemas of `bigbrotr.config.keys/1` and `bigbrotr.alert.rules/1`
+- [ ] `schema::references_as_documents`: `schema config --json` and `schema alerts --json` validate against the schemas of `bigbrotr.config_keys/1` and `bigbrotr.alert_rules/1`
 - [ ] `schema::unknown_reference_exits_2`: `bigbrotr schema nope` exits 2 and names the six references
