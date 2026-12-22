@@ -785,3 +785,60 @@ dd ul.seeds { margin-top: var(--s-1); list-style: none; padding: 0; }
 .meter-key .sw.none { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-2); }
 /* the zaps page: the claim of the receipts stays under the title */
 .title + .say.claim { margin-top: var(--s-2); }
+
+/* ---------- the pages of the reader: tiles, the change line, the ranked list, the entry points ---------- */
+/* The change line: a drawn arrow in ink, the percent, "on", the period before and its value. No colour: more is
+   not good or bad here. */
+.sign.ink { color: var(--ink); }
+.chg .sign { margin-right: var(--s-1); }
+/* A tile: a figure with a change line and a small series at the right of its number. Four rows: the label, the
+   number, two lines. A second row of tiles has a hairline over it. */
+.figs.tiles > div { grid-row: span 4; }
+.figs.tiles .fig-num { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s-3); }
+.figs.tiles .fig-num .unit { font-size: var(--text-sm); }
+.tile-s { margin-left: auto; align-self: center; }
+.flag-w { font: 400 var(--text-sm)/var(--lh-sm) var(--font-text); white-space: normal; }
+@media (min-width: 901px) {
+  .figs.tiles > div:nth-child(4n+1) { border-left: 0; padding-left: 0; }
+  .figs.tiles > div:nth-child(n+5) { border-top: var(--hair) solid var(--line); margin-top: var(--s-4); }
+  .figs.tiles.n1 > div, .figs.tiles.n2 > div { border-top: 0; margin-top: 0; }
+}
+/* on a phone a tile is a row: the label at the left, the number at the right, the lines under them */
+@media (max-width: 560px) {
+  .figs.tiles { grid-template-columns: minmax(0, 1fr); }
+  .figs.tiles > div { grid-row: auto; grid-template-rows: none; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--s-3); border-left: 0; padding-left: 0; padding-right: 0; }
+  .figs.tiles > div:nth-child(n+2) { border-top: var(--hair) solid var(--line); margin-top: var(--s-3); }
+  .figs.tiles > div:last-child:nth-child(odd) { grid-column: auto; }
+  .figs.tiles .fig-label { grid-column: 1; align-self: center; margin-bottom: 0; }
+  .figs.tiles .fig-num { grid-column: 2; grid-row: 1; justify-content: flex-end; }
+  .figs.tiles .fig-sub { grid-column: 1 / -1; }
+  .tile-s { display: none; }
+}
+/* the box of the home has its own label over it */
+.ubox-l { display: block; margin-top: var(--s-5); font: 650 var(--text-md)/var(--lh-md) var(--font-text); color: var(--ink); }
+.ubox-l + .ubox { margin-top: var(--s-2); }
+/* the lines under the tiles of the home: yesterday, then the coverage of the month with its meter and its key */
+.home-lines { margin-top: var(--s-5); border-top: var(--hair) solid var(--line); padding-top: var(--s-3); }
+.home-lines > .say { margin: 0 0 var(--s-1); max-width: none; }
+.home-lines > .meter { margin-top: var(--s-2); max-width: 720px; }
+.home-lines > .cap { margin-top: var(--s-2); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); max-width: var(--measure); }
+.home-lines > .src { margin-top: var(--s-3); }
+/* what changed: one sentence a line */
+.changes { list-style: none; padding: 0; margin: 0; }
+.changes > li { max-width: var(--measure); padding: var(--s-1) 0; }
+.changes > li + li { border-top: var(--hair) solid var(--line); }
+/* the entry points: a row of links under one ink rule; on a phone a list, after the charts */
+.home-more { display: flex; flex-direction: column; }
+.entries { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--s-6); margin-top: var(--s-7); border-top: var(--rule) solid var(--rule-ink); }
+.entries > a { padding: var(--s-3) 0; color: var(--ink-2); text-decoration: none; }
+.entries > a > b { color: var(--accent); font-weight: 650; }
+.entries > a:hover > b { text-decoration: underline; }
+.entries > a .sign { color: var(--accent); margin-left: var(--s-1); }
+@media (max-width: 900px) {
+  .entries { grid-template-columns: minmax(0, 1fr); order: 2; }
+  .entries > a + a { border-top: var(--hair) solid var(--line); }
+}
+/* the ranked list: the position before the name, a bar of the share; the bar leaves in the list form */
+.tbl.ranked .pos { display: inline-block; min-width: 2ch; margin-right: var(--s-2); color: var(--muted); text-align: right; }
+.tbl.ranked td.barc { width: 30%; min-width: 72px; vertical-align: middle; }
+.ch-rankbar { display: block; }

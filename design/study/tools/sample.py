@@ -131,9 +131,10 @@ def low_coverage(month):
 # events per created_at month (kind_day); 2026-11 is the count of the coverage resource
 EVENTS_MONTH = {"2025-12": 31_402_118, "2026-01": 44_120_337, "2026-02": 41_904_226, "2026-03": 38_211_904,
                 "2026-04": 47_502_118, "2026-05": 49_811_402, "2026-06": 50_330_117, "2026-07": 52_604_881,
-                "2026-08": 53_902_440, "2026-09": 54_411_093, "2026-10": 57_004_226, "2026-11": COVERAGE_MONTH["events"]}
+                "2026-08": 53_902_440, "2026-09": 54_411_093, "2026-10": 55_973_081, "2026-11": COVERAGE_MONTH["events"]}
 ACTIVE_MONTH = 431_877              # active authors of MONTH (the home shows it)
 ACTIVE_DAY = 61_204                 # active authors of DAY
+EVENTS_DAY = 1_993_155              # events of DAY (kind_day)
 GIFT_WRAP_KEYS = 2_940_117          # keys whose every stored event is a kind 1059 gift wrap
 CITE_CUT = "cut ins ≤ 2026-12-08 · map 14 · imports 1 · config 3c1f9a02e7d4 · schema 9"
 # ---------------------------------------------------------------- relays, relay, coverage, map
@@ -176,7 +177,7 @@ RELAY_ROWS = [
          removals=(1, 380_112), history=("2024-06", 1.0, "ok"), check="4 min", reason=None),
     dict(url="wss://nostr.oxtr.dev", network="clearnet", health="down", rtt=None, cdn=None, software="strfry 1.0.4",
          declared=[11, 77], tested=[11], events_30d=380_118, soh=(34_590, 0.091, (21_100, 12_106, 1_384)),
-         removals=None, history=("2024-04", 0.62, "interrupted"), check="5 min", reason="dns, 4th round in a row"),
+         removals=None, history=("2024-04", 0.62, "interrupted"), check="5 min", reason="dns, since 2026-12-06"),
 ]
 ROW = {r["url"]: r for r in RELAY_ROWS}
 assert all(sum(r["soh"][2]) == r["soh"][0] for r in RELAY_ROWS)

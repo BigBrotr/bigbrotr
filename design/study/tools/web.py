@@ -230,6 +230,59 @@ def figs(items, label="In short", source=None):
     return out + (f'\n<div class="figs-src">{source}</div>' if source else "")
 
 
+def change(share, period=None, before=None):
+    """The change line: the sign in ink, the percent, "on", the period before and its value, so the percent can be
+    checked. No colour: more is not good or bad here. share: now over before, less 1 (0.04 is +4.0 %). With no
+    period (a column whose head names it): the sign and the percent."""
+    up = share >= 0
+    sign = signs.use("arrow-up" if up else "arrow-down", "ink") + f'<span class="sr">{"up" if up else "down"} </span>'
+    tail = f' on {period} <span class="nowrap">({before})</span>' if period else ""
+    return f'<span class="chg">{sign}{pct(abs(share))}{tail}</span>'
+
+
+def change_none(period, before, why="low coverage"):
+    """The line of a change that is not printed: one of the two months is flagged low coverage, so the difference is
+    mostly the collector. The value of the period before stands with the flag, and no percent."""
+    return f'{period}: {before}, {a("/coverage", why)}'
+
+
+def tiles(items, label="The headline numbers"):
+    """Tiles: a figure with its change line and a small series (the home, a statistics page, a kind page).
+    items: dicts with label, num, lines (up to two lines under the number: the change, then one more), spark (the
+    name of a spark chart), flag (words beside the number, as "low coverage")."""
+    cells = []
+    for t in items:
+        num = t["num"].replace('</span> <span class="unit">', '</span><span class="unit">&nbsp;')
+        flag = f'<span class="flag-w">{t["flag"]}</span>' if t.get("flag") else ""
+        sp = f'<span class="tile-s">{chart(t["spark"])}</span>' if t.get("spark") else ""
+        lines = "".join(f'<p class="fig-sub">{x}</p>' for x in t.get("lines", []))
+        cells.append(f'<div><p class="fig-label">{t["label"]}</p><p class="fig-num">{num}{flag}{sp}</p>{lines}</div>')
+    return f'<div class="figs tiles" role="group" aria-label="{esc(label)}">' + "".join(cells) + "</div>"
+
+
+def ranked(head, rows, rest=None, size=""):
+    """A ranked list: the position and the name, the value, the share with a bar, the change or the position before.
+    head: (name, value, change) column heads. rows: (name, value, share, change); rest: the same for the last row,
+    "others", which has no position. The bar of the largest share fills its cell."""
+    top = max(r[2] for r in rows)
+    def bar(share):
+        return (f'<svg class="ch ch-rankbar" width="100%" height="8" aria-hidden="true">'
+                f'<rect x="0" y="0" width="{share / top * 100:.2f}%" height="8" class="bar"/></svg>')
+    body = [[f'<span class="pos d">{i}</span> {nm}', v, pct(sh), bar(sh), ch or ""] for i, (nm, v, sh, ch) in enumerate(rows, 1)]
+    if rest:
+        nm, v, sh, ch = rest
+        body.append([f'<span class="pos"></span> {nm}', v, pct(sh), bar(sh), ch or ""])
+    cols = [C(head[0]), C(head[1], "num", r=True, k=""), C("Share", "num"), C("", cls="barc hide-n", k=""), C(head[2])]
+    return table(cols, body, form="list", size=size, extra_cls="ranked")
+
+
+def entries(items):
+    """The entry points of the home: a row of links, each "Place: what it is for"."""
+    links = "".join(f'<a href="{esc(href(path))}"><b>{place}</b>{(": " + words) if words else ""} {signs.use("arrow-right")}</a>'
+                    for place, words, path in items)
+    return f'<nav class="entries" aria-label="Where to go">{links}</nav>'
+
+
 def facts(rows, cls=""):
     """A list of facts: (key, value[, note]). A value of words is marked with words=True by a 4th item."""
     out = [f'<dl class="facts{(" " + cls) if cls else ""}">']
@@ -441,13 +494,15 @@ def form(action, fields, submit, method="get", extra=""):
 BOX_WORDS = "Event id, npub, relay, kind or #hashtag"      # the placeholder of the box, in the bar and on the home
 
 
-def ubox(value="", disabled=None, big=True):
-    """The universal box: any identifier goes to its page (GET /go?q=)."""
+def ubox(value="", disabled=None, big=True, label=None):
+    """The universal box: any identifier goes to its page (GET /go?q=). label: its words, shown over the field
+    (the home); a page that has the box under its own title keeps the label for a screen reader."""
     dis = " disabled" if disabled else ""
     v = f' value="{esc(value)}"' if value else ""
     note = f'<p class="hint">{disabled}</p>' if disabled else ""
-    return (f'<form class="ubox" action="/go" role="search" aria-label="Open from this page"><label class="sr" for="go-q">An identifier to open</label>'
-            f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
+    lab = (f'<label class="ubox-l" for="go-q">{label}</label>' if label else '<label class="sr" for="go-q">An identifier to open</label>')
+    return ((lab if label else "") + '<form class="ubox" action="/go" role="search" aria-label="Open from this page">' + ("" if label else lab)
+            + f'<input class="field" id="go-q" name="q" type="search"{v}{dis} placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
             f'<button class="btn primary"{dis}>Go</button></form>{note}')
 
 
