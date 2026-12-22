@@ -1403,7 +1403,7 @@ The record of what this installation showed: the DDL and the rule of the table a
 
 | Name | Period | Value | From |
 |---|---|---|---|
-| `events_total`, `content_bytes_total`, `events_on_relays_total` | all time (`start` = 1970-01-01) | the sums of `seen_day` up to the cut | `seen_day` |
+| `events_total`, `content_bytes_total`, `events_on_relays_total` | all time (`start` = 1970-01-01 in the table, NULL in `bb.headline_log`) | the sums of `seen_day` up to the cut | `seen_day` |
 | `authors_total`, `authors_one_event`, `gift_wrap_keys` | all time | the authors, the authors with one stored event, the gift-wrap keys, as of the last month end | `author_dist` |
 | `events_day`, `events_month` | the last ended `created_at` day and the day before; the last ended month and the month before | events whose `created_at` is in the period | `kind_day` |
 | `authors_day`, `authors_week`, `authors_month` | the last ended day, week and month, and the one before each | authors of the period | `active_authors` |
@@ -1765,7 +1765,7 @@ SETTINGS join_use_nulls = 1;
 
 The statistic is named "first live arrival at this host came from R". Of the events that R delivered on a live socket on the day they were first seen (`arrived_live`), `arrived_first` counts those whose first local live arrival, in milliseconds, came from R; at equal milliseconds the lower relay id takes it, as in `day_events`. It is not "R is the fastest relay": the time holds the network distance from this host to each relay, and only relays with a live socket enter ([collect.md#relays](collect.md#relays)). The split by `declared` answers "does an event arrive first on a relay that its author declares".
 
-The step reads `day_events` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
+The step reads `day_events` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#holder-month](#holder-month)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
 
 Release: v0.5
 
