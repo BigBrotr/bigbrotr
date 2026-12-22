@@ -756,11 +756,11 @@ impl governor::Clock for Until {
 /// Start steps 1 to 6 of docs/spec/collect.md#start-stop-crash: the configuration is checked before (step 1); step 2
 /// waits for the tables of this binary (`migrated`), takes the collect lock outside the pause of a prune
 /// (`collect_lock`), then the schema lock in shared mode (`schema`); step 3 is `repair`; step 4 loads the dedupe map;
-/// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the live `pos` from which its actor asks its gap, and the
-/// flag that keeps its live part closed. A resume after a pause runs the same steps, so its map is loaded after the
-/// prune. After step 3 each start, a resume too, writes the `config_log` row of `logged` with its own time
-/// (docs/spec/data.md#small-record): only the holder of the collect lock writes one, so each row is the start of a
-/// period of the record.
+/// the actors dial at 4 opens per second per address in `net::addr` (step 5); for step 6 `stored` gives each relay the
+/// live `pos` from which its actor asks its gap, and the flag that keeps its live part closed. A resume after a pause
+/// runs the same steps, so its map is loaded after the prune. After step 3 each start, a resume too, writes the
+/// `config_log` row of `logged` with its own time (docs/spec/data.md#small-record): only the holder of the collect lock
+/// writes one, so each row is the start of a period of the record.
 async fn start(
     ch: &str,
     pg: &str,
