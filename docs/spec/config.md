@@ -907,7 +907,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0; `name` and `licence` from the next answer and the next export | collect, census |
+| `[identity]` | the `User-Agent` and the kind 0; `name` and `licence` from the next answer and the next export | collect, census; serve from v0.6 (the read commands and `export` read the file at each run) |
 | `memory` | new limits for every service | `config env`, then `docker compose up -d` |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
