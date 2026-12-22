@@ -47,9 +47,10 @@ use super::stages::{self, Decided};
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
-/// W stays this far behind the instant at which no report waits: an actor stamps a frame, admits it (one parse, one
-/// id, one signature check, well under this) and sends the copy. So a copy that is not on the channel yet has a
-/// receive time after W.
+/// W stays this far behind the instant at which no report waits: an actor stamps a frame, admits it on the verify pool
+/// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
+/// for 4,000 parts on 4 threads, `bigbrotr_net::verify`, well under this) and sends the copy. So a copy that is not on
+/// the channel yet has a receive time after W.
 const GRACE_MS: i64 = 1_000;
 /// The map drops the ids that no fill rule holds any more this often (docs/spec/collect.md#dedupe-map).
 const EXPIRE_EVERY_MS: i64 = 60_000;

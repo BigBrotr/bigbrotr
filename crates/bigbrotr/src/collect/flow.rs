@@ -28,7 +28,7 @@ use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::writer::{Ack, ColdBytes};
-use bigbrotr_store::{Error, Store, disk};
+use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -66,11 +66,7 @@ pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
 pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governor::Limits {
     governor::Limits {
         max: d.collect.history_cap,
-        disk_free_min: match disk_free_min {
-            config::DiskFreeMin::Auto => disk::DiskFreeMin::Auto,
-            config::DiskFreeMin::Bytes(b) => disk::DiskFreeMin::Bytes(b),
-            config::DiskFreeMin::Percent(p) => disk::DiskFreeMin::Percent(p),
-        },
+        disk_free_min: disk_free_min.of_store(),
         transfer_per_month: d.transfer_per_month.unwrap_or(0),
     }
 }

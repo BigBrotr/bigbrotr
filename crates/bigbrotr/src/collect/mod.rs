@@ -31,7 +31,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Pool;
@@ -833,9 +833,7 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
     if writer.open_sessions().await? > 0 {
         let now = SystemTime::now();
-        let now_ms = now
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let now_ms = crate::date::unix_ms(now);
         let marked = writer
             .mark_days(&LOCATORS, now_ms - DAY_MS, now_ms + 1, now)
             .await?;
@@ -1036,7 +1034,8 @@ async fn joined(task: JoinHandle<()>) {
     }
 }
 
-/// The end of the chain: `Err(CollectLocked)` when another process holds the collect lock; a panic goes on.
+/// The end of the chain: its error (`CollectLocked` when another process holds the collect lock, `CollectFenced`,
+/// `ProvenanceOffRow`, or the error of the clean-stop mark at its normal end: `chain::run`); a panic goes on.
 fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error> {
     match ended {
         Ok(end) => end,
@@ -1045,7 +1044,8 @@ fn chain_ended(ended: Result<Result<(), Error>, JoinError>) -> Result<(), Error>
     }
 }
 
-/// The chain ended before the stage: while rows can still come, only `CollectLocked` ends it (`chain::run`).
+/// The chain ended before the stage: while rows can still come, only its own error ends it (`CollectLocked`,
+/// `CollectFenced` or `ProvenanceOffRow`: `chain::run`), so an end with none is taken as `CollectLocked`.
 fn lost(ended: Result<Result<(), Error>, JoinError>) -> Ended {
     chain_ended(ended)
         .err()

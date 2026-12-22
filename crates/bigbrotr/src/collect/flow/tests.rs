@@ -23,6 +23,7 @@ use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
 use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
+use bigbrotr_store::disk;
 use bigbrotr_store::governor::{self, Live};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{
