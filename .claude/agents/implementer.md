@@ -26,8 +26,8 @@ touches: do not wait; a red one comes back as a fix.
    each that waits for it: no `Closes` line, `gh issue edit <N>
    --remove-assignee @me`, say why.
 2. A file of another lane, or a file whose lock the issue does not name, must
-   change: do not edit it. Write one comment line on the open issue
-   "Hardening v1.0: <lane>" of that lane; with none open, on the open
+   change: do not edit it. Write one comment line on the unstarted gaps
+   issue of that lane, else on its "Hardening v1.0: <lane>", else on the open
    "Close" issue. A
    RED issue (`... failed`) with no `Lane:` line: its lane is that of the
    path its fix touches.
