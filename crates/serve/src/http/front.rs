@@ -19,6 +19,7 @@ use super::conn::Peer;
 use super::document;
 use super::problem::Problem;
 use super::relay_path;
+use crate::web;
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
 const MAX_TARGET: usize = 8 * 1024;
@@ -135,6 +136,12 @@ impl Caller {
         headers
             .entry(header::CACHE_CONTROL)
             .or_insert(HeaderValue::from_static("no-store"));
+        let html = headers
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
+        if html {
+            web::secure(headers);
+        }
         // Every answer of the API, also one that read nothing: then it is the time of the request.
         if self.api {
             headers.entry(AS_OF).or_insert_with(|| now_ms().into());
@@ -142,14 +149,22 @@ impl Caller {
         response
     }
 
-    /// The problem document as the body of `response`, which has its status and headers.
+    /// The problem as the body of `response`, which has its status and headers: a document for the API, a page for
+    /// every other path.
     fn explain(&self, response: Response, problem: &Problem, id: &str) -> Response {
         let (mut parts, _) = response.into_parts();
-        let body = serde_json::to_vec(&problem.doc(id)).unwrap_or_default();
-        parts.headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/problem+json"),
-        );
+        let doc = problem.doc(id);
+        let (kind, body) = if self.api {
+            let body = serde_json::to_vec(&doc).unwrap_or_default();
+            ("application/problem+json", body)
+        } else {
+            // Until the access rules name the reader of a request, the page offers what everyone may open.
+            let page = web::error::page(&doc, problem.retry_after_s(), web::Reader::default());
+            (web::HTML, page.as_str().as_bytes().to_vec())
+        };
+        parts
+            .headers
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
         parts
             .headers
             .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));

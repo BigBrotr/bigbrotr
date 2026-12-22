@@ -1294,7 +1294,7 @@ Each dependency is other people's code in the hot path, and a shared lockfile is
 | X.509 parser of the census (`ssl` check, `certs`) | `x509-cert` | v0.5 | 7 | Apache-2.0 OR MIT |
 | MMDB reader of the census | `maxminddb` | v0.5 | 3 | ISC |
 | HTTP server stack of serve | `axum` (no default features: http1, tokio, matched-path), on the `hyper` of notify | v0.6 | 7 over `hyper` | MIT |
-| Template engine | `askama` | v0.6 | 10 | MIT OR Apache-2.0 |
+| Template engine | `askama` (no default features: derive, std) | v0.6 | 5 | MIT OR Apache-2.0 |
 | OpenAPI generator | `utoipa` | v0.6 | 2 | MIT OR Apache-2.0 |
 | SOCKS5 client of collect and the census (overlay networks) | `tokio-socks` | v0.5 | 3 | MIT |
 | Regular expressions of the test `schema::no_trail` (a dev-dependency of `store`) | `regex` | v0.2 | 3 (`memchr` and `regex-syntax` are in the tree) | MIT OR Apache-2.0 |

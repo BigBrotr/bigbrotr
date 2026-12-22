@@ -120,6 +120,10 @@ impl Problem {
         problem
     }
 
+    pub(super) fn retry_after_s(&self) -> Option<u32> {
+        self.retry_after_s
+    }
+
     /// The document of this problem as the answer to the request `request_id`.
     pub(super) fn doc(&self, request_id: &str) -> ProblemDoc {
         ProblemDoc {

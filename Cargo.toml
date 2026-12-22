@@ -20,6 +20,8 @@ bigbrotr-net = { path = "crates/net" }
 bigbrotr-query = { path = "crates/query" }
 bigbrotr-replay = { path = "crates/replay" }
 bigbrotr-store = { path = "crates/store" }
+# The pages of serve: templates checked at compile time, each value escaped (DECISIONS.md, "Template engine").
+askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
 # The HTTP router of serve on the hyper below (DECISIONS.md, "HTTP server"). matched-path: the route template of the
 # request log. Without query and json: a filter has one parser, `query::Filter`, and the parameters one strict decoder.
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "matched-path", "tokio"] }

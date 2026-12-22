@@ -1,0 +1,386 @@
+//! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
+//! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
+
+use std::fmt::Write;
+
+use askama::Template;
+
+use super::html::Html;
+
+/// Text of a stranger (a name, a URL, a content) with each character that a reader does not see, or that turns the
+/// line around it, as a visible escape `\u{202e}`. A template still escapes the result.
+pub fn visible(text: &str) -> String {
+    escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
+}
+
+/// The same for a JSON text, with the escape of JSON, so a copy of it is the same value.
+pub(super) fn visible_json(json: &str) -> String {
+    escaped(json, |out, c| write!(out, "\\u{:04x}", u32::from(c)))
+}
+
+/// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
+/// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
+fn escaped(text: &str, escape: impl Fn(&mut String, char) -> std::fmt::Result) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}' | '\u{feff}');
+        if hidden {
+            // A String takes every write.
+            let _ = escape(&mut out, c);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `1,993,155`: the default form of a count.
+pub fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// A value and its unit, which never part at the end of a line.
+#[derive(Template)]
+#[template(
+    source = r#"<span class="q"{% if let Some(title) = title %} title="{{ title }}"{% endif %}>{{ value }}<span class="unit">&nbsp;{{ unit }}</span></span>"#,
+    ext = "html"
+)]
+struct Quantity<'a> {
+    value: &'a str,
+    unit: &'a str,
+    title: Option<&'a str>,
+}
+
+/// A stored or measured value in the mono face.
+#[derive(Template)]
+#[template(source = r#"<span class="d">{{ value }}</span>"#, ext = "html")]
+struct Value<'a> {
+    value: &'a str,
+}
+
+/// `88 ms`.
+pub fn quantity(value: &str, unit: &str) -> Html {
+    Html::of(&Quantity {
+        value,
+        unit,
+        title: None,
+    })
+}
+
+/// `12.4 k`, `24.2 M`, `1.28 billion`, with the exact count in the title: only where the place is short. A count under
+/// 10,000 is as short in full.
+pub fn rounded(n: u64) -> Html {
+    let exact = count(n);
+    // (one unit, its decimals, its word), each up to the count that would read as 1,000 of it
+    for (unit, scale, word, below) in [
+        (1_000, 10, "k", 999_950),
+        (1_000_000, 10, "M", 999_950_000),
+        (1_000_000_000, 100, "billion", u64::MAX),
+    ] {
+        if n < 10_000 {
+            break;
+        }
+        if n >= below && word != "billion" {
+            continue;
+        }
+        let step = unit / scale;
+        let parts = n / step + u64::from(n % step >= step / 2);
+        let places = if scale == 10 { 1 } else { 2 };
+        return Html::of(&Quantity {
+            value: &format!("{}.{:0places$}", count(parts / scale), parts % scale),
+            unit: word,
+            title: Some(&exact),
+        });
+    }
+    Html::of(&Value { value: &exact })
+}
+
+/// A share, from a ratio: one decimal (`97.1 %`); above 0 and under 0.1 % two significant digits (`0.00026 %`), so it
+/// never reads as zero; 0 is `0 %`. A ratio that is no number is `—`: not known.
+pub fn share(ratio: f64) -> Html {
+    match percent(ratio) {
+        Some(value) => quantity(&value, "%"),
+        None => Html::of(&Value { value: "—" }),
+    }
+}
+
+/// The digits of a share.
+fn percent(ratio: f64) -> Option<String> {
+    let v = ratio * 100.0;
+    if !v.is_finite() {
+        return None;
+    }
+    if v == 0.0 {
+        return Some("0".to_owned());
+    }
+    if v.abs() >= 0.1 {
+        return Some(format!("{v:.1}"));
+    }
+    // `3.0e-2` after the rounding to two digits: the exponent says how many decimals show them.
+    let digits = format!("{v:.1e}");
+    let exponent: usize = digits.split_once("e-")?.1.parse().ok()?;
+    Some(format!("{v:.*}", exponent + 1))
+}
+
+#[derive(Template)]
+#[template(
+    source = r##"<span class="chg"><svg class="sign ink" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-{{ way }}"/></svg><span class="sr">{{ way }} </span>{{ size }} on {{ period }} <span class="nowrap">({{ before }})</span></span>"##,
+    ext = "html"
+)]
+struct Change<'a> {
+    way: &'static str,
+    size: Html,
+    period: &'a str,
+    before: Html,
+}
+
+/// The change of a count between two closed periods: the way, the percent, the period before and its value, so a reader
+/// can check the percent. A difference under 1,000, or after a zero, stands in place of a percent.
+pub fn change(now: u64, before: u64, period: &str) -> Html {
+    let difference = now.abs_diff(before);
+    let size = if difference < 1_000 || before == 0 {
+        Html::of(&Value {
+            value: &count(difference),
+        })
+    } else {
+        share(ratio(difference, before))
+    };
+    Html::of(&Change {
+        way: if now >= before { "up" } else { "down" },
+        size,
+        period,
+        before: rounded(before),
+    })
+}
+
+/// `part` of `whole`; 0 of nothing.
+pub(super) fn ratio(part: u64, whole: u64) -> f64 {
+    float(part) / float(whole.max(1))
+}
+
+/// The whole part of a float; a number out of the range of a count is the end of the range that it passed.
+#[allow(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub(super) fn whole(v: f64) -> u64 {
+    v as u64
+}
+
+#[allow(clippy::as_conversions)] // the 53 bits of a float are more digits than a page or a mark shows
+pub(super) fn float(n: u64) -> f64 {
+    n as f64
+}
+
+/// How exact the source of an instant is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum To {
+    /// "as of", a tick: `14:03`.
+    Minute,
+    /// `created_at`: `14:03:11`.
+    Second,
+    /// A measured time: `14:03:11.412`.
+    Milli,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="d"><span class="nowrap">{{ date }}</span> {{ time }}</span><span class="unit utc">&nbsp;UTC</span>"#,
+    ext = "html"
+)]
+struct Instant<'a> {
+    date: &'a str,
+    time: &'a str,
+}
+
+/// `2026-11-28 14:03 UTC`: every instant of a page says UTC and gives the date.
+pub fn instant(ms: i64, to: To) -> Html {
+    Html::of(&Instant {
+        date: &day(ms.div_euclid(DAY_MS)),
+        time: &clock(ms, to),
+    })
+}
+
+/// `created_at` of an event, in seconds. An author can write any number: a time after the year 292 million is shown as
+/// the last one that has a date.
+pub fn created_at(seconds: u64) -> Html {
+    instant(
+        i64::try_from(seconds).map_or(i64::MAX, |s| s.saturating_mul(1000)),
+        To::Second,
+    )
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// The time of the day of an instant.
+pub(super) fn clock(ms: i64, to: To) -> String {
+    let ms = ms.rem_euclid(DAY_MS);
+    let minute = format!("{:02}:{:02}", ms / 3_600_000, ms / 60_000 % 60);
+    match to {
+        To::Minute => minute,
+        To::Second => format!("{minute}:{:02}", ms / 1000 % 60),
+        To::Milli => format!("{minute}:{:02}.{:03}", ms / 1000 % 60, ms % 1000),
+    }
+}
+
+/// `2026-12-08`, from days since 1970-01-01 (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
+pub fn day(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span class="d" title="{{ id }}">{{ head }}…{{ tail }}</span>"#,
+    ext = "html"
+)]
+struct ShortId<'a> {
+    id: &'a str,
+    head: &'a str,
+    tail: &'a str,
+}
+
+/// An id where it is not the subject: `9d2d…f06b`, the full id in the title. A text of up to 12 characters stays whole.
+pub fn short_id(hex: &str) -> Html {
+    let cut = (hex.len() > 12)
+        .then(|| Some((hex.get(..4)?, hex.get(hex.len() - 4..)?)))
+        .flatten();
+    match cut {
+        Some((head, tail)) => Html::of(&ShortId {
+            id: hex,
+            head,
+            tail,
+        }),
+        None => Html::of(&Value { value: hex }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text that a reader sees: the markup without its tags.
+    fn text(html: &Html) -> String {
+        let mut out = String::new();
+        let mut tag = false;
+        for c in html.as_str().chars() {
+            match c {
+                '<' => tag = true,
+                '>' => tag = false,
+                c if !tag => out.push(c),
+                _ => {}
+            }
+        }
+        out.replace("&nbsp;", " ")
+    }
+
+    // Property: each value has the form that the specification gives it, at its limits too. Source of truth: the table
+    // of docs/spec/web.md#conventions, whose examples are the first cases of each list.
+    #[test]
+    fn forms_of_values() {
+        for (n, exact, short) in [
+            (1_993_155, "1,993,155", "2.0 M"),
+            (12_400, "12,400", "12.4 k"),
+            (24_200_000, "24,200,000", "24.2 M"),
+            (1_280_000_000, "1,280,000,000", "1.28 billion"),
+            (0, "0", "0"),
+            (999, "999", "999"),
+            (1_000, "1,000", "1,000"),
+            (9_999, "9,999", "9,999"),
+            (10_000, "10,000", "10.0 k"),
+            (999_949, "999,949", "999.9 k"),
+            (999_950, "999,950", "1.0 M"),
+            (999_949_999, "999,949,999", "999.9 M"),
+            (999_950_000, "999,950,000", "1.00 billion"),
+            (
+                u64::MAX,
+                "18,446,744,073,709,551,615",
+                "18,446,744,073.71 billion",
+            ),
+        ] {
+            assert_eq!(count(n), exact);
+            assert_eq!(text(&rounded(n)), short, "{n}");
+            if short != exact {
+                assert!(rounded(n).as_str().contains(&format!("title=\"{exact}\"")));
+            }
+        }
+        for (ratio, shown) in [
+            (0.971, "97.1 %"),
+            (0.000_002_6, "0.00026 %"),
+            (0.000_3, "0.030 %"),
+            (0.0, "0 %"),
+            (1.0, "100.0 %"),
+            (0.001, "0.1 %"),
+            (0.000_996, "0.10 %"),
+            (0.000_999_9, "0.10 %"),
+            (3.5, "350.0 %"),
+            (f64::NAN, "—"),
+            (f64::INFINITY, "—"),
+        ] {
+            assert_eq!(text(&share(ratio)), shown, "{ratio}");
+        }
+        for (now, before, shown) in [
+            (58_240_000, 56_000_000, "up 4.0 % on 2026-10 (56.0 M)"),
+            (28_000_000, 56_000_000, "down 50.0 % on 2026-10 (56.0 M)"),
+            (1_362, 1_304, "up 58 on 2026-10 (1,304)"),
+            (0, 7, "down 7 on 2026-10 (7)"),
+            (5_000, 0, "up 5,000 on 2026-10 (0)"),
+            (5_000, 5_000, "up 0 on 2026-10 (5,000)"),
+        ] {
+            assert_eq!(text(&change(now, before, "2026-10")), shown);
+        }
+    }
+
+    // Property: an instant is its UTC date and time, to the digit that its source has. Source of truth: `date -u -d
+    // @<seconds>` of GNU date for each number.
+    #[test]
+    fn instants_are_utc() {
+        for (ms, to, shown) in [
+            (1_795_874_591_412, To::Minute, "2026-11-28 14:03 UTC"),
+            (1_795_874_591_412, To::Second, "2026-11-28 14:03:11 UTC"),
+            (1_795_874_591_412, To::Milli, "2026-11-28 14:03:11.412 UTC"),
+            (0, To::Second, "1970-01-01 00:00:00 UTC"),
+            (-1, To::Milli, "1969-12-31 23:59:59.999 UTC"),
+            (951_782_400_000, To::Minute, "2000-02-29 00:00 UTC"),
+        ] {
+            assert_eq!(text(&instant(ms, to)), shown);
+        }
+        assert_eq!(text(&created_at(1_795_874_591)), "2026-11-28 14:03:11 UTC");
+        for seconds in [u64::MAX, u64::MAX / 1000, 9_223_372_036_854_776] {
+            assert!(text(&created_at(seconds)).starts_with("29227"), "{seconds}");
+        }
+    }
+
+    // Property: an id is cut in the middle to 4 and 4 characters with the whole id in the title, and what is no id
+    // stays whole or, with a character of more bytes at the cut, is never cut inside it. Source of truth: "short hex
+    // `9d2d…f06b`" (docs/spec/web.md#conventions).
+    #[test]
+    fn ids_are_short() {
+        let id = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
+        assert_eq!(text(&short_id(id)), "9d2d…f06b");
+        assert!(short_id(id).as_str().contains(&format!("title=\"{id}\"")));
+        assert_eq!(text(&short_id("npub1abc")), "npub1abc");
+        assert_eq!(text(&short_id("ééééééééé")), "éé…éé");
+        assert_eq!(text(&short_id("abcééééééé")), "abcééééééé");
+    }
+}

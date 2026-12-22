@@ -8,10 +8,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+askama.workspace = true
 axum.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-query.workspace = true
-# The etag of a document (docs/spec/api.md#conventions).
+# The etag of a document (docs/spec/api.md#conventions), the address of the static files, the avatar of a key.
 blake3.workspace = true
 clap.workspace = true
 # The random half of a request id.

@@ -14,7 +14,7 @@ Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
 |---|---|
 | Where | Inside the binary, in the `serve` role. Same port, same version, same access rules as the API. No extra Compose service. |
 | HTML | Rendered by the server in Rust with compiled templates (`askama`). Templates auto-escape every value. |
-| Charts | SVG drawn by the server. Every chart has a table with the same numbers on the same page, "The numbers"; `?tables=open` draws every such table open. The geometry of a mark is in SVG attributes (`x="0.63%"`, `width="2.07%"`), never in a `style` attribute: the header of [security.md#output](security.md#output) allows no inline style. The forms and their rules: [#charts](#charts). |
+| Charts | SVG drawn by the server. Every chart has a table with the same numbers on the same page, "The numbers"; `?tables=open` draws every such table open. The geometry of a mark is in SVG attributes (`x="0.63%"`, `width="2.07%"`), never in a `style` attribute: the header of [security.md#output](security.md#output) allows no inline style. The meter, one row of parts, is HTML: the width of a part is a class for each digit of its share in thousandths (`mh-8 mt-7 mu-3`). The forms and their rules: [#charts](#charts). |
 | CSS | One file, built from `design/study/system/` tokens and embedded in the binary. |
 | JavaScript | One embedded file of about 30 lines: it refreshes the status page every 10 s. No other page loads a script, and every page is complete and correct without it ([#no-script](#no-script)). |
 | Copy | A value meant to be copied (the cite line, the signed event, a full id) is selected whole by one click, with CSS `user-select: all`; no script and no copy button. |
@@ -32,7 +32,7 @@ Why server HTML: the interface can never be a different version than the API, it
 
 | Without script a reader has no | The page gives |
 |---|---|
-| exact value under the finger on a chart (a `<title>` needs a pointer) | a direct label on the last, the largest and the smallest value of a series, and "The numbers" one tap away |
+| exact value under the finger on a chart (a `<title>` needs a pointer) | a direct label on the last and the largest value, on a line also on the smallest, and "The numbers" one tap away |
 | sort or filter inside the page | one link per sort and filter; the result is a URL |
 | copy button | one tap selects the whole value (`user-select: all`) |
 | local time | UTC, and on the page of one thing the age against "data as of" |
@@ -587,7 +587,7 @@ Each page says "complete to <insert day>". The form field `as_of` shows the numb
 | relay reach; relay health | a band of days with the lens forms | days | — |
 | receipt amounts (unverified) | columns on buckets that double, the median marked | log buckets | 1 |
 
-Rules of every chart: counts start at zero; nothing is smoothed and no line crosses a gap; a log scale says "log scale"; a time with no data is hatched and named; a colour never works alone (a shape, a lens or a direct label repeats it); time is UTC and the axis says so. No stacked area: an area joins its points with a slope that was not measured, and a gap cannot be drawn inside a stack. At most four lines in one chart; more go to small multiples. A hatched mark with a height is the value of a month with low coverage; a hatched band with no height is no value. A series has a direct label on its last, its largest and its smallest value.
+Rules of every chart: counts start at zero; nothing is smoothed and no line crosses a gap; a log scale says "log scale"; a time with no data is hatched and named; a colour never works alone (a shape, a lens or a direct label repeats it); time is UTC and the axis says so. No stacked area: an area joins its points with a slope that was not measured, and a gap cannot be drawn inside a stack. At most four lines in one chart; more go to small multiples. A hatched mark with a height is the value of a month with low coverage; a hatched band with no height is no value. A line has a direct label on its last, its largest and its smallest value, where the label meets no other one; columns have it on the last and the largest, because a label over the smallest column covers the columns at its sides. A month with low coverage is no point of a line: the step to it is mostly the collector.
 
 Release: v0.6; v0.8; v0.10.
 
