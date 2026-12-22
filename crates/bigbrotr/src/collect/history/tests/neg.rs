@@ -1322,8 +1322,8 @@ async fn have_sample() {
 // open NEG session, collect fetches the bodies of those rows by the sweep and deletes the rows that it can ask of no
 // relay, `wanted` goes below the bound, and NIP-77 sessions start again; none starts before. Two NIP-77 replay relays: A holds 30 events of 2023-11, C holds them too and
 // announces one made-up id that no `REQ` gets (`Hostile::Advertise`). The first role holds both NEG ends, so it fetches
-// nothing, and is killed with 61 rows of A and C on disk; 4 rows of D (written by the test), more than the bound, make
-// 65: three ids that no other relay announced, and the first event. D is `dormant`. The second role closes the open rows `interrupted` and runs with a governor of bound 1 that ticks beside the plan
+// nothing, and is killed with 61 rows of A and C on disk. Then the test writes 4 rows of D, which is `dormant`: three
+// ids that no other relay announced, more than the bound, and the first event. The second role closes the open rows `interrupted` and runs with a governor of bound 1 that ticks beside the plan
 // and gives the runner its `neg`. Hostile: C announces what it never serves: the sweep asks it 3 times, the third
 // failure deletes its row. Restricted: D is asked nothing; its row of the first event goes with the body that A or C
 // serves, and gives D its `neg` sighting. Race: the governor
@@ -1357,15 +1357,6 @@ async fn wanted_above_the_bound() {
         )
         .await
         .unwrap();
-    let alone = [EventId([7; 32]), EventId([8; 32]), EventId([9; 32])];
-    db.store()
-        .want(
-            d,
-            SystemTime::now(),
-            &[&alone[..], &[events[0].id]].concat(),
-        )
-        .await
-        .unwrap();
     let all = || {
         pg_count(
             &db,
@@ -1378,11 +1369,20 @@ async fn wanted_above_the_bound() {
     first.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&first.tapped);
     first
-        .until("both NEG ends held, 65 wanted rows", || async {
-            tapped.lock().unwrap().held.len() == 2 && all().await == 65
+        .until("both NEG ends held, 61 wanted rows", || async {
+            tapped.lock().unwrap().held.len() == 2 && all().await == 61
         })
         .await;
     first.kill().await;
+    let alone = [EventId([7; 32]), EventId([8; 32]), EventId([9; 32])];
+    db.store()
+        .want(
+            d,
+            SystemTime::now(),
+            &[&alone[..], &[events[0].id]].concat(),
+        )
+        .await
+        .unwrap();
     let made_up: Vec<EventId> = made_up(&tapped, &events).into_iter().collect();
     assert_eq!(made_up.len(), 1);
 

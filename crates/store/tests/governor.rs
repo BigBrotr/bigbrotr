@@ -1091,9 +1091,10 @@ async fn first_tick_unreadable_writes_no_row() {
 // Property: the governor counts the `wanted` rows at each tick and, above the bound it was given, holds new NIP-77
 // sessions in the state that collect reads, while its credit still rises from 0: before the rule of #1877 a count above
 // the bound halved the credit at every tick, so it stayed 0 for good. At the bound sessions may start, above it they
-// hold again, each change with its reason in the row; a tick that cannot read the engines holds them.
+// hold again, each change with its reason in the row; a tick that cannot read the engines holds them. The row carries
+// the bound of the tick, and the tick of a job, which knows no PostgreSQL share, keeps that of the last collect.
 // Source of truth: the `wanted` rows the test writes and deletes by SQL, the `governor` row by SQL, the bound the test
-// sets (`with_wanted_max`, as a test of collect lowers it), docs/spec/flow.md#governor.
+// sets (`with_wanted_max`, as collect sets the one of its share), docs/spec/flow.md#governor.
 #[tokio::test]
 async fn wanted_above_the_bound_holds_nip77() {
     let db = TempDb::new().await;
@@ -1112,8 +1113,14 @@ async fn wanted_above_the_bound_holds_nip77() {
     assert_eq!(held.neg, Neg::Hold);
     // From at least 5% of the cap, a hot tick of the shared engine halves it to 2.5% at the lowest: never to 0.
     assert!(held.credit > 0 && pool.credit().get() == held.credit);
+    let bound = |r: &row::Governor| r.stages["store"]["wanted_max"].as_u64();
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.wanted, 11);
+    assert_eq!((r.wanted, bound(&r)), (11, Some(10)));
+    // No process holds the collect lock: the go-ahead of a job is a tick of its own.
+    gov::go_ahead(db.store(), DiskFreeMin::Bytes(0)).await;
+    let job = row::read(db.postgres()).await.unwrap().unwrap();
+    assert!(job.at > r.at);
+    assert_eq!((job.wanted, bound(&job)), (11, Some(10)));
 
     let last = [wanted::Key { id: id(10), relay }];
     assert_eq!(wanted::delete_in(db.postgres(), &last).await.unwrap(), 1);
@@ -2255,7 +2262,9 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({"record_bytes": record, "volume_bytes": volume, "disk_free_min_bytes": 0})
+        serde_json::json!({
+            "record_bytes": record, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": WANTED_MAX
+        })
     );
     assert_eq!(month_of_row(&db).await.used, 7 * MB);
 
