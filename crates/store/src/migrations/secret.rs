@@ -355,6 +355,20 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    // Property (race): a file whose mode changes from 0600 to 0644 after the check of its path is the same file at the
+    // open, and is refused by the mode it has then. Source of truth: docs/spec/security.md#secrets ("not readable by
+    // group or others"); the modes set here.
+    #[test]
+    fn mode_changed_after_the_check_is_refused() {
+        let dir = folder("chmod");
+        let path = file(&dir, "secret", MARKER, 0o600);
+        let checked = std::fs::metadata(&path).unwrap();
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        let why = read_checked(&path, &checked, checked.uid()).unwrap_err();
+        assert!(matches!(why, Refused::Mode(0o644)), "{why:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     // Property (race): the path names another file at the open than at the check, a regular file or a FIFO put there
     // in between, and the read is refused before a byte is read; the FIFO does not block the open (no writer ever
     // opens it, so a blocking open would never return). Source of truth: the facts of the files written here; FIFO
