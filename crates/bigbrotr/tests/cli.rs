@@ -302,17 +302,17 @@ const MARKER: &str = "s3cret-marker";
 // Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
-// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
-// to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output, and
-// with `ch_reader_public` missing; and without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
-// it exits 0 with nothing on stderr, and once more with nothing pending: each run sets the password of each user once,
-// and collect, census, reader and reader_public log in with the password of their file. Restricted: after the step each user has the
-// grants of docs/spec/code.md#roles and no more: collect inserts into checks and not into relay_state_log, census into
-// checks and not into events, reader and reader_public read and insert nothing, and none creates a user. Sources of truth:
-// docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`, "at every start"), docs/spec/cli.md#exit-codes
-// (2), the ledger of migrate, ClickHouse's own system.query_log of this database, the migration files, and the logins
-// and grants that the engine enforces. Each valid file holds the password that the shared engine already gives the
-// users, so no other test loses its login.
+// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link to that file,
+// and an empty file (hostile), each named by its rule and with no byte of the file in any output, and with
+// `ch_reader_public` missing; and without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader`
+// a link to a file of mode 0600) it exits 0 with nothing on stderr, and once more with nothing pending: each run sets
+// the password of each user once, and collect, census, reader and reader_public log in with the password of their file.
+// Restricted: after the step each user has the grants of docs/spec/code.md#roles and no more: collect inserts into
+// checks and not into relay_state_log, census into checks and not into events, reader and reader_public read and insert
+// nothing, and none creates a user. Sources of truth: docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`,
+// "at every start"), docs/spec/cli.md#exit-codes (2), the ledger of migrate, ClickHouse's own system.query_log of this
+// database, the migration files, and the logins and grants that the engine enforces. Each valid file holds the password
+// that the shared engine already gives the users, so no other test loses its login.
 #[tokio::test]
 async fn migrate_sets_each_user_from_its_file() {
     let db = TempDb::unmigrated().await;

@@ -831,12 +831,12 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // Property: for collect, day d closes only at a `batch` row of collect with `ins` > d or while the clean-stop mark is
 // set. Where collect never ran the mark is set, so the days of a finished import close as they end, and d is closed at
 // d + 1. With the mark false, d stays open while collect has no such row, with the collect lock held and with it free
-// (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a day that
-// no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is open
-// again. A day that has not ended is never closed. A running import holds its own job lock and keeps the day open the
-// same way. The days come oldest first, from the first insert day of the record, and a checked day is not given
-// again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here
-// on chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
+// (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
+// day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
+// open again. A day that has not ended is never closed. A running import holds its own job lock and keeps the day open
+// the same way. The days come oldest first, from the first insert day of the record, and a checked day is not given
+// again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on
+// chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
 async fn day_closure() {
     let db = TempDb::new().await;
