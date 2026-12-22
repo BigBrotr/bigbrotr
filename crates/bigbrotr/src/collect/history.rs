@@ -783,7 +783,15 @@ impl Runner {
                 .and_then(|p| u64::try_from(p).ok())
                 .into_iter()
                 .chain(self.pos.get(&relay).copied())
-                .min();
+                .min()
+                // A failed window held the cursor back before a restart (`Ladder::failed_above`): a session covered a
+                // window that no live recovery asked, and moved nothing. The range goes up to the clock again, also when
+                // an older window was refused.
+                .or_else(|| {
+                    let asked = recovered.get(&relay).map_or(&[][..], Vec::as_slice);
+                    let walked = |w: &Window| !asked.iter().any(|r| holds(r, w));
+                    covered.get(&relay)?.iter().any(walked).then_some(clock)
+                });
             if let Some(c) = cursor {
                 self.pos.insert(relay, c);
             }
@@ -852,7 +860,13 @@ impl Runner {
         self.parts
             .tally
             .history(inputs.relays.iter().map(|r| r.id).collect(), left, &holding);
-        inputs.relays.retain(|r| asked.contains(&r.id));
+        let mut relays = std::mem::take(&mut inputs.relays);
+        relays.retain(|r| asked.contains(&r.id));
+        for r in &mut relays {
+            self.ladder
+                .turn(r, &inputs, u64::try_from(now_ms).unwrap_or(0));
+        }
+        inputs.relays = relays;
         for step in self.windows_of(&mut inputs).await? {
             if let Assign::History {
                 relay,
@@ -1181,10 +1195,7 @@ impl Runner {
             let mut set = match held {
                 Some(set) => set,
                 // The plan's window was loaded before this relay had a session in it.
-                None => {
-                    let (store, map) = (&self.parts.store, &self.parts.map);
-                    relay_set(store, map, window, relay, self.setup.provenance).await?
-                }
+                None => relay_set(&self.parts.store, window, relay).await?,
             };
             if let Some(kinds) = &self.setup.kinds {
                 // The map holds the kind of each id of a loaded window; an id of no known kind stays, as before.
@@ -1469,20 +1480,20 @@ impl Runner {
                     started_ms: e.started_ms,
                 });
         }
+        let low = self
+            .refused
+            .get(&run.relay)
+            .into_iter()
+            .flatten()
+            .map(|r| r.top)
+            .chain(self.refused_low.get(&run.relay).copied())
+            .min();
+        let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
         if covered {
             self.written.entry(run.relay).or_default().push(e.window);
             // The cursor moves only down, to the bottom of a written window that starts below the top of the range:
             // a session on a recovery window at or above it moves nothing (docs/spec/collect.md#recovery-windows).
-            let low = self
-                .refused
-                .get(&run.relay)
-                .into_iter()
-                .flatten()
-                .map(|r| r.top)
-                .chain(self.refused_low.get(&run.relay).copied())
-                .min();
-            let top = plan::top(self.pos.get(&run.relay).copied(), low, unix_s(self.now));
-            if e.window.t_from < top {
+            if e.window.t_from < top && !self.ladder.failed_above(run.relay, e.window, top) {
                 self.pos.insert(run.relay, e.window.t_from);
                 moves.push(CursorMove {
                     relay: run.relay,
@@ -1492,6 +1503,12 @@ impl Runner {
                     wanted: Vec::new(),
                 });
             }
+        } else if matches!(e.status, Status::Violation | Status::Inconsistent)
+            && run.window.t_to <= top
+        {
+            // The range of a relay with no cursor ends at its first session (docs/spec/collect.md#history-asks): with
+            // no top in RAM, the seconds since would be a window to ask at each step, before the failed one.
+            self.pos.entry(run.relay).or_insert(run.window.t_to);
         }
         tracing::info!(
             relay = run.relay.0,
@@ -1524,6 +1541,7 @@ impl Runner {
                 ladder::End {
                     at_ms,
                     status,
+                    asked: run.window,
                     covered,
                     own_close: run.own_close,
                     spread,
@@ -1569,6 +1587,7 @@ impl Runner {
             ladder::End {
                 at_ms,
                 status: Status::Violation,
+                asked: Window::EMPTY,
                 covered: false,
                 own_close: false,
                 spread,
@@ -1862,7 +1881,7 @@ impl Checker {
             return Ok(Vec::new());
         }
         let window = check.stretch.window;
-        let known = relay_set(&self.store, &self.map, window, check.relay, true).await?;
+        let known = relay_set(&self.store, window, check.relay).await?;
         let map = super::admit::read_map(&self.map);
         let seed = self.spread.hash_one((check.session.0, window.t_from));
         Ok(spot::missing_known(
@@ -1875,8 +1894,8 @@ impl Checker {
 }
 
 /// The spans that `relay_set` reads `window` in, in order: each `KNOWN_READ_S` long, or 1/`KNOWN_READS` of a longer
-/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so a
-/// read holds the ids of one day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
+/// window, so the reads of a window are at most `KNOWN_READS`, whatever its length. Every month is read by days, so no
+/// read is longer than one of a day; the window before 2020 (`plan::month`), 18,262 days that hold 1,026,522 ids in the
 /// corpus, fewer than its worst day, is read in 32 spans: a read for each day kept the runner on empty reads for
 /// most of a minute.
 fn read_spans(window: Window) -> impl Iterator<Item = Window> {
@@ -1902,7 +1921,7 @@ fn read_length(window: Window) -> u64 {
 }
 
 /// The most that sessions in the open window `w` read beside it at once: two reads of `relay_set`, one for the start of
-/// a session and one for a spot check, each with the list of the densest span of `density`.
+/// a session and one for a spot check, each of the densest span of `density`, as if one relay gave every id of it.
 fn beside(density: &[(Window, u64)], w: Window) -> u64 {
     let length = read_length(w);
     let starts = density
@@ -1919,26 +1938,18 @@ fn beside(density: &[(Window, u64)], w: Window) -> u64 {
     (densest / (ENTRY + LISTED) * LISTED).saturating_mul(2)
 }
 
-/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set,
-/// from one read of each span of `read_spans`, which closes at once. A read holds every id of its span, of any relay,
-/// until it returns (48 B each, docs/spec/collect.md#dedupe-map), one read at a time: at most two run at once, one of
-/// the runner and one of its `Checker`. The set holds 40 B per id of the relay. The ids enter the map, where the
-/// plan's window that covers them keeps them anyway. With provenance `off`: every id of the window.
+/// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: its local set, from
+/// one read of each span of `read_spans`, which gets the rows of this relay alone (`dedupe::relay_ids`), 40 B per id. At
+/// most two run at once, one of the runner and one of its `Checker`. Only with provenance `all`: with `off` the set of
+/// each relay is every id of the open window, which the map holds.
 async fn relay_set(
     store: &Store,
-    map: &SharedMap,
     window: Window,
     relay: RelayId,
-    provenance: bool,
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
     let mut set = Vec::new();
     for span in read_spans(window) {
-        let read =
-            dedupe::Window::read(store, span.t_from, span.t_to, &[relay], provenance).await?;
-        let mut map = super::admit::write_map(map);
-        let id = map.load_window(read);
-        set.extend(map.local_set(id, relay).unwrap_or_default());
-        map.close_window(id);
+        set.extend(dedupe::relay_ids(store, span.t_from, span.t_to, relay).await?);
     }
     Ok(set)
 }

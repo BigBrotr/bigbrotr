@@ -2444,6 +2444,7 @@ async fn broad_flag_after_restart() {
 
 mod asks;
 mod endpoints;
+mod failed;
 mod line;
 mod months;
 mod neg;

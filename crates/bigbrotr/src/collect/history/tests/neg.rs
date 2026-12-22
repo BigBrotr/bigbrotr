@@ -230,8 +230,9 @@ async fn unserved_race_end_to_end() {
 // `neg` sighting of the id whose body comes on another relay only at its end, fetches each other body from its relay,
 // and ends `ok` with `missing` 0. The failed sessions get no `neg` sighting. R and V hold 3 events of 2023-11, none in
 // the record; Q holds them out of its NIP-77 set and serves on its live socket what the test publishes. The tap gives
-// the stage the first NEG end of R as `inconsistent` and of V as `violation`, whose wait of 15 min, at 1 s of plan time
-// a step, outlasts the test. Race, each step set by a fact (#1886; the order of the review of #1897, round 2): the
+// the stage the first NEG end of R as `inconsistent` and the first two of V as `violation`. The clock of the plan then
+// moves on by 20 min, past the wait of both, 15 min ± 20%; the second wait of V, 30 min ± 20%, at 1 s of plan time a
+// step, outlasts the test. Race, each step set by a fact (#1886; the order of the review of #1897, round 2): the
 // chain is held from the start; R's second session wants the same 3 ids and the tap holds its end, which the actor
 // sends after the stage wrote its rows and answered its samples; the chain goes on, and the final rows of the failed
 // sessions are in the record; then the first event is published on Q, and Q's sighting of it is in the record, which
@@ -258,16 +259,26 @@ async fn failed_delete_races() {
     let (r, v, q) = (relays[0].0, relays[1].0, relays[2].0);
     let wiring = Wiring {
         step_s: 1,
-        fail_first: vec![(r, Status::Inconsistent), (v, Status::Violation)],
+        fail_first: vec![
+            (r, Status::Inconsistent),
+            (v, Status::Violation),
+            (v, Status::Violation),
+        ],
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     role.hold_chain.send_replace(true);
     role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
-    role.until("V's failed end passed, R's second end held", || async {
+    let failed = |t: &Tapped| t.ended.iter().filter(|e| e.1 != Status::Ok).count();
+    role.until("the first failed ends of R and V", || async {
+        failed(&tapped.lock().unwrap()) == 2
+    })
+    .await;
+    role.skip(20 * 60);
+    role.until("V's second failed end, R's second end held", || async {
         let t = tapped.lock().unwrap();
-        t.fail_first.is_empty() && t.need.len() == 3 && t.held.len() == 1
+        failed(&t) == 3 && t.need.len() == 4 && t.held.len() == 1
     })
     .await;
     let ids: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
@@ -277,9 +288,11 @@ async fn failed_delete_races() {
     assert_eq!(wanted_rows(&db, r).await, 3);
     role.hold_chain.send_replace(false);
     role.until("the final rows of the failed sessions", || async {
-        let failed = |rows: Vec<(String, u64, u64)>, status| rows.iter().any(|(s, ..)| s == status);
-        failed(neg_rows(&db, r).await, "inconsistent")
-            && failed(neg_rows(&db, v).await, "violation")
+        let failed = |rows: Vec<(String, u64, u64)>, status, n| {
+            rows.iter().filter(|(s, ..)| s == status).count() == n
+        };
+        failed(neg_rows(&db, r).await, "inconsistent", 1)
+            && failed(neg_rows(&db, v).await, "violation", 2)
     })
     .await;
     source_reconciled(&mut role, &db, q).await;
@@ -310,7 +323,7 @@ async fn failed_delete_races() {
 
     let (status, _, missing, unserved) = november_neg(&db, r).await.unwrap();
     assert_eq!((status.as_str(), missing, unserved.as_str()), ("ok", 0, ""));
-    for (relay, failed) in [(r, "inconsistent"), (v, "violation")] {
+    for (relay, failed) in [(r, vec!["inconsistent"]), (v, vec!["violation"; 2])] {
         let rows = neg_rows(&db, relay).await;
         let statuses: Vec<&str> = rows.iter().map(|(s, _, _)| s.as_str()).collect();
         assert_eq!(
@@ -318,8 +331,8 @@ async fn failed_delete_races() {
                 .into_iter()
                 .filter(|s| *s != "ok")
                 .collect::<Vec<_>>(),
-            [failed],
-            "the first session only"
+            failed,
+            "no other session failed"
         );
     }
     // R's second session announced the first id, whose body came while it waited for its end: its sighting.
