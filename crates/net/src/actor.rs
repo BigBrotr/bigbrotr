@@ -13,7 +13,9 @@
 //! The bandwidth budget of the history reads (`crate::bandwidth`), and the count of the bytes read per method. The
 //! status snapshot of the relay for collect's status row (`status`, `Handle::status`), with the wait of a history
 //! request for its host (`Status::host_wait`). The checks of every copy on the verify pool of the process
-//! (`Shared::verify`). AUTH comes with a later issue.
+//! (`Shared::verify`). With `Shared::auth`, NIP-42 AUTH after a refused read (`crate::auth`): a live `REQ`, a recovery
+//! or a history walk that the relay refused with `auth-required:` or `restricted:` goes out once more, as a new
+//! session with `access = auth`, after the one `AUTH` of its socket got `OK true`.
 
 mod history;
 mod live;
@@ -27,13 +29,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
+use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
-    Access, Class, EventId, KindPolicy, Method, Received, RelayId, SessionId, Window,
+    Access, Class, Event, EventId, Kind as EventKind, KindPolicy, Level, Method, Received, RelayId,
+    SessionId, Window, parse,
 };
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -119,6 +124,9 @@ pub struct SessionOpen {
     pub filter: String,
     /// Unix milliseconds: for `live` the start of the covered arrival time.
     pub started_ms: i64,
+    /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
+    /// one, and its end came before. `None` for every other session.
+    pub retries: Option<SessionId>,
 }
 
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
@@ -186,13 +194,21 @@ pub enum Report {
         need: u64,
         have: u64,
     },
+    /// A copy of a kind at `skip` that no NIP-77 set may hide: not an ephemeral kind, which no relay stores. Its
+    /// signature and its id are not checked: collect holds the id 48 h as skipped only when it is the SHA-256 of the
+    /// content (docs/spec/collect.md#dedupe-map, fill rule 4), so a NIP-77 session does not fetch it again.
+    Skipped(Skipped),
     /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
     /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
     /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send, credit
     /// 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut.
     /// `refused`: a refusal or a host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed
     /// nothing (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an
-    /// answered id is in none. No `Fetched` after `stop`.
+    /// answered id is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
+    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
+    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
+    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
+    /// requests after it `unsent`. No `Fetched` after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -200,6 +216,8 @@ pub enum Report {
         unsent: Vec<EventId>,
         refused: bool,
         budget: bool,
+        rejected: BTreeMap<String, u32>,
+        violation: bool,
     },
     /// The relay refused us (docs/spec/collect.md#backoff); `retry_after_s` is its own wait, when it gave one.
     Refused {
@@ -249,6 +267,16 @@ pub enum Report {
 /// Bounded: a full channel stops the reads of the actor.
 pub type Sink = mpsc::Sender<Report>;
 
+/// A copy of a kind at `skip` (`Report::Skipped`), with the permit of the bytes it was read in.
+#[derive(Debug)]
+pub struct Skipped {
+    pub relay: RelayId,
+    pub session: SessionId,
+    pub event: Event,
+    pub recv_ms: i64,
+    pub permit: Permit,
+}
+
 /// The ids of the three samples of a NIP-77 session that collect gives on the reply of `Report::Samples`
 /// (docs/spec/collect.md#spot-checks): at most 20 each, random, none of a kind of the restricted set. The actor asks
 /// the first 20 of each list, the most that the reservation of the session covers.
@@ -268,7 +296,8 @@ pub struct Samples {
 pub struct Dial {
     pub relay: RelayId,
     pub kind: Kind,
-    /// Unix milliseconds at the start of the dial: the `at` of the row.
+    /// Unix milliseconds when the table counted the connection (`dial::Dialed::at_ms`), or at the start of a dial
+    /// that failed before that: the `at` of the row.
     pub at_ms: i64,
     /// The open sockets of the process to relays of the relay's host when the dial started (`Table::host_sockets`).
     pub host_sockets: usize,
@@ -292,6 +321,9 @@ pub struct Unopened {
     /// Empty but for an HTTP answer other than `101`.
     pub kept: Kept,
     pub phases: Phases,
+    /// The address that the dial reached before it failed (`dial::Failed::peer`); `None` when TCP failed or was
+    /// never tried.
+    pub peer: Option<SocketAddr>,
 }
 
 /// The first answer of a live `REQ`, for the `read` row of collect (docs/spec/census.md#health-evidence).
@@ -411,6 +443,13 @@ pub struct Shared<R> {
     /// the deliveries of its sockets (`Report::Delivered`): collect's evidence for the census, from v0.3
     /// (docs/spec/collect.md#backoff). `false`: none of the three.
     pub evidence: bool,
+    /// The key that answers a NIP-42 challenge after the relay refused a read with `auth-required:` or `restricted:`
+    /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
+    /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
+    /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
+    /// that collect asked. A NIP-77 session, a body fetch and the probe answer no challenge: no `CLOSED` ends one of
+    /// them `refused_auth`.
+    pub auth: Option<Arc<Signer>>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -428,6 +467,7 @@ impl<R> Clone for Shared<R> {
             bandwidth: self.bandwidth.clone(),
             samples: self.samples,
             evidence: self.evidence,
+            auth: self.auth.clone(),
         }
     }
 }
@@ -501,7 +541,8 @@ impl Handle {
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
-    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come.
+    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts
+    /// of the copies that it did not keep.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
@@ -565,21 +606,31 @@ impl Handle {
     }
 }
 
-/// Starts the actor of `relay`. `gap_from_ms`: the start of the relay's oldest live gap that no recovery answered (its
-/// live `pos` after a restart); its first live subscription asks the gap from there, and the final row of each live
-/// session and recovery reports the start that it leaves (docs/spec/collect.md#live, "Recovery after a gap").
-/// `pool`: the byte permits of the process; each message read takes one before it is parsed. With a policy that keeps
-/// no kind only the history part runs, as in `spawn_probe`: live would ask `"kinds":[]`, which some relays read as
-/// every kind, so there is no live subscription and no live socket, and the gap start stays as it came.
+/// What collect stored of a relay, which its actor starts from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    /// The start of the relay's oldest live gap that no recovery answered (its live `pos` after a restart): the first
+    /// live subscription asks the gap from there (docs/spec/collect.md#live, "Recovery after a gap").
+    pub gap_from_ms: Option<i64>,
+    /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
+    /// (docs/spec/collect.md#class).
+    pub broad_filters_refused: bool,
+}
+
+/// Starts the actor of `relay` from what collect `stored` of it. The final row of each live session and recovery
+/// reports the gap start that it leaves (docs/spec/collect.md#live, "Recovery after a gap"). `pool`: the byte permits
+/// of the process; each message read takes one before it is parsed. With a policy that keeps no kind only the history
+/// part runs, as in `spawn_probe`: live would ask `"kinds":[]`, which some relays read as every kind, so there is no
+/// live subscription and no live socket, and the gap start stays as it came.
 pub fn spawn<R: Resolve + Send + Sync + 'static>(
     relay: RelayId,
     url: RelayUrl,
-    gap_from_ms: Option<i64>,
+    stored: Stored,
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
 ) -> Handle {
-    start(relay, url, shared, pool, sink, Parts::Both { gap_from_ms })
+    start(relay, url, shared, pool, sink, Parts::Both(stored))
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
@@ -598,10 +649,8 @@ pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(
 
 /// The parts of an actor that `start` runs.
 enum Parts {
-    /// The live part, with the start of the relay's gap, and the history part.
-    Both {
-        gap_from_ms: Option<i64>,
-    },
+    /// The live part, from what collect stored of the relay, and the history part.
+    Both(Stored),
     History,
 }
 
@@ -620,7 +669,18 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
-    let status = Arc::new(watch::channel(status::Status::new(shared.clock.unix_ms())).0);
+    let skips_stored = (0..=u16::MAX)
+        .map(EventKind)
+        .any(|k| shared.policy.level(k) == Level::Skip && k.class() != Some(KindClass::Ephemeral));
+    let mut first = status::Status::new(shared.clock.unix_ms());
+    let broad = match parts {
+        Parts::Both(stored) if stored.broad_filters_refused => {
+            first.broad_filters_refused = Some(true);
+            true
+        }
+        Parts::Both(_) | Parts::History => false,
+    };
+    let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
     let ctx = Ctx {
         relay,
@@ -628,9 +688,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
         shared,
         pool,
         sink,
-        broad: Arc::new(watch::channel(false).0),
+        broad: Arc::new(watch::channel(broad).0),
         kinds,
         history_kinds,
+        skips_stored,
         status: Arc::clone(&status),
     };
     let history = History::new(
@@ -641,8 +702,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
         control.subscribe(),
     );
     let actor = match parts {
-        Parts::Both { .. } if ctx.kinds.asked().is_some_and(|k| k.is_empty()) => None,
-        Parts::Both { gap_from_ms } => Some(Actor::new(ctx, stopped, controls, gap_from_ms)),
+        Parts::Both(_) if ctx.kinds.asked().is_some_and(|k| k.is_empty()) => None,
+        Parts::Both(stored) => Some(Actor::new(ctx, stopped, controls, stored.gap_from_ms)),
         Parts::History => None,
     };
     let task = tokio::spawn(async move {
@@ -681,6 +742,9 @@ struct Ctx<R> {
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
     /// (`Kinds::history`).
     history_kinds: Arc<Kinds>,
+    /// The policy keeps some kind at `skip` that is not ephemeral: each copy of one goes to collect
+    /// (`Report::Skipped`). With none, no copy at `skip` is parsed again.
+    skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
 }
@@ -696,6 +760,7 @@ impl<R> Clone for Ctx<R> {
             broad: Arc::clone(&self.broad),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
+            skips_stored: self.skips_stored,
             status: Arc::clone(&self.status),
         }
     }
@@ -704,6 +769,8 @@ impl<R> Clone for Ctx<R> {
 /// One session while it runs.
 struct Running {
     id: SessionId,
+    /// `SessionOpen::retries`.
+    retries: Option<SessionId>,
     access: Access,
     method: Method,
     filter: Filter,
@@ -713,6 +780,9 @@ struct Running {
     /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
     /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
+    /// The levels of admission: `Shared::policy`, but in a spot check of the probe, whose copies pass the full
+    /// verification whatever their kind (`history::probe`).
+    policy: Arc<KindPolicy>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
@@ -730,6 +800,10 @@ struct Running {
     /// `neg`: the size of the relay's set for the window, summed over its pieces.
     remote_ids: u64,
     rejected: BTreeMap<String, u32>,
+    /// `Ctx::skips_stored`.
+    skips_stored: bool,
+    /// The last copy of a stored kind at `skip` that `admit` read, until the caller takes it (`Ctx::skip`).
+    skip: Option<Skipped>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
     span: Span,
@@ -778,7 +852,9 @@ impl Running {
     /// of its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
     /// session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller counts
     /// (`skipped`): a walk reads the copies of its boundary second twice and counts each once
-    /// (docs/spec/collect.md#req-walk, rule 2). The caller counts an admitted copy in `found` when it keeps it.
+    /// (docs/spec/collect.md#req-walk, rule 2). The caller counts an admitted copy in `found` when it keeps it. A copy
+    /// of a stored kind at `skip` waits in `skip` with its permit for the caller to report it (`Ctx::skip`): it is
+    /// parsed again on the verify pool for it, as `Reject::Skipped` holds no kind and no content.
     async fn admit<R>(
         &mut self,
         r: Received,
@@ -786,18 +862,39 @@ impl Running {
     ) -> Result<Result<(Admitted, Permit), Reject>, ()> {
         self.received += 1;
         let limits = &shared.limits;
-        let (policy, fingerprints) = (Arc::clone(&shared.policy), Arc::clone(&shared.fingerprints));
+        let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
-        let (r, verdict) = shared
+        let skips = self.skips_stored;
+        let (r, verdict, skipped) = shared
             .verify
             .run(move || {
                 let verdict = admit(&r, &policy, max_event_size, &*fingerprints);
-                (r, verdict)
+                // An ephemeral copy never: no NIP-77 set lists one, and they come at about 31 M a day.
+                let skipped = match verdict {
+                    Err(Reject::Skipped { .. }) if skips => parse(&r.raw)
+                        .ok()
+                        .map(|p| p.event)
+                        .filter(|e| e.kind.class() != Some(KindClass::Ephemeral)),
+                    _ => None,
+                };
+                (r, verdict, skipped)
             })
             .await;
         let reject = match verdict {
-            Err(reject) if !matches!(reject, Reject::Skipped { .. }) => reject,
-            verdict => return Ok(verdict.map(|copy| (copy, r.permit))),
+            Ok(copy) => return Ok(Ok((copy, r.permit))),
+            Err(skip @ Reject::Skipped { .. }) => {
+                if let Some(event) = skipped {
+                    self.skip = Some(Skipped {
+                        relay: r.relay,
+                        session: r.session,
+                        event,
+                        recv_ms: r.recv_ms,
+                        permit: r.permit,
+                    });
+                }
+                return Ok(Err(skip));
+            }
+            Err(reject) => reject,
         };
         let key = match reject {
             Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
@@ -823,9 +920,16 @@ impl Running {
 }
 
 impl<R> Ctx<R> {
-    /// A session that runs and counts from `at`, with no row of its own yet, no window and no `start` note; its row
-    /// notes the kinds of its method (`Running::kinds`).
-    fn running(&self, id: SessionId, method: Method, filter: Filter, at: i64) -> Running {
+    /// A session that runs and counts from `at` with `access`, with no row of its own yet, no window and no `start`
+    /// note; its row notes the kinds of its method (`Running::kinds`).
+    fn running(
+        &self,
+        id: SessionId,
+        access: Access,
+        method: Method,
+        filter: Filter,
+        at: i64,
+    ) -> Running {
         let span = tracing::info_span!(
             "session",
             id = id.0,
@@ -838,11 +942,12 @@ impl<R> Ctx<R> {
         };
         Running {
             id,
-            // AUTH comes at v0.5: every session reads anonymously.
-            access: Access::Anon,
+            retries: None,
+            access,
             method,
             filter,
             kinds: Arc::clone(kinds),
+            policy: Arc::clone(&self.shared.policy),
             start: None,
             message_limit: false,
             saturated: Vec::new(),
@@ -856,6 +961,8 @@ impl<R> Ctx<R> {
             invalid: 0,
             remote_ids: 0,
             rejected: BTreeMap::new(),
+            skips_stored: self.skips_stored,
+            skip: None,
             sent: None,
             span,
         }
@@ -871,6 +978,7 @@ impl<R> Ctx<R> {
             method: s.method,
             filter: s.filter_json(),
             started_ms: s.started_ms,
+            retries: s.retries,
         })
     }
 
@@ -923,6 +1031,15 @@ impl<R> Ctx<R> {
     async fn report(&self, r: Report) {
         // A closed sink means collect stops: the read loops see it and end.
         let _ = self.sink.send(r).await;
+    }
+
+    /// The copy of a stored kind at `skip` that `Running::admit` read, if any (`Running::skip`), goes to collect. The
+    /// caller takes it from the session after each `admit` and passes it only for a copy that goes to collect: a
+    /// probe step, which sends nothing to collect, drops it.
+    async fn skip(&self, skipped: Option<Skipped>) {
+        if let Some(skipped) = skipped {
+            self.report(Report::Skipped(skipped)).await;
+        }
     }
 
     /// `answer` of the relay, when it is a refusal (docs/spec/collect.md#backoff): the pause of the host and the
@@ -1028,7 +1145,7 @@ impl<R: Resolve> Ctx<R> {
         stopped: &mut watch::Receiver<Option<Stop>>,
     ) -> Option<Result<dial::Dialed, Box<dial::Failed>>> {
         let s = &self.shared;
-        let at_ms = s.clock.unix_ms();
+        let started_ms = s.clock.unix_ms();
         let host_sockets = s.table.host_sockets(&self.url);
         let dialled = tokio::select! {
             biased;
@@ -1037,21 +1154,28 @@ impl<R: Resolve> Ctx<R> {
         };
         let outcome = match &dialled {
             _ if !s.evidence => None,
-            Ok(open) => Some(Ok(Opened {
-                peer: open.socket.peer,
-                family: open.family,
-                phases: open.phases,
-            })),
+            Ok(open) => Some((
+                open.at_ms,
+                Ok(Opened {
+                    peer: open.socket.peer,
+                    family: open.family,
+                    phases: open.phases,
+                }),
+            )),
             Err(failed) if matches!(failed.reason, DialError::Revisit | DialError::Paused(_)) => {
                 None
             }
-            Err(failed) => Some(Err(Unopened {
-                reason: failed.reason,
-                kept: failed.kept.clone(),
-                phases: failed.phases,
-            })),
+            Err(failed) => Some((
+                failed.at_ms.unwrap_or(started_ms),
+                Err(Unopened {
+                    reason: failed.reason,
+                    kept: failed.kept.clone(),
+                    phases: failed.phases,
+                    peer: failed.peer,
+                }),
+            )),
         };
-        if let Some(outcome) = outcome {
+        if let Some((at_ms, outcome)) = outcome {
             self.report(Report::Dial(Box::new(Dial {
                 relay: self.relay,
                 kind,

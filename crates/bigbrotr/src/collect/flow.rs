@@ -26,10 +26,13 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::prune;
+use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store, disk};
+use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::admit::SharedMap;
 use super::rows::{Rows, Seen};
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
@@ -344,11 +347,53 @@ pub(super) struct ChainOut {
 }
 
 /// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
-/// pools of the actors and the counters of their sockets.
+/// pools of the actors, the counters of their sockets and the dedupe map.
 pub(super) struct Summary {
     pub(super) tally: Tally,
     pub(super) pool: Pool,
     pub(super) net: NetMetrics,
+    pub(super) map: SharedMap,
+}
+
+/// The bytes that the sockets of the actors received, into the monthly transfer of the governor
+/// (docs/spec/flow.md#transfer): at each tick, what the counters of net (`bb_net_received_bytes_total`) gained since
+/// the tick before. `live` takes the bytes of method `live`, `history` those of `req` and `neg`: history, audit, the
+/// body fetch, the probe, and the frames of a live recovery, which net counts as `req` on the live socket. So a
+/// recovery counts toward the quota of the day, as a request that asks the past does.
+pub(super) struct Transfer {
+    received: Received,
+    /// The counts of net at the tick before, live and history: the counters live as long as the process, so a run
+    /// after a pause starts from their value then, and what came after the last tick of the run before is not counted,
+    /// as after a restart.
+    counted: (u64, u64),
+}
+
+impl Transfer {
+    /// The `Received` of the governor, from the counts of `net` now.
+    pub(super) fn new(received: Received, net: &NetMetrics) -> Transfer {
+        Transfer {
+            received,
+            counted: Transfer::of(net),
+        }
+    }
+
+    /// The live and history bytes of `net` so far.
+    fn of(net: &NetMetrics) -> (u64, u64) {
+        let bytes = |m: Method| net.received(m).get();
+        (
+            bytes(Method::Live),
+            bytes(Method::Req).saturating_add(bytes(Method::Neg)),
+        )
+    }
+
+    /// Adds to the governor's count what `net` received since the last call.
+    fn count(&mut self, net: &NetMetrics) {
+        let (live, history) = Transfer::of(net);
+        self.received.live(live.saturating_sub(self.counted.0));
+        self.received
+            .history(history.saturating_sub(self.counted.1));
+        self.counted = (live, history);
+    }
 }
 
 /// The governor loop of collect, the steering of the actors by its state and by the cold bytes, and the relay status
@@ -368,6 +413,12 @@ pub(super) struct Flow {
     pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
     pub(super) schema: Schema,
     pub(super) summary: Summary,
+    /// The bytes of the sockets, given to the governor before its tick.
+    pub(super) transfer: Transfer,
+    /// `bb_store_dedupe_entries`, set at each tick from `map_entries`.
+    pub(super) dedupe_entries: Gauge,
+    /// The ids of the dedupe map at the last tick that found the map free; `None` before the first.
+    pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
     /// The governor's `neg`, for the history runner (docs/spec/flow.md#neg).
@@ -601,13 +652,20 @@ impl Flow {
     /// and the read of the schema lock. An end of its connection between two ticks is read at once (`Schema::ended`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
         let seen = self.rows.tick(at).await;
-        let part = self.summary.tally.collect(unix_ms(at), &self.reading(seen));
+        let reading = self.reading(seen);
+        // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
+        if let Some(n) = reading.map_entries {
+            self.dedupe_entries
+                .set(i64::try_from(n).unwrap_or(i64::MAX));
+        }
+        let part = self.summary.tally.collect(unix_ms(at), &reading);
         match serde_json::to_value(&part) {
             Ok(v) => {
                 self.collect.send_replace(v);
             }
             Err(e) => tracing::warn!(error = %e, "the stage summary is not written"),
         }
+        self.transfer.count(&self.summary.net);
         let neg = match self.governor.tick(store, at).await {
             Ok(state) => {
                 self.steer.live(state.live, unix_ms(at));
@@ -626,11 +684,17 @@ impl Flow {
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
-    /// the chain, the sockets and the memory now.
-    fn reading(&self, seen: Seen) -> Reading {
+    /// the chain, the sockets, the memory and the ids of the dedupe map now.
+    fn reading(&mut self, seen: Seen) -> Reading {
+        // The read never waits for the map, as the actors' fingerprint lookup: a blocking read would hold the tick for
+        // as long as a window load holds the write lock. A tick that finds the map being written keeps the count of
+        // the tick before (docs/spec/flow.md#status).
+        if let Ok(map) = self.summary.map.try_read() {
+            self.map_entries = Some(u64::try_from(map.len()).unwrap_or(u64::MAX));
+        }
         let cold = self.cold.borrow();
         let net = &self.summary.net;
-        let received = |m: Method| net.received(m).get();
+        let (received_live, received_other) = Transfer::of(net);
         Reading {
             seen,
             live_bytes: self.summary.pool.in_use(PoolKind::Live),
@@ -638,10 +702,11 @@ impl Flow {
             cold_bytes: cold.total,
             pinned_ms: cold.pinned.values().min().copied(),
             chain_ms: self.running.borrow().map(unix_ms),
-            received_live: received(Method::Live),
-            received_other: received(Method::Req).saturating_add(received(Method::Neg)),
+            received_live,
+            received_other,
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
+            map_entries: self.map_entries,
         }
     }
 }

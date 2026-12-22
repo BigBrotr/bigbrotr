@@ -323,7 +323,9 @@ mod status {
         assert_eq!(read(&env(&db))["relays"], doc["relays"]);
 
         let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
+        let held = cycle::start(&store, &bigbrotr_store::chain::Wall)
+            .await
+            .unwrap();
         let pid = holder(&db).await.unwrap();
         let started: i64 = db
             .postgres()
@@ -445,7 +447,9 @@ mod health {
 
         // The loop of the role on a clock that the test moves, from the wall clock on.
         let store = db.store_as("census").await;
-        let held = cycle::start(&store).await.unwrap();
+        let held = cycle::start(&store, &bigbrotr_store::chain::Wall)
+            .await
+            .unwrap();
         let first = held.first();
         // Read after the take: the first round ends after this time, so after the start of the lock session, which
         // is what the readiness asks of a round. Read before the take, a 5-minute boundary of the wall clock between
@@ -464,9 +468,18 @@ mod health {
             let clock = clock.clone();
             tokio::spawn(async move {
                 let metrics = CensusMetrics::default();
-                cycle::run(&store, held, &net, true, &clock, &metrics, async {
-                    let _ = stopped.await;
-                })
+                cycle::run(
+                    &store,
+                    held,
+                    &net,
+                    None,
+                    &clock,
+                    &metrics,
+                    bigbrotr_store::governor::Every::new(),
+                    async {
+                        let _ = stopped.await;
+                    },
+                )
                 .await
             })
         };
@@ -770,7 +783,7 @@ mod pace {
             coordination,
             gap,
         );
-        let mut checks = Checks::new(&net);
+        let mut checks = Checks::new(&net, None);
         let first = Instant::now();
         let drive = async {
             loop {

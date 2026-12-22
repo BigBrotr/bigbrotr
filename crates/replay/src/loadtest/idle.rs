@@ -36,8 +36,7 @@ pub struct Idle {
 
 /// The `Id` and start time of the container of `service` now; no container is an error, never a reading.
 pub fn reading(stack: &Stack, service: &'static str) -> io::Result<Reading> {
-    let id = stack.run(&["ps", "-a", "-q", "--no-trunc", service])?;
-    let c = stack::inspect(service, id.trim())?;
+    let c = stack.container(service)?;
     Ok(Reading {
         started_ms: unix_ms(&c.started_at)?,
         container: c.id,

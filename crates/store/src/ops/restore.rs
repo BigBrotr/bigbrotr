@@ -20,7 +20,7 @@ use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, list, manifests};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
-use super::{Facts, LOCATORS, Marks, OpsReport, thousands};
+use super::{Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::rows::marked_day;
@@ -245,7 +245,7 @@ async fn restore(
         },
     )
     .await?;
-    set_users(store, r.secrets, r.users)
+    set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
             UserError::Secret { .. } => Error::BackupRefused {
@@ -575,22 +575,16 @@ async fn restore_clickhouse(
 }
 
 /// docs/spec/data.md#write-chain, "After a restore": for each insert day at and after the cut whose provenance was
-/// `all` (`config_log`), the events with no restored sighting at or after the cut are removed; each such day that holds
-/// events is marked for the locators. Returns the rows removed and the days marked.
+/// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed; each such
+/// day that holds events is marked for the locators. Returns the rows removed and the days marked.
 async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
     let days: Vec<u16> = ch
-        .query("SELECT DISTINCT ins FROM events WHERE ins >= ? ORDER BY ins")
+        .query(&format!(
+            "SELECT DISTINCT ins FROM events WHERE ins >= ? AND ins NOT IN ({OFF_DAYS}) ORDER BY ins"
+        ))
         .bind(cut)
-        .fetch_all()
-        .await
-        .map_err(at())?;
-    // Each period of `config_log` runs from its row to the next one.
-    let periods: Vec<(i64, String)> = ch
-        .query(
-            "SELECT toUnixTimestamp64Milli(at), toString(provenance) FROM config_log ORDER BY at",
-        )
         .fetch_all()
         .await
         .map_err(at())?;
@@ -598,17 +592,6 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
     let mut marked = 0;
     let now = SystemTime::now();
     for day in days {
-        let (from, to) = (
-            i64::from(day) * 86_400_000,
-            (i64::from(day) + 1) * 86_400_000,
-        );
-        let off = periods.iter().enumerate().any(|(i, (start, provenance))| {
-            let end = periods.get(i + 1).map_or(i64::MAX, |(next, _)| *next);
-            provenance == "off" && *start < to && end > from
-        });
-        if off {
-            continue;
-        }
         let filter = format!(
             "ins = {day} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE ins >= {cut})"
         );

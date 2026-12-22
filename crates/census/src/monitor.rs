@@ -47,7 +47,8 @@ pub struct Open {
     pub phases: Phases,
     /// The settled TCP outcome of each family.
     pub families: Outcomes,
-    /// The address of the socket; `None` for a failed dial, whose address `net::dial` does not report.
+    /// The address that the dial reached, also when it failed after TCP connected (`dial::Failed::peer`); `None` when
+    /// no TCP connection was made.
     pub peer: Option<IpAddr>,
     /// The kept headers of an answer other than `101`.
     pub kept: Kept,
@@ -192,6 +193,22 @@ fn read_row(read: &Read, mut r: CheckRow) -> CheckRow {
         ReadEnd::Paused => (CheckStatus::Skip, Some(CheckReason::Monitor)),
     };
     r
+}
+
+/// Whether a census `read` row says that the relay answered the `REQ` (docs/spec/census.md#health-evidence,
+/// "answered"): `ok` (an `EOSE` or an `EVENT`), an `AUTH` challenge, or a `fail` whose reason is the prefix of a
+/// `CLOSED` other than `rate-limited:`. The other reasons that `read_row` writes, `rate-limited` (also a `NOTICE` of the
+/// refused class), `timeout` and `protocol`, are no answer; nor is a skipped read.
+pub fn answered(status: CheckStatus, reason: Option<CheckReason>, auth_challenge: bool) -> bool {
+    match status {
+        CheckStatus::Ok => true,
+        _ if auth_challenge => true,
+        CheckStatus::Fail => !matches!(
+            reason,
+            None | Some(CheckReason::RateLimited | CheckReason::Timeout | CheckReason::Protocol)
+        ),
+        _ => false,
+    }
 }
 
 fn tcp(t: Tcp) -> RowTcp {
@@ -634,6 +651,43 @@ mod tests {
             (r.status, r.ms, r.events),
             (CheckStatus::Ok, Some(9), Some(1))
         );
+    }
+
+    // Property: the `read` row of each way a read ends says "answered" exactly for the answers of the outcome table:
+    // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` (also an unknown prefix), and an `AUTH`
+    // challenge; not a `CLOSED rate-limited:`, a refused `NOTICE`, silence, a broken socket, a paused read or a read
+    // after a failed `open`. Source of truth: the outcome table of docs/spec/census.md#health-evidence ("answered").
+    #[test]
+    fn answered_rows() {
+        let row = |end, auth_challenge| {
+            Check::Read(Some(Read {
+                end,
+                ms: None,
+                events: 0,
+                auth_challenge,
+            }))
+            .row(S)
+        };
+        let closed = |m: &str| ReadEnd::Closed {
+            message: m.into(),
+            params: None,
+        };
+        let says = |r: CheckRow| answered(r.status, r.reason, r.auth_challenge);
+        for (end, auth, want) in [
+            (ReadEnd::Eose, false, true),
+            (ReadEnd::Event, false, true),
+            (closed("restricted: members"), false, true),
+            (closed("whatever: x"), false, true),
+            (ReadEnd::Silent, true, true),
+            (closed("rate-limited: slow"), false, false),
+            (ReadEnd::RefusedNotice, false, false),
+            (ReadEnd::Silent, false, false),
+            (ReadEnd::Broken, false, false),
+            (ReadEnd::Paused, false, false),
+        ] {
+            assert_eq!(says(row(end.clone(), auth)), want, "{end:?} {auth}");
+        }
+        assert!(!says(Check::Read(None).row(S)));
     }
 
     // Property: `reason_text` holds no URL and no address, IPv4 or IPv6, with or without a port or brackets, keeps

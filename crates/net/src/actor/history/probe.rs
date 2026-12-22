@@ -8,11 +8,13 @@
 //! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
 //! measurement: no copy goes to collect and no session row is written.
 
+use std::sync::{Arc, LazyLock};
+
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{EventId, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
@@ -25,6 +27,12 @@ use crate::walk::Fate;
 
 /// Step 2 reconciles the last hour, and step 3 asks below `now` − 1 h.
 const HOUR: u64 = 3_600;
+
+/// The levels of step 4: no kind at `skip`, so admission verifies each copy in full, also one of a kind that this
+/// installation skips (a policy change since the id was stored). A served id needs a body that passes the full
+/// verification (docs/spec/collect.md#spot-checks); nothing of the step is kept.
+static EVERY_KIND: LazyLock<Arc<KindPolicy>> =
+    LazyLock::new(|| Arc::new(KindPolicy::all(Level::Full)));
 
 /// The probe measured nothing: it gives no result.
 struct NoResult;
@@ -55,7 +63,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             ..Filter::default()
         };
         if let Some((end, ms)) = self
-            .step(|sub| ClientMsg::Req { sub, filter }, 0, |_| {})
+            .step(|sub| ClientMsg::Req { sub, filter }, 0, false, |_| {})
             .await?
         {
             steps.push(Step::Live { end, ms });
@@ -77,6 +85,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .step(
                 |sub| ClientMsg::Req { sub, filter },
                 1,
+                false,
                 |copy| {
                     events = events.saturating_add(1);
                     // An event of a kind at `skip` is an answer of the relay as any other: its `created_at` shows
@@ -119,6 +128,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     ids: ids.to_vec(),
                 },
                 ids.len(),
+                true,
                 |copy| {
                     if copy.is_ok_and(|copy| ids.contains(&copy.event().id)) {
                         served = served.saturating_add(1);
@@ -140,11 +150,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One `REQ` step on a new subscription, read to its end; `seen` gets each `EVENT` of it: the copy that passed
     /// admission, or why none did. The step reserves the worst case of `events` events before it goes out and holds it
     /// to its end (docs/spec/flow.md#permits, item 3). Its subscription is closed after it when the relay left it open.
-    /// `None`: the request did not go out, as its send failed.
+    /// `spot`: a spot check, whose copies of every kind pass the full verification (`EVERY_KIND`). `None`: the
+    /// request did not go out, as its send failed.
     async fn step(
         &mut self,
         msg: impl FnOnce(String) -> ClientMsg,
         events: usize,
+        spot: bool,
         mut seen: impl FnMut(Result<&Admitted, Reject>),
     ) -> Result<Option<(End, u64)>, NoResult> {
         self.may_go()?;
@@ -158,6 +170,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.ready(&mut reserve).await?;
         let mut sub = self.sub();
         let mut s = self.measure(Method::Req);
+        if spot {
+            s.policy = Arc::clone(&EVERY_KIND);
+        }
         let answer = self
             .ask(msg, &mut sub, &mut s, &mut reserve, |copy| {
                 seen(copy);
@@ -255,6 +270,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
         self.ctx
-            .running(SessionId(0), method, Filter::default(), at)
+            .running(SessionId(0), Access::Anon, method, Filter::default(), at)
     }
 }

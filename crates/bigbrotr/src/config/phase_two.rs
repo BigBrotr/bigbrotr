@@ -325,10 +325,7 @@ impl File {
             };
             self.warnings.push(f);
         }
-        let encrypted = json!(kinds::level_name(kinds.encrypted.level));
-        if kinds.encrypted.level != Level::Full
-            && build::not_applied("collect.kinds.encrypted", &encrypted).is_none()
-        {
+        if kinds.encrypted.level != Level::Full {
             self.notes.push(
                 "encrypted content is not stored; to keep it: encrypted = \"full\" in [collect.kinds]".into(),
             );
@@ -343,7 +340,7 @@ impl File {
         };
         let setting = |key: &str, value: Value, origin: String| Setting {
             key: key.to_owned(),
-            not_applied: build::not_applied(key, &value).map(str::to_owned),
+            not_applied: build::not_applied(key).map(str::to_owned),
             value,
             origin,
         };
@@ -387,13 +384,11 @@ impl File {
         ];
         for r in &kinds.rules {
             let key = format!("collect.kinds.{}", r.left.key());
-            let value = json!(kinds::level_name(r.level));
-            values.push(Setting {
-                not_applied: build::rule_not_applied(r, &key, &value).map(str::to_owned),
-                origin: origin(&key),
-                key,
-                value,
-            });
+            values.push(setting(
+                &key,
+                json!(kinds::level_name(r.level)),
+                origin(&key),
+            ));
         }
         let c = &derived.collect;
         let disk = match config.disk_free_min {

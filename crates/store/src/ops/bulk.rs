@@ -2,7 +2,8 @@
 //! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
 //! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
 //! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild and of the
-//! repair of a marked day, and the reads of a scrub. The `OPTIMIZE`s of compaction have their ids of
+//! repair of a marked day, the reads of a scrub, and each statement of `crates/jobs` (`Store::job_query`, the bulk
+//! door). The `OPTIMIZE`s of compaction have their ids of
 //! docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement whose client went (a killed
 //! maintain), so only an id finds each one.
 
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use clickhouse::query::Query;
 
 use super::compact;
-use crate::{Error, Store, ch_error};
+use crate::{Engine, Error, Store, ch_error};
 
 /// The query ids of the bulk statements of one record database: `bulk:<database>:<kind>.<16 hex digits>`, random per
 /// statement. The engine refuses a query with the id of a running one (code 216), and two runs can send the same kind
@@ -51,6 +52,39 @@ impl Ids {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed));
         query.with_setting("query_id", format!("{}{kind}.{n:016x}", self.prefix()))
+    }
+}
+
+impl Store {
+    /// The bulk door of `crates/jobs`, its one path to ClickHouse (docs/spec/flow.md#jobs-limits,
+    /// docs/spec/code.md#dependency-rules rule 7): the statement `sql` on the client of this store, with a new bulk id
+    /// of `kind`, `bulk:<database>:<kind>.<16 hex digits>`, so `bulk::cancel` finds it when a `migrate` is announced.
+    /// The caller binds its values and runs it. A `kind` is one or more of `[a-z0-9_.-]`: with a `:` the cancel would
+    /// not find its ids, and an empty kind says nothing. Any other kind is refused before a statement exists, with an
+    /// error that names it. The database is the one of the store's URL: a URL with no database runs in the default
+    /// database of its user, whose name the store does not know without a query, so such a store is refused as a
+    /// configuration error (exit 2).
+    pub fn job_query(&self, sql: &str, kind: &str) -> Result<Query, Error> {
+        if kind.is_empty()
+            || !kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+        {
+            return Err(Error::ClickHouse {
+                at: format!("open a job statement of kind {kind:?}"),
+                source: clickhouse::error::Error::InvalidParams(
+                    "a kind is one or more of [a-z0-9_.-], so the cancel of a migrate finds its id"
+                        .into(),
+                ),
+            });
+        }
+        let Some(database) = self.clickhouse_url().database.as_deref() else {
+            return Err(Error::Url {
+                engine: Engine::ClickHouse,
+                reason: "it names no database, which the id of a job statement names (http://host:8123/bigbrotr)",
+            });
+        };
+        Ok(Ids::new(database).tag(self.clickhouse().query(sql), kind))
     }
 }
 

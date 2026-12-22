@@ -65,7 +65,7 @@ fn role(global: &Global, out: &Out) -> u8 {
     };
     let started = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        let held = cycle::start(&store).await?;
+        let held = cycle::start(&store, &Wall).await?;
         let coordination = Coordination::connect(&pg).await?;
         Ok::<_, Error>((store, held, coordination))
     });
@@ -115,8 +115,20 @@ fn role(global: &Global, out: &Out) -> u8 {
             );
             let mut how = None;
             let stop = async { how = Some(signals.next().await) };
-            let ended =
-                cycle::run(&store, held, &net, validate, &Wall, &handles.census, stop).await;
+            let ended = cycle::run(
+                &store,
+                held,
+                &net,
+                match &config.relays {
+                    Relays::Discovered => None,
+                    Relays::Listed(list) => Some(list.as_slice()),
+                },
+                &Wall,
+                &handles.census,
+                bigbrotr_store::governor::Every::new(),
+                stop,
+            )
+            .await;
             match (ended, how) {
                 (Ok(()), Some(Stopped::Interrupt)) => 130,
                 (Ok(()), _) => {
@@ -160,6 +172,13 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
             "the census lost its lock".into(),
             e.to_string(),
             vec!["docker compose ps census".into()],
+        )
+        .print(out),
+        E::SchemaLost => Failure::unavailable(
+            "schema-lost",
+            "the census lost its schema lock and ended with no clean stop".into(),
+            e.to_string(),
+            vec!["docker compose ps census migrate".into()],
         )
         .print(out),
         E::ChainEnded => {

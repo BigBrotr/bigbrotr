@@ -1,7 +1,8 @@
-//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate.
+//! Everything that talks to a relay: the dial guard and the NIP-11 GET through it, the per-address table, one actor per relay with its live session, the verify pool that checks its copies, the message codec, the REQ walk, the NIP-77 client, the class probe, the validation of a candidate, NIP-42 AUTH, and the delivery of one signed event.
 
 pub mod actor;
 pub mod addr;
+pub mod auth;
 pub mod bandwidth;
 pub mod dial;
 pub mod fetch;
@@ -11,6 +12,7 @@ pub mod metrics;
 pub mod msg;
 pub mod neg;
 pub mod probe;
+pub mod publish;
 pub mod refused;
 pub mod validate;
 pub mod verify;
@@ -20,13 +22,24 @@ use std::fmt;
 
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 
+/// The documentation site, the one source of each of its URLs (docs/spec/product.md, "The documentation site URL"):
+/// the operators page of `USER_AGENT` is built from it. A macro, so that `concat!` builds constants from it.
+#[macro_export]
+macro_rules! site {
+    () => {
+        "https://bigbrotr.com"
+    };
+}
+
 /// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version and the operators page, the one place of that URL. It names no person: an operator
-/// contact comes only from `[identity] contact` (`user_agent`).
+/// the software, its version and the operators page. It names no person: an operator contact comes only from
+/// `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://bigbrotr.com/operators)"
+    " (+",
+    site!(),
+    "/operators)"
 );
 
 /// The `User-Agent` with `; <contact>` after the operators page when `[identity] contact` is set, else `USER_AGENT`

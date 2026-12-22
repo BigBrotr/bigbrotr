@@ -621,6 +621,97 @@ mod live {
         run.stop(Stop::Clean).await;
     }
 
+    /// #2127: waits on collect's side pass the limit 3 times within the hour, each one with a session to end: a live
+    /// permit that is not free, the channel to collect full, a hold of collect (the cold quota). The relay stays under
+    /// its token bucket. Each pass ends the session `interrupted` at the instant its wait began, and each 60 s restart
+    /// opens the next session on the same subscription: no `CLOSE`, so no no-thrash hour.
+    #[tokio::test(start_paused = true)]
+    async fn own_waits_end_sessions_and_close_nothing() {
+        let corpus = fixtures::synthetic(101);
+        let net = replay(config(Vec::new(), 1, Vec::new())).await;
+        let mut run = spawn_limits(Some(net.addr(0)), None, limits());
+        let live = run.open().await;
+        let mut all = Vec::new();
+        let mut session = live.session;
+        let mut first_wait = None;
+        for wait in ["permit", "channel", "hold"] {
+            let wait_ms = run.clock.unix_ms();
+            first_wait.get_or_insert(wait_ms);
+            match wait {
+                "permit" => {
+                    let free = run.pool.size(PoolKind::Live) - run.pool.in_use(PoolKind::Live);
+                    let stall = run.pool.try_take(PoolKind::Live, free).unwrap();
+                    net.publish(0, corpus[0].clone());
+                    // The actor reads the frame and waits for its permit, with the clock held.
+                    for _ in 0..1_000 {
+                        turn().await;
+                    }
+                    assert_eq!(run.clock.unix_ms(), wait_ms);
+                    tokio::time::sleep(11 * SECOND).await;
+                    drop(stall);
+                }
+                "channel" => {
+                    // 100 copies at once into a channel of 64 that the test does not read for 11 s.
+                    for event in &corpus[1..] {
+                        net.publish(0, event.clone());
+                    }
+                    tokio::time::sleep(11 * SECOND).await;
+                }
+                _ => {
+                    run.actor.hold_reads(true);
+                    tokio::time::sleep(11 * SECOND).await;
+                    run.actor.hold_reads(false);
+                }
+            }
+            let released_ms = run.clock.unix_ms();
+            let mut got = Vec::new();
+            drain_to(
+                &mut run,
+                &mut got,
+                |s| matches!(s, Seen::Open(o) if o.method == Method::Live),
+            )
+            .await;
+            let ended = ends(&got, Method::Live);
+            let [ended] = ended.as_slice() else {
+                panic!("{wait}: want one live end: {ended:?}");
+            };
+            assert_eq!(
+                (ended.session, ended.status, ended.ended_ms),
+                (session, Status::Interrupted, wait_ms),
+                "{wait}"
+            );
+            let restart = opens(&got, Method::Live)[0];
+            assert_eq!(restart.filter, r#"{"limit":0,"start":"resume"}"#, "{wait}");
+            assert_eq!(restart.started_ms, released_ms + 60_000, "{wait}");
+            session = restart.session;
+            // The recovery of the gap, up to its `EOSE`.
+            drain_to(
+                &mut run,
+                &mut got,
+                |s| matches!(s, Seen::End(e) if e.method == Method::Req),
+            )
+            .await;
+            all.extend(got);
+        }
+        let last_wait = ends(&all, Method::Live)[2].ended_ms;
+        assert!(last_wait - first_wait.unwrap() < 3_600_000);
+        assert_eq!(run.metrics.live_pause_ends.get(), 3);
+        // No `CLOSE` of the live subscription (the recoveries close theirs at their `EOSE`), one socket.
+        let c = net.counters(0);
+        assert_eq!((c.live_closes.len(), c.upgrades.len()), (0, 1));
+        let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
+        assert_eq!(subs, ["live", "gap", "gap-1", "gap-2"]);
+        // The last session reads on.
+        let rest: Vec<Seen> = run.stop(Stop::Clean).await.into_iter().map(seen).collect();
+        let last = ends(&rest, Method::Live);
+        assert_eq!(
+            last.iter()
+                .map(|e| (e.session, e.status))
+                .collect::<Vec<_>>(),
+            [(session, Status::Ok)]
+        );
+    }
+
     /// A row of the bucket table: rate, burst, and the instants of the test in ms with the events that pass at each
     /// before the first wait.
     type Case = (u32, u32, &'static [(u64, u32)]);

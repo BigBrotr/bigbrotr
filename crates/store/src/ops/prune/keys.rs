@@ -7,7 +7,7 @@
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Month, Plan, SIGHTING_KEY, delete_marked, freed, npub};
+use super::{Lock, Month, Plan, SIGHTING_KEY, Stop, delete_marked, freed, npub, room, window};
 use crate::pg::rows::derived::{self, State};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error};
@@ -213,8 +213,8 @@ pub(super) async fn write(
 }
 
 /// Step 2, and again at the end: the sightings of the keys. Returns the sightings removed, each key once.
-pub(super) async fn sightings(store: &Store, lock: &Lock, id: u64) -> Result<u64, Error> {
-    delete_marked(store, lock, "sightings", &keys(id), SIGHTING_KEY).await
+pub(super) async fn sightings(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
+    by_partition(store, lock, id, "sightings", None, SIGHTING_KEY).await
 }
 
 /// Step 3: the events of the keys. Returns the events removed, each id once.
@@ -223,9 +223,100 @@ pub(super) async fn events(
     lock: &Lock,
     id: u64,
     select: Select,
-) -> Result<u64, Error> {
-    let filter = format!("{} AND {}", select.narrow(), keys(id));
-    delete_marked(store, lock, "events", &filter, "id").await
+) -> Result<u64, Stop> {
+    by_partition(store, lock, id, "events", Some(select), "id").await
+}
+
+/// The rows that a step deletes: the keys of the run `id`, and in `events` the column of the selection too.
+fn filter(id: u64, select: Option<Select>) -> String {
+    match select {
+        Some(select) => format!("{} AND {}", select.narrow(), keys(id)),
+        None => keys(id),
+    }
+}
+
+/// The delete of the rows of the keys from `table`, one partition at a time, smallest first, each under a check of
+/// its room (docs/spec/flow.md#disk): a lightweight delete frees its space only when maintain compacts the partition.
+async fn by_partition(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    table: &str,
+    select: Option<Select>,
+    key: &str,
+) -> Result<u64, Stop> {
+    let mut removed = 0;
+    for p in left(store, id, table, select).await? {
+        room::check(store, table, p).await?;
+        let filter = format!("{} AND {}", window(p), filter(id, select));
+        removed += delete_marked(store, lock, table, &filter, key).await?;
+    }
+    Ok(removed)
+}
+
+/// The partitions of the keys of the run `id` where `table` still holds a row to delete, smallest first: what a step
+/// has left. A partition with nothing left needs no room.
+async fn left(
+    store: &Store,
+    id: u64,
+    table: &str,
+    select: Option<Select>,
+) -> Result<Vec<u32>, Error> {
+    let mut left = Vec::new();
+    for p in room::smallest_first(store, table, months(store, id).await?).await? {
+        let filter = format!("{} AND {}", window(p), filter(id, select));
+        if any(store, table, &filter).await? {
+            left.push(p);
+        }
+    }
+    Ok(left)
+}
+
+/// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
+/// sightings (step 2), the events (step 3), the sightings again (the end). Before step 1 no key is written, so it is
+/// the smallest partition of the events that the selection finds, which holds more than the sightings of its month.
+pub(super) async fn next(
+    store: &Store,
+    id: u64,
+    select: Select,
+    step: u8,
+) -> Result<Option<(&'static str, u32)>, Error> {
+    if step == 0 {
+        let found: Vec<u32> = store
+            .clickhouse()
+            .query(&format!(
+                "SELECT DISTINCT toUInt32(_partition_id) AS p FROM events WHERE {}",
+                select.find()
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the partitions of the events to remove"))?;
+        let first = room::smallest_first(store, "events", found).await?;
+        return Ok(first.first().map(|&p| ("events", p)));
+    }
+    let tables = match step {
+        1 => vec![("sightings", None), ("events", Some(select))],
+        2 => vec![("events", Some(select)), ("sightings", None)],
+        _ => vec![("sightings", None)],
+    };
+    for (table, narrow) in tables {
+        if let Some(&p) = left(store, id, table, narrow).await?.first() {
+            return Ok(Some((table, p)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `table` holds a row that `filter` finds; it stops at the first.
+async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
+    store
+        .clickhouse()
+        .query(&format!(
+            "SELECT count() > 0 FROM (SELECT 1 FROM {table} WHERE {filter} LIMIT 1)"
+        ))
+        .fetch_one()
+        .await
+        .map_err(ch_error(format!("read the rows to remove from {table}")))
 }
 
 /// The partitions of the keys of the run `id`, for the rebuild jobs of the locators.

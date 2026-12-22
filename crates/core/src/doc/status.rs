@@ -1,12 +1,15 @@
 //! `bigbrotr.status/1` as `bigbrotr status --json` prints it (docs/spec/api.md#res-status, docs/spec/cli.md#status):
 //! the keys of v0.2, and the keys of v0.3 added to them (`verdict`, `setup`, the other roles, `backup`, `notify`,
-//! `heartbeat`). `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until their source exists.
+//! `heartbeat`), and `maintain.keep` of v0.4. `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until
+//! their source exists.
 //!
 //! A value that `status` did not read is `null` and its key stays, never 0, `false`, `""` or `[]`: each `Option`
 //! below that has no other comment is that "not read" (docs/spec/api.md#res-status).
 
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
+
+use super::RankSurface;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -100,6 +103,8 @@ pub enum SetupId {
     Notify,
     /// No `heartbeat_url`.
     Heartbeat,
+    /// No `[rank] seeds` (v0.10).
+    Ranking,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -209,10 +214,23 @@ pub struct MaintainStatus {
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub next: Vec<NextJob>,
+    /// The removal that `keep` has announced (docs/spec/config.md#keep); null while none is announced.
+    pub keep: Option<KeepNext>,
     /// Null while search is `disabled` with no stop recorded, and before v0.9.
     pub text_index: Option<TextIndex>,
     /// Null with no seeds, and before v0.10.
     pub rank: Option<RankRun>,
+}
+
+/// The month that `keep` removes next: `status` prints "keep removes 2025-06 in 23 h (keep = 18 months)".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KeepNext {
+    /// The `created_at` month that goes, `YYYY-MM`.
+    pub month: String,
+    /// The time from which maintain removes it, 24 h after the announcement.
+    pub at_ms: i64,
+    /// The value of the key `keep` that chose it, as the file writes it: `18 months`, `390GB`.
+    pub keep: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -258,7 +276,7 @@ pub struct RankRun {
     /// The newest converged run; null when there is none.
     pub in_force: Option<u64>,
     /// The word of `surfaces.rank` of `bigbrotr.meta/1`.
-    pub state: String,
+    pub state: RankSurface,
 }
 
 /// Relay counts by what collect does with them (docs/spec/api.md#res-status).

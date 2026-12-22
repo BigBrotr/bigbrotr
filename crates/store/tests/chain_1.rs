@@ -477,7 +477,7 @@ async fn run_commits_every_item() {
     for (i, e) in events.iter().enumerate() {
         let r = relays[i % 3];
         let a = copy(e, r, 1_796_860_000_000);
-        let seen = map.enter(&a, 0);
+        let seen = map.enter(&a, 0, bigbrotr_store::dedupe::Hold::Arrival);
         tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
             .await
             .unwrap();
@@ -2208,7 +2208,7 @@ async fn provenance_off_writes_no_sightings() {
     for (i, e) in events.iter().enumerate() {
         for (k, &r) in served.iter().enumerate() {
             let a = copy(e, r, 1_796_860_000_000 + i64::try_from(i * 3 + k).unwrap());
-            let seen = map.enter(&a, 1);
+            let seen = map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
             tx.send(bigbrotr_store::chain::Item::Copy(a, seen, permit()))
                 .await
                 .unwrap();
@@ -2348,7 +2348,7 @@ async fn chain_refuses_per_relay_rows_when_off() {
     let ev = &synthetic(1)[0];
     let mut map = bigbrotr_store::dedupe::Map::new();
     let first = copy(ev, served[0], 1_796_860_000_000);
-    map.enter(&first, 1);
+    map.enter(&first, 1, bigbrotr_store::dedupe::Hold::Arrival);
     let announced = || bigbrotr_store::chain::Item::Announced {
         id: map.known_id(&ev.id).unwrap(),
         relay: served[1],
@@ -2440,7 +2440,7 @@ fn announced_when_off_is_a_bug() {
     let e = &synthetic(1)[0];
     let mut map = bigbrotr_store::dedupe::Map::new();
     let a = copy(e, RelayId(1), 1_796_860_000_000);
-    map.enter(&a, 1);
+    map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival);
     let mut epoch = testkit::epoch(1);
     testkit::provenance_off(&mut epoch);
     epoch.push_announced(

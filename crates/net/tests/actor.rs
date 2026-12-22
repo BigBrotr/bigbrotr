@@ -80,6 +80,7 @@ mod actor {
         no_eose_at_the_limit().await;
         no_eose_flood().await;
         eose_just_after_the_limit().await;
+        event_before_the_since_eose().await;
         stray_eoses().await;
         closed_at_the_limit().await;
         cut_at_the_limit().await;
@@ -560,6 +561,94 @@ mod actor {
                     method: Method::Live,
                     session: 2,
                     at: ms(31_000),
+                },
+                Seen::End {
+                    session: 2,
+                    method: Method::Live,
+                    status: Status::Ok,
+                    started,
+                    ended: ms(40_000),
+                    found: 1,
+                    messages: 1,
+                },
+            ]
+        );
+    }
+
+    /// An event after the late `EOSE` and before the `EOSE` of the `since` subscription that replaces the live one:
+    /// the 30 s of the replacement count from its `REQ`, so the event, 0.5 s after it and 30.5 s after the first
+    /// `REQ`, is a `req` copy of the session of the early events and starts no live session; the live session starts
+    /// at the `EOSE` of the replacement. Without the new wait at that `REQ`, the event would start the live session
+    /// (`first_event`) before the relay answered the replacement.
+    async fn event_before_the_since_eose() {
+        let (mut run, mut relay, asked) = scripted().await;
+        let ms = ms_after(&run, asked);
+        let events = fixtures::synthetic(3);
+        advance_to(asked, millis(10_000)).await;
+        write(&mut relay, &event_msg(&events[0])).await;
+        let mut got = vec![seen(&run.held().await), seen(&run.held().await)];
+        advance_to(asked, millis(30_001)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let since = unix_s(ms(30_001));
+        assert_eq!(
+            read(&mut relay).await,
+            format!(r#"["REQ","live",{{"since":{since},"limit":0}}]"#)
+        );
+        advance_to(asked, millis(30_500)).await;
+        write(&mut relay, &event_msg(&events[1])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(31_000)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        got.push(seen(&run.held().await));
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(32_000)).await;
+        write(&mut relay, &event_msg(&events[2])).await;
+        got.push(seen(&run.held().await));
+        advance_to(asked, millis(40_000)).await;
+        got.extend(run.stop(Stop::Clean).await.iter().map(seen));
+        let started = ms(31_000);
+        assert_eq!(
+            got,
+            [
+                Seen::Open {
+                    session: 1,
+                    method: Method::Req,
+                    filter: EARLY.to_owned(),
+                    at: ms(10_000),
+                },
+                Seen::Copy {
+                    id: events[0].id,
+                    method: Method::Req,
+                    session: 1,
+                    at: ms(10_000),
+                },
+                Seen::Copy {
+                    id: events[1].id,
+                    method: Method::Req,
+                    session: 1,
+                    at: ms(30_500),
+                },
+                // Two events and two `EOSE`s.
+                Seen::End {
+                    session: 1,
+                    method: Method::Req,
+                    status: Status::Interrupted,
+                    started: ms(10_000),
+                    ended: started,
+                    found: 2,
+                    messages: 4,
+                },
+                Seen::Open {
+                    session: 2,
+                    method: Method::Live,
+                    filter: format!(r#"{{"since":{since},"limit":0,"start":"since"}}"#),
+                    at: started,
+                },
+                Seen::Copy {
+                    id: events[2].id,
+                    method: Method::Live,
+                    session: 2,
+                    at: ms(32_000),
                 },
                 Seen::End {
                     session: 2,
@@ -1394,7 +1483,8 @@ mod actor {
 
     /// Steps 7 and 8 of docs/spec/collect.md#verification with the policy and the lookup that collect gives in
     /// `Shared`: a kind at `skip` is counted before any check, so its copy with a false signature is `skipped` and
-    /// not `bad_sig`; a copy of an id whose fingerprint the lookup knows is `Check::Fingerprint`; a copy of that id
+    /// not `bad_sig`, and goes to collect as the relay sent it (`Report::Skipped`: collect checks its id only,
+    /// docs/spec/collect.md#dedupe-map, fill rule 4); a copy of an id whose fingerprint the lookup knows is `Check::Fingerprint`; a copy of that id
     /// with another, false signature gets the full check and is `bad_sig`; and the id is computed again also for a
     /// known id, so its true signature over changed content is `bad_id`. The lookup is filled while the actor runs,
     /// after the first copy passed the full check, as the dedupe map is (docs/spec/collect.md#dedupe-map): the actor
@@ -1419,8 +1509,12 @@ mod actor {
 
         let mut skipped = events[0].clone();
         skipped.sig[0] ^= 1;
-        net.publish(0, skipped);
+        net.publish(0, skipped.clone());
         net.publish(0, known.clone());
+        match run.next().await {
+            Report::Skipped(k) => assert_eq!((k.event, k.session), (skipped, open.session)),
+            other => panic!("want the skipped copy, got {other:?}"),
+        }
         let first = next_copy(&mut run).await;
         assert_eq!((first.event().id, first.check()), (known.id, Check::Full));
         map.lock().unwrap().insert(known.id, first.fingerprint());
@@ -1464,8 +1558,9 @@ mod actor {
     /// that it dropped. History asks for the kept kinds that relays store (docs/spec/collect.md#levels,
     /// docs/spec/config.md#filters): a REQ walk lists them when they are few (`default = "skip"`), else asks every
     /// kind; an ephemeral kind kept at `full` is kept from live only, so the note of a history row names it skipped;
-    /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session still
-    /// asks every kind (finding on #611) and notes the same kinds as the walk. Kind 30024 (long-form content) is not
+    /// and with only ephemeral kinds kept, the walk asks for nothing and its note keeps no kind. A `neg` session asks
+    /// and notes the same kinds as the walk (#2150: collect gives it a local set of those kinds only), and with no kind
+    /// it covers its window with no request, as the walk (`no_kind_no_live_socket`). Kind 30024 (long-form content) is not
     /// ephemeral. Source of truth: the runs of each policy resolved here by hand from the two sections, the `REQ`
     /// filters that the replay relay received, and the events signed by the replay fixtures.
     #[tokio::test(start_paused = true)]
@@ -1578,10 +1673,9 @@ mod actor {
 
             run.actor.history(w, Class::Nip77, SessionId(102), None);
             let (_, end) = to_end(&mut run, SessionId(102), &[]).await;
-            let want = format!("{{{window},{runs}}}");
             assert_eq!(
-                (end.method, end.status, &*end.filter),
-                (Method::Neg, Status::Ok, want.as_str())
+                (end.method, end.status, end.window, &*end.filter),
+                (Method::Neg, Status::Ok, w, want.as_str())
             );
             run.stop(Stop::Clean).await;
         }
@@ -1780,9 +1874,11 @@ mod actor {
     /// every kind, so live asks nothing, as a walk of no kind sends no page (`walk::no_kind_asks_nothing`). Hostile:
     /// the tap plays such a relay, it takes an empty `kinds` out of each request, and the relay holds a stored event
     /// and pushes one live. The actor opens no live socket and sends no live `REQ`, so no live row comes. Its history
-    /// part runs on its own socket: a NIP-77 session over the window ends `ok` and notes every kind skipped
-    /// (`"kept":[]`). Race: the stop comes after a live event was pushed, and ends the actor with no live row. Source of
-    /// truth: the upgrades and the requests that the replay relay counts, and the policy resolved here by hand.
+    /// part asks nothing either: a NIP-77 session over the window sends no `COUNT` and no `NEG-OPEN`, as their
+    /// `"kinds":[]` would ask every kind too (#2150), so it opens no socket, and it ends `ok`, covers its window and
+    /// notes every kind skipped (`"kept":[]`). Race: the stop comes after a live event was pushed, and ends the actor with no live row. Source of
+    /// truth: the upgrades and the requests that the replay relay counts, the frames that the tap reads on the wire,
+    /// and the policy resolved here by hand.
     #[tokio::test(start_paused = true)]
     async fn no_kind_no_live_socket() {
         let key = &fixtures::keys()[0];
@@ -1803,13 +1899,23 @@ mod actor {
         run.actor.history(w, Class::Nip77, SessionId(102), None);
         let (before, end) = to_end(&mut run, SessionId(102), &[]).await;
         let want = format!(
-            r#"{{"since":{},"until":{},"kept":[]}}"#,
+            r#"{{"kinds":[],"since":{},"until":{},"kept":[]}}"#,
             w.t_from,
             w.t_to - 1
         );
         assert_eq!(
-            (end.method, end.status, &*end.filter),
-            (Method::Neg, Status::Ok, want.as_str())
+            (end.method, end.status, end.window, &*end.filter),
+            (Method::Neg, Status::Ok, w, want.as_str())
+        );
+        let sent: Vec<String> = tap
+            .history()
+            .into_iter()
+            .filter(|f| f.out)
+            .map(|f| f.head().0.to_owned())
+            .collect();
+        assert!(
+            !sent.iter().any(|h| h == "COUNT" || h == "NEG-OPEN"),
+            "{sent:?}"
         );
         net.publish(0, pushed);
         let rest = run.stop(Stop::Clean).await;
@@ -1825,7 +1931,7 @@ mod actor {
             .collect();
         assert!(live.is_empty(), "{live:?}");
         let c = net.counters(0);
-        assert_eq!(c.upgrades.len(), 1, "only the history socket");
+        assert!(c.upgrades.is_empty(), "no socket: {:?}", c.upgrades);
         let subs: Vec<&str> = c.reqs.iter().map(|r| r.sub.as_str()).collect();
         assert!(!subs.contains(&"live"), "{subs:?}");
     }
@@ -2553,6 +2659,81 @@ mod actor {
         assert_eq!(copies(&before), [(f.id, Method::Req, 101)]);
         assert_eq!(end.rejected, skipped_once);
         assert_eq!((end.pages, end.found), (3, 1));
+        run.stop(Stop::Clean).await;
+    }
+
+    /// #2150: each copy of a kind at `skip` that a relay stores goes to collect as `Report::Skipped`, with the event as
+    /// the relay sent it and the permit of its bytes, so that collect holds its id 48 h as skipped
+    /// (docs/spec/collect.md#dedupe-map, fill rule 4); an ephemeral copy at `skip` never does, as no NIP-77 set lists
+    /// one. The window holds R, of kind 7 at `skip`, P, of kind 20001 at `skip`, and N, of kind 1 at `full`. Restricted:
+    /// a policy whose only kind at `skip` is ephemeral reports no copy at all, and parses no copy again. Hostile: R2 has
+    /// the id of N under kind 7 (a forged id): it goes to collect as the relay sent it, as the id is not checked here,
+    /// and `Map::skip` computes it (`admit::tests::skipped_forged_id_not_held`). Source of truth: the events signed by
+    /// the replay fixtures and the policy resolved here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn skipped_copy_reported() {
+        let key = &fixtures::keys()[0];
+        let base = fixtures::SYNTHETIC_BASE;
+        let ephemeral = fixtures::signed(key, base + 1, Kind(20_001), Vec::new(), "e".to_owned());
+        let note = fixtures::signed(key, base + 2, Kind(1), Vec::new(), "kept".to_owned());
+        let reaction = fixtures::signed(key, base + 3, Kind(7), Vec::new(), "+".to_owned());
+        let mut forged = fixtures::signed(key, base + 4, Kind(7), Vec::new(), "-".to_owned());
+        forged.id = note.id;
+        let w = Window {
+            t_from: base,
+            t_to: base + 20,
+        };
+        let corpus = vec![ephemeral.clone(), note.clone(), reaction.clone()];
+        let skipped = |reports: &[Report]| -> Vec<(Event, u64)> {
+            reports
+                .iter()
+                .filter_map(|r| match r {
+                    Report::Skipped(k) => {
+                        assert!(k.permit.bytes() > 0, "the permit of its bytes");
+                        Some((k.event.clone(), k.session.0))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let policy = KindPolicy::new(
+            &[
+                (Selector::Kind(Kind(7)), Level::Skip),
+                (Selector::Kind(Kind(20_001)), Level::Skip),
+            ],
+            Level::Full,
+        )
+        .unwrap();
+        let mut with_forged = corpus.clone();
+        with_forged.push(forged.clone());
+        let net = replay(config(with_forged, 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), policy, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(copies(&before), [(note.id, Method::Req, 101)]);
+        let mut got = skipped(&before);
+        got.sort_by_key(|(e, _)| e.created_at);
+        got.dedup();
+        assert_eq!(got, [(reaction.clone(), 101), (forged, 101)]);
+        run.stop(Stop::Clean).await;
+
+        let only_ephemeral =
+            KindPolicy::new(&[(Selector::Kind(Kind(20_001)), Level::Skip)], Level::Full).unwrap();
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let mut run = spawn_admitting(net.addr(0), only_ephemeral, Arc::new(|_| None));
+        run.open().await;
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let (before, end) = to_end(&mut run, SessionId(101), &[UNKNOWN]).await;
+        assert_eq!(end.status, Status::Ok);
+        assert_eq!(skipped(&before), []);
+        assert_eq!(
+            copies(&before),
+            [(reaction.id, Method::Req, 101), (note.id, Method::Req, 101)]
+        );
+        assert_eq!(end.rejected, BTreeMap::from([("skipped".to_owned(), 1)]));
         run.stop(Stop::Clean).await;
     }
 

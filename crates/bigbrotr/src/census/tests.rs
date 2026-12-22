@@ -113,7 +113,7 @@ async fn checks_dial() {
         gap,
     );
     let store = db.store_as("census").await;
-    let held = cycle::start(&store).await.unwrap();
+    let held = cycle::start(&store, &Wall).await.unwrap();
     let metrics = CensusMetrics::default();
     // The rounds of one period of 30 min after the first slice: each `active` relay has one check point in it
     // (docs/spec/census.md#pace, rule 1).
@@ -127,9 +127,10 @@ async fn checks_dial() {
         &store,
         held,
         &net,
-        false,
+        None,
         &Jump(AtomicI64::new(now)),
         &metrics,
+        bigbrotr_store::governor::Every::new(),
         stop,
     )
     .await

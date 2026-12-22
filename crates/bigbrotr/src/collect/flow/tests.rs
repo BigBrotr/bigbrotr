@@ -55,8 +55,14 @@ struct Loopback;
 /// socket caps of one address hold no relay back when a test runs many.
 const OWN_ADDRESS: &str = ".own.test";
 
+/// `Loopback` answers that a name with this end does not exist.
+const NO_NAME: &str = ".none.test";
+
 impl Resolve for Loopback {
     async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+        if host.ends_with(NO_NAME) {
+            return Err(Dns::NoName);
+        }
         let own = host
             .strip_suffix(OWN_ADDRESS)
             .and_then(|h| h.strip_prefix('r'))
@@ -112,7 +118,7 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(map),
-        None,
+        (None, true),
         net,
     )
 }
@@ -166,6 +172,7 @@ async fn guard_closes_subscriptions() {
     });
     let (items, items_rx) = mpsc::channel(512);
     let (acks_tx, mut acks) = watch::channel(None);
+    let cold = writer.cold();
     let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
@@ -188,6 +195,8 @@ async fn guard_closes_subscriptions() {
         tally: Tally::default(),
         evidence: None,
         provenance: true,
+        clock: Arc::new(store_chain::Wall),
+        cold,
     };
     let (stage_tx, stage_rx) = mpsc::channel(512);
     let (stopping, stopping_rx) = oneshot::channel();
@@ -242,7 +251,7 @@ async fn guard_closes_subscriptions() {
                 let a = actor::spawn(
                     *id,
                     url.clone(),
-                    None,
+                    actor::Stored::default(),
                     shared.clone(),
                     pool.clone(),
                     tap.clone(),
@@ -695,6 +704,8 @@ struct Role {
     map: admit::SharedMap,
     /// The tally of the stage summary, as the stage and the flow feed it.
     tally: Tally,
+    /// The store metrics of the flow, as the role serves them.
+    store_metrics: StoreMetrics,
     /// The governor's `neg`, as the flow gives it to the history runner.
     neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
@@ -709,10 +720,13 @@ struct Wiring {
     hot: Hot,
     cold_quota: u64,
     clock: Arc<dyn store_chain::Clock>,
+    /// The clock of the admission stage: its ticks, the expiry of the dedupe map, the times of the tally.
+    stage: Arc<dyn store_chain::Clock>,
     /// The tap answers each spot check step with no ids (`tap`).
     checks: bool,
-    /// The dial table of the actors, for its CDN ranges; `None`: the table of the role.
-    table: Option<Table>,
+    /// The dial table of the actors, for its CDN ranges, and the clock of the actors, of that table and of the
+    /// `live` rows; `None`: those of the role.
+    table: Option<(Table, Arc<dyn bigbrotr_net::addr::Clock>)>,
 }
 
 impl Role {
@@ -723,6 +737,7 @@ impl Role {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             clock: Arc::new(store_chain::Wall),
+            stage: Arc::new(store_chain::Wall),
             checks: false,
             table: None,
         };
@@ -762,8 +777,8 @@ impl Role {
         let tally = Tally::default();
         let net = NetMetrics::default();
         let mut shared = shared(ids, &net, &map);
-        if let Some(table) = wiring.table {
-            shared.table = table;
+        if let Some((table, clock)) = wiring.table {
+            (shared.table, shared.clock) = (table, clock);
         }
         let admission = Admission {
             read: admit::read_of(Arc::clone(&store)),
@@ -777,8 +792,13 @@ impl Role {
             refused: Some(refused),
             board: board.clone(),
             tally: tally.clone(),
-            evidence: Some(Evidence::new(shared.table.clone())),
+            evidence: Some(Evidence::new(
+                shared.table.clone(),
+                Arc::clone(&shared.clock),
+            )),
             provenance: true,
+            clock: wiring.stage,
+            cold: cold.clone(),
         };
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
@@ -809,17 +829,19 @@ impl Role {
         )
         .await;
         let (neg_tx, neg) = watch::channel(governor::State::START.neg);
+        let store_metrics = StoreMetrics::default();
         let flow = super::super::governed_flow(
             limits,
             Arc::clone(&actors),
             shares,
             (out, epoch, neg_tx),
             (rows, refused_rx, Schema::new(schema, ask)),
-            &StoreMetrics::default(),
+            &store_metrics,
             Summary {
                 tally: tally.clone(),
                 pool: pool.clone(),
                 net: net.clone(),
+                map: Arc::clone(&map),
             },
         );
         let (times, times_rx) = mpsc::channel(1);
@@ -848,6 +870,7 @@ impl Role {
             acks,
             map,
             tally,
+            store_metrics,
             neg,
             stopping,
             forward,
@@ -867,7 +890,7 @@ impl Role {
         let a = actor::spawn(
             relay,
             url.clone(),
-            None,
+            actor::Stored::default(),
             self.shared.clone(),
             self.pool.clone(),
             self.tap.clone(),
@@ -1415,6 +1438,7 @@ async fn lost_schema_lock_seen_at_once() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
     };
@@ -1985,6 +2009,7 @@ async fn status_rows_pinned_and_invalid() {
         hot: Hot::History(BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
     };
@@ -2341,6 +2366,7 @@ async fn governor_sees_a_stalled_chain() {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
         checks: false,
         table: None,
     };
@@ -2485,7 +2511,7 @@ async fn bandwidth_caps_history() {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        derived.bandwidth,
+        (derived.bandwidth, true),
         &net_metrics,
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
@@ -2499,7 +2525,14 @@ async fn bandwidth_caps_history() {
     for i in 0..RELAYS {
         let url = canonical(&format!("ws://r{i}.replay.test:{}", net[i].addr(0).port())).unwrap();
         let relay = RelayId(u32::try_from(i).unwrap() + 1);
-        let a = actor::spawn(relay, url, None, shared.clone(), pool.clone(), sink.clone());
+        let a = actor::spawn(
+            relay,
+            url,
+            actor::Stored::default(),
+            shared.clone(),
+            pool.clone(),
+            sink.clone(),
+        );
         a.history(
             window,
             bigbrotr_core::Class::Paged,
@@ -2684,5 +2717,7 @@ fn bandwidth_config(bandwidth: &str) -> config::Derived {
 }
 
 mod chain;
+mod dedupe;
 mod evidence;
 mod stages;
+mod transfer;

@@ -46,6 +46,13 @@ impl MethodLabel {
     }
 }
 
+/// The label of `bb_net_sockets{state}`: the socket state of docs/spec/collect.md#backoff, `probe`, `connected`,
+/// `backoff`, `refused` or `revisit` (`actor::status::Socket::as_str`).
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct StateLabel {
+    pub state: String,
+}
+
 /// The counters of the politeness row of docs/spec/flow.md#metrics. A clone counts into the same series.
 #[derive(Clone, Debug, Default)]
 pub struct NetMetrics {
@@ -64,6 +71,8 @@ pub struct NetMetrics {
     pub live_pause_ends: Counter,
     /// `bb_net_received_bytes_total{method}`: every byte read from a relay socket of an actor.
     pub received: Family<MethodLabel, Counter>,
+    /// `bb_net_sockets{state}`: the actors with a live part, by the socket state of that part.
+    pub sockets: Family<StateLabel, Gauge>,
 }
 
 impl NetMetrics {
@@ -113,6 +122,11 @@ pub fn register(registry: &mut Registry) -> NetMetrics {
         "received_bytes",
         "Bytes read from relay sockets, by the method of the sessions the socket reads for: live, req, neg",
         metrics.received.clone(),
+    );
+    r.register(
+        "sockets",
+        "Relays with a live part, by its socket state: probe, connected, backoff, refused, revisit",
+        metrics.sockets.clone(),
     );
     metrics
 }

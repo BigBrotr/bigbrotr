@@ -209,8 +209,9 @@ async fn until_ignored_is_not_paged() {
 /// old and the gift wrap 1 s above `until`, its newest: step 3 fails (`above` 1) and the relay is `live`. Hostile: (c)
 /// a relay that ignores `until` and `limit` (the tap answers step 3 in its place) sends the gift wrap 1 s above
 /// `until`, then the note two hours old: no pass, as an event above `until` shows a relay that ignores it. A step 3
-/// with an event sends no step 4, though a known id is given. Source of truth: the replay corpus with the step 3 rule
-/// applied by hand, the tap's answer, and the step 3 request on the wire.
+/// with an event sends no step 4, though a known id is given. The answers are a measurement: the gift wrap, of a kind
+/// that relays store, goes to collect as no `Report::Skipped`, as no copy does (#2150). Source of truth: the replay
+/// corpus with the step 3 rule applied by hand, the tap's answer, and the step 3 request on the wire.
 #[tokio::test(start_paused = true)]
 async fn skipped_kind_counts_at_step_three() {
     let now = now_s();
@@ -310,6 +311,13 @@ async fn skipped_kind_counts_at_step_three() {
             asked,
             [format!(r#"["REQ","{sub}",{{"until":{until},"limit":1}}]"#)],
             "{name}"
+        );
+        let rest = run.stop(Stop::Clean).await;
+        assert!(
+            !rest
+                .iter()
+                .any(|r| matches!(r, Report::Skipped(_) | Report::Copy { .. })),
+            "{name}: {rest:?}"
         );
     }
 }
@@ -808,6 +816,85 @@ async fn flagged_relay_has_no_live_req() {
     );
     assert_eq!(run.open().await.method, Method::Live);
     assert_eq!(lives(&net), before + 1);
+}
+
+/// The probe of a relay whose step 3 is empty and whose step 4, for the id `asked`, is the `EVENT` of `body`, a kind
+/// at `skip` (20001: ephemeral, at `skip` by the default policy), then `EOSE`: the result and step 4.
+async fn step_four_of_a_skipped_kind(asked: EventId, body: String) -> (Probe, Step) {
+    let net = replay(config(old_events(3), 1, Vec::new())).await;
+    let mut play = Play::pass();
+    play.up = Box::new(move |text| {
+        let sub = sub_of(text);
+        match step_of(text) {
+            Some(3) => Up::Answer(format!(r#"["EOSE","{sub}"]"#)),
+            Some(4) => Up::Later(vec![
+                (Duration::ZERO, format!(r#"["EVENT","{sub}",{body}]"#)),
+                (Duration::ZERO, format!(r#"["EOSE","{sub}"]"#)),
+            ]),
+            _ => Up::Pass(text.to_owned()),
+        }
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    assert_eq!(policy.level(Kind(20_001)), Level::Skip);
+    let mut run = spawn_admitting(tap.addr, policy, Arc::new(|_| None));
+    assert_eq!(run.open().await.method, Method::Live);
+    let Probed { probe: got, steps } = probed(&run, vec![asked]).await.unwrap();
+    assert_eq!(numbers(&steps), [1, 2, 3, 4]);
+    (got, steps[3])
+}
+
+/// Step 4 asks an id, and the relay answers it with a body of a kind at `skip` whose id is not its hash and whose
+/// signature is all zeros. Step 4 is a spot check: a served id needs a body that passes the full verification
+/// (docs/spec/collect.md#spot-checks: "A served id whose body fails verification counts as not served"), so the id is
+/// not served and the relay is not flagged `broad filters refused`. Source of truth: the tap's answer and that rule.
+#[tokio::test(start_paused = true)]
+async fn forged_skipped_copy_is_not_served() {
+    let asked = EventId([0xee; 32]);
+    let forged = format!(
+        r#"{{"id":"{}","pubkey":"{}","created_at":1,"kind":20001,"tags":[],"content":"","sig":"{}"}}"#,
+        "ee".repeat(32),
+        "11".repeat(32),
+        "00".repeat(64)
+    );
+    let (got, step) = step_four_of_a_skipped_kind(asked, forged).await;
+    assert_eq!(
+        (got.class, got.broad_filters_refused),
+        (Class::Nip77, false)
+    );
+    let Step::Ids {
+        asked, end, served, ..
+    } = step
+    else {
+        panic!("{step:?}");
+    };
+    assert_eq!((asked, end, served), (1, End::Eose, 0));
+}
+
+/// Step 4 asks an id that the archive holds, and the relay serves it: a body signed by its author, of a kind that
+/// this installation now skips (a policy change after the id was stored). The body passes the full verification, so
+/// the id is served and the relay is flagged `broad filters refused` (docs/spec/collect.md#class, step 5: "Step 4
+/// serves an id → flag"). Source of truth: the tap's answer, a body signed with a test key, and that rule.
+#[tokio::test(start_paused = true)]
+async fn skipped_kind_is_served_at_step_four() {
+    let key = &fixtures::keys()[0];
+    let body = fixtures::signed(
+        key,
+        now_s() - 2 * HOUR,
+        Kind(20_001),
+        Vec::new(),
+        "held elsewhere".to_owned(),
+    );
+    let json = String::from_utf8(body.to_json()).unwrap();
+    let (got, step) = step_four_of_a_skipped_kind(body.id, json).await;
+    assert_eq!((got.class, got.broad_filters_refused), (Class::Nip77, true));
+    let Step::Ids {
+        asked, end, served, ..
+    } = step
+    else {
+        panic!("{step:?}");
+    };
+    assert_eq!((asked, end, served), (1, End::Eose, 1));
 }
 
 /// A refused upgrade of the history socket is a refusal, not a class: the host pause, `Report::Refused` with the

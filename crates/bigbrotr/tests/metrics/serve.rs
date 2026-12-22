@@ -420,6 +420,7 @@ fn handles_reach_the_role() {
             read_pause_seconds: _,
             live_pause_ends: _,
             received: _,
+            sockets: _,
         } = net;
         requests.inc_by(11);
         connections_opened.inc_by(12);
@@ -444,6 +445,7 @@ fn handles_reach_the_role() {
             disk_free_ratio,
             disk_free_min_bytes,
             epoch_commit_limit_seconds: _,
+            dedupe_entries: _,
         } = store;
         let events = TableLabel {
             table: "events".into(),

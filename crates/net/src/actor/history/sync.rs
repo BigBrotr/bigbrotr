@@ -17,7 +17,7 @@ use std::collections::HashSet;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -121,9 +121,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
     /// for one answer beside them can never run: `budget`, as at credit 0 before its permit comes.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
-        // Every kind: the local set has no kinds, so a listed filter would make each local id of another kind a `have`
-        // id (finding on #611).
-        let mut s = self.open_window(w, session, Method::Neg, None).await;
+        // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
+        // set of those kinds only, so a local id of another kind is no `have` id.
+        let kinds = self.ctx.history_kinds.asked();
+        let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
+        let mut s = self.open_window(w, session, None, Method::Neg, kinds).await;
+        if no_kind {
+            // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
+            // of no kind asks no page (`Walk::new`), since some relays read `"kinds":[]` as every kind. The window holds
+            // nothing to ask, so the session covers it, with the note of its kinds, and asks no sample.
+            if w.t_from < w.t_to {
+                s.window = w;
+            }
+            let ended = self.ctx.shared.clock.unix_ms();
+            self.ctx.end(s, Status::Ok, ended).await;
+            return;
+        }
         // Sorted, so the slice of a piece is found by its bounds; no id twice, which the negentropy set refuses.
         let mut local = local.0;
         local.sort_unstable();
@@ -298,8 +311,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let sub = self.sub().id;
         let msg = ClientMsg::Count {
             sub: sub.clone(),
-            since: p.w.t_from,
-            until: p.w.t_to - 1,
+            filter: Filter {
+                kinds: self.ctx.history_kinds.asked(),
+                since: Some(p.w.t_from),
+                until: Some(p.w.t_to - 1),
+                limit: None,
+            },
         };
         let mut socket = match self.request(msg.encode(), &mut None).await {
             Ok(socket) => socket,
@@ -398,7 +415,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(permit) => Some(permit),
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
-        let open = client.open().encode();
+        let open = client.open(self.ctx.history_kinds.asked()).encode();
         let sent = open.len();
         let mut socket = match self.request(open, &mut reserve).await {
             Ok(socket) => socket,
@@ -591,7 +608,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let at = self.ctx.shared.clock.unix_ms();
         let mut r = self
             .ctx
-            .running(session, Method::Req, Filter::default(), at);
+            .running(session, Access::Anon, Method::Req, Filter::default(), at);
         let mut reserve = Some(answers);
         let mut sub = self.sub();
         let mut inconsistent = false;
@@ -697,6 +714,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         text: String,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
+        // The permits of the request and of the local set are held from here on, also while it waits for the budget
+        // and its slot on an open socket.
+        self.credit(reserve);
         let mut socket = self.open(reserve).await.map_err(|answer| unsent(&answer))?;
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
         let most = self.ctx.shared.limits.neg_message_max;

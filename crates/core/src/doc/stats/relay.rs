@@ -1,0 +1,72 @@
+//! `bigbrotr.stats.relay/1`: the statistics of one relay, one object (`relay_day`, `relay_kind_month`,
+//! `seen_only_here`, `overlap`, from v0.5 `relay_lag` and `relay_removal_month`, and from v0.10 `relay_reach`).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::overlap::Form;
+use super::relay_reach::RelayReach;
+use crate::doc::{Answer, DayEvents, Missing, Removals, SeenOnlyHere};
+
+format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
+
+/// The statistics of one relay: events per day, kinds per month, seen only here, and the relays that also hold its
+/// events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StatsRelayDoc {
+    pub format: StatsRelayFormat,
+    pub relay: String,
+    /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
+    /// months; the other parts follow the filter.
+    pub since: String,
+    pub days: Vec<DayEvents>,
+    pub kinds: Vec<KindMonth>,
+    /// Null with `not kept per insert day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
+    pub seen_only_here: Option<Vec<SeenOnlyHere>>,
+    /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
+    pub arrival_delay: Option<Vec<ArrivalDelay>>,
+    /// The copies that the relay stopped serving, by removal cause (`relay_removal_month`); null before v0.5.
+    pub removals: Option<Vec<Removals>>,
+    /// The pairs of this relay, `relay` the other one; null as `seen_only_here`: `overlap` keeps only its last state.
+    pub overlap: Option<Vec<RelayOverlap>>,
+    /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
+    /// `seen_only_here`: `relay_reach` has no insert day.
+    pub reach: Option<RelayReach>,
+    pub missing: Missing,
+    #[serde(flatten)]
+    pub answer: Answer,
+    pub as_of_ms: i64,
+}
+
+/// One log2 bucket of the delay of the first live arrival on the relay after the first live arrival anywhere,
+/// `from_ms ≤ delay < to_ms`, for the copies of authors that declare the relay at `created_at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ArrivalDelay {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub events: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindMonth {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub kind: u16,
+    pub events: u64,
+}
+
+/// One pair of this relay and `relay` in one month.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RelayOverlap {
+    /// `YYYY-MM`.
+    pub month: String,
+    pub relay: String,
+    pub shared: u64,
+    pub jaccard: f64,
+    /// The containment of this relay in `relay`.
+    pub a_in_b: f64,
+    pub b_in_a: f64,
+    pub form: Form,
+}

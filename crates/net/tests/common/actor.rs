@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{KindPolicy, Level, SessionId};
 use bigbrotr_net::actor::{
@@ -184,11 +185,13 @@ pub(crate) struct Run {
     asks: Asks,
 }
 
-/// The reports beyond the sessions that an actor of the tests gives: `Shared::samples` and `Shared::evidence`.
-#[derive(Clone, Copy, Default)]
+/// The parts of `Shared` that most tests leave off: the reports beyond the sessions that an actor gives
+/// (`Shared::samples`, `Shared::evidence`), and the key that answers NIP-42 (`Shared::auth`).
+#[derive(Clone, Default)]
 struct Asks {
     samples: bool,
     evidence: bool,
+    auth: Option<Arc<Signer>>,
 }
 
 /// A replay server of `config` on the paused clock.
@@ -318,7 +321,13 @@ impl Parts {
         sink: actor::Sink,
     ) -> Handle {
         match self {
-            Self::Both(gap_from_ms) => actor::spawn(relay, url, gap_from_ms, shared, pool, sink),
+            Self::Both(gap_from_ms) => {
+                let stored = actor::Stored {
+                    gap_from_ms,
+                    ..actor::Stored::default()
+                };
+                actor::spawn(relay, url, stored, shared, pool, sink)
+            }
             Self::Probe => actor::spawn_probe(relay, url, shared, pool, sink),
         }
     }
@@ -399,7 +408,7 @@ pub(crate) fn spawn_sampling(at: SocketAddr, limits: Limits) -> Run {
         full(),
         Asks {
             samples: true,
-            evidence: false,
+            ..Asks::default()
         },
     )
 }
@@ -415,6 +424,33 @@ pub(crate) fn spawn_history_evidence(at: SocketAddr) -> Run {
     spawn_evidence_parts(at, Parts::Probe)
 }
 
+/// The actor of the relay at `at`, with the start of its live gap, whose sockets answer NIP-42 with `signer`
+/// (`Shared::auth`); `None` never answers.
+pub(crate) fn spawn_auth(at: SocketAddr, gap_from_ms: Option<i64>, signer: Option<Signer>) -> Run {
+    spawn_auth_parts(at, Parts::Both(gap_from_ms), signer)
+}
+
+/// `spawn_auth`, the history part alone.
+pub(crate) fn spawn_history_auth(at: SocketAddr, signer: Option<Signer>) -> Run {
+    spawn_auth_parts(at, Parts::Probe, signer)
+}
+
+fn spawn_auth_parts(at: SocketAddr, parts: Parts, signer: Option<Signer>) -> Run {
+    spawn_shared(
+        Some(at),
+        parts,
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        full(),
+        Asks {
+            auth: signer.map(Arc::new),
+            ..Asks::default()
+        },
+    )
+}
+
 fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     spawn_shared(
         Some(at),
@@ -425,8 +461,8 @@ fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
         roomy(),
         full(),
         Asks {
-            samples: false,
             evidence: true,
+            ..Asks::default()
         },
     )
 }
@@ -469,6 +505,7 @@ fn spawn_shared(
         bandwidth: bandwidth.clone(),
         samples: asks.samples,
         evidence: asks.evidence,
+        auth: asks.auth.clone(),
     };
     let url = canonical(&format!("{origin}:{port}")).unwrap();
     let (sink, reports) = mpsc::channel(64);
@@ -593,6 +630,7 @@ impl Run {
             bandwidth: self.bandwidth.clone(),
             samples: self.asks.samples,
             evidence: self.asks.evidence,
+            auth: self.asks.auth.clone(),
         };
         let url = canonical(&format!("ws://replay.test:{}", at.port())).unwrap();
         let (sink, reports) = mpsc::channel(64);
@@ -609,7 +647,7 @@ impl Run {
             address,
             bandwidth: self.bandwidth.clone(),
             verify: self.verify.clone(),
-            asks: self.asks,
+            asks: self.asks.clone(),
         }
     }
 }

@@ -2,9 +2,10 @@
 //! cycle. It writes only its own tables, through its own epochs of the store writer (docs/spec/code.md#roles).
 //!
 //! The binary joins `CensusCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). The loop
-//! of rounds is `cycle`; the `open` + `read` checks of a round are `checks`, their rows `monitor`; the document of
-//! `census status` is `status`; the `bb_census_*` metrics are `metrics`.
+//! of rounds is `cycle`; the `open` + `read` checks of a round are `checks`, their rows `monitor`; step 1 of the alias
+//! test is `catch_all`; the document of `census status` is `status`; the `bb_census_*` metrics are `metrics`.
 
+pub mod catch_all;
 pub mod checks;
 pub mod cycle;
 pub mod metrics;
@@ -57,6 +58,10 @@ pub enum Error {
     /// census can hold the lock from then on, so this one stops at once and sends no further insert
     /// (docs/spec/census.md#life-cycle). An insert that the server already took still lands.
     LockLost,
+    /// The connection that holds the schema lock in shared mode ended, or a read of the announcement on it failed: a
+    /// `migrate` can apply from then on, so the census stops at once with no clean stop and sends no further insert
+    /// (docs/spec/deploy.md#upgrade).
+    SchemaLost,
     /// A read or the writer of the store failed.
     Store(bigbrotr_store::Error),
 }
@@ -70,6 +75,9 @@ impl std::fmt::Display for Error {
             Error::LockLost => f.write_str(
                 "the session of the census lock ended: another census can hold this database",
             ),
+            Error::SchemaLost => f.write_str(
+                "the connection of the schema lock ended: a migrate can apply beside this census",
+            ),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -79,7 +87,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Store(e) => Some(e),
-            Error::ChainEnded | Error::LockLost => None,
+            Error::ChainEnded | Error::LockLost | Error::SchemaLost => None,
         }
     }
 }

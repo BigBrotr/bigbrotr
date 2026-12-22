@@ -26,11 +26,8 @@ open PR never holds back a start.
 4. OWNER: only the owner acts; agents skip it.
 5. `correctness` issues.
 6. `start`: the items of the line, in its order.
-7. `study`, `replan`, the `close` pass (beside later work).
-8. `plan` for a dry lane; then a due `sweep` or `soak`.
-
-In the phase `build` ([Phases](#phases)): the same order, with no `study`,
-`close`, `record` or `sweep` line and no line for a parked issue.
+7. `replan`.
+8. A due `sweep` or `soak`.
 
 ## A turn
 
@@ -44,15 +41,11 @@ A `model=` on a line is the model and effort to pass to that agent
 | PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
-| `study #N` | Claim it, start the `planner`. A queued measurement: `gh issue edit N --add-label needs-time --remove-assignee @me`; its result removes the label. One that `tools/longrun` cannot queue: the study says so, and a PR changes `tools/longrun` (lock `process`) |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
-| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR. With `claim`: claim N; remove the assignee when the planner run ends |
+| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P |
-| `close M #N` | Start each agent the line names, in parallel, on issue N: `dogfood` = `reviewer` mode `milestone` (post its report on N); `simplify T` = `sweeper` targets T, word `Simplify:`; `tests` = `sweeper` target `tests`, word `Tests:`; `ci` = as the `ci #N` row; `report` = `sweeper` target `report`, word `Close report:` |
-| `record M #N <- names` | For each name, a fresh `reviewer` in mode `record` with that mechanism and issue N, never one that built it; post each report on N as it is |
 | `ci #N` | Start the `sweeper` with target `ci`, issue N and the word `CI:` |
 | `soak #N` | Start the `sweeper` with target `soak`, issue N and the word `Soak:` |
-| `plan M: lanes` | Start the `planner` with the milestone and the lanes, or "all" |
 | `sweep T #N` | Start the `sweeper` with target T, issue N and the word `Sweep T:` |
 | `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` at once; the next implementer goes on with its pushed branch |
 | `fixes`, `OWNER`, `blocked`, `held`, `parked`, `LOOSE`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
@@ -70,12 +63,14 @@ An instruction the owner gives in chat is written in the same turn: a
 ## Phases
 
 `tools/status` prints the phase on its `profile` line (`tools/project.json`;
-`DECISIONS.md`, "Build first, harden after"). In the phase `build`:
+`DECISIONS.md`, "Build first, harden after"). This file holds the rules of
+the phase `build` only (`AGENTS.md`, "Build phase"):
 
 - `tools/next` parks the "Hardening", "Close", `Run:` and `Study:` issues and
-  the label `harden` (the `parked` line): for one, no start, close pass,
-  record review, study or sweep. Every other issue up to the stage
-  `through` starts by its dependencies, lanes and locks.
+  the label `harden` (the `parked` line): none starts, and there is no
+  `study`, `close`, `record` or `plan` line. Every other issue up to the
+  stage `through` starts by its dependencies, lanes and locks.
+- The `sweep` line names `simplify` and `tests`, in turn.
 - Before you claim a `correctness` issue of the `start` line, read it
   (`gh issue view N`). It shows in normal use, or it is a flaky test or a
   red gate: it stays `correctness` and goes first. It needs a power loss, a
@@ -85,8 +80,7 @@ An instruction the owner gives in chat is written in the same turn: a
 - Queue no long job: `.git/longrun/stop` holds the queue of
   `tools/longrun`. The soak goes on.
 
-In the phase `harden`, or with none, nothing of this section holds. The
-owner sets the phase.
+The owner sets the phase.
 
 ## The session ends
 
@@ -127,13 +121,10 @@ of the release train, in its order. That session does three things.
 
 ## Between two milestones
 
-Build phase: a stage milestone (v0.2 to v0.10) has no close. When it has no
-open issue the owner closes it: no close pass, no exit exam, no tag. The
-owner tags `0.10.0` when the last feature has merged and the gate is green.
-Harden phase: the run does the one close, of v1.0: the close pass, then the
-`Close report:` with the commit to tag and the exact commands. The owner
-runs them (tag `1.0.0`, push, close); the run never tags. Nothing waits for
-it. The run is complete when the last named milestone is closed.
+A stage milestone (v0.2 to v0.10) has no close pass, exit exam or tag: the
+owner closes it when it has no open issue, and tags `0.10.0` when the last
+feature has merged and the gate is green; the run never tags. The run is
+complete when the last named milestone is closed.
 
 ## The run stops
 

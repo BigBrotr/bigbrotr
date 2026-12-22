@@ -1,30 +1,34 @@
 //! The live part of an actor (docs/spec/collect.md#live, docs/spec/collect.md#backoff): one socket with the live
 //! subscription and its recovery, the keepalive, the brakes of the reads and the failure ladder. `subscription`
 //! keeps the live subscription as collect and the clock want it; `frames` reads each message and ends the sessions
-//! of the socket.
+//! of the socket. With `Shared::auth`, a live `REQ` or a recovery that the relay refused for AUTH keeps the socket
+//! while its one `AUTH` waits for its `OK`, and goes out once more after `OK true`; every session that opens on the
+//! socket from then on reads with `access = auth` (docs/spec/collect.md#auth).
 
 mod frames;
+mod nip42;
 mod subscription;
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use bigbrotr_core::Method;
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::retry;
+use bigbrotr_core::{Access, Method};
 use bytes::Bytes;
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::status::{Rate, Socket as SocketState};
+use super::status::{Counted, Rate, Socket as SocketState};
 use super::{
     Control, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
+use crate::auth::Nip42;
 use crate::dial::{DialError, Resolve, Socket};
 use crate::live::{Bucket, PAUSE_LIMIT, Pauses};
 use crate::msg::{ClientMsg, Filter};
@@ -85,6 +89,8 @@ pub(super) struct Actor<R> {
     rate: Rate,
     /// What the live socket received in the bucket that runs (`Report::Delivered`).
     delivered: Deliveries,
+    /// The place of this part in `bb_net_sockets{state}`, which follows `Status::socket` (`socket`).
+    counted: Counted,
 }
 
 /// What woke the read loop: a frame, the live permit of the message that waits, or the bytes of the message pool
@@ -126,7 +132,7 @@ enum Cause {
     Closed(Closed),
     /// The 1% rule ended another session on the socket.
     Violation,
-    /// `Stop::Removed`, or the handle dropped.
+    /// `Stop::Removed`; the handle dropped too, with no line (`goodbye`).
     Stop,
     /// More than 10 s unread in 60 s (docs/spec/collect.md#live, rule 1).
     PauseLimit,
@@ -288,8 +294,26 @@ struct Conn {
     pooled: Vec<Permit>,
     /// The clock time of the 24 h renewal of the live session that runs.
     renew_at: Option<Duration>,
-    /// The token bucket held the reads at the last `tick`.
+    /// The token bucket held the reads at the last check of the brakes (`braked`).
     bucket_brakes: bool,
+    /// The NIP-42 state of the socket: its challenge and its one `AUTH` (`crate::auth`).
+    nip42: Nip42,
+    /// The access of every session that opens on the socket: `auth` from the `OK true` of its `AUTH`.
+    access: Access,
+    /// While the `AUTH` of the socket waits for its `OK`.
+    auth_wait: Option<AuthWait>,
+}
+
+/// The `AUTH` of a socket that waits for its `OK` (`nip42::auth_due`).
+#[derive(Clone, Copy)]
+struct AuthWait {
+    /// The clock time at which it went out.
+    at: Duration,
+    /// The time since then in which the socket was not read: a brake of ours, as in `Awaits`.
+    unread: Duration,
+    /// The prefix of the `CLOSED` that refused the live `REQ`, when the relay refused it: it goes out once more after
+    /// `OK true`. A refused recovery needs no mark: its gap is still there (`Actor::gap_from_ms`).
+    live: Option<Closed>,
 }
 
 impl Conn {
@@ -312,6 +336,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         control: watch::Receiver<Control>,
         gap_from_ms: Option<i64>,
     ) -> Self {
+        // The status of an actor starts at `probe` (`Status::new`).
+        let counted = Counted::new(
+            ctx.shared.table.metrics().sockets.clone(),
+            SocketState::Probe,
+        );
         Self {
             bucket: Bucket::new(
                 ctx.shared.limits.live_per_s,
@@ -319,6 +348,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 ctx.shared.clock.now(),
             ),
             ctx,
+            counted,
             stopped,
             control,
             passes: VecDeque::new(),
@@ -368,15 +398,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             };
             let next_ms = (state != SocketState::Probe)
                 .then(|| self.ctx.shared.clock.unix_ms().saturating_add(millis(wait)));
-            self.ctx.note(|s| {
-                s.socket = state;
-                s.next_attempt_ms = next_ms;
-            });
+            self.socket(state, next_ms);
             tokio::select! {
                 () = self.ctx.shared.clock.sleep(wait) => {}
                 () = stop_signal(&mut self.stopped) => return,
             }
         }
+    }
+
+    /// The socket state of the live part, in the status snapshot and in `bb_net_sockets{state}`, with the time of its
+    /// next attempt while it waits.
+    fn socket(&mut self, state: SocketState, next_attempt_ms: Option<i64>) {
+        self.counted.set(state);
+        self.ctx.note(|s| {
+            s.socket = state;
+            s.next_attempt_ms = next_attempt_ms;
+        });
     }
 
     /// The next wait on the failure ladder.
@@ -396,17 +433,17 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     async fn connect(&mut self) -> After {
-        // A dial in a pause of the host waits for its end in the table (`Table::admit`).
-        let paused = self.ctx.shared.table.paused(&self.ctx.url).is_some();
+        // A dial in a pause of the host waits for its end in the table (`Table::admit`): that end is its attempt.
+        let paused = self.ctx.shared.table.paused(&self.ctx.url);
         // The bucket fills while no socket reads: its level from the start, not 0 up to the first event.
         let bucket = self.bucket.level(self.ctx.shared.clock.now());
         self.ctx.note(|s| {
             s.bucket = bucket;
             s.attempts = s.attempts.saturating_add(1);
-            if paused {
-                s.socket = SocketState::Refused;
-            }
         });
+        if let Some(pause) = paused {
+            self.socket(SocketState::Refused, Some(pause.until_ms));
+        }
         let max = self.ctx.shared.limits.message_max;
         let Some(dialled) = self.ctx.dial(Kind::Live, max, &mut self.stopped).await else {
             return After::Stopped;
@@ -414,10 +451,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         match dialled {
             Ok(open) => {
                 self.ctx.dialled(None);
-                self.ctx.note(|s| {
-                    s.socket = SocketState::Connected;
-                    s.next_attempt_ms = None;
-                });
+                self.socket(SocketState::Connected, None);
                 self.read(open.socket).await
             }
             Err(e) => {
@@ -481,6 +515,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             pooled: Vec::new(),
             renew_at: None,
             bucket_brakes: false,
+            nip42: Nip42::default(),
+            access: Access::Anon,
+            auth_wait: None,
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
@@ -507,6 +544,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             if self.tick(c).await.is_err() {
                 return self.lost(c).await;
+            }
+            if let Some(after) = self.auth_late(c).await {
+                return after;
             }
             if c.slot.is_none() && (c.want_live.is_some() || c.want_gap) {
                 c.slot = Some(self.ctx.slot());
@@ -641,11 +681,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let now = loop {
             let now = self.ctx.shared.clock.now();
             let now_ms = self.ctx.shared.clock.unix_ms();
-            if let Some(first_ms) = c.pauses.passed(now) {
-                self.pause_passed(c, now, first_ms).await;
+            if let Some(pass) = c.pauses.passed(now) {
+                self.pause_passed(c, now, pass).await;
             }
             if self.braked(c, now) {
                 stop_reading(c, now, now_ms);
+                if c.bucket_brakes {
+                    c.pauses.bucket_holds();
+                }
             }
             self.live_state(c, now).await?;
             // After every report of this turn: a stop that `emit` set at a full channel ends here, when the report
@@ -658,6 +701,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 let since_req = now.saturating_sub(c.live.asked_at);
                 if let Some(a) = c.live.awaits.as_mut() {
                     a.unread += span.min(since_req);
+                }
+                if let Some(w) = c.auth_wait.as_mut() {
+                    w.unread += span.min(now.saturating_sub(w.at));
                 }
             }
             // A report that waited past the pause limit: the limit decides before the next frame is read.
@@ -714,6 +760,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let times = [
             bucket_end,
             silence_at(c),
+            nip42::auth_due(c),
             c.resubscribe_at,
             self.quiet_until.filter(|_| !c.live.subscribed),
             c.renew_at,
