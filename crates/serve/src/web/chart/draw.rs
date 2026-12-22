@@ -60,7 +60,7 @@ pub(super) fn width(parts: &[Part]) -> f64 {
         .map(|(class, text)| {
             let chars = u32::try_from(text.chars().count()).map_or(f64::MAX, f64::from);
             chars
-                * if matches!(*class, "val" | "tick" | "v") {
+                * if matches!(*class, "val" | "tick" | "v" | "meth") {
                     MONO
                 } else {
                     PROSE
@@ -155,8 +155,12 @@ pub(super) struct Drawing {
 impl Drawing {
     /// A form with room for labels of `left` and `right` pixels beside its plot.
     pub(super) fn new(narrow: bool, class: &'static str, left: f64, right: f64) -> Drawing {
-        // a narrow plot keeps at least 68 px of its 236
-        let most = if narrow { (72.0, 96.0) } else { (320.0, 240.0) };
+        // the room of every count below 2^53 (docs/spec/api.md#conventions) with three characters of a name
+        let most = if narrow {
+            (72.0, 160.0)
+        } else {
+            (320.0, 240.0)
+        };
         Drawing {
             narrow,
             class,
@@ -314,6 +318,7 @@ impl Scale {
     /// The unit of the ticks, its letter, and the words for it.
     fn letter(&self) -> (f64, &'static str, &'static str) {
         match self.top {
+            t if t >= 1e13 => (1e12, "T", "T is a trillion"),
             t if t >= 1e10 => (1e9, "B", "B is a billion"),
             t if t >= 1e6 => (1e6, "M", "M is a million"),
             t if t >= 3e3 => (1e3, "k", "k is a thousand"),

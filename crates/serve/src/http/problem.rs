@@ -120,6 +120,23 @@ impl Problem {
         problem
     }
 
+    /// The problem of an error with `status` that a library wrote and no code of this crate. Its text can repeat bytes
+    /// of the request, so it stays here. The parameters and the body of a request are read by `params`, which gives
+    /// problems of its own: a `400` is a part of the path that does not decode, and such a path names nothing.
+    pub(super) fn of_status(status: StatusCode) -> Problem {
+        match status {
+            StatusCode::BAD_REQUEST => {
+                Problem::not_found("a part of the path is not in the form that this route takes")
+            }
+            status if status.is_server_error() => Problem::internal(),
+            status => Problem::http(status, "the request was refused"),
+        }
+    }
+
+    pub(super) fn status(&self) -> StatusCode {
+        StatusCode::from_u16(self.doc.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
     pub(super) fn retry_after_s(&self) -> Option<u32> {
         self.retry_after_s
     }
@@ -153,9 +170,7 @@ impl From<ReadError> for Problem {
 impl IntoResponse for Problem {
     /// The status and the headers of the type; the front layer writes the body from the extension.
     fn into_response(self) -> Response {
-        let mut response = StatusCode::from_u16(self.doc.status)
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
-            .into_response();
+        let mut response = self.status().into_response();
         let headers = response.headers_mut();
         if let Some(s) = self.retry_after_s {
             headers.insert(header::RETRY_AFTER, HeaderValue::from(s));

@@ -185,6 +185,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/{encoded}"),
         format!("/relays/wss/{encoded}"),
         format!("/static/{encoded}/bigbrotr.css"),
+        "/static/%FF/bigbrotr.css".to_owned(),
         format!("/{}", "a".repeat(9000)),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),

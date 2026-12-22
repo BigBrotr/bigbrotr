@@ -123,12 +123,13 @@ fn draw(plot: &Plot<'_>, column: &[(String, Vec<Value>); 1], n: usize, narrow: b
     drawing
 }
 
-/// The last value: "so far" for a part of a period, its period when a gap follows it.
+/// The last value: "so far" for a part of a period, its period when a gap follows it. Before a gap there is no room for
+/// "low coverage" too: the key names the hatch.
 fn last_label(plot: &Plot<'_>, values: &[Value], k: usize, v: f64, n: usize) -> Vec<Part> {
     let mut parts = vec![("val", number(v))];
     match values.get(k) {
         Some(Value::Part(..)) => parts.push(("word", " so far".to_owned())),
-        Some(Value::Low(_)) => parts.push(("word", format!(" {LOW}"))),
+        Some(Value::Low(_)) if k + 1 == n => parts.push(("word", format!(" {LOW}"))),
         _ => {}
     }
     if k + 1 < n {

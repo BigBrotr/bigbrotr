@@ -10,7 +10,7 @@ use bigbrotr_serve::web::chart::{
     self, Axis, Frame, Line, Part, Plot, Share, Tables, Value, columns, meter, meter_bar, series,
     sparklines,
 };
-use bigbrotr_serve::web::{Html, state};
+use bigbrotr_serve::web::{Html, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value as Json;
 
@@ -792,6 +792,115 @@ fn counts_start_at_zero() {
             .as_str()
             .contains("log scale")
     );
+}
+
+/// The texts of a form in its smallest box, `width` pixels wide: the first and the last pixel of each, from the start
+/// of the figure, by the advance of the two faces at 12 px (mono 6 px, words at most 6.5 px), and its words.
+fn texts(tags: &[Tag], form: &str, width: f64) -> Vec<(f64, f64, String)> {
+    let from = tags.iter().position(|t| t.is(form)).unwrap();
+    let form: Vec<&Tag> = tags[from..]
+        .iter()
+        .take_while(|t| t.name != "/div")
+        .collect();
+    let svg = form.iter().find(|t| t.name == "svg").unwrap();
+    let padding = |side: &str| {
+        let mut classes = svg.get("class").unwrap().split(' ');
+        classes
+            .find_map(|c| c.strip_prefix(side))
+            .map_or(0.0, |v| v.parse::<f64>().unwrap())
+    };
+    let (left, right) = (padding("pl-"), padding("pr-"));
+    let plot = width - left - right;
+    assert!(plot > 0.0);
+    let mut out = Vec::new();
+    for (i, text) in form.iter().enumerate().filter(|(_, t)| t.name == "text") {
+        let parts = form[i..].iter().take_while(|t| t.name != "/text");
+        let (mut words, mut wide) = (String::new(), 0.0);
+        for part in parts {
+            let prose = ["u", "word", "note"].iter().any(|class| part.is(class));
+            let count = f64::from(u32::try_from(part.text.chars().count()).unwrap());
+            wide += count * if prose { 6.5 } else { 6.0 };
+            words.push_str(&part.text);
+        }
+        let at = left + along(text, "x", plot) + text.px("dx");
+        let start = match text.get("text-anchor") {
+            None => at,
+            Some("middle") => at - wide / 2.0,
+            Some("end") => at - wide,
+            other => panic!("{other:?}"),
+        };
+        out.push((start, start + wide, words));
+    }
+    out
+}
+
+// Property: no text of a chart leaves its figure in the smallest box of its form, so no digit is cut, and the label at
+// the end of a line has its number whole and three characters of its name at least. Source of truth: "a text leaves its
+// figure" fails the build of the design (design/study/SPEC.md, section 11), and every count is below 2^53
+// (docs/spec/api.md#conventions).
+#[test]
+fn labels_stay_whole() {
+    let gap = Value::None("not recorded");
+    for (most, less) in [
+        (10_000.0, 7.0),
+        (4_000_000.0, 2_400_000.0),
+        (999_999_999_999.0, 123_456_789.0),
+        (9_007_199_254_740_991.0, 9_007_199_254_740_990.0),
+    ] {
+        let last = |v: f64| vec![Value::Whole(v / 2.0), Value::Whole(v)];
+        let before_a_gap = |v: f64| [last(v), vec![gap.clone()]].concat();
+        let shapes: [&dyn Fn(f64) -> Vec<Value>; 2] = [&last, &before_a_gap];
+        for of in shapes {
+            let line = |name, v| Line {
+                name,
+                values: of(v),
+            };
+            let two = [line("signed an event", most), line("wrote a note", less)];
+            let low = [of(most), vec![Value::Low(most), gap.clone()]].concat();
+            for (what, html, ends) in [
+                (
+                    "two lines",
+                    series(&frame("t"), &days(20_785), &two),
+                    vec![("si", most), ("wr", less)],
+                ),
+                (
+                    "one line",
+                    series(&frame("s"), &days(20_785), &two[..1]),
+                    vec![("", most)],
+                ),
+                (
+                    "columns",
+                    columns(&frame("c"), &days(20_785), &of(most)),
+                    vec![("", most)],
+                ),
+                (
+                    "low",
+                    columns(&frame("l"), &days(20_785), &low),
+                    vec![("", most)],
+                ),
+            ] {
+                let found = tags(html.as_str());
+                for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+                    let texts = texts(&found, form, width);
+                    for (from, to, words) in &texts {
+                        assert!(
+                            *from >= 0.0 && *to <= width,
+                            "{what} {form}: {words:?} from {from} to {to}"
+                        );
+                    }
+                    for (name, v) in &ends {
+                        let whole = fmt::count(format!("{v}").parse().unwrap());
+                        assert!(
+                            texts
+                                .iter()
+                                .any(|(_, _, t)| t.starts_with(name) && t.contains(&whole)),
+                            "{what} {form}: {name} {whole} in {texts:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Property: a line says its last, its largest and its smallest value beside it, columns say the last and the largest, and

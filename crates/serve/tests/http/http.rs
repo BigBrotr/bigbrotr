@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::extract::{Path, RawQuery, State};
+use axum::http::StatusCode;
 use bigbrotr_core::EventId;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
@@ -369,8 +370,8 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // docs/spec/api.md#names: the query core still gives the two refusals of a well-formed filter the type
-    // `invalid-filter`, and the status is the one of the table
+    // the query core still gives the two refusals of a well-formed filter the type `invalid-filter`, with the status of
+    // the table: docs/spec/api.md#names has the row of the cut, the list of names of docs/spec/web.md that of the search
     let mut documented = documented_types();
     for later in ["cut-not-kept", "search-unavailable"] {
         assert!(
@@ -691,6 +692,16 @@ async fn hostile_requests() {
         431,
     );
 
+    // no request exists yet: the answer of the HTTP library
+    let lines: Vec<&str> = std::iter::repeat_n("x-line: 1", 101).collect();
+    for (answer, status) in [
+        (send(addr, "GET", "/v1/x", &lines, "").await, 431),
+        (send(addr, "G@T", "/v1/x", &[], "").await, 400),
+    ] {
+        assert_eq!((answer.status, answer.body.len()), (status, 0));
+        assert_eq!(answer.header("x-request-id"), None);
+    }
+
     let answer = send(addr, "DELETE", "/v1/probe/asked", &[], "").await;
     blank(&answer, 405);
     let allow: BTreeSet<&str> = answer
@@ -751,6 +762,74 @@ async fn hostile_requests() {
         assert_eq!(get(addr, path).await.status, 404, "{path}");
     }
     assert_eq!(get(addr, "/v1/probe/asked?limit=0").await.status, 200);
+}
+
+// Property: an error that the router itself makes leaves serve as a problem document, never with the text of the
+// library, which repeats bytes of the request: a part of a path that the route cannot read is `404 not-found`, a fault
+// of a route `500 internal`, another status `about:blank`. Source of truth: "Every error is `application/problem+json`"
+// (docs/spec/api.md#errors).
+#[tokio::test]
+async fn errors_of_the_router() {
+    #[utoipa::path(get, path = "/v1/probe/name/{name}")]
+    async fn name(Path(name): Path<String>) -> Document<Value> {
+        Document(json!({ "name": name }))
+    }
+    #[utoipa::path(get, path = "/v1/probe/number/{n}")]
+    async fn number(Path(n): Path<u32>) -> Document<Value> {
+        Document(json!({ "n": n }))
+    }
+    // a route whose path has no parameter for its handler
+    #[utoipa::path(get, path = "/v1/probe/fault")]
+    async fn fault(Path(n): Path<u32>) -> Document<Value> {
+        Document(json!({ "n": n }))
+    }
+    #[utoipa::path(get, path = "/v1/probe/conflict")]
+    async fn conflict() -> StatusCode {
+        StatusCode::CONFLICT
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .add(__path_name, name)
+        .add(__path_number, number)
+        .add(__path_fault, fault)
+        .add(__path_conflict, conflict);
+    let addr = start(bare(&db).await, api, Router::new()).await;
+
+    assert_eq!(
+        get(addr, "/v1/probe/name/%C3%A9").await.ok()["name"],
+        json!("é")
+    );
+    assert_eq!(get(addr, "/v1/probe/number/7").await.ok()["n"], json!(7));
+    for (target, status, kind) in [
+        ("/v1/probe/name/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/%FF", 404, "/docs/problems#not-found"),
+        ("/v1/probe/number/abc", 404, "/docs/problems#not-found"),
+        (
+            "/v1/probe/number/4294967296",
+            404,
+            "/docs/problems#not-found",
+        ),
+        ("/v1/probe/fault", 500, "/docs/problems#internal"),
+        ("/v1/probe/conflict", 409, "about:blank"),
+    ] {
+        let answer = get(addr, target).await;
+        let doc = answer.json();
+        assert_eq!(
+            (answer.status, &doc["type"], &doc["status"]),
+            (status, &json!(kind), &json!(status)),
+            "{target}: {doc}"
+        );
+        assert_eq!(
+            answer.header("content-type"),
+            Some("application/problem+json"),
+            "{target}"
+        );
+        assert_eq!(doc["request_id"].as_str(), answer.header("x-request-id"));
+        assert_eq!(answer.header("cache-control"), Some("no-store"));
+        for text in ["Invalid URL", "abc", "u32", "path arguments"] {
+            assert!(!answer.text().contains(text), "{target}: {doc}");
+        }
+    }
 }
 
 // Property: a client that waits holds a connection for a bounded time: 10 s for a head, also when its bytes keep

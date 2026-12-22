@@ -114,7 +114,10 @@ struct Caller {
 impl Caller {
     /// The body of a problem, `304`, and the headers of every answer (docs/spec/api.md#conventions).
     fn finish(&self, response: Response, id: &str) -> Response {
+        let status = response.status();
         let problem = response.extensions().get::<Arc<Problem>>().cloned();
+        let failed = status.is_client_error() || status.is_server_error();
+        let problem = problem.or_else(|| failed.then(|| Problem::of_status(status).into()));
         let mut response = match problem {
             Some(problem) => self.explain(response, &problem, id),
             None if matches!(self.method, Method::GET | Method::HEAD) => {
@@ -149,10 +152,11 @@ impl Caller {
         response
     }
 
-    /// The problem as the body of `response`, which has its status and headers: a document for the API, a page for
+    /// The problem as the status and the body of `response`, which has its headers: a document for the API, a page for
     /// every other path.
     fn explain(&self, response: Response, problem: &Problem, id: &str) -> Response {
         let (mut parts, _) = response.into_parts();
+        parts.status = problem.status();
         let doc = problem.doc(id);
         let (kind, body) = if self.api {
             let body = serde_json::to_vec(&doc).unwrap_or_default();

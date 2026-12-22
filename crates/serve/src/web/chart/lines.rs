@@ -197,8 +197,9 @@ fn colour(i: usize, many: bool) -> String {
     }
 }
 
-/// The last value of a line, after its name where there are more, and with its period when a gap follows it. A long name
-/// is cut: the numbers have it whole.
+/// The last value of a line, after its name where there are more, and with its period when a gap follows it. The number
+/// stays whole. A name is cut to the room that the number leaves, to three characters at least, because the colour
+/// alone names no line; and the unit, which stands over the drawing too, goes before a name is cut.
 fn end_label(
     plot: &Plot<'_>,
     name: &str,
@@ -207,24 +208,32 @@ fn end_label(
     many: bool,
     narrow: bool,
 ) -> Vec<Part> {
-    let room = if narrow { 8 } else { 16 };
-    let mut parts = Vec::new();
-    if many {
-        let mut name = name.to_owned();
-        if name.chars().count() > room {
-            name = name.chars().take(room - 1).chain(['…']).collect();
+    let beside = many && narrow;
+    let label = |longest: usize, unit: bool| {
+        let mut parts = Vec::new();
+        if many {
+            let mut name = name.to_owned();
+            if name.chars().count() > longest {
+                name = name.chars().take(longest - 1).chain(['…']).collect();
+            }
+            parts.push(("meth", format!("{name} ")));
         }
-        parts.push(("meth", format!("{name} ")));
-    }
-    parts.push(("val", number(last.v)));
-    if !(many && narrow) {
-        parts.push(("u", format!(" {}", plot.unit)));
-        if last.k + 1 < n {
+        parts.push(("val", number(last.v)));
+        if unit && !beside {
+            parts.push(("u", format!(" {}", plot.unit)));
+        }
+        if last.k + 1 < n && !beside {
             parts.push(("word", " on ".to_owned()));
             parts.push(("val", plot.x.short(last.k)));
         }
-    }
-    parts
+        parts
+    };
+    let (room, longest) = if beside { (86.0, 8) } else { (228.0, 16) };
+    (3..=longest)
+        .rev()
+        .flat_map(|longest| [label(longest, true), label(longest, false)])
+        .find(|label| width(label) <= room)
+        .unwrap_or_else(|| label(3, false))
 }
 
 /// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point goes to

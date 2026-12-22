@@ -1,6 +1,7 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
+use std::cmp::Ordering;
 use std::fmt::Write;
 
 use askama::Template;
@@ -135,21 +136,24 @@ fn percent(ratio: f64) -> Option<String> {
 
 #[derive(Template)]
 #[template(
-    source = r##"<span class="chg"><svg class="sign ink" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-{{ way }}"/></svg><span class="sr">{{ way }} </span>{{ size }} on {{ period }} <span class="nowrap">({{ before }})</span></span>"##,
+    source = r##"<span class="chg">{% if let Some(way) = way %}<svg class="sign ink" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-arrow-{{ way }}"/></svg><span class="sr">{{ way }} </span>{% endif %}{{ size }} on {{ period }} <span class="nowrap">({{ before }})</span></span>"##,
     ext = "html"
 )]
 struct Change<'a> {
-    way: &'static str,
+    way: Option<&'static str>,
     size: Html,
     period: &'a str,
     before: Html,
 }
 
 /// The change of a count between two closed periods: the way, the percent, the period before and its value, so a reader
-/// can check the percent. A difference under 1,000, or after a zero, stands in place of a percent.
+/// can check the percent. A difference under 1,000, or after a zero, stands in place of a percent; two equal counts
+/// have no way.
 pub fn change(now: u64, before: u64, period: &str) -> Html {
     let difference = now.abs_diff(before);
-    let size = if difference < 1_000 || before == 0 {
+    let size = if difference == 0 {
+        Html::text("no change")
+    } else if difference < 1_000 || before == 0 {
         Html::of(&Value {
             value: &count(difference),
         })
@@ -157,7 +161,11 @@ pub fn change(now: u64, before: u64, period: &str) -> Html {
         share(ratio(difference, before))
     };
     Html::of(&Change {
-        way: if now >= before { "up" } else { "down" },
+        way: match now.cmp(&before) {
+            Ordering::Greater => Some("up"),
+            Ordering::Equal => None,
+            Ordering::Less => Some("down"),
+        },
         size,
         period,
         before: rounded(before),
@@ -345,7 +353,8 @@ mod tests {
             (1_362, 1_304, "up 58 on 2026-10 (1,304)"),
             (0, 7, "down 7 on 2026-10 (7)"),
             (5_000, 0, "up 5,000 on 2026-10 (0)"),
-            (5_000, 5_000, "up 0 on 2026-10 (5,000)"),
+            (5_000, 5_000, "no change on 2026-10 (5,000)"),
+            (0, 0, "no change on 2026-10 (0)"),
         ] {
             assert_eq!(text(&change(now, before, "2026-10")), shown);
         }
