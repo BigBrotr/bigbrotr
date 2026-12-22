@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_store::testkit::TempDb;
 
 /// The value of `max_memory_usage` in `bb_reader` (docs/spec/api.md#sql-limits): a limit with no mode, which a run
-/// of `0006_reader.sql` sets again beside the probes.
+/// of the schema file sets again beside the probes.
 const MEMORY: &str = "4000000000";
 
 /// Every overflow mode of the engine: the names of `system.settings` that hold `_overflow_mode`, read as admin.
@@ -160,7 +160,7 @@ async fn stream(client: &clickhouse::Client, n: u64, limit: u64) -> (Vec<u64>, R
 // 'throw' with CONST in a profile of reader; a short value ('break', 'any' for GROUP BY) is refused in a SETTINGS
 // clause, a session SET, an HTTP URL parameter and a SET after SET profile = 'default', and 'throw' runs; getSetting
 // of each mode and of max_memory_usage keeps its value. This holds in every probe while 4 TempDb::new() run beside
-// it, each of them running 0006_reader.sql (which sets bb_reader whole) and 0009_reader_modes.sql on this engine
+// it, each of them running the schema file, which sets bb_reader and bb_reader_modes whole, on this engine
 // (docs/spec/code.md#isolation). Then a limit that reader reaches gives an error and no row (`restricted`). Source
 // of truth: the engine: the modes from system.settings, the pins from system.settings_profile_elements of the
 // profiles of reader, the errors of the engine, and the answer of admin. Measured on 26.8.59 with 4 loops: pins

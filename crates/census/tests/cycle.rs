@@ -1000,7 +1000,7 @@ async fn announced(clock: &Manual) {
 
 /// The application names of the sessions that hold an advisory lock in shared mode in this database, sorted: only
 /// the schema lock is taken in that mode on a named connection. An epoch transaction holds it too, for its `batch` row
-/// (0011_batch_fence.sql), on the connection of a writer, which has no name: it is no hold of a role.
+/// (trigger batch_fence), on the connection of a writer, which has no name: it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<String> {
     db.postgres()
         .query(

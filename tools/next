@@ -11,7 +11,7 @@ Lines of the issue body: "Depends on: #N, #M"; "Lane: <name>, <name>" (no line: 
 A reporter issue ("ci/<job> failed", "flaky: <test>", "longrun/<job> failed") has the Lane line that its reporter
 wrote: the one lane of the files of its failing tests, or of the path that the job needs ("--lane", below). So it
 holds a place of that lane in flight, and a flaky issue stands in the queue and in the bundles of its lane.
-A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 3, store and collect 4, app 3, store-schema 1); a lock holds one.
+A lane holds up to lane_cap workers at once (tools/profile; default 1, BigBrotr: 3, store and collect 4, app 3, store-schema 2); a lock holds one.
 A defect (the label correctness; a RED issue always starts) is READY while each of its lanes has at most lane_cap
 workers with an issue of that lane (with or without an open PR): one place above the cap, and the diff of an open PR of
 another lane does not hold a lane for it. Any other issue is READY only while each of its lanes has fewer than lane_cap

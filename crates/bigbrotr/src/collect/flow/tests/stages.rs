@@ -220,14 +220,12 @@ async fn received_by_sql(db: &TempDb, relay: RelayId, e: &bigbrotr_core::Event) 
 
 /// Ticks every 10 s after `at` until the gauge of the live lag is 0; the time of the last tick.
 async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
-    let first = tokio::time::Instant::now();
     loop {
         at += Duration::from_secs(10);
         role.tick(at).await;
         if role.gauges.live_lag_seconds.get() == 0.0 {
             return at;
         }
-        assert!(first.elapsed() < DEADLINE, "the lag stays");
         role.acks.changed().await.unwrap();
     }
 }

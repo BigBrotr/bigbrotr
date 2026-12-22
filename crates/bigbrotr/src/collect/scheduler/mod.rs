@@ -22,7 +22,7 @@ pub(crate) mod registry;
     not(test),
     expect(
         dead_code,
-        reason = "the held-elsewhere sample, the probe pool and the class after failures wait for #1879"
+        reason = "the held-elsewhere sample, the probe pool and the class after failures wait for #2281"
     )
 )]
 pub(crate) mod samples;
