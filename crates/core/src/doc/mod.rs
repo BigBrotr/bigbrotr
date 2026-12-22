@@ -78,7 +78,9 @@ pub use presence::{
     WriteRelays,
 };
 use presence::{add_up, sum};
-pub use problem::{Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat};
+pub use problem::{
+    AvailableDays, Budget, Estimate, ProblemDoc, ProblemField, ProblemFormat, ProblemType, Sought,
+};
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
     RankFormat, RankedKey, RankedRun,

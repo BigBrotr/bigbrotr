@@ -1075,10 +1075,7 @@ mod tests {
         assert!(refused(Plan::Tags, &fits, Budget::OPERATOR).is_none());
         let long = tagged((0..1_000).map(|i| format!("{i:0200}")).collect());
         match refused(Plan::Tags, &long, Budget::OPERATOR) {
-            Some(ReadError::InvalidFilter {
-                status: 400,
-                errors,
-            }) => {
+            Some(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1);
                 assert_eq!(errors[0].field, "#t");
             }

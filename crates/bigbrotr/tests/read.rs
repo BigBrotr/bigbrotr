@@ -182,10 +182,9 @@ async fn exit_codes() {
     assert_eq!(state, "blocked");
 }
 
-// Property: a `not-found` says what does not exist: an unknown id is `event` in each form of an event reference, an
-// unknown coordinate is `coordinate`, an unknown relay URL is `relay` in `relay show` and `status relay`; each exits 4,
-// and a reference that is no reference exits 2 with no `what`. Source of truth: the row `not-found` of
-// docs/spec/api.md#errors.
+// Property: a `not-found` says what does not exist: an unknown id is `event`, an unknown coordinate is `coordinate`, an
+// unknown relay URL is `relay` in `relay show` and `status relay`; each exits 4, and a reference that is no reference
+// exits 2 with no `what`. Source of truth: the row `not-found` of docs/spec/api.md#errors.
 #[tokio::test]
 async fn not_found_says_what() {
     let db = record::database().await;

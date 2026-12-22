@@ -6,9 +6,9 @@ use std::fmt;
 use std::ops::Deref;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
-use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState};
+use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
 use crate::relay_state::{CheckReason, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
