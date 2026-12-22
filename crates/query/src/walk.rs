@@ -500,8 +500,9 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// `ids`: their `id_index` rows, then their bodies. A miss while a day of `id_index` is marked is
-    /// `503 index-incomplete`: the record may hold the event.
+    /// `ids`: their `id_index` rows, then their bodies; with `addresses` too, only the bodies that are the current
+    /// version of an asked coordinate. A miss while a day of `id_index` is marked is `503 index-incomplete`: the
+    /// record may hold the event.
     async fn by_ids<T: Item>(
         &mut self,
         f: &Filter,
@@ -522,19 +523,37 @@ impl<'q> Reads<'q> {
                 days,
             });
         }
-        let rows = self.bodies(f, page, &locs, &Member::Filter).await?;
+        let mut rows: Vec<T> = self.bodies(f, page, &locs, &Member::Filter).await?;
+        if !f.addresses.is_empty() && !rows.is_empty() {
+            // no key range of this path reads `addresses`, and no column holds "current": the winners decide
+            let current: HashSet<String> = self
+                .current_versions(f)
+                .await?
+                .into_iter()
+                .map(|l| l.idp)
+                .collect();
+            rows.retain(|r| current.contains(r.id()));
+        }
         self.seen_on_relay(f, rows).await
     }
 
-    /// `addresses`: the versions of each (kind, pubkey) from the key of `events`, the arrival of each version of an
-    /// asked coordinate from the key of `sightings`, the winner of each coordinate (docs/spec/data.md#current-state,
-    /// future rule included), then the bodies of the winners under the whole filter. A few statements for any number
-    /// of coordinates, each estimated and bounded as every read of the path.
+    /// `addresses`: the current version of each coordinate, then the bodies of these winners under the whole filter.
     async fn by_addresses<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
+        let current = self.current_versions(f).await?;
+        let ids = current.iter().map(|l| l.idp.clone()).collect();
+        let rows = self.bodies(f, page, &current, &Member::Ids(ids)).await?;
+        self.seen_on_relay(f, rows).await
+    }
+
+    /// The key of the current version of each coordinate of `f.addresses`, its whole id as `idp`: the versions of
+    /// each (kind, pubkey) from the key of `events`, the arrival of each version of an asked coordinate from the key
+    /// of `sightings`, then the winner of each coordinate (docs/spec/data.md#current-state, future rule included). A
+    /// few statements for any number of coordinates, each estimated and bounded as every read of the path.
+    async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
         let mut pairs: Vec<(u16, String)> = f
             .addresses
             .iter()
@@ -574,7 +593,7 @@ impl<'q> Reads<'q> {
             self.estimate(&sql, f).await?;
             arrivals.extend(self.fetch::<(String, i64)>(&sql, f).await?);
         }
-        let current: Vec<Loc> = current(&versions, &arrivals)
+        Ok(current(&versions, &arrivals)
             .into_iter()
             .map(|v| Loc {
                 kind: v.kind,
@@ -582,10 +601,7 @@ impl<'q> Reads<'q> {
                 pk: prefix(&v.pk),
                 idp: v.id.clone(),
             })
-            .collect();
-        let ids = current.iter().map(|l| l.idp.clone()).collect();
-        let rows = self.bodies(f, page, &current, &Member::Ids(ids)).await?;
-        self.seen_on_relay(f, rows).await
+            .collect())
     }
 
     /// `relay`: its sightings newest first, then the `id_index` rows and the bodies of each batch.

@@ -8,7 +8,7 @@ use crate::filter::{Filter, Order};
 pub enum Plan {
     /// `ids`: `id_index` (8-byte id prefix), then the key of `events`.
     IdIndex,
-    /// `addresses`: the key of `events` with the current-state rules (`store::lookup`).
+    /// `addresses`: the key of `events` with the current-state rules (docs/spec/data.md#current-state).
     Address,
     /// `authors` + `kinds`: the key of `events`.
     EventsKey,
@@ -158,6 +158,14 @@ mod tests {
                 Plan::Search,
             ),
             // two rows: the earlier one
+            (
+                "ids + addresses",
+                filter(|f| {
+                    f.ids = vec![id];
+                    f.addresses = vec![address.clone()];
+                }),
+                Plan::IdIndex,
+            ),
             (
                 "ids + authors + kinds",
                 filter(|f| {
