@@ -1194,7 +1194,7 @@ impl Held {
         };
         tokio::select! {
             all = all => all,
-            // Moves no clock: `Census::new` waits on its own. It ends a test that hangs.
+            // The clock of `Census` ends each wait at once, so none is left to move here: this ends a test that hangs.
             () = self.paused.drive(|_| false) => unreachable!(),
         }
     }
