@@ -87,6 +87,7 @@ CREATE TABLE bigbrotr.day_new (
   kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
   content_len UInt32, level Enum8('meta' = 10, 'lean' = 20, 'full' = 30),
   tags Array(Array(String)),   -- only for kinds 0, 3, 5, 62, 10000-19999, 30000-39999; else []
+  exp UInt64,                  -- the first expiration tag (NIP-40), of every kind; 0: none, no number, 0, or above UInt64; read from v0.5
   fi UInt16,                   -- the first insert day of the event
   arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
@@ -133,14 +134,16 @@ ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t ->
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
 INSERT INTO bigbrotr.day_new
 SELECT e.kind, e.pubkey, e.created_at, e.id, e.content_len, e.lvl,
-       if(e.kind IN (0, 3, 5, 62) OR e.kind BETWEEN 10000 AND 19999 OR e.kind BETWEEN 30000 AND 39999, e.tg, []), e.fi,
+       if(e.kind IN (0, 3, 5, 62) OR e.kind BETWEEN 10000 AND 19999 OR e.kind BETWEEN 30000 AND 39999, e.tg, []), e.exp, e.fi,
        if(de.x = 0, toDateTime64(toDate(e.fi) + 1, 3, 'UTC'), de.fs),
        has({removed_ev}, mon(e.created_at)),
        if(e.lvl = 'meta', [], arrayConcat(e.fc, e.cf))        -- from v0.8 ([] before)
-FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len, max(events.level) AS lvl,
-             argMax(events.tags, events.level) AS tg,        -- the tags of every kind, read once
+FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len,
+             argMax(events.level, events.ver) AS lvl,        -- level, tags and content of the row that FINAL keeps
+             argMax(events.tags, events.ver) AS tg,          -- the tags of every kind, read once
+             toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tg)[2]) AS exp,
              {facets} AS fc,                                 -- #day-tags, over tg
-             argMax(if({content} AND events.level = 'full', {content_facets}, []), events.level) AS cf,   -- #day-tags; {content}: a Bool
+             argMax(if({content} AND events.level = 'full', {content_facets}, []), events.ver) AS cf,   -- #day-tags; {content}: a Bool
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
       FROM bigbrotr.events
       WHERE created_at >= {a} AND created_at <= {b} {new_keys} AND ins <= {d2}
@@ -291,7 +294,7 @@ When a table is rebuilt:
 |---|---|
 | a migration adds or changes the table | that table |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `holder_month`, `author_relay`, `relay_declared`, `relay_list_stats`, `relay_lag`, `relay_first`, `restricted_served`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `gone_month`, `relay_census_day`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`; and `seen_day` (its `events_on_relays`) and the `seen_on_relays` rows of `author_dist` |
-| a level raise from `meta` ([A level raise](#level-raise)) | `current`, `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
+| a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
 | a restore | every table but `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
@@ -326,11 +329,10 @@ Release: v1.0 (the harden phase)
 
 A stored row becomes richer only by a new body row: an import of full events (v0.4) or `bigbrotr refetch --kind K [--since …]` (v0.5), which asks the relays that hold each id of kind K below the target level by `ids` and writes the richer row with the stored `ins` ([collect.md#levels](collect.md#levels)). A live or history copy of a stored id writes only its sighting. Before v0.5 a raise applies to new events and imports only, and `config check` says exactly that and prints no count of rows that will become richer ([config.md#config-check](config.md#config-check)).
 
-A raise from `meta` to `lean` or `full` gives tags to rows that had none. Byte counts use `content_len`, kept at every level. The facet `level` of `facet_month` counts the events of each kind per level ([#facet-month](#facet-month)), and from v0.8 two facets read `content` ([#day-tags](#day-tags)): so every raise of a kind marks `facet_month`. No other derived table changes by a raise from `lean` to `full`. What each table that reads tags does after a raise of kind K from `meta`:
+A raise from `meta` to `lean` or `full` gives a row the tags that `meta` left out; `d` and `expiration` were there ([data.md#levels](data.md#levels)), so `current` does not change. Byte counts use `content_len`, kept at every level. The facet `level` of `facet_month` counts the events of each kind per level ([#facet-month](#facet-month)), and from v0.8 two facets read `content` ([#day-tags](#day-tags)): so every raise of a kind marks `facet_month`. No other derived table changes by a raise from `lean` to `full`. What each table that reads tags does after a raise of kind K from `meta`:
 
 | Table | Reads tags of | After a raise from `meta` |
 |---|---|---|
-| `current` | addressable kinds 30000–39999 (the `d` tag; `meta` rows are left out) | marked for rebuild when K is addressable |
 | `deletion` | kinds 5 (`e` and `a` tags) and 62 (`relay` tags) | marked for rebuild when K is 5 or 62 |
 | `follows` | kind 3 winners, from `events` | no mark: rebuilt from `events` after each `current` step, so a richer winner enters at the next step |
 | `relay_list` | kind 10002 winners, from `events` | no mark: as `follows` |
@@ -341,19 +343,19 @@ A raise from `meta` to `lean` or `full` gives tags to rows that had none. Byte c
 | `zap_invoice`, `zap_month`, `zap_signer_month` | kind 9735 (`bolt11`, `p`, `P` and `description` tags), from `day_new` (v0.10, [#zap-month](#zap-month)) | marked for rebuild when K is 9735 |
 | `tags` (locator) | every kind | no mark: the chain writes the locator rows of every body row it writes, a richer row of a stored id included ([data.md#locators](data.md#locators)) |
 
-A table added later that reads tags or content from `day_new` joins the first two rows of this table, in the issue that adds it.
+A table added later that reads tags or content from `day_new` joins this table, in the issue that adds it.
 
 The rule:
 
 1. `maintain` compares the levels of each new `config_log` row with the row before it ([data.md#small-record](data.md#small-record)). For each kind K that is raised and each table that the table above marks for that raise (from `meta`: each table that reads K; from `lean` to `full`: `facet_month` alone), it writes a `level_raise` row (table, K) in state `waiting` ([data.md#postgresql](data.md#postgresql)).
 2. The mark waits while a `refetch` of kind K runs, and until it ends. With no refetch running, it waits one day.
-3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `current` and `deletion` hold several kinds per part, and a rebuild is cheaper than a delete mutation (one-pass times of the first design on the test corpus: `current` 70.1 s, measured; `deletion` about 20 s, estimate; the sliced form is not measured).
+3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `deletion` holds several kinds per part, and a rebuild is cheaper than a delete mutation (`deletion` about 20 s on the test corpus in one pass, estimate; the sliced form is not measured).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
 5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
-`config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". For `current` it takes the time of the `relay_day` rebuild, 389 s on the test corpus as one pass (measured), because the rebuild of `current` reads `sightings` too; the sliced form is not measured, and the line says so.
+`config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". A table whose rebuild time is not measured has the words "time not measured" in place of the estimate.
 
-Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
+Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
 
 <a id="monthly"></a>
 ## Monthly jobs
@@ -769,13 +771,13 @@ SELECT kind, pubkey,
        max((created_at, bitNot(id))), count()
 FROM bigbrotr.day_new
 WHERE (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999
-       OR (kind BETWEEN 30000 AND 39999 AND level != 'meta'))
+       OR kind BETWEEN 30000 AND 39999)
   AND created_at <= toUInt64(toUnixTimestamp(arrival)) + 86400     -- the future rule
   AND readded = 0
 GROUP BY kind, pubkey, dt;
 ```
 
-The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level for replaceable kinds, `lean` or `full` for addressable kinds. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
+The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
 
 Release: v0.4
 
@@ -1088,10 +1090,9 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 | `superseded` | a newer version of the same coordinate is stored: `current` holds a winner after (`created_at`, id) of the event, for a replaceable kind (0, 3, 10000 to 19999) or an addressable kind (30000 to 39999, with its `d` tag) |
 | `deleted` | a kind 5 of the same author names the id (`e`), or names the coordinate (`a`) with a `created_at` at or after the event's; or a kind 62 of the author, at or after the event, is scoped to this relay or to `ALL_RELAYS` (`deletion`) |
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
-| `not_classifiable` | none of the above, and the event is stored at `meta`: its tags are not known, so `expired` and an addressable coordinate cannot be tested |
 | `unexplained` | the rest |
 
-Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
+Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
 The classification of the `gone` rows of day *d*:
 
@@ -1102,14 +1103,14 @@ WITH g AS (
   FROM bigbrotr.transitions AS t FINAL WHERE t.state = 'gone' AND toDate(t.at) = toDate({d})),
 ev AS (
   SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, any(e.pubkey) AS pubkey,
-         max(e.level) AS level, argMax(e.tags, e.level) AS tags
+         argMax(e.tags, e.ver) AS tags
   FROM bigbrotr.events AS e WHERE (e.created_at, e.id) IN (SELECT created_at, id FROM g)
   GROUP BY e.created_at, e.id),
 x AS (
   SELECT g.relay AS relay, g.at AS at, g.created_at AS created_at, ev.kind AS kind, ev.pubkey AS pubkey,
-         ev.level AS level, ev.id AS id,
+         ev.id AS id,
          (ev.kind IN (0, 3) OR ev.kind BETWEEN 10000 AND 19999
-          OR (ev.kind BETWEEN 30000 AND 39999 AND ev.level != 'meta')) AS repl,
+          OR ev.kind BETWEEN 30000 AND 39999) AS repl,
          if(ev.kind BETWEEN 30000 AND 39999, arrayElement(arrayFilter(t -> t[1] = 'd', ev.tags), 1)[2], '') AS dt,
          concat(toString(ev.kind), ':', lower(hex(ev.pubkey)), ':', dt) AS coord,
          toUInt64OrZero(arrayElement(arrayFilter(t -> t[1] = 'expiration', ev.tags), 1)[2]) AS exp
@@ -1117,7 +1118,8 @@ x AS (
 sup AS (SELECT kind, pubkey, d, max(w).1 AS w_ca, max(w).2 AS w_nid FROM bigbrotr.current   -- the winner of each coordinate
         WHERE (kind, pubkey) IN (SELECT kind, pubkey FROM x) GROUP BY kind, pubkey, d),
 de AS (SELECT target, author, 1 AS hit FROM bigbrotr.deletion                              -- e: by id
-       WHERE tk = 'e' AND target IN (SELECT toString(id) FROM x) GROUP BY target, author),
+       WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM x)   -- toString drops trailing zero bytes
+       GROUP BY target, author),
 da AS (SELECT target, author, max(del_ca) AS del_ca FROM bigbrotr.deletion                 -- a: by coordinate
        WHERE tk = 'a' AND target IN (SELECT coord FROM x) GROUP BY target, author),
 dv AS (SELECT v.author AS author, r.id AS relay, max(v.del_ca) AS del_ca                    -- v: vanish, per relay of its scope
@@ -1127,20 +1129,19 @@ SELECT x.relay AS relay, toYYYYMM(x.at) AS month, toYYYYMM(toDateTime(least(x.cr
   multiIf(
     x.repl AND (sup.w_ca, sup.w_nid) > (x.created_at, bitNot(x.id)), 'superseded',
     de.hit = 1 OR da.del_ca >= x.created_at OR dv.del_ca >= x.created_at, 'deleted',   -- same author: joined on author
-    x.level != 'meta' AND x.exp > 0 AND x.exp <= toUnixTimestamp(x.at), 'expired',
-    x.level = 'meta', 'not_classifiable',
+    x.exp > 0 AND x.exp <= toUnixTimestamp(x.at), 'expired',
     'unexplained') AS cause,
   count() AS n
 FROM x
 LEFT JOIN sup ON sup.kind = x.kind AND sup.pubkey = x.pubkey AND sup.d = x.dt
-LEFT JOIN de ON de.target = toString(x.id) AND de.author = x.pubkey
+LEFT JOIN de ON de.target = substring(x.id, 1, 32) AND de.author = x.pubkey
 LEFT JOIN da ON da.target = x.coord AND da.author = x.pubkey
 LEFT JOIN dv ON dv.author = x.pubkey AND dv.relay = x.relay
 GROUP BY relay, month, w_month, cause
 SETTINGS join_use_nulls = 1;
 ```
 
-Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, an event that a kind 5 of another author names (`unexplained`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, a `meta` event, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
+Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, an event that a kind 5 of another author names (`unexplained`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, one deleted by `a` and one expired that are stored at `meta`, an event deleted by `e` whose id ends with a zero byte, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
 
 Release: v0.5
 
@@ -1154,7 +1155,7 @@ CREATE TABLE bigbrotr.relay_removal_month (
   w_month  UInt32,          -- YYYYMM of the created_at window that the rows fall in
   ins      UInt16,          -- the day of the audit
   retention UInt64, superseded UInt64, deleted UInt64, expired UInt64,
-  not_classifiable UInt64, unexplained UInt64,   -- ids gone, by removal cause (#removal-causes)
+  unexplained UInt64,       -- ids gone, by removal cause (#removal-causes)
   back     UInt64,          -- back transitions
   audited  UInt64           -- ids that one audit pass of this day compared in this window
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, w_month, ins)
@@ -1169,12 +1170,12 @@ The step of day *d* writes, per canonical relay and `created_at` window month: t
 CREATE VIEW bb.relay_removal_month AS
 SELECT r.url AS relay_url, t.relay AS relay, t.month AS month,
        sum(t.retention) AS retention, sum(t.superseded) AS superseded, sum(t.deleted) AS deleted,
-       sum(t.expired) AS expired, sum(t.not_classifiable) AS not_classifiable, sum(t.unexplained) AS unexplained,
+       sum(t.expired) AS expired, sum(t.unexplained) AS unexplained,
        sum(t.back) AS back, sum(t.audited_w) AS audited,
        if(sum(t.audited_w) > 0, sum(t.unexplained) / sum(t.audited_w), NULL) AS unexplained_share,
        (SELECT done_ins FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS as_of
 FROM (SELECT relay, month, w_month, sum(retention) AS retention, sum(superseded) AS superseded,
-             sum(deleted) AS deleted, sum(expired) AS expired, sum(not_classifiable) AS not_classifiable,
+             sum(deleted) AS deleted, sum(expired) AS expired,
              sum(unexplained) AS unexplained, sum(back) AS back, max(audited) AS audited_w
       FROM bigbrotr.relay_removal_month FINAL GROUP BY relay, month, w_month) AS t
 INNER JOIN bigbrotr.relays AS r ON r.id = t.relay
@@ -1816,7 +1817,7 @@ CREATE TABLE bigbrotr.gone_month (
   month    Date,            -- the first day of the month of the audit day
   w_month  Date,            -- the first day of the month of the created_at window
   retention UInt64, superseded UInt64, deleted UInt64, expired UInt64,
-  not_classifiable UInt64, unexplained UInt64,   -- ids gone over all relays, by removal cause (#removal-causes)
+  unexplained UInt64,       -- ids gone over all relays, by removal cause (#removal-causes)
   back     UInt64,
   audited  UInt64,          -- the sum over the relays of the ids of one audit pass (#relay-removal-month)
   unexplained_audited UInt64,  -- unexplained, of the relays with audited above 0: the numerator of the share
@@ -1828,10 +1829,10 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 -- after the relay_removal_month step: the audit months that the days d1..d2 wrote
 INSERT INTO bigbrotr.gone_month
 SELECT toDate(toString(month * 100 + 1)), toDate(toString(w_month * 100 + 1)),
-       sum(retention), sum(superseded), sum(deleted), sum(expired), sum(not_classifiable),
+       sum(retention), sum(superseded), sum(deleted), sum(expired),
        sum(unexplained), sum(back), sum(audited_w), sumIf(unexplained, audited_w > 0), countIf(audited_w > 0), {d2}
 FROM (SELECT relay, month, w_month, sum(retention) AS retention, sum(superseded) AS superseded,
-             sum(deleted) AS deleted, sum(expired) AS expired, sum(not_classifiable) AS not_classifiable,
+             sum(deleted) AS deleted, sum(expired) AS expired,
              sum(unexplained) AS unexplained, sum(back) AS back, max(audited) AS audited_w
       FROM bigbrotr.relay_removal_month FINAL
       WHERE month IN (SELECT DISTINCT month FROM bigbrotr.relay_removal_month WHERE ins BETWEEN {d1} AND {d2})
@@ -2093,7 +2094,7 @@ Release: v0.8
 <a id="no-holder-left"></a>
 ### no_holder_left
 
-"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and the latest audit of every holder wrote a loss of cause `unexplained` (the removal causes of this file). An event with a holder that was never audited is `not_audited` (unknown); an event with a loss of any other cause on a holder (retention, superseded, deleted, expired, not classifiable) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
+"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and the latest audit of every holder wrote a loss of cause `unexplained` (the removal causes of this file). An event with a holder that was never audited is `not_audited` (unknown); an event with a loss of any other cause on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
 
 ```sql
 CREATE TABLE bigbrotr.no_holder_left (
@@ -2530,7 +2531,7 @@ x AS (
 SELECT toFixedString(k, 32), fi, min(f), sum(po), sum(re), sum(rr), sum(pr), sum(ps) FROM x GROUP BY k, fi;   -- fi: the insert day
 ```
 
-Rules: a reply is a kind 1 with an `e` tag whose NIP-10 marker is not `mention`: a marked reply (`root`, `reply`) or a positional one (no marker); a kind 1 that only mentions events, or quotes one with a `q` tag, is no reply and counts in `posts`. A reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. The step reads the `facets` of `day_new` (`note`, `reacted`, `reported`, [#day-tags](#day-tags)), which the pass computed from the tags it read once: no statement reads `events` again. A key with no stored event has no `first_ca`. A kind stored at `meta` has no tags, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a marked reply, a positional reply, a note whose only `e` tag is a `mention` (no reply), a quote, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, a gift wrap, an event re-added in a removed month).
+Rules: a reply is a kind 1 with an `e` tag whose NIP-10 marker is not `mention`: a marked reply (`root`, `reply`) or a positional one (no marker); a kind 1 that only mentions events, or quotes one with a `q` tag, is no reply and counts in `posts`. A reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. The step reads the `facets` of `day_new` (`note`, `reacted`, `reported`, [#day-tags](#day-tags)), which the pass computed from the tags it read once: no statement reads `events` again. A key with no stored event has no `first_ca`. A kind stored at `meta` does not keep the tags that these counts read, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a marked reply, a positional reply, a note whose only `e` tag is a `mention` (no reply), a quote, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, a gift wrap, an event re-added in a removed month).
 
 Release: v0.10
 

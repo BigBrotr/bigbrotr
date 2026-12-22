@@ -107,7 +107,7 @@ CREATE TABLE bigbrotr.events (
   created_at  UInt64               CODEC(Delta, ZSTD(3)),
   id          FixedString(32)      CODEC(NONE),      -- sha256: does not compress
   sig         FixedString(64)      CODEC(ZSTD(1)),   -- zeros at meta
-  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- [] at meta
+  tags        Array(Array(String)) CODEC(ZSTD(6)),   -- at meta only d and expiration (#levels)
   content     String               CODEC(ZSTD(6)),   -- '' at lean and meta
   content_len UInt32               CODEC(ZSTD(3)),   -- bytes of content as received, at every level
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) CODEC(ZSTD(1)),
@@ -134,7 +134,7 @@ From v0.9 the table also has `INDEX content_text content TYPE text(tokenizer = '
 | `created_at` | 64 bits, so any signed value enters. `Delta` because it grows inside an author. |
 | `id` | The full id is the event key. There is no sequence number. |
 | `sig` | Kept at `full` and `lean`. Zeros at `meta`: `ZSTD(1)` makes them almost free and costs nothing on real signatures. |
-| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. |
+| `tags` | The exact NIP-01 form, so the id can be computed again from the fields. At `meta` two tags stay ([#levels](#levels)). |
 | `content` | The heaviest column. |
 | `content_len` | Byte statistics per kind stay exact at every level. |
 | `level` | The storage level of the row. Surfaces show it under the same name. |
@@ -168,12 +168,20 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 |---|---|---|---|---|---|---|
 | `full` | 30 | kept | kept | kept | yes, yes | 447.1 (measured, test corpus) |
 | `lean` | 20 | `''` | kept | kept | yes, yes | about 169 (estimate: 447.1 measured minus the 278.4 of `content`) |
-| `meta` | 10 | `''` | `[]` | zeros | no, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7) |
+| `meta` | 10 | `''` | only `d` (addressable kinds) and `expiration` | zeros | only `d`, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7), and the `d` of an addressable event: 40 B on average before compression (measured, 109,954 events of bucket 00) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
 
 The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
 
 Why `lean` keeps the signature: if the content comes back later from another source, the id and the signature can be checked without trust. The signature is not stored a second time anywhere: the dedupe map in RAM keeps only its fingerprint, the first 8 bytes of SHA-256 over the 64 signature bytes, so a later copy with another signature gets a full check ([collect.md#dedupe-map](collect.md#dedupe-map), [collect.md#verification](collect.md#verification)).
+
+Why `meta` keeps two tags: the first `d` tag of an addressable event is a part of its address, and the first `expiration` tag is its mark `expired`; each stays as its first two elements, so a `["d"]` with no value stays `["d"]`. Without them a `meta` row shows an expired event, or one deleted by its address, with no mark, and the current version of the address falls back to an older one. In SQL:
+
+```sql
+arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2),
+         arrayFilter(n -> has(arrayMap(t -> t[1], tags), n),
+                     if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration'])))
+```
 
 What a level change does to stored rows:
 
@@ -203,7 +211,7 @@ The `encrypted` shares agree with the 9.8% of events and 43.5% of raw content by
 
 <a id="kind-group-ids"></a>**The groups that the estimate uses.** Every stored kind is in one group: `encrypted` (the list of [config.md#encrypted](config.md#encrypted)), `app` (30078, 1000, 334), `social` (0, 1, 3, 5, 6, 7, 9735, 10002), `other` (every other kind). Ephemeral kinds are `skip` at the default levels and in no group. The bytes per event of a group are the bytes on disk of its `events` rows over its events: the rows of the group's kinds copied into a scratch table with the DDL of `events`, merged with `OPTIMIZE FINAL`, and `sum(bytes_on_disk)` of its active parts over its rows. The bytes per event in total are `sum(bytes_on_disk)` of the active parts of every table of the database `bigbrotr` over the distinct events. The header of the seed list ([census.md#seeds](census.md#seeds)), the `init` estimate ([cli.md#init](cli.md#init)) and the check of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 4 all use this definition.
 
-Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`, no `tags` rows), other record rows 15 B:
+Bytes per stored event by what is kept (estimate, from the measured coefficients above and in [#sizes](#sizes)). "Other" is sightings 67 B (52.1 measured plus about 15 B for millisecond times: 9.69 × 1.53 B, [#codecs](#codecs)), locators and statistics 117 B (80 B at `meta`: of `tags` only the `d` rows of addressable events), other record rows 15 B:
 
 | What is kept | `events` per event | Total per event |
 |---|---|---|
@@ -869,7 +877,7 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 Rules:
 
 - **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`; `maintain` rebuilds that day from `events` with `ins = d`. While a mark is open, an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
-- **Levels.** `tags` has no rows for `meta` events (their tags are `[]`). The other three cover every level.
+- **Levels.** `tags` holds the single-letter tags that the row keeps: of a `meta` event only the `d` of an addressable kind. The other three cover every level.
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide.
 
@@ -1141,7 +1149,7 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
 );
 
 CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
-  tbl        text,                       -- 'current' or 'deletion' (statistics.md#level-raise)
+  tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
   state      text NOT NULL CHECK (state IN ('waiting', 'rebuilding', 'done')),
@@ -1553,7 +1561,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 
 | View | Type | Columns | Rules |
 |---|---|---|---|
-| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; `tags` is `[]` at `meta`; the three marks from [#current-state](#current-state) (v0.4) |
+| `bb.event` | scan | `id, pubkey, kind, created_at, tags, content, sig, level, content_len, ins, deleted, expired, vanished` | one row per id (`FINAL`, per partition); `content` NULL unless `level = 'full'`; `sig` in lower-case hex, NULL at `meta`; at `meta` `tags` holds the two tags that the level keeps ([#levels](#levels)); the three marks from [#current-state](#current-state) (v0.4) |
 | `bb.sighting` | scan | `id, created_at, kind, relay_url, method, access, src, first_seen, ins` | one row per (id, canonical relay, method, access, `src`), `min(first_seen)` over the addresses mapped to the relay; `method` is the base method (`live`, `req`, `neg`, `import`) and `access` is `anon` or `auth` (from the `*_auth` values); `src = 0` is local, any other value names the import |
 | `bb.relay` | scan | `relay_id, url, canonical_url, network, state, state_reason, health, round_outcome, alias_of_url, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (state `''` when the relay has no log row, such as an import pseudo relay); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `canonical_url` from the loaded relay map |
 | `bb.coverage(relay_url, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a removed window is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there) |
@@ -1628,7 +1636,7 @@ COMMENT 'One row per event, canonical relay, method, access and source; first_se
 
 CREATE VIEW bb.current_profile AS
 SELECT lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at, lower(hex(e.id)) AS id,
-       (toString(e.id), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')
+       (substring(e.id, 1, 32), e.pubkey) IN (SELECT target, author FROM bigbrotr.deletion WHERE tk = 'e')   -- toString drops trailing zero bytes
          OR (a.target != '' AND a.del_ca >= e.created_at) AS deleted,
        if(e.level = 'full', e.content, NULL) AS content, e.tags AS tags
 FROM bigbrotr.events AS e FINAL
@@ -1666,7 +1674,7 @@ Every version is kept and marked. The views show the current version.
 | Vanish (kind 62) | NIP-62: the request names the relays it is for in `relay` tags, or `ALL_RELAYS`. With `ALL_RELAYS` it marks every event of that author with `created_at` at or before the request (`vanished`). With a list of relays it marks those events only in the reads about those relays (presence and deletion compliance), never for the whole archive. A request with no `relay` tag is invalid (NIP-62: it "MUST include at least one `relay` value") and marks nothing. `deletion` keeps the scope of each request ([statistics.md#deletion](statistics.md#deletion)). |
 | Expiration (NIP-40) | Marks the event when its `expiration` tag is in the past at read time. A huge value never wraps: it is read as `UInt64`, saturated. |
 | Order | Winner first, then deletion and expiration marks. Marks are computed at read time; nothing is deleted. |
-| Levels | Replaceable coordinates work at every level. Addressable coordinates need `d`, so they need `lean` or `full`. Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
+| Levels | Coordinates and the mark `expired` work at every level: `meta` keeps the tags `d` and `expiration` ([#levels](#levels)). Deletion marks need kind 5 (and vanish marks kind 62) at `lean` or `full`; `config check` warns when either is below `lean` while replaceable or addressable kinds are kept ([config.md#config-check](config.md#config-check)). |
 | Where marks show | `bb.event`, `bb.event_by_id` and every export carry `deleted`, `expired` and `vanished` (v0.4). |
 
 Two paths:
