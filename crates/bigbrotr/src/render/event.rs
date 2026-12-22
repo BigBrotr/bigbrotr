@@ -262,7 +262,7 @@ fn proof_text(proof: &Proof) -> String {
                 word(&s.method),
                 milli(s.first_seen_ms)
             )),
-            day(secs_ms(r.t_min)),
+            second(secs_ms(r.t_min)),
             r.session,
             word(&r.cause)
         ),

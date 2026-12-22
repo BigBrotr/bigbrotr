@@ -1,0 +1,86 @@
+{
+  "format": "bigbrotr.stats.selective_absence/1",
+  "items": [
+    {
+      "month": "2026-11",
+      "relay": "wss://relay.example.com",
+      "kind": 1,
+      "expected": 50000,
+      "refused_or_never": 1200,
+      "removed": 50,
+      "audited": 40000,
+      "missing_share": 0.025,
+      "stated_limit": null,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "relay": "wss://paid.example.net",
+      "kind": 1,
+      "expected": 800,
+      "refused_or_never": 640,
+      "removed": 0,
+      "audited": 0,
+      "missing_share": 0.8,
+      "stated_limit": {
+        "payment_required": true,
+        "restricted_writes": false,
+        "min_pow_difficulty": 0
+      },
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "relay": "wss://relay.example.org",
+      "kind": 30023,
+      "expected": 0,
+      "refused_or_never": 0,
+      "removed": 0,
+      "audited": 0,
+      "missing_share": null,
+      "stated_limit": null,
+      "missing": {}
+    }
+  ],
+  "authors": [
+    {
+      "month": "2026-11",
+      "relay": "wss://relay.example.com",
+      "author": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+      "kind": 1,
+      "expected": 40,
+      "days": 9,
+      "refused_or_never": 38,
+      "removed": 0,
+      "audited": 31,
+      "missing_share": 0.95
+    }
+  ],
+  "meaning": "\"Author-selective absence\": events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out.",
+  "params": {
+    "author_share": 0.9,
+    "relay_share": 0.1
+  },
+  "explanations": [
+    "the author's client may not have sent the events to R",
+    "R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits)",
+    "a removal can have a cause that no event records"
+  ],
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "cut": {
+    "ins_max": "2026-12-09",
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.8.0"
+  },
+  "cite": "bigbrotr 0.8.0 · selective-absence 2026-11 · cut ins ≤ 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · author_share 0.9 · relay_share 0.1 · bigbrotr stats selective-absence --month 2026-11",
+  "next": null,
+  "plan": "stats.selective_absence",
+  "as_of_ms": 1796812937104
+}

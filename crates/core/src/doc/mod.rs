@@ -66,11 +66,11 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use page::Page;
-use presence::add_up;
 pub use presence::{
     CountError, Presence, PresenceCounts, StoppedByCause, UnknownByReason, WriteRelayCounts,
     WriteRelays,
 };
+use presence::{add_up, sum};
 pub use problem::{Budget, Estimate, ProblemDoc, ProblemFormat};
 pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, Copies,
@@ -83,10 +83,20 @@ pub use relay::{
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
-    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, ArrivalDelay, ContentGroups, DelayBucket,
-    DelayFields, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod, Form, KindMonth, Late,
-    Marked, MonthCoverage, MonthGroups, MonthKindCoverage, NotStored, OverlapDoc, OverlapFormat,
-    OverlapPair, Period, RelayOverlap, Replication, ReplicationDoc, ReplicationFormat,
+    ActiveAuthors, ActiveAuthorsDoc, ActiveAuthorsFormat, AnalyticsError, AnnouncedAnswers,
+    ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFields, ArrivalSpreadFormat,
+    ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell, AuthorCellFields, ClaimedAbsentAnswers,
+    ContentGroups, DelayBucket, DelayFields, DeletionCompliance, DeletionComplianceDoc,
+    DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
+    DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, EventsPerPeriod,
+    Explanation, Explanations, Form, IdCheckCounts, IdChecks, IdChecksDoc, IdChecksDocFields,
+    IdChecksFormat, IdChecksMeaning, IdChecksParams, Items, KBand, KindMonth, Late, Marked,
+    MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft, NoHolderLeftDoc,
+    NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams,
+    NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapPair, PageItem, Period, RelayOverlap,
+    Replication, ReplicationDoc, ReplicationFormat, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
+    SelectiveAbsenceParams, SpreadBounds, SpreadBucket, StatedLimit, StatedLimitFields,
     StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsRelayDoc,
     StatsRelayFormat, Targets,
 };
@@ -204,6 +214,31 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.relay",
         major: 1,
         schema: schema_of::<StatsRelayDoc>,
+    },
+    Document {
+        name: "stats.arrival_spread",
+        major: 1,
+        schema: schema_of::<ArrivalSpreadDoc>,
+    },
+    Document {
+        name: "stats.id_checks",
+        major: 1,
+        schema: schema_of::<IdChecksDoc>,
+    },
+    Document {
+        name: "stats.deletion_compliance",
+        major: 1,
+        schema: schema_of::<DeletionComplianceDoc>,
+    },
+    Document {
+        name: "stats.no_holder_left",
+        major: 1,
+        schema: schema_of::<NoHolderLeftDoc>,
+    },
+    Document {
+        name: "stats.selective_absence",
+        major: 1,
+        schema: schema_of::<SelectiveAbsenceDoc>,
     },
 ];
 
