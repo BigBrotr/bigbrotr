@@ -1085,6 +1085,7 @@ fn closed_lists_are_tokens() {
         "check type",
         "check status",
         "check reason",
+        "address family",
         "missing word",
         "outbox reason",
         "period",
@@ -1095,7 +1096,13 @@ fn closed_lists_are_tokens() {
     }
     assert_eq!(
         texts.into_iter().collect::<Vec<_>>(),
-        ["last_check_reason", "reason", "socket", "state_reason"]
+        [
+            "family",
+            "last_check_reason",
+            "reason",
+            "socket",
+            "state_reason"
+        ]
     );
 }
 
@@ -4413,7 +4420,12 @@ fn v08_keys_of_api_md() {
             .collect()
     };
     let start = "**The keys of every statistics document**, in this order: ";
-    let order = between(&text, start, ". The fields of a question");
+    // The binary has no resource over HTTP yet, so no document has `links`.
+    let order = between(
+        &text,
+        start,
+        ", `links` (from v0.6). The fields of a question",
+    );
     let (before, after) = order.split_once("the fields of the question").unwrap();
     let (before, after) = (quoted(before), quoted(after));
     let limit = between(&text, "`stated_limit` is `", "`");
