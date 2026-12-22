@@ -589,7 +589,8 @@ async fn slow_chain_lets_bulk_start() {
         lengths.push(due - last_due);
         last_due = due;
         clock.set(due);
-        acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == n))
+        let number = u64::try_from(due).unwrap();
+        acks.wait_for(|a| a.as_ref().is_some_and(|a| a.epoch == number))
             .await
             .unwrap();
         // As collect sends the chain time of an ack (`collect::flow`).

@@ -355,24 +355,28 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 /// A PostgreSQL sequence moved: the next value it gives, before and after.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SequenceMove {
-    /// `relay`, `host` or `session`.
+    /// `relay`, `host`, `session` or `import`.
     pub name: String,
     pub from: i64,
     pub to: i64,
 }
 
+/// The highest number of an import that the record holds, as SQL: a run that a restore cut can have sightings and no
+/// `imports` row.
+pub(crate) const HIGHEST_IMPORT: &str = "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports UNION ALL SELECT max(src) FROM sightings)))";
+
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
-/// `host.id`, `session_id` above `sessions.id`. One value `n` of `session_id` gives the ids `1000 n` to `1000 n + 999`
-/// (crate::pg::SessionIds). A sequence never moves down.
+/// `host.id`, `session_id` above `sessions.id`, `import_id` above `imports.id` and `sightings.src`. One value `n` of
+/// `session_id` gives the ids `1000 n` to `1000 n + 999` (crate::pg::SessionIds). A sequence never moves down.
 pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
-    let (ch_relay, ch_host, ch_session): (u32, u32, u64) = store
+    let (ch_relay, ch_host, ch_session, ch_import): (u32, u32, u64, u16) = store
         .clickhouse()
         // A scalar subquery is Nullable; max over no row is 0.
-        .query(
+        .query(&format!(
             "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
-                    assumeNotNull((SELECT max(id) FROM sessions))",
-        )
+                    assumeNotNull((SELECT max(id) FROM sessions)), {HIGHEST_IMPORT}",
+        ))
         .fetch_one()
         .await
         .map_err(ch_error("read the largest ids"))?;
@@ -401,6 +405,7 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
             wide(u64::from(ch_host)).max(i64::from(pg_host)),
         ),
         ("session", "session_id", 1_000, wide(ch_session)),
+        ("import", "import_id", 1, i64::from(ch_import)),
     ];
     let mut moved = Vec::new();
     for (name, sequence, block, max) in targets {

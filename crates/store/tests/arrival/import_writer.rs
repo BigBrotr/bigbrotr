@@ -1,0 +1,885 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU16;
+use std::pin::pin;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
+use bigbrotr_replay::fixtures::{keys, signed, synthetic};
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::doctor::{Day, closed_days};
+use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
+use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter};
+use bigbrotr_store::{Error, Store};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+
+use crate::chain_common::*;
+use crate::epoch::{open_rows, session};
+
+const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
+
+/// The SQL of the key of the job lock of `run`, as docs/spec/data.md#import names it.
+fn job_key(run: u16) -> String {
+    format!("hashtext('import:{run}')::bigint")
+}
+
+/// The writer of `RUN`, taken from the sequence `import_id`, whose blocks are sealed at `SEAL_MS`.
+async fn import(db: &TempDb, store: &Store) -> ImportWriter {
+    let given = format!("SELECT setval('import_id', {RUN})");
+    db.postgres().batch_execute(&given).await.unwrap();
+    let writer = store.import(RUN).await.unwrap();
+    writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
+}
+
+/// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
+async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
+    let number = open_epoch::take(&session(db).await, BodyWriter::Collect, sealed)
+        .await
+        .unwrap();
+    let mut epoch = testkit::epoch(number);
+    for &(e, level) in copies {
+        epoch.push(known_copy_at(e, relay, 1, level), Seen::New);
+    }
+    testkit::seal(&mut epoch, sealed, sealed);
+    epoch
+}
+
+fn lower_hex(e: &Event) -> String {
+    hex::encode(e.id.0)
+}
+
+fn sighting(e: &Event, relay: RelayId, method: Method, access: Access, ms: i64) -> ImportSighting {
+    ImportSighting {
+        id: e.id,
+        created_at: e.created_at,
+        kind: e.kind,
+        relay,
+        method,
+        access,
+        first_seen_ms: ms,
+    }
+}
+
+/// A block with the full body of each event, seen on `relay` at 1 s.
+fn block(events: &[Event], relay: RelayId) -> Block {
+    let mut block = Block::default();
+    for e in events {
+        block.push_body(&known_copy(e, relay, 1));
+        block.push_sighting(sighting(e, relay, Method::Req, Access::Anon, 1_000));
+    }
+    block
+}
+
+/// Whether another session can take the job lock of `RUN` now.
+async fn lock_is_free(pg: &Client) -> bool {
+    let key = job_key(RUN.get());
+    pg.query_one(
+        &format!(
+            "SELECT CASE WHEN pg_try_advisory_lock({key}) THEN pg_advisory_unlock({key}) ELSE false END"
+        ),
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+fn progress(keys: Value) -> Checkpoint {
+    match keys {
+        Value::Object(keys) => keys,
+        other => panic!("{other} is no object"),
+    }
+}
+
+/// `(epoch, id prefix)` of `by_arrival`, in the order of the walk.
+async fn arrivals(db: &TempDb) -> Vec<(u64, String)> {
+    db.clickhouse()
+        .query("SELECT epoch, lower(hex(id8)) FROM by_arrival ORDER BY epoch, id8")
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The rows that `arrivals` must give for `events` under `epoch`.
+fn arrived(epoch: u64, events: &[Event]) -> Vec<(u64, String)> {
+    let mut rows: Vec<(u64, String)> = events
+        .iter()
+        .map(|e| (epoch, lower_hex(e)[..16].to_owned()))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The numbers of `batch` of `writer`, rising.
+async fn numbers(db: &TempDb, writer: &str) -> Vec<u64> {
+    db.postgres()
+        .query(
+            "SELECT epoch FROM batch WHERE writer = $1 ORDER BY epoch",
+            &[&writer],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| u64::try_from(r.get::<_, i64>(0)).unwrap())
+        .collect()
+}
+
+/// `(state, ended, checkpoint)` of the job row of `RUN`.
+async fn job(db: &TempDb) -> (String, bool, Option<String>) {
+    let row = db
+        .postgres()
+        .query_one(
+            "SELECT state, ended IS NOT NULL, checkpoint::text FROM job WHERE name = 'import:7'",
+            &[],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// An insert with an import id of `run` that runs, as the server goes on with the last insert of a killed import. It
+/// ends when the test drops the sender of its `hold_inserts` on `hosts`.
+async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
+    let id = format!("import:{}:{run}:0:{}", db.name(), token(db).await);
+    let insert = db
+        .clickhouse()
+        .query("INSERT INTO hosts (id) SELECT 1")
+        .with_setting("query_id", id.as_str());
+    let task = tokio::spawn(async move { insert.execute().await.unwrap() });
+    until_running(db, &id, &task).await;
+    task
+}
+
+// Property: two blocks of a run write the `events` and `sightings` rows of the input, each sighting with `src` = the
+// run, its method (`*_auth` for a session after AUTH) and its first time, the lowest and the highest time included; a
+// second copy in one block adds nothing, and a body stated as `lean` or `meta` has the level, the tags and the content
+// length of the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
+// day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
+// free.
+// A run that another process writes is refused. A run that is done can be written again, from an empty checkpoint: its
+// rows are there, so the record stays as it was. Source of truth: the input built here, read
+// back with the SQL of this test.
+#[tokio::test]
+async fn rows_and_batches() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 2).await;
+    let mut events = synthetic(6);
+    // The event that the source holds at `meta` is addressable, so two of its tags are there.
+    let tags = [["e", "x"], ["d", "k"], ["expiration", "1796774400"]];
+    events[3] = signed(
+        &keys()[0],
+        events[3].created_at,
+        Kind(30_023),
+        tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
+        "text".to_owned(),
+    );
+    let run = import(&db, db.store()).await;
+    assert!(run.checkpoint().is_empty());
+    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
+    let busy = db.store().import(RUN).await;
+    assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
+
+    let seen = [
+        (0, 0, Method::Live, Access::Anon, 0, "live"),
+        (
+            0,
+            1,
+            Method::Live,
+            Access::Auth,
+            1_700_000_000_123,
+            "live_auth",
+        ),
+        (1, 0, Method::Req, Access::Anon, 1, "req"),
+        (2, 0, Method::Req, Access::Auth, 2, "req_auth"),
+        (3, 0, Method::Neg, Access::Anon, 3, "neg"),
+        (4, 0, Method::Neg, Access::Auth, 4, "neg_auth"),
+        (
+            5,
+            1,
+            Method::Import,
+            Access::Anon,
+            9_999_999_999_999,
+            "import",
+        ),
+    ];
+    let blocks = || -> [Block; 2] {
+        let mut blocks = [Block::default(), Block::default()];
+        for (i, e) in events.iter().enumerate() {
+            let b = &mut blocks[usize::from(i >= 3)];
+            match i {
+                4 => b.push_stated(&stripped(e, Level::Lean), Poorer::Lean, 77),
+                3 => b.push_stated(&stripped(e, Level::Meta), Poorer::Meta, u32::MAX),
+                _ => b.push_body(&known_copy(e, relay[0], 1)),
+            }
+        }
+        blocks[0].push_body(&known_copy(&events[0], relay[0], 1));
+        for (i, r, method, access, ms, _) in seen {
+            blocks[usize::from(i >= 3)]
+                .push_sighting(sighting(&events[i], relay[r], method, access, ms));
+        }
+        blocks
+    };
+    let [first, second] = blocks();
+    let a = run
+        .block(first, &progress(json!({"row": 3})))
+        .await
+        .unwrap();
+    let b = run
+        .block(second, &progress(json!({"row": 6})))
+        .await
+        .unwrap();
+    assert_eq!((a.new, a.richer, a.known, a.sightings), (3, 0, 0, 4));
+    assert_eq!((b.new, b.richer, b.known, b.sightings), (3, 0, 0, 3));
+    let empty = run
+        .block(Block::default(), &progress(json!({"row": 7})))
+        .await
+        .unwrap();
+    assert_eq!((empty.new, empty.sightings), (0, 0));
+
+    type Row = (String, u64, u16, String, String, u32, String, u16);
+    let mut got: Vec<Row> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(id)), created_at, kind, lower(hex(sig)), content, content_len, toJSONString(tags), ins \
+             FROM events",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    got.sort();
+    let mut want: Vec<Row> = events
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let received = u32::try_from(e.content.len()).unwrap();
+            let (e, len) = match i {
+                4 => (stripped(e, Level::Lean), 77),
+                3 => (stripped(e, Level::Meta), u32::MAX),
+                _ => (e.clone(), received),
+            };
+            let tags = serde_json::to_string(&e.tags).unwrap();
+            let sig = hex::encode(e.sig);
+            (
+                lower_hex(&e),
+                e.created_at,
+                e.kind.0,
+                sig,
+                e.content,
+                len,
+                tags,
+                SEAL_DAY,
+            )
+        })
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    let levels: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT lower(hex(id)), toString(level) FROM events WHERE level != 'full' ORDER BY level DESC")
+        .fetch_all()
+        .await
+        .unwrap();
+    let stated = [(3, "meta"), (4, "lean")].map(|(i, l)| (lower_hex(&events[i]), l.to_owned()));
+    assert_eq!(
+        levels.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(stated)
+    );
+
+    let sightings = async || -> Vec<(String, u32, String, u16, i64, u16)> {
+        let mut rows = db
+            .clickhouse()
+            .query(
+                "SELECT lower(hex(id)), relay, toString(method), src, toUnixTimestamp64Milli(first_seen), ins \
+                 FROM sightings FINAL",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        rows.sort();
+        rows
+    };
+    let mut want: Vec<(String, u32, String, u16, i64, u16)> = seen
+        .iter()
+        .map(|&(i, r, .., ms, method)| {
+            (
+                lower_hex(&events[i]),
+                relay[r].0,
+                method.to_owned(),
+                7,
+                ms,
+                SEAL_DAY,
+            )
+        })
+        .collect();
+    want.sort();
+    assert_eq!(sightings().await, want);
+
+    let batch: Vec<(i64, i32, i64, i64)> = db
+        .postgres()
+        .query(
+            "SELECT epoch, ins, rows, (extract(epoch FROM w) * 1000)::bigint FROM batch \
+             WHERE writer = 'import:7' ORDER BY epoch",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
+    let day = i32::from(SEAL_DAY);
+    assert_eq!(
+        batch,
+        [
+            (SEAL_MS, day, 7, SEAL_MS),
+            (SEAL_MS + 1, day, 6, SEAL_MS),
+            (SEAL_MS + 2, day, 0, SEAL_MS)
+        ]
+    );
+    assert_eq!(
+        job(&db).await,
+        (
+            "running".to_owned(),
+            false,
+            Some(r#"{"row": 7}"#.to_owned())
+        )
+    );
+    run.finish().await.unwrap();
+    assert_eq!(
+        job(&db).await,
+        ("done".to_owned(), true, Some(r#"{"row": 7}"#.to_owned()))
+    );
+    assert!(lock_is_free(&session(&db).await).await);
+    let again = import(&db, db.store()).await;
+    assert!(again.checkpoint().is_empty());
+    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
+    for b in blocks() {
+        let ack = again.block(b, &progress(json!({}))).await.unwrap();
+        assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));
+    }
+    assert_eq!(sightings().await, want);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 6);
+    again.finish().await.unwrap();
+    assert_eq!(broken(&db).await, []);
+}
+
+/// `e` as a source at `level` holds it (docs/spec/data.md#levels).
+fn stripped(e: &Event, level: Level) -> Event {
+    let mut e = e.clone();
+    e.content = String::new();
+    e.tags = level.tags(e.kind, &e.tags);
+    if level == Level::Meta {
+        e.sig = [0; 64];
+    }
+    e
+}
+
+// Property: each insert of a run has an import id of its own, `import:<database>:7:<n>:<token>` with `n` from 0, also
+// when two blocks run beside each other, and none is refused with code 216; the checkpoint has the keys of both. `import_stopped` is false while a process
+// holds the job lock, false while an insert with an id of the run runs with that lock free, and true after; an insert of
+// another run does not count. A run that goes on waits for such an insert before it gives a writer. Source of truth:
+// `system.query_log` and the ids sent by this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ids() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(40);
+    let run = import(&db, db.store()).await;
+    assert!(!db.store().import_stopped(RUN).await.unwrap());
+    let (one, two) = (progress(json!({"a": 1})), progress(json!({"b": 2})));
+    let (a, b) = tokio::join!(
+        run.block(block(&events[..20], relay), &one),
+        run.block(block(&events[20..], relay), &two),
+    );
+    assert_ne!(a.unwrap().epoch, b.unwrap().epoch);
+    assert!(!db.store().import_stopped(RUN).await.unwrap());
+    // The copies of the host and the relay once, then for each block the arrivals, one month of bodies, the sightings and
+    // the four other locators.
+    let sent: Vec<(String, String)> = db
+        .query_log(
+            &format!(
+                "SELECT query_id, type::String FROM system.query_log WHERE current_database = ? \
+                 AND query_kind = 'Insert' AND type != 'QueryStart' AND startsWith(query_id, 'import:{}:7:') ORDER BY query_id",
+                db.name()
+            ),
+            16,
+        )
+        .await;
+    assert_eq!(sent.len(), 2 + 2 * 7);
+    let token = token(&db).await;
+    let want: BTreeSet<(String, String)> = (0..sent.len())
+        .map(|n| {
+            (
+                format!("import:{}:7:{n}:{token}", db.name()),
+                "QueryFinish".to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        sent.into_iter().collect::<BTreeSet<_>>() == want,
+        "an insert has another id"
+    );
+
+    drop(run);
+    let pg = session(&db).await;
+    while !lock_is_free(&pg).await {}
+    let release = hold_inserts(&db, "hosts", "1").await;
+    let other = last_insert(&db, 77).await;
+    assert!(db.store().import_stopped(RUN).await.unwrap());
+    let last = last_insert(&db, 7).await;
+    assert!(!db.store().import_stopped(RUN).await.unwrap());
+    // The inserts stay held until the run has read twice which inserts run: a run that reads them again waits for them.
+    let reads = "SELECT query_id FROM system.query_log WHERE current_database = ? AND type = 'QueryStart' \
+                 AND startsWith(query, 'SELECT count() FROM system.processes WHERE startsWith(query_id, ')";
+    let before = db.query_log::<String>(reads, 0).await.len();
+    let mut next = pin!(import(&db, db.store()));
+    let waits =
+        async { while db.query_log::<String>(reads, before + 2).await.len() < before + 2 {} };
+    tokio::select! {
+        _ = &mut next => panic!("the run went on beside its insert"),
+        () = waits => {}
+    }
+    assert!(!lock_is_free(&pg).await);
+    drop(release);
+    let next = next.await;
+    assert_eq!(next.checkpoint(), &progress(json!({"a": 1, "b": 2})));
+    let id = format!("import:{}:7:0:{token}", db.name());
+    assert_eq!(
+        running(&db, &id).await,
+        0,
+        "the run went on beside its insert"
+    );
+    last.await.unwrap();
+    other.await.unwrap();
+    next.finish().await.unwrap();
+    assert!(db.store().import_stopped(RUN).await.unwrap());
+}
+
+// Property: a block that starts while a session holds `prune_pause` writes nothing and frees the job lock, so the import
+// counts as stopped; after the unlock it takes the lock again and is acknowledged. Source of truth: the lock held here,
+// `batch` and `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pauses_for_a_prune() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(4);
+    let run = Arc::new(import(&db, db.store()).await);
+    run.block(block(&events[..2], relay), &progress(json!({"a": 1})))
+        .await
+        .unwrap();
+    let (prune, pg) = (session(&db).await, session(&db).await);
+    let key = "hashtext('prune_pause')::bigint";
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_lock({key})"))
+        .await
+        .unwrap();
+    assert!(!lock_is_free(&pg).await);
+    let waiting = {
+        let (run, block) = (Arc::clone(&run), block(&events[2..], relay));
+        tokio::spawn(async move { run.block(block, &progress(json!({"a": 2}))).await })
+    };
+    while !lock_is_free(&pg).await {
+        assert!(!waiting.is_finished(), "the block did not wait");
+    }
+    assert!(db.store().import_stopped(RUN).await.unwrap());
+    assert_eq!(numbers(&db, "import:7").await.len(), 1);
+    assert_eq!(open_rows(&db).await, []);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 2);
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
+        .await
+        .unwrap();
+    waiting.await.unwrap().unwrap();
+    assert!(!lock_is_free(&pg).await);
+    assert_eq!(numbers(&db, "import:7").await.len(), 2);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+}
+
+// Property: a block whose call is dropped while it waits for a prune, with the job lock free, ends the run: a later
+// block writes nothing, and the lock stays free for the process that goes on, which writes the block. Source of truth:
+// the lock held here, `batch` and `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_in_a_pause_ends_the_run() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(2);
+    let run = import(&db, db.store()).await;
+    let (prune, pg) = (session(&db).await, session(&db).await);
+    let key = "hashtext('prune_pause')::bigint";
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_lock({key})"))
+        .await
+        .unwrap();
+    let done = progress(json!({"a": 1}));
+    // The session of the run has its answer to the read of `prune_pause`: after the unlock, the block then waits for
+    // its next read. Twice, so that the block has that answer too.
+    let polls = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle' \
+                 AND query LIKE 'SELECT EXISTS%prune_pause%'";
+    let waits = async {
+        while !lock_is_free(&pg).await {}
+        while pg_count(&db, polls).await + pg_count(&db, polls).await < 2 {}
+    };
+    tokio::select! {
+        waited = run.block(block(&events[..1], relay), &done) => panic!("the block did not wait: {waited:?}"),
+        () = waits => {}
+    }
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_unlock({key})"))
+        .await
+        .unwrap();
+    let later = run.block(block(&events[1..], relay), &done).await;
+    assert!(
+        matches!(later, Err(Error::Import { run: RUN, .. })),
+        "{later:?}"
+    );
+    assert!(lock_is_free(&pg).await);
+    assert_eq!(numbers(&db, "import:7").await, Vec::<u64>::new());
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+    let next = import(&db, db.store()).await;
+    next.block(block(&events[1..], relay), &done).await.unwrap();
+    assert_eq!(numbers(&db, "import:7").await.len(), 1);
+}
+
+// Property: block A of a run is sealed on day D and still writes when block B, sealed on D + 1, is acknowledged: D stays
+// open until A is acknowledged, then it closes with the sightings of A in it. Also when the clock of collect was ahead,
+// so that the number of A is a millisecond of D + 1. Source of truth: the insert days of the clock set here, a lock of
+// this test that holds the bodies of A, and the rows of each day by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_block_keeps_its_day_open() {
+    let day = Day::from(SEAL_DAY);
+    let next_day = SEAL_MS + 5_100;
+    for ahead in [None, Some(SEAL_MS + 1_000)] {
+        let db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let events = synthetic(2);
+        let pg = db.postgres();
+        pg.batch_execute("UPDATE collect_stop SET clean = true")
+            .await
+            .unwrap();
+        if let Some(epoch) = ahead {
+            pg.execute(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)",
+                &[&epoch, &day],
+            )
+            .await
+            .unwrap();
+        }
+        let clock = Arc::new(Manual::new(SEAL_MS));
+        let run = import(&db, db.store()).await;
+        let run = Arc::new(run.with_clock(clock.clone()));
+        let held = format!("id = unhex('{}')", lower_hex(&events[0]));
+        let release = hold_inserts(&db, "events", &held).await;
+        let a = {
+            let (run, block) = (Arc::clone(&run), block(&events[..1], relay));
+            tokio::spawn(async move { run.block(block, &progress(json!({"a": 1}))).await })
+        };
+        let open = loop {
+            assert!(!a.is_finished(), "block A was not held");
+            if let [(number, _)] = open_rows(&db).await[..] {
+                break number;
+            }
+        };
+        assert_eq!(open, ahead.map_or(SEAL_MS, |n| n + 1));
+        clock.set(next_day);
+        let b = run
+            .block(block(&events[1..], relay), &progress(json!({"b": 1})))
+            .await
+            .unwrap();
+        assert_eq!(b.epoch, u64::try_from(next_day).unwrap());
+
+        let sightings = format!("SELECT count() FROM sightings WHERE ins = {day}");
+        let closed = async || closed_days(db.store(), day + 1).await.unwrap();
+        assert!(!a.is_finished(), "block A was not held");
+        assert_eq!(ch_count(&db, &sightings).await, 0);
+        assert_eq!(closed().await, Vec::<Day>::new(), "number {open}");
+        drop(release);
+        a.await.unwrap().unwrap();
+        assert_eq!(ch_count(&db, &sightings).await, 1);
+        assert_eq!(closed().await, vec![day]);
+    }
+}
+
+// Property: a block beside two epochs of collect is an epoch like them. `by_arrival` has one row per body row, under the
+// number of the `batch` row of its writer: for a new event and for a full body of an event that is stored `lean`, none
+// for an event that the record holds. The richer body keeps the stored insert day and counts as a repeat. Every body is
+// in the four other locators, and no number is open at the end. The same block again is an epoch with its sightings and
+// no arrival. Source of truth: the events given to each epoch here, and `events`, the locators, `batch` and `repeats` by
+// SQL.
+#[tokio::test]
+async fn block_is_an_epoch() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(8);
+    let (first, second) = (&events[..4], &events[4..6]);
+    let (lean, known, new) = (&events[..2], &events[2..4], &events[6..]);
+    let mut collect = db.writer().await;
+    let run = import(&db, db.store()).await;
+    let mut epochs = Vec::new();
+    let copies: Vec<(&Event, Level)> = first
+        .iter()
+        .zip([Level::Lean, Level::Lean, Level::Full, Level::Full])
+        .collect();
+    let epoch = collected(&db, &copies, relay, SEAL_MS - 86_400_000).await;
+    epochs.push((collect.commit(&epoch).await.unwrap().epoch, first.to_vec()));
+    let taken = [lean, known, new].concat();
+    let ack = run
+        .block(block(&taken, relay), &progress(json!({"a": 1})))
+        .await
+        .unwrap();
+    assert_eq!((ack.new, ack.richer, ack.known), (2, 2, 2));
+    epochs.push((ack.epoch, [lean, new].concat()));
+    let copies: Vec<(&Event, Level)> = second.iter().map(|e| (e, Level::Full)).collect();
+    let epoch = collected(&db, &copies, relay, SEAL_MS + 5_000).await;
+    epochs.push((collect.commit(&epoch).await.unwrap().epoch, second.to_vec()));
+    let want: Vec<(u64, String)> = epochs.iter().flat_map(|(n, e)| arrived(*n, e)).collect();
+    assert!(epochs.is_sorted_by(|a, b| a.0 < b.0));
+    assert_eq!(arrivals(&db).await, want);
+    assert_eq!(numbers(&db, "collect").await, [epochs[0].0, epochs[2].0]);
+    assert_eq!(numbers(&db, "import:7").await, [epochs[1].0]);
+    assert_eq!(open_rows(&db).await, []);
+
+    let days: BTreeMap<String, u16> = db
+        .clickhouse()
+        .query("SELECT lower(hex(id)), ins FROM events FINAL WHERE level = 'full'")
+        .fetch_all::<(String, u16)>()
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(days.len(), events.len());
+    for e in first {
+        assert_eq!(days[&lower_hex(e)], SEAL_DAY - 1);
+    }
+    for e in new {
+        assert_eq!(days[&lower_hex(e)], SEAL_DAY);
+    }
+    let repeats = "SELECT sum(rows)::bigint FROM repeats WHERE tbl = 'events'";
+    assert_eq!(pg_count(&db, repeats).await, 2);
+    let tagged = "arrayExists(t -> length(t) > 1 AND match(t[1], '^[a-zA-Z]$'), tags)";
+    let bodies = format!("SELECT count() FROM events WHERE {tagged}");
+    assert!(ch_count(&db, &bodies).await > 0);
+    for (table, id, bodies) in [
+        ("id_index", "id8", "1"),
+        ("by_time", "id8", "1"),
+        ("by_author", "id8", "1"),
+        ("tags", "id4", tagged),
+    ] {
+        let missing = format!(
+            "SELECT count() FROM events WHERE {bodies} \
+             AND substring(id, 1, {}) NOT IN (SELECT {id}::String FROM {table})",
+            &id[2..]
+        );
+        assert_eq!(ch_count(&db, &missing).await, 0, "{table}");
+    }
+
+    let again = run
+        .block(block(&taken, relay), &progress(json!({"a": 2})))
+        .await
+        .unwrap();
+    assert_eq!((again.new, again.richer, again.known), (0, 0, 6));
+    assert_eq!(arrivals(&db).await, want);
+    assert_eq!(numbers(&db, "import:7").await, [epochs[1].0, again.epoch]);
+    assert_eq!(open_rows(&db).await, []);
+    assert_eq!(broken(&db).await, []);
+}
+
+// Property: collect takes a number above the open one of a block and is acknowledged first: until the block ends, the
+// walk by arrival ends below the number of the block and gives no row of either; once the block is acknowledged the walk
+// gives both, in the order of the numbers. Source of truth: a lock of this test on the job row, which holds the
+// acknowledgement of the block and nothing of collect, and `by_arrival` up to the end by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lower_number_ends_last() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(5);
+    let mut collect = db.writer().await;
+    let mut commit = async |events: &[Event], sealed: i64| {
+        let copies: Vec<(&Event, Level)> = events.iter().map(|e| (e, Level::Full)).collect();
+        let epoch = collected(&db, &copies, relay, sealed).await;
+        collect.commit(&epoch).await.unwrap().epoch
+    };
+    let walk = async || -> Vec<(u64, String)> {
+        let end = open_epoch::end_of_walk(db.postgres())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut rows = arrivals(&db).await;
+        rows.retain(|(epoch, _)| *epoch <= end);
+        rows
+    };
+    let before = commit(&events[..1], SEAL_MS - 1_000).await;
+    let run = import(&db, db.store()).await;
+    let holder = session(&db).await;
+    holder
+        .batch_execute("BEGIN; SELECT 1 FROM job FOR UPDATE")
+        .await
+        .unwrap();
+    let block = block(&events[1..3], relay);
+    let block = tokio::spawn(async move { run.block(block, &progress(json!({"a": 1}))).await });
+    while !arrivals(&db).await.iter().any(|(n, _)| *n > before) {
+        assert!(!block.is_finished());
+    }
+    let after = commit(&events[3..], SEAL_MS + 1_000).await;
+    let [(open, writer)] = &open_rows(&db).await[..] else {
+        panic!("one number is open");
+    };
+    assert_eq!(writer, "import:7");
+    let open = u64::try_from(*open).unwrap();
+    assert!(before < open && open < after);
+    assert_eq!(walk().await, arrived(before, &events[..1]));
+    holder.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(block.await.unwrap().unwrap().epoch, open);
+    let all = [
+        arrived(before, &events[..1]),
+        arrived(open, &events[1..3]),
+        arrived(after, &events[3..]),
+    ];
+    assert_eq!(walk().await, all.concat());
+}
+
+// Property: a block that ClickHouse refuses after it took its number ends the run: no `batch` row, the number stays open
+// and holds the walk, and a later call sends nothing. The run that goes on has the checkpoint of the last acknowledged
+// block; it has deleted the open row before it gives a writer, and its next block has a new number, above the freed one.
+// A relay that the registry does not hold ends the run before a number is taken. Source of truth: the right on `events`
+// that the test revokes, `open_epoch` and `batch` by SQL.
+#[tokio::test]
+async fn run_that_goes_on_frees_first() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(4);
+    let role = db.store_as("collect").await;
+    let with_role = async || import(&db, &role).await;
+    let run = with_role().await;
+    let first = run
+        .block(block(&events[..1], relay), &progress(json!({"file": 1})))
+        .await
+        .unwrap();
+    refuse(&db, "events").await;
+    let failed = run
+        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .await;
+    assert!(matches!(failed, Err(Error::ClickHouse { .. })));
+    allow(&db, "events").await;
+    let later = run
+        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .await;
+    assert!(matches!(later, Err(Error::Import { run: RUN, .. })));
+    assert!(matches!(run.finish().await, Err(Error::Import { .. })));
+    let cut = i64::try_from(first.epoch).unwrap() + 1;
+    assert_eq!(open_rows(&db).await, [(cut, "import:7".to_owned())]);
+    let end = async || open_epoch::end_of_walk(db.postgres()).await.unwrap();
+    assert_eq!(end().await, Some(first.epoch));
+    assert_eq!(arrivals(&db).await.len(), 4);
+
+    let run = with_role().await;
+    assert_eq!(run.checkpoint(), &progress(json!({"file": 1})));
+    assert_eq!(open_rows(&db).await, []);
+    let sealed = Arc::new(Manual::new(SEAL_MS + 60_000));
+    let run = run.with_clock(sealed);
+    let second = run
+        .block(block(&events[1..], relay), &progress(json!({"file": 2})))
+        .await
+        .unwrap();
+    assert_eq!(
+        (second.new, second.epoch),
+        (3, u64::try_from(SEAL_MS + 60_000).unwrap())
+    );
+    assert_eq!(end().await, Some(second.epoch));
+
+    let unknown = run
+        .block(
+            block(&events[..1], RelayId(999)),
+            &progress(json!({"file": 3})),
+        )
+        .await;
+    assert!(matches!(unknown, Err(Error::NoRelay { relay: 999 })));
+    assert_eq!(open_rows(&db).await, []);
+    assert!(run.finish().await.is_err());
+    let run = with_role().await;
+    assert_eq!(run.checkpoint(), &progress(json!({"file": 2})));
+    run.finish().await.unwrap();
+    assert_eq!(broken(&db).await, []);
+}
+
+// Property: `free_stopped_writers` deletes the open rows of a run whose job lock is free and whose inserts have ended,
+// also when the run is done, and returns the run with their number. The row stays while a session holds the job lock of
+// the run, and while an insert with its id runs. With no open row it does nothing. Source of truth: the rows planted
+// here, the lock and the insert of this test, `open_epoch` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopped_run_frees_its_numbers() {
+    let db = TempDb::without_fsync().await;
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    let free = async |now: SystemTime| -> Vec<(BodyWriter, u64)> {
+        let writers = db.store().free_stopped_writers(now).await.unwrap();
+        writers.into_iter().map(|(w, n)| (w, n.unwrap())).collect()
+    };
+    assert_eq!(free(now).await, []);
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:7'), (12, 'import:7'), (13, 'import:8'), (14, 'import:9'); \
+             INSERT INTO job (name, state) VALUES ('import:7', 'running'), ('import:8', 'done'), ('import:9', 'running')",
+        )
+        .await
+        .unwrap();
+    let holder = session(&db).await;
+    holder
+        .batch_execute(&format!("SELECT pg_advisory_lock({})", job_key(7)))
+        .await
+        .unwrap();
+    let release = hold_inserts(&db, "hosts", "1").await;
+    let last = last_insert(&db, 9).await;
+    let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
+    assert_eq!(free(now).await, [(of(8), 1)]);
+    let held = [(11, "import:7"), (12, "import:7"), (14, "import:9")];
+    assert_eq!(open_rows(&db).await, held.map(|(n, w)| (n, w.to_owned())));
+    drop(release);
+    last.await.unwrap();
+    let id = format!("import:{}:9:0:{}", db.name(), token(&db).await);
+    while running(&db, &id).await > 0 {}
+    assert_eq!(free(now).await, [(of(9), 1)]);
+    holder
+        .batch_execute(&format!("SELECT pg_advisory_unlock({})", job_key(7)))
+        .await
+        .unwrap();
+    assert_eq!(free(now).await, [(of(7), 2)]);
+    assert_eq!(open_rows(&db).await, []);
+
+    db.postgres()
+        .batch_execute("INSERT INTO open_epoch VALUES (15, 'import:07')")
+        .await
+        .unwrap();
+    assert!(db.store().free_stopped_writers(now).await.is_err());
+    assert_eq!(open_rows(&db).await.len(), 1);
+}
+
+// Property: a release that fails for one stopped writer comes back as the error of that writer; the writer before it and
+// the one after it are freed and named, and the row of the failed one stays. Source of truth: a trigger of this test
+// that refuses the delete for run 4, and `open_epoch` by SQL.
+#[tokio::test]
+async fn failed_release_hides_no_other() {
+    let db = TempDb::without_fsync().await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:3'), (12, 'import:4'), (13, 'import:5'), (14, 'import:5'); \
+             CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse BEFORE DELETE ON open_epoch FOR EACH ROW WHEN (OLD.writer = 'import:4') \
+               EXECUTE FUNCTION refuse()",
+        )
+        .await
+        .unwrap();
+    let writers = db.store().free_stopped_writers(UNIX_EPOCH).await.unwrap();
+    let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
+    let [
+        (first, Ok(1)),
+        (failed, Err(Error::Postgres { .. })),
+        (last, Ok(2)),
+    ] = &writers[..]
+    else {
+        panic!("{writers:?}");
+    };
+    assert_eq!([*first, *failed, *last], [of(3), of(4), of(5)]);
+    assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
+}

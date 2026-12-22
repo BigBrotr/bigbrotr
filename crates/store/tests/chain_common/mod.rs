@@ -30,8 +30,9 @@ pub(crate) const SEAL_DAY: u16 = 20_796;
 pub(crate) const W_MS: i64 = SEAL_MS - 300_000;
 
 /// The steps of the chain, in order, by the table each one inserts into; `batch` is the PostgreSQL transaction.
-pub(crate) const STEPS: [&str; 7] = [
+pub(crate) const STEPS: [&str; 8] = [
     "relays",
+    "by_arrival",
     "events",
     "sightings",
     "id_index",
@@ -88,6 +89,11 @@ pub(crate) async fn relays_of(db: &TempDb, domain: &str, n: usize) -> Vec<RelayI
 /// the id and not the signature (docs/spec/collect.md#verification-chain, step 8), so `e` may carry the signature of
 /// other content. The store tests have no signer, and the writer stores what `admit` passed.
 pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
+    known_copy_at(e, relay, recv_ms, Level::Full)
+}
+
+/// `known_copy` with every kind at `level`.
+pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Level) -> Admitted {
     let raw = e.to_json();
     let len = u64::try_from(raw.len()).unwrap();
     let r = Received {
@@ -99,7 +105,8 @@ pub(crate) fn known_copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
     let digest: [u8; 32] = Sha256::digest(e.sig).into();
-    admit(&r, policy(), 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
+    let policy = KindPolicy::all(level);
+    admit(&r, &policy, 1 << 20, |_| digest[..8].try_into().ok()).unwrap()
 }
 
 /// One epoch of a REQ walk: every event served by every relay, each relay's final `ok` session over the window,
@@ -230,6 +237,7 @@ pub(crate) async fn dump(db: &TempDb) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for (table, columns) in [
         ("relays", "* EXCEPT (discovered_at)"),
+        ("by_arrival", "*"),
         ("events", "*"),
         ("sightings", "*"),
         ("id_index", "*"),
@@ -466,12 +474,18 @@ impl Run {
         due.unwrap()
     }
 
+    /// The number of the next epoch when the chain seals it at `at` (docs/spec/flow.md#epoch-number, rule 1): that
+    /// millisecond, or 1 above the last epoch when that is higher.
+    pub(crate) fn number(&self, at: i64) -> u64 {
+        u64::try_from(at).unwrap().max(self.last + 1)
+    }
+
     /// Sets the clock to `at`, at or after the deadline of the open epoch, and waits for its acknowledgement.
     pub(crate) async fn epoch_at(&mut self, at: i64) -> Ack {
         let due = self.deadline().await;
         assert!(at >= due, "{at} before the deadline {due}");
         self.clock.set(at);
-        let want = self.last + 1;
+        let want = self.number(at);
         let ack = *self
             .acks
             .wait_for(|a| a.is_some_and(|a| a.epoch >= want))
@@ -597,4 +611,71 @@ pub(crate) async fn until_running<T>(db: &TempDb, id: &str, task: &tokio::task::
             id.len()
         );
     }
+}
+
+/// Makes the PostgreSQL table `table` (`n integer`) and holds it locked in a session on a thread of its own, until the
+/// returned sender goes. The thread ends the session then, also when the test panics: the runtime of the test
+/// polls no task while it drops the database, and that drop waits for every insert that waits on the lock.
+async fn hold_locked(db: &TempDb, table: String) -> tokio::sync::oneshot::Sender<()> {
+    let url = db.postgres_url();
+    let (locked, is_locked) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .unwrap();
+            let connection = tokio::spawn(connection);
+            // Two requests: one with BEGIN would make the CREATE a part of the held transaction.
+            pg.batch_execute(&format!("CREATE TABLE {table} (n integer)"))
+                .await
+                .unwrap();
+            pg.batch_execute(&format!(
+                "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+            ))
+            .await
+            .unwrap();
+            let _ = locked.send(());
+            let _ = released.await;
+            drop(pg);
+            let _ = connection.await;
+        });
+    });
+    is_locked
+        .await
+        .unwrap_or_else(|_| panic!("the lock session ended before its lock"));
+    release
+}
+
+/// Holds each insert into `table` that has a row with `rows` (SQL), from here until the returned sender goes: a view of
+/// the table writes into a PostgreSQL table that a session of this test holds locked, so the insert waits on that lock,
+/// never on a clock (an insert delay of the table runs out under load, and KILL does not end it).
+pub(crate) async fn hold_inserts(
+    db: &TempDb,
+    table: &str,
+    rows: &str,
+) -> tokio::sync::oneshot::Sender<()> {
+    let release = hold_locked(db, format!("{table}_hold")).await;
+    // The PostgreSQL of the tests as ClickHouse reaches it on the network of compose.yaml, with the user and the
+    // password of BB_TEST_POSTGRES.
+    let pg: tokio_postgres::Config = db.postgres_url().parse().unwrap();
+    let password = String::from_utf8(pg.get_password().unwrap().to_vec()).unwrap();
+    for sql in [
+        format!(
+            "CREATE TABLE {table}_hold (n Int32) \
+             ENGINE = PostgreSQL('postgres:5432', '{}', '{table}_hold', '{}', '{password}')",
+            db.name(),
+            pg.get_user().unwrap()
+        ),
+        format!(
+            "CREATE MATERIALIZED VIEW {table}_held TO {table}_hold AS SELECT 1 AS n FROM {table} WHERE {rows}"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    release
 }

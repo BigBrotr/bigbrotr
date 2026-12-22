@@ -405,11 +405,11 @@ const V04: [&str; 3] = ["by_arrival", "imports", "retention"];
 // dictionary whole; and every v0.3 object and v0.4 table is there. The PostgreSQL tables and sequences equal the
 // PostgreSQL block of docs/spec/data.md#postgresql: every column with its type, default, null rule and identity, their
 // order, every check, key, foreign key and index, every sequence; and every v0.3 table, the two relay_status columns,
-// the samples columns of epoch_journal and the sequence import_id of v0.4 are there. Source of truth: the `CREATE TABLE
-// bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and statistics.md, and the PostgreSQL
-// block, built by their engines in a pair of their own and read from the catalog. A copy of the spec with a type,
-// codec, partition, setting, key, check, default, null rule, column order, sequence and dictionary source changed gives
-// exactly the lines of those items: a case is one change, all of them in the one copy.
+// the samples columns of epoch_journal, and the sequence import_id and the table open_epoch of v0.4 are there. Source
+// of truth: the `CREATE TABLE bigbrotr.*` and `CREATE DICTIONARY bigbrotr.*` blocks of docs/spec/data.md and
+// statistics.md, and the PostgreSQL block, built by their engines in a pair of their own and read from the catalog. A
+// copy of the spec with a type, codec, partition, setting, key, check, default, null rule, column order, sequence and
+// dictionary source changed gives exactly the lines of those items: a case is one change, all of them in the one copy.
 #[tokio::test]
 async fn tables_match_data_md() {
     let db = TempDb::new().await;
@@ -577,7 +577,7 @@ async fn tables_match_data_md() {
     t.case("PostgreSQL, the spec as it is");
     t.eq(pg_differences(&db, &same, &md).await, none);
     let migrated = pg_tables(db.postgres()).await;
-    for name in V03_PG.into_iter().chain(["import_id"]) {
+    for name in V03_PG.into_iter().chain(["import_id", "open_epoch"]) {
         let found = match name.split_once('.') {
             Some((table, column)) => migrated
                 .get(table)
