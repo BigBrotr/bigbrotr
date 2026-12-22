@@ -263,8 +263,10 @@ async fn slices_equal_one_pass() {
     const K: u64 = 1_000;
     let rig = Rig::new().await;
     // 2,500 events in one hour of the insert day, 40 of them in one second, and 500 over 50 hours of a month before.
-    // Every event is served by the relays 1 and 2, each third also by the alias of 1; each fifth is stored at `meta`
-    // first and at `full` after it. The ids end in zero bytes.
+    // Every event is served by the relays 1 and 2, each third also by the alias of 1; each third is stored at `meta` too,
+    // before its `full` row in the one month and after it in the other. No merge folds the two rows before the job reads
+    // them. The ids end in zero bytes.
+    rig.ch("SYSTEM STOP MERGES events").await;
     for (first, step, n, seed) in [
         (T + 3_600, "intDiv(number, 40) * 40", 2_500_u64, 1_u32),
         (T - 40 * DAY, "number * 360", 500, 2),
@@ -274,10 +276,14 @@ async fn slices_equal_one_pass() {
              {first} + {step} AS created_at, \
              toFixedString(unhex(hex(sipHash128(number, {seed}))), 32) AS id"
         );
-        for (level, tags, every) in [
-            ("meta", "[['d', 'x']]", 5),
+        let mut stored = [
+            ("meta", "[['d', 'x']]", 3),
             ("full", "[['d', 'x'], ['e', repeat('a', 64)]]", 1),
-        ] {
+        ];
+        if seed == 2 {
+            stored.reverse();
+        }
+        for (level, tags, every) in stored {
             rig.ch(&format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
                  SELECT {event}, {tags}, number, '{level}', {D} FROM numbers({n}) WHERE number % {every} = 0"
