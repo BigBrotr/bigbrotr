@@ -58,14 +58,18 @@ pub(crate) struct Maintain<'a> {
 
 impl Maintain<'_> {
     /// The tick at `now`. The status row of maintain goes first: the rules then read its heartbeat of this tick, never
-    /// the row of a run before a restart.
+    /// the row of a run before a restart. Without the schema lock a `migrate` waits or applies, and the tick ends there:
+    /// it may write nothing more (docs/spec/deploy.md#upgrade, step 2), and a change that it posts and does not store
+    /// is unknown to the maintain that Compose starts next, which would post no end of it, or its start again.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.status(now, State::Running).await;
         self.schema().await;
-        if let Some(boot_id) = &self.boot_id
-            && self.may_write()
-        {
+        self.answers();
+        if self.lock.is_none() {
+            return;
+        }
+        if let Some(boot_id) = &self.boot_id {
             match repair::run(self.store, boot_id, now).await {
                 Ok(c) if c.marked > 0 || !c.queued.is_empty() => {
                     tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
@@ -76,7 +80,6 @@ impl Maintain<'_> {
                 }
             }
         }
-        self.answers();
         let evaluation = match self.evaluate(now).await {
             Ok(e) => Some(e),
             Err(why) => {
@@ -114,9 +117,6 @@ impl Maintain<'_> {
         }
         self.courier
             .send(verdict.map(|v| (&changes[..], v)), beat, now_ms);
-        if !self.may_write() {
-            return;
-        }
         match disk::apply_engine_setting(self.store, self.disk_free_min).await {
             Ok(tables) if !tables.is_empty() => {
                 tracing::info!(?tables, "engine refusal of disk_free_min written")
@@ -135,7 +135,10 @@ impl Maintain<'_> {
             match lock.announced().await {
                 Ok(None) => return,
                 Ok(Some(_)) => {
-                    tracing::info!("a migrate is announced: maintain lets go of the schema lock")
+                    tracing::info!(
+                        "a migrate is announced: maintain lets go of the schema lock, and evaluates no alert rule and \
+                         sends no post and no heartbeat until it is done"
+                    )
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "the schema lock may be lost; the next tick takes it")
@@ -161,22 +164,23 @@ impl Maintain<'_> {
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
             }
-            // A migrate applies: the next tick tries again.
-            Err(_) => {}
+            // The statement of a dead migrate can hold the lock with no announcement.
+            Err(_) => {
+                tracing::warn!(
+                    "a migrate holds the schema lock: no alert rule is evaluated; the next tick tries again"
+                )
+            }
         }
     }
 
-    /// Whether this tick writes more than the status row of maintain: not while a `migrate` waits or applies, for which
-    /// maintain let go of the schema lock (docs/spec/deploy.md#upgrade, step 2).
-    fn may_write(&self) -> bool {
-        self.lock.is_some()
-    }
-
-    /// The clean stop at `now`: the answers of the targets that came back go into the alert state, and the status row
-    /// says `stopped`. A post still on its way goes again after the next start.
+    /// The clean stop at `now`: the answers of the targets that came back go into the alert state, but not while a
+    /// `migrate` waits or applies, and the status row says `stopped`. A post whose answer is not stored goes again after
+    /// the next start.
     pub(crate) async fn stop(&mut self, now: SystemTime) {
         self.answers();
-        self.write_alerts().await;
+        if self.lock.is_some() {
+            self.write_alerts().await;
+        }
         self.status(now, State::Stopped).await;
     }
 
@@ -190,10 +194,10 @@ impl Maintain<'_> {
         }
     }
 
-    /// Writes the state of the rules and the last heartbeat request into `alert_state`. What a tick did not write, the
-    /// next one writes whole.
+    /// Writes the state of the rules and the last heartbeat request into `alert_state`. A write that fails is written
+    /// whole at the next tick.
     async fn write_alerts(&self) {
-        if !self.loaded || !self.may_write() {
+        if !self.loaded {
             return;
         }
         let rows: Vec<Alert> = self
@@ -225,9 +229,7 @@ impl Maintain<'_> {
         if !self.target {
             return Ok(None);
         }
-        if self.may_write()
-            && let Err(e) = self.coordination.backup_target_seen(now).await
-        {
+        if let Err(e) = self.coordination.backup_target_seen(now).await {
             tracing::warn!(error = %e, "the first sight of the backup target was not written; the next tick writes it");
         }
         let facts = self.coordination.backup_facts().await?;
@@ -241,11 +243,10 @@ impl Maintain<'_> {
         }))
     }
 
-    /// The growth of the last 7 days at `now`, after the first tick of a UTC day that may write wrote the size of the
-    /// tables.
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC day wrote the size of the tables.
     async fn growth(&mut self, now: SystemTime) -> Result<Option<u64>, Error> {
         let today = unix_ms(now).div_euclid(DAY_MS);
-        if self.disk_day != Some(today) && self.may_write() {
+        if self.disk_day != Some(today) {
             let written = match disk::partitions(self.store).await {
                 Ok(parts) => {
                     let bytes = parts

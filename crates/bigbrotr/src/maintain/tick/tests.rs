@@ -755,7 +755,8 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     );
     assert_eq!(firing(&db).await, ["RoleDown"]);
     assert!(idle(&m.courier), "a second post");
-    assert!(beat.try_recv().is_err(), "a heartbeat in `fail`");
+    // A request counts in this row before it goes.
+    assert_eq!(m.courier.heartbeat_row(), None, "a heartbeat in `fail`");
 
     let third = NOW + 130_000;
     put(third, third, None, Some(3)).await;
@@ -784,17 +785,27 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     unlock(m).await;
 }
 
-// alerts::a_migrate_holds_the_writes. Property: while a `migrate` is announced, a tick of maintain and its clean stop
-// write the `role_status` row and nothing else: `alert_state`, `disk_day`, `job` and the repair checkpoint stay as they
+// alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop
+// write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job` and the repair checkpoint stay as they
 // were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
-// tables keep their engine refusal; the rules and the posts go on. The first tick after the announcement is gone writes
-// each of them, the state with the `since` of the tick that fired. Source of truth: docs/spec/deploy.md#upgrade (step
-// 2: "with no write but the `role_status` row of its tick"), the rows read here by SQL.
+// tables keep their engine refusal), and send no post and no heartbeat: not for `DiskLow` that ends, not for
+// `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, each change that still holds is
+// posted once and stored, with the time of the tick that saw it, `RoleDown` never, and the heartbeat goes: by the same
+// maintain when the `migrate` gave up, and by a new one, which knows only the tables, when Compose replaced it. Source
+// of truth: docs/spec/deploy.md#upgrade (step 2: "with no write but the `role_status` row of its tick") and
+// docs/spec/flow.md#alerts (one post when an alert starts and when it ends), the requests the receivers read, the rows
+// read here by SQL.
 #[tokio::test]
-async fn a_migrate_holds_the_writes() {
+async fn a_migrate_holds_the_alerts() {
+    tokio::join!(migrate_under(false), migrate_under(true));
+}
+
+/// A `migrate` under maintain; with `replaced`, a new maintain comes after it.
+async fn migrate_under(replaced: bool) {
     let db = TempDb::new().await;
     let url = db.postgres_url();
     let pg = db.postgres();
+    let put = async |g: row::Governor| row::upsert(pg, &g).await.unwrap();
     // Every row of these tables, as text.
     let written = async || -> Vec<String> {
         let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
@@ -807,11 +818,31 @@ async fn a_migrate_holds_the_writes() {
     let of = |rows: &[String], table: &str| rows.iter().filter(|r| r.starts_with(table)).count();
     let refusal = DiskFreeMin::Bytes(20_000_000_000);
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &url, courier(Some(hook), None)).await;
-    row::upsert(pg, &counting(NOW, 0, 0.0)).await.unwrap();
+    let (beats, mut beat) = receiver(Answering::Status(200)).await;
+    let targets = || courier(Some(hook.clone()), Some(beats.clone()));
+    let low = Alert {
+        alert: "DiskLow".to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW - 60_000)),
+        value: Some("disk free".to_owned()),
+        resolved_at: None,
+        notified_at: Some(at(NOW - 60_000)),
+        notify_error: None,
+        reading: None,
+    };
+    let mut m = maintain(&db, &url, targets()).await;
+    m.coordination.put_alerts(&[low]).await.unwrap();
+    let mut g = counting(NOW, 0, 0.0);
+    g.disk_free = 5_000_000_000;
+    put(g).await;
     m.tick(at(NOW)).await;
+    assert_eq!(firing(&db).await, ["DiskLow"]);
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+    answered(&mut m).await;
     let before = written().await;
     assert_eq!((of(&before, "disk_day"), of(&before, "job")), (1, 0));
+    let beaten = m.courier.heartbeat_row();
 
     // The key of `migrate` ("bbmigrat") held by a session that began before the row.
     pg.batch_execute(
@@ -821,38 +852,71 @@ async fn a_migrate_holds_the_writes() {
     .await
     .unwrap();
     let next = NOW + DAY_MS;
-    (m.target, m.disk_free_min, m.boot_id) = (true, refusal, Some("another boot".to_owned()));
-    row::upsert(pg, &counting(next, 0, 0.02)).await.unwrap();
-    m.tick(at(next)).await;
-    assert!(m.lock.is_none());
-    assert_eq!(doc(&got.recv().await.unwrap()).alert, "RepeatedBodies");
-    answered(&mut m).await;
-    m.stop(at(next + 5_000)).await;
+    let facts = |m: &mut Maintain<'_>| {
+        (m.target, m.disk_free_min) = (true, refusal);
+        m.boot_id = Some("another boot".to_owned());
+    };
+    facts(&mut m);
+    put(counting(next, 0, 0.02)).await;
+    for now in [next, next + 40_000] {
+        m.tick(at(now)).await;
+        assert!(m.lock.is_none());
+        assert!(idle(&m.courier), "a post at {now}");
+        assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
+        let mut reader = Coordination::connect(&url).await.unwrap();
+        let own = reader.snapshot(0).await.unwrap().roles.remove(0);
+        assert_eq!((own.at, own.state), (at(now), State::Running));
+    }
+    if replaced {
+        m.stop(at(next + 45_000)).await;
+        m = maintain(&db, &url, targets()).await;
+        facts(&mut m);
+    }
     assert_eq!(written().await, before);
-    let mut reader = Coordination::connect(&url).await.unwrap();
-    let own = reader.snapshot(0).await.unwrap().roles.remove(0);
-    assert_eq!((own.at, own.state), (at(next + 5_000), State::Stopped));
 
     pg.batch_execute(
         "DELETE FROM migration_announce; SELECT pg_advisory_unlock(x'62626d6967726174'::bigint)",
     )
     .await
     .unwrap();
-    // The refusal that the announced tick did not write is still to write.
+    // The refusal that no tick wrote is still to write.
     let tables = disk::apply_engine_setting(db.store(), refusal)
         .await
         .unwrap();
     assert!(!tables.is_empty(), "the engine refusal was written");
-    row::upsert(pg, &counting(next + 10_000, 0, 0.02))
-        .await
-        .unwrap();
-    m.tick(at(next + 10_000)).await;
-    let after = written().await;
-    assert_eq!(of(&after, "disk_day"), 2);
-    assert!(of(&after, "job") > 0);
+    let after = next + 50_000;
+    put(counting(after, 0, 0.02)).await;
+    m.tick(at(after)).await;
+    let mut posts = Vec::new();
+    for _ in 0..2 {
+        let d = doc(&got.recv().await.unwrap());
+        posts.push((d.alert, d.kind));
+    }
+    posts.sort_by(|a, b| a.0.cmp(&b.0));
+    let changes = [
+        ("DiskLow".to_owned(), Kind::Resolved),
+        ("RepeatedBodies".to_owned(), Kind::Firing),
+    ];
+    assert_eq!(posts, changes, "replaced: {replaced}");
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+    for _ in 0..3 {
+        answered(&mut m).await;
+    }
+    put(counting(after + 10_000, 0, 0.02)).await;
+    m.tick(at(after + 10_000)).await;
+    assert!(idle(&m.courier) && got.try_recv().is_err(), "a third post");
+
+    let rows = written().await;
+    assert_eq!(of(&rows, "disk_day"), 2);
+    assert!(of(&rows, "job") > 0);
+    let r = stored_row(&db, "DiskLow").await;
+    assert_eq!(
+        (r.since, r.resolved_at),
+        (Some(at(NOW - 60_000)), Some(at(after)))
+    );
     let r = stored_row(&db, "RepeatedBodies").await;
-    assert_eq!((r.since, r.notified_at), (Some(at(next)), Some(at(next))));
-    assert!(idle(&m.courier), "a second post");
+    assert_eq!((r.since, r.notified_at), (Some(at(after)), Some(at(after))));
+    assert_eq!(stored_row(&db, "RoleDown").await.since, None);
     unlock(m).await;
 }
 

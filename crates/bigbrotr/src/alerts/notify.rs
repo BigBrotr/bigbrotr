@@ -342,8 +342,8 @@ impl Courier {
     }
 
     /// Lets go what the tick at `now_ms` sends, and never waits for a target: it queues a post for each change of
-    /// `evaluated` but those of a warning, which wakes nobody, sends each post that is due and has no post of its alert in flight, and one heartbeat with
-    /// `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
+    /// `evaluated` but those of a warning, which wakes nobody, sends each post that is due and has no post of its alert
+    /// in flight, and one heartbeat with `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
     pub(crate) fn send(
         &mut self,
         evaluated: Option<(&[Change], &Verdict)>,
