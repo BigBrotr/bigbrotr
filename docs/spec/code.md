@@ -352,7 +352,7 @@ pub struct Shared<R: dial::Resolve> { pub guard: dial::Guard, pub resolver: Arc<
 /// at the instant reading stopped, and recovery asks the gap again ([collect.md#live](collect.md#live)).
 /// NIP-77: the local ids of the window, sorted by (created_at, id); its bytes hold a history permit (flow.md#permits).
 pub struct LocalSet(pub Vec<(u64, EventId)>);
-/// The result of the probe (collect.md#class), kept by the actor in RAM; `page` follows each walk's measured page.
+/// The result of the probe (collect.md#class), kept by the actor in RAM; a walk lowers `page` to the cut that it measures.
 pub struct Probe { pub class: Class, pub auth_required: bool, pub page: u32, pub frame_limit: u32,
                    pub broad_filters_refused: bool }
 /// `gap_from_ms`: W after a restart, from v0.2 the live cursor `pos`; the first live subscription asks the gap from it (collect.md#live).
