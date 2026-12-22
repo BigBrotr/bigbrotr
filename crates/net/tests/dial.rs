@@ -1041,7 +1041,9 @@ mod dial {
     }
 
     /// Property: each phase is set only when the dial reached it, and an answer other than 101 keeps its four
-    /// headers, each cut to 64 characters.
+    /// headers, each cut to 64 characters. A dial that failed after TCP names the address it reached, the address and
+    /// family of its `open` row (docs/spec/census.md#checks, `open`: "Records the address and family used"); one that
+    /// failed before TCP names none. Source of truth: the address of the replay relay.
     #[tokio::test]
     async fn phases_and_headers() {
         use bigbrotr_replay::{Header, Hostile, Refusal};
@@ -1099,6 +1101,7 @@ mod dial {
         .await
         .unwrap_err();
         assert_eq!(failed.reason, DialError::Http(503));
+        assert_eq!(failed.peer, Some(net.addr(1)));
         assert_eq!(
             failed.kept,
             Kept {
@@ -1142,6 +1145,7 @@ mod dial {
         );
         assert_eq!(failed.phases, bigbrotr_net::dial::Phases::default());
         assert_eq!(failed.kept, Kept::default());
+        assert_eq!((failed.peer, failed.at_ms), (None, None));
         assert_eq!(failed.families.settled().await, Outcomes::default());
         // A host name that does not resolve: DNS was reached, nothing after it.
         let failed = dial(
@@ -1161,6 +1165,7 @@ mod dial {
             (None, None),
             "{failed:?}"
         );
+        assert_eq!((failed.peer, failed.at_ms), (None, None));
     }
 
     /// Property: the outcome of a family is what its attempt met. Sources: RFC 8305 for the order, the connect
@@ -1198,6 +1203,9 @@ mod dial {
         .unwrap_err();
         assert_eq!(failed.reason, DialError::PortClosed);
         assert_eq!(failed.to_string(), "port-closed");
+        // No family connected: no address was used, but the table counted the dial.
+        assert_eq!(failed.peer, None);
+        assert!(failed.at_ms.is_some());
         assert_eq!(failed.phases.ms, failed.phases.tcp_ms);
         assert!(failed.phases.ms.is_some());
         assert_eq!(
@@ -1395,6 +1403,7 @@ mod dial {
                 .await
                 .unwrap_err();
             assert_eq!(failed.reason, DialError::Tls(want), "{want}");
+            assert_eq!(failed.peer, Some(front.addr), "{want}");
             let phases = failed.phases;
             assert!(phases.tls_ms.is_some(), "{want}: {phases:?}");
             assert_eq!(phases.upgrade_ms, None, "{want}");
