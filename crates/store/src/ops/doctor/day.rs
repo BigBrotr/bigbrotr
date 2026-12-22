@@ -241,8 +241,11 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 }
 
 /// The newest insert day that is closed at `today` (docs/spec/statistics.md#day-job): day *d* is closed when it has
-/// ended and each writer that has not stopped has a `batch` row with `ins` > *d*. A writer that has stopped has
-/// written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
+/// ended and each writer that has not stopped has a `batch` row with `ins` > *d* below each of its open numbers. The
+/// blocks of an import run beside each other: a block with a lower number than an acknowledged one can still write rows
+/// of an earlier day. The day is that of the `batch` row, never that of the open number, which can be a later day than
+/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). A writer that has stopped has written all its rows of
+/// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
 /// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
 /// lock `import:<id>`. A writer that has not stopped and has no `batch` row keeps every day open. A read error is the
@@ -258,7 +261,9 @@ pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error>
             &format!(
                 "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
                    SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
-                   UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = j.name) FROM job AS j \
+                   UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = j.name \
+                     AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = j.name AND o.epoch < b.epoch)) \
+                   FROM job AS j \
                    WHERE j.name LIKE 'import:%' AND j.state = 'running' AND {}) AS open",
                 lock::held_sql("hashtext(j.name)::bigint")
             ),

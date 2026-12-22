@@ -4,7 +4,7 @@ use super::axis::{self, Tick};
 use super::draw::{Anchor, Drawing, FIELD, Mark, Part, Path, Pc, Px, Scale, Text, cut, width};
 use super::lines::colour;
 use super::stacked::PARTS;
-use super::{Cell, Frame, Head, NO_NUMBER, Panel, both, figure, key, no_rows, table};
+use super::{Cell, Frame, Head, NO_NUMBER, both, figure, key, no_rows, single, table};
 use crate::web::fmt;
 use crate::web::html::Html;
 
@@ -40,11 +40,8 @@ pub fn cumulative(frame: &Frame<'_>, cover: &Cover<'_>) -> Html {
         return no_rows(frame);
     };
     let forms = [false, true].map(|narrow| {
-        vec![Panel {
-            what: frame.what.to_owned(),
-            above: Html::text(&format!("share of the {}", cover.whole)),
-            drawing: draw(&drawn, narrow),
-        }]
+        let above = Html::text(&format!("share of the {}", cover.whole));
+        single(frame, above, draw(&drawn, narrow))
     });
     let below = Html::text(&format!("{}, the largest first · log scale", cover.things));
     let names = drawn.curves.iter().map(|curve| curve.name.clone());

@@ -189,7 +189,8 @@ const WORK: &str =
     SELECT count() FROM t FORMAT Null; DROP TABLE t SYNC; SYSTEM FLUSH LOGS";
 
 // Property: with the log settings of the image each log that the release keeps has no TTL, and the logs that it turns
-// off are on. Source of truth: system.tables of the server; the logs that #1696 found on the disks.
+// off are on. Source of truth: system.tables of the server; the names are the logs that an older data folder has with
+// no bound.
 fn older_tables_have_no_ttl(project: &Project) {
     let old = log_tables(project);
     for kept in ["query_log", "part_log"] {

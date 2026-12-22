@@ -223,9 +223,9 @@ async fn ack_line_follows_the_transaction() {
     }
 }
 
-// Property: the inserts of one commit run in the order of the chain: hosts and relays, then one events insert per
-// month partition, each with the rows of its partition only, then sightings and the four locators, then sessions; each
-// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
+// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one events
+// insert per month partition, each with the rows of its partition only, then sightings and the four locators, then
+// sessions; each starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
 // of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the
 // DDL partitions them).
 #[tokio::test]
@@ -251,13 +251,13 @@ async fn chain_order_events_first() {
         ))
         .await
         .unwrap();
-    // hosts, relays, two of events, sightings, the four locators, sessions (`TempDb::query_log`).
+    // hosts, relays, by_arrival, two of events, sightings, the four locators, sessions (`TempDb::query_log`).
     let log: Vec<(String, i64, i64, String)> = db
         .query_log(
             "SELECT splitByChar('.', tables[1])[2], toUnixTimestamp64Micro(query_start_time_microseconds), \
              toUnixTimestamp64Micro(event_time_microseconds), query_id FROM system.query_log \
              WHERE current_database = ? AND endsWith(user, '_collect') AND query_kind = 'Insert' AND type = 'QueryFinish'",
-            10,
+            11,
         )
         .await;
     let of = |t: &str| -> Vec<(i64, i64)> {
@@ -302,16 +302,18 @@ async fn chain_order_events_first() {
     );
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relays"]);
+    let by_arrival_step = span(&["by_arrival"]);
     let events_step = span(&["events"]);
     let parallel = span(&["sightings", "id_index", "tags", "by_time", "by_author"]);
     let sessions_step = span(&["sessions"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
-    assert!(relays_step.1 <= events_step.0, "{log:?}");
+    assert!(relays_step.1 <= by_arrival_step.0, "{log:?}");
+    assert!(by_arrival_step.1 <= events_step.0, "{log:?}");
     assert!(events_step.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
     assert_eq!(
         log.len(),
-        10,
+        11,
         "one insert per table, two of events: {log:?}"
     );
 }
@@ -392,8 +394,7 @@ async fn cursor_moves_only_after_ack() {
     }
 }
 
-// Property: `run` commits every item it was sent (copies, an announced id, a session row, a cursor move), in epochs
-// numbered after the last `batch` row, and passes back the acknowledgement of the last one; it returns when the
+// Property: `run` commits every item it was sent (copies, an announced id, a session row, a cursor move), and passes back the acknowledgement of the last one; it returns when the
 // sender closes. Source of truth: the rows in both engines.
 #[tokio::test]
 async fn run_commits_every_item() {
@@ -1802,6 +1803,7 @@ mod writer {
                 .unwrap_or_else(|| panic!("{series}: {text}"))
         };
         for table in [
+            "by_arrival",
             "events",
             "sightings",
             "id_index",
@@ -1820,6 +1822,7 @@ mod writer {
         assert_eq!(value("bb_store_chain_seconds_count{step=\"postgres\"}"), 2);
         for step in [
             "relays",
+            "by_arrival",
             "events",
             "sightings",
             "id_index",
@@ -2169,7 +2172,12 @@ async fn provenance_off_writes_no_sightings() {
     drop(tx);
     chain.await.unwrap().unwrap();
     let last: Ack = ack.borrow().unwrap();
-    assert_eq!(last.epoch, 1, "one epoch: {last:?}");
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    assert_eq!(
+        last.epoch,
+        u64::try_from(SEAL_MS).unwrap(),
+        "the seal time: {last:?}"
+    );
     assert_eq!(last.copies, 2_000);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1_000);
     assert_eq!(
@@ -2213,7 +2221,6 @@ async fn refuses_sighting_when_off() {
             matches!(
                 e,
                 bigbrotr_store::Error::ProvenanceOffRow {
-                    epoch: 1,
                     table: "sightings",
                     rows: 1
                 }
@@ -2232,7 +2239,6 @@ async fn refuses_sighting_when_off() {
         matches!(
             e,
             bigbrotr_store::Error::ProvenanceOffRow {
-                epoch: 1,
                 table: "samples",
                 rows: 1
             }
@@ -2240,6 +2246,7 @@ async fn refuses_sighting_when_off() {
         "{e}"
     );
     for table in [
+        "by_arrival",
         "events",
         "sightings",
         "sessions",
@@ -2336,7 +2343,6 @@ async fn chain_refuses_per_relay_rows_when_off() {
             matches!(
                 e,
                 bigbrotr_store::Error::ProvenanceOffRow {
-                    epoch: 1,
                     table: t,
                     rows: 1
                 } if t == table
