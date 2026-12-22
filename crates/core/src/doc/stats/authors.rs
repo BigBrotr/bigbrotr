@@ -1,33 +1,39 @@
-//! `bigbrotr.stats.active_authors/1`: daily, weekly and monthly active authors, exact (`active_authors`); the
+//! `bigbrotr.stats.authors/1`: daily, weekly and monthly active authors, exact (`active_authors`); the
 //! gift-wrap keys apart (`author_kind`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthCoverage, Period};
-use crate::doc::{Answer, Page};
+use super::{MonthCoverage, PeriodParams};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
-format_word!(ActiveAuthorsFormat, "bigbrotr.stats.active_authors/1");
+format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
 
 /// A page of the active authors per day, week or month, and the gift-wrap keys apart.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct ActiveAuthorsDoc {
-    pub format: ActiveAuthorsFormat,
-    pub items: Vec<ActiveAuthors>,
+pub struct AuthorsDoc {
+    pub format: AuthorsFormat,
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    /// `day`, `week` or `month`.
+    pub params: PeriodParams,
     /// The keys whose every stored event is a kind 1059 gift wrap, as of the cut; in no item.
     pub gift_wrap_keys: u64,
+    pub items: Vec<AuthorsPerPeriod>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 /// The keys with a stored event that is not a gift wrap and whose `created_at` is in the period.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ActiveAuthors {
-    pub period: Period,
+pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
     pub authors: u64,

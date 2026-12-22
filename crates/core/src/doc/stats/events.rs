@@ -3,8 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthCoverage, Period};
-use crate::doc::{Answer, Page};
+use super::{MonthCoverage, PeriodParams};
+use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
 
@@ -12,19 +12,24 @@ format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsEventsDoc {
     pub format: StatsEventsFormat,
+    /// The sentence that says what the numbers count, on which axis and among what.
+    pub meaning: String,
+    /// `day` or `month`.
+    pub params: PeriodParams,
     pub items: Vec<EventsPerPeriod>,
     /// One item per month of the answer, kind-less: a month in which many relays refused history has fewer events.
     pub coverage: Vec<MonthCoverage>,
+    pub missing: Missing,
     #[serde(flatten)]
-    pub answer: Answer,
+    pub complete: Complete,
     #[serde(flatten)]
-    pub page: Page,
+    pub citation: Citation,
+    #[serde(flatten)]
+    pub page: StatsPage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsPerPeriod {
-    /// `day` or `month`.
-    pub period: Period,
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
     pub kind: u16,

@@ -122,7 +122,7 @@ async fn list_reads_manifests() {
     let report = OpsReport::Backup(Report::List(doc));
     assert_eq!(report.exit_code(), 0);
     let json: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
-    assert_eq!(json["format"], "bigbrotr.backup.list/1");
+    assert_eq!(json["format"], "bigbrotr.backups/1");
     assert_eq!(json["next"], serde_json::Value::Null);
 
     target
@@ -149,8 +149,8 @@ async fn list_reads_manifests() {
 fn empty_manifest(id: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
-        "bytes_written": 1, "schema": {"clickhouse": 1, "postgres": 1}, "epoch": {"last_acked": 1, "ins": 1},
-        "tables": [], "postgres": [], "config": []
+        "bytes_written": 1, "schema": {"clickhouse": 1, "postgres": 1},
+        "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
     }))
     .unwrap()
 }

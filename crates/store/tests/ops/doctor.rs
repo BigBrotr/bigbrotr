@@ -1584,7 +1584,7 @@ async fn break_a_part_waits_for_a_detached_parts_read() {
 }
 
 /// Records the active parts of the record tables in `part_snapshot`, as maintain's daily snapshot does.
-async fn snapshot(db: &TempDb) {
+pub(crate) async fn snapshot(db: &TempDb) {
     let parts: Vec<(String, String, i64, i64, u64)> = db
         .clickhouse()
         .query(

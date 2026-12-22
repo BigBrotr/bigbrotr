@@ -21,6 +21,7 @@ use super::progress::{self, Bar};
 use super::prune::Run;
 use super::stop::Stop;
 use super::{Facts, PER_PARTITION, reconcile, restore};
+use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
@@ -182,8 +183,8 @@ pub struct DiskFree {
 pub struct BackupState {
     /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
     pub target: String,
-    /// The start of the newest complete backup, RFC 3339; `null` with none.
-    pub last_ok_at: Option<String>,
+    /// The start of the newest complete backup, to the minute of its id; `null` with none.
+    pub last_ok_ms: Option<i64>,
     pub verify: VerifyState,
 }
 
@@ -192,8 +193,8 @@ pub struct VerifyState {
     /// The partitions of the newest backup proven in the current cycle, and all its partitions.
     pub cycle_done: u64,
     pub cycle_total: u64,
-    /// The newest failed proof, RFC 3339; `null` with none.
-    pub last_failure_at: Option<String>,
+    /// The newest failed proof; `null` with none.
+    pub last_failure_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -472,7 +473,7 @@ impl DoctorDoc {
                     severity: Severity::Problem,
                     detail: format!(
                         "{} block ranges of the part snapshot of {} lie in no active part: a part was lost in a move or a restore",
-                        p.uncovered, p.snapshot_at
+                        p.uncovered, calendar::utc(p.snapshot_ms)
                     ),
                     fix: vec![
                         "delete nothing; after a move, compare the folders: rsync -aHAXn --itemize-changes <old>/ <new>/"

@@ -388,7 +388,7 @@ async fn restore(
         None::<super::progress::Bar<std::io::Sink>>,
     )
     .await?;
-    let (orphans_removed, days_marked) = match m.epoch.ins {
+    let (orphans_removed, days_marked) = match m.epoch.insert_day {
         Some(cut) => orphans(store, cut).await?,
         None => (0, 0),
     };

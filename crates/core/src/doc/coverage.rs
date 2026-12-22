@@ -39,7 +39,7 @@ pub struct RelayCoverage {
     /// `req` or `neg`.
     pub method: Method,
     /// The share of the `created_at` axis that `ok` windows cover.
-    pub covered_ratio: f64,
+    pub covered_share: f64,
     /// The covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap was
     /// never asked and is unknown.
     pub windows: Vec<Window>,
@@ -83,7 +83,7 @@ pub struct MonthRelayCounts {
     pub not_asked: u64,
     /// `relays_covered / relays_collected` weighted by the relays' events of the 3 months before; null when the
     /// collected relays have no events in those months (docs/spec/statistics.md#coverage).
-    pub weighted_ratio: Option<f64>,
+    pub weighted_share: Option<f64>,
     pub low_coverage: bool,
     /// The stored events of the month (`kind_day`).
     pub events: u64,
