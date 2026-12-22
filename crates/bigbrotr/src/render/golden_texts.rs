@@ -15,6 +15,9 @@ use super::examples::{absent_items, cli_status, golden, output, spec};
 use super::relay::{checks, relay, relays, sessions};
 use super::status::status;
 use crate::cli::Style;
+use crate::rebuild::{
+    Month, RebuildDoc, RebuildFormat, Statistics, first_line, month_line, rebuilt_text,
+};
 
 const TTY: Style = Style {
     tty: true,
@@ -328,6 +331,87 @@ fn absence_of_api_md() {
         "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence",
     );
     assert_content(&absence(&page, &TTY), &want);
+}
+
+/// The document of `bigbrotr rebuild <table>` with these months.
+fn rebuilt(
+    table: &str,
+    statistics: Option<Statistics>,
+    months: Vec<(String, f64)>,
+    elapsed_s: f64,
+) -> RebuildDoc {
+    RebuildDoc {
+        format: RebuildFormat::V1,
+        ok: true,
+        table: table.to_owned(),
+        statistics,
+        months: months
+            .into_iter()
+            .map(|(month, took_s)| Month { month, took_s })
+            .collect(),
+        elapsed_s,
+    }
+}
+
+/// `n` months from January 2023, the first in 1.2 s and the last in `last`.
+fn months_of(n: usize, last: f64) -> Vec<(String, f64)> {
+    (0..n)
+        .map(|i| {
+            let took = if i + 1 == n { last } else { 1.2 };
+            (format!("{}-{:02}", 2023 + i / 12, i % 12 + 1), took)
+        })
+        .collect()
+}
+
+/// Property: a run of `rebuild` of a statistics table and of a locator prints its example of docs/spec/cli.md#rebuild:
+/// the first line, a line per month and the last lines, each in at most 80 columns. The example leaves months out at
+/// its `…` line. In a pipe the last line is one row, with the same first columns for both kinds of table.
+#[test]
+fn rebuild_of_cli_md() {
+    // 41 months from 2023-01 to 2027-05: the record has none of 2023-02 to 2024-01.
+    let day = Statistics {
+        epoch: 4,
+        insert_day: "2027-05-11".to_owned(),
+        rows: 19_812_334,
+    };
+    let mut statistics = months_of(53, 9.8);
+    statistics.drain(1..13);
+    let mut locator = months_of(41, 1.2);
+    locator.insert(0, ("before 2020".to_owned(), 0.4));
+    locator.push(("from 2040".to_owned(), 0.1));
+    for (doc, pipe) in [
+        (
+            rebuilt("relay_day", Some(day), statistics, 389.0),
+            "relay_day\trebuilt\t41\t389\t4\t2027-05-11\t19812334\n",
+        ),
+        (
+            rebuilt("id_index", None, locator, 131.0),
+            "id_index\trebuilt\t43\t131\n",
+        ),
+    ] {
+        let shown: Vec<String> = std::iter::once(first_line(
+            &doc.table,
+            doc.statistics.as_ref().map(|s| (s, doc.months.len())),
+        ))
+        .chain(doc.months.iter().map(|m| {
+            let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
+            month_line(&m.month, u64::try_from(ms).unwrap(), &TTY)
+        }))
+        .chain([rebuilt_text(&doc, &TTY)])
+        .collect();
+        let shown = shown.concat();
+        for line in shown.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+        let command = format!("$ ./bigbrotr rebuild {}", doc.table);
+        let want = output("cli.md", "rebuild", &command);
+        let (head, tail) = want.split_once("  …\n").unwrap();
+        let got: Vec<&str> = shown.lines().collect();
+        let (first, last) = (head.lines().count(), tail.lines().count());
+        assert_eq!(got[..first].join("\n") + "\n", head);
+        assert_eq!(got[got.len() - last..].join("\n") + "\n", tail);
+        assert_eq!(rebuilt_text(&doc, &Style { tty: false, ..TTY }), pipe);
+    }
 }
 
 /// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of

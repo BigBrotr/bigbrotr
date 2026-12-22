@@ -16,6 +16,7 @@ mod metrics;
 mod probe;
 mod prune;
 mod read;
+mod rebuild;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
 #[cfg(test)]
 #[path = "../tests/common/record.rs"]
@@ -31,18 +32,16 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{Facts, OpsCmd};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
-use clap::Parser;
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser};
 
-use cli::{
-    Class, Cli, Command, ConfigCmd, Failure, Global, MaintainCmd, Out, RelayCmd, Role, SchemaCmd,
-};
+use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, Out, RelayCmd, Role, SchemaCmd};
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) => return ExitCode::from(usage(&e)),
+        Err(e) => return ExitCode::from(usage(e)),
     };
     logs::init(&cli.global, cli.command.is_role());
     let out = Out::new(&cli.global);
@@ -51,13 +50,14 @@ fn main() -> ExitCode {
 
 /// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2, with `--json` also as a
 /// problem document.
-fn usage(e: &clap::Error) -> u8 {
+fn usage(mut e: clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return match e.print() {
             Ok(()) => 0,
             Err(_) => 1,
         };
     }
+    suggest_command(&mut e);
     let _ = e.print();
     if std::env::args().any(|a| a == "--json") {
         let detail = e.to_string();
@@ -74,6 +74,21 @@ fn usage(e: &clap::Error) -> u8 {
         cli::usage_doc(&wrong.problem);
     }
     2
+}
+
+/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap suggests
+/// only names that are near to it at the same place, so this adds that command as its suggestion.
+fn suggest_command(e: &mut clap::Error) {
+    let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
+        return;
+    };
+    if Cli::command().find_subcommand(word).is_some() {
+        let tip = format!("a command of this name exists: 'bigbrotr {word}'");
+        e.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![tip.into()]),
+        );
+    }
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
@@ -131,10 +146,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Jobs(JobsCmd::Io(cmd)) => match cmd {},
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        Command::Maintain { cmd: None } => maintain::role(global, out),
-        Command::Maintain {
-            cmd: Some(MaintainCmd::Rebuild { table, .. }),
-        } => maintain::rebuild(&table, global, out),
+        Command::Maintain => maintain::role(global, out),
+        Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }
 

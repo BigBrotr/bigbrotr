@@ -1,4 +1,4 @@
-//! `maintain rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
+//! `rebuild <locator>`: a locator built again from `events`, one `created_at` month at a time, while the chain
 //! keeps writing it (docs/spec/statistics.md#rebuild, "Locators"; docs/spec/cli.md#rebuild). Also the one SQL that
 //! builds the rows of a locator from rows of `events`, which the repair of a marked insert day runs too (`repair`).
 
@@ -59,7 +59,7 @@ pub(super) fn insert(tbl: Locator, filter: &str) -> String {
     )
 }
 
-/// The locator that `maintain rebuild <name>` rebuilds, or the reason it refuses the name: no other table is a locator,
+/// The locator that `rebuild <name>` rebuilds, or the reason it refuses the name: no other table is a locator,
 /// a record table is never rebuilt (its rows come from relays), and the statistics tables come at v0.4. The binary
 /// prints the reason as a usage error (docs/spec/cli.md#rebuild: a record table exits 2).
 pub fn locator(name: &str) -> Result<Locator, String> {
@@ -68,8 +68,8 @@ pub fn locator(name: &str) -> Result<Locator, String> {
         .find(|l| l.as_str() == name)
         .ok_or_else(|| {
             format!(
-                "{name} is no locator: maintain rebuild rebuilds id_index, tags, by_time and by_author in this build, \
-                 and never a record table such as events, whose rows only relays give"
+                "{name} is no locator: this build rebuilds id_index, tags, by_time and by_author, and never \
+                 a record table such as events, whose rows only relays give"
             )
         })
 }

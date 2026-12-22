@@ -288,17 +288,14 @@ pub(crate) struct UpgradeArgs {
     pub(crate) confirm: Option<String>,
 }
 
-/// `maintain rebuild <table> [--drop-removed]` (docs/spec/cli.md#rebuild).
-#[derive(Subcommand, Debug)]
-pub(crate) enum MaintainCmd {
-    /// Rebuild one derived table from the record now
-    Rebuild {
-        /// A locator (id_index, tags, by_time, by_author) or a statistics table
-        table: String,
-        /// Leave out the months whose record rows prune or keep removed
-        #[arg(long)]
-        drop_removed: bool,
-    },
+/// `rebuild <table> [--drop-removed]` (docs/spec/cli.md#rebuild).
+#[derive(clap::Args, Debug)]
+pub(crate) struct RebuildArgs {
+    /// A locator (id_index, tags, by_time, by_author) or a statistics table
+    pub(crate) table: String,
+    /// Leave out the months whose record rows prune or keep removed
+    #[arg(long)]
+    pub(crate) drop_removed: bool,
 }
 
 /// The shells of `completions` (docs/spec/cli.md#short-commands).

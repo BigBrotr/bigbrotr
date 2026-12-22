@@ -20,7 +20,7 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, KeyCmd, MaintainCmd, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
+    EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url, shell_word};
@@ -88,11 +88,10 @@ pub(crate) enum Command {
     Jobs(JobsCmd),
     /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
     Collect,
-    /// Run the role of compaction, backups, verify, alerts and repairs; rebuild one derived table
-    Maintain {
-        #[command(subcommand)]
-        cmd: Option<MaintainCmd>,
-    },
+    /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
+    Maintain,
+    /// Rebuild one derived table from the record now
+    Rebuild(RebuildArgs),
     /// check | env
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -139,7 +138,7 @@ impl Command {
     pub(crate) fn is_role(&self) -> bool {
         match self {
             Command::Census(cmd) => cmd.is_role(),
-            other => matches!(other, Command::Collect | Command::Maintain { cmd: None }),
+            other => matches!(other, Command::Collect | Command::Maintain),
         }
     }
 }

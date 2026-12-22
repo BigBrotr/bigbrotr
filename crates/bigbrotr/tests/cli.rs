@@ -299,6 +299,25 @@ async fn as_user(db: &TempDb, user: &str, password: &str, sql: &str) -> Option<S
 /// The bytes of each refused secret file: no output may hold them.
 const MARKER: &str = "s3cret-marker";
 
+// Property: `maintain` is a role and no group of commands: a word after it exits 2, and for a word that is a command of
+// its own the parser suggests that command; with `--json` the refusal is a usage problem. Source of truth:
+// docs/spec/cli.md#command-tree (`maintain`, `rebuild <table>`) and #exit-codes.
+#[test]
+fn maintain_takes_no_subcommand() {
+    let out = bigbrotr(&["maintain", "rebuild", "id_index"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("tip: a command of this name exists: 'bigbrotr rebuild'"),
+        "{said}"
+    );
+    let out = bigbrotr(&["maintain", "id_index"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(!said.contains("tip:"), "{said}");
+    refuses(&["maintain", "rebuild", "id_index"], "usage");
+}
+
 // Property: `migrate` runs the user step after its migrations, at every start but `--plan`, which writes nothing and
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
@@ -886,7 +905,8 @@ fn v03_tree() {
         &["upgrade"],
         &["upgrade", "0.5"],
         &["upgrade", "0.5.0", "--from", &file],
-        &["maintain", "rebuild"],
+        &["rebuild"],
+        &["maintain", "rebuild", "id_index"],
         &["completions", "tcsh"],
         &["census", "discover"],
         &["census", "--interval", "60"],
