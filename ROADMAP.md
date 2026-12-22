@@ -42,7 +42,7 @@ v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first r
 | Serve or the engines on a second host | one host is measured too small for serve beside collect |
 | Opt-out by `robots.txt`; AUTH keys derived per relay | a relay operator asks |
 | NIP-66 as a project-signed profile article | the NIP-66 author agrees on the form |
-| DVM read gateway; LNURL lookups; multi-letter tags, client usage; author filter | a user asks |
+| DVM read gateway; LNURL lookups; author filter | a user asks |
 | PoW write probes | PoW-for-write relays become a measurable share of the census |
 | Loss estimate on paged relays from `missing_known` | the first months of v0.8 data |
 | Rank history; other edge kinds; a graph page; NIP-85 kinds 30383 to 30385, per-user keys, zap tags | a user asks |
