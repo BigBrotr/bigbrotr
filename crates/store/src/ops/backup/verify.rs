@@ -666,11 +666,10 @@ async fn postgres(
     let mut out = Vec::new();
     for (f, (loaded, detail)) in m.postgres.iter().zip(loaded) {
         let ok = detail.is_none();
-        let tbl = format!("pg:{}", f.table);
         backup_proof::put(
             pg,
             &Proof {
-                tbl: tbl.clone(),
+                tbl: format!("pg:{}", f.table),
                 partition: String::new(),
                 backup: m.id.clone(),
                 piece: format!("backups/{}/{}", m.id, f.file),
@@ -681,10 +680,6 @@ async fn postgres(
             },
         )
         .await?;
-        if ok {
-            // A file has no chain: a good copy ends the mark of a bad one.
-            backup_proof::clear_chain_bad(pg, &tbl, "").await?;
-        }
         out.push(PostgresProof {
             table: f.table.clone(),
             rows: f.rows,

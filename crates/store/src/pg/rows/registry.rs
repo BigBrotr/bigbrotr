@@ -20,9 +20,6 @@ use crate::{Error, pg_error};
 /// with one hash wait for each other, which costs time and no row.
 pub const URL_LOCK: i32 = 0x6262_7572;
 
-/// The name of the `job` row of a seed of the shipped list; `args` holds the release (docs/spec/census.md#sources).
-const SEED_JOB: &str = "discover:seed";
-
 /// Takes the URL lock of `url` until the end of the caller's transaction, waiting for another writer of the URL.
 pub async fn lock(c: &impl GenericClient, url: &RelayUrl) -> Result<(), Error> {
     c.execute(
@@ -97,20 +94,22 @@ pub async fn relay_for_update(
     .transpose()
 }
 
-/// The status of the `candidate` row of `url`, locked until the end of the transaction.
+/// The status and the count of failed attempts of the `candidate` row of `url`, locked until the end of the
+/// transaction: the count that a failure of the URL is written on.
 pub async fn candidate_for_update(
     c: &impl GenericClient,
     url: &RelayUrl,
-) -> Result<Option<Status>, Error> {
+) -> Result<Option<(Status, i16)>, Error> {
     let at = "read and lock the candidate row of a URL";
     let row = c
         .query_opt(
-            "SELECT status FROM candidate WHERE url = $1 FOR UPDATE",
+            "SELECT status, attempts FROM candidate WHERE url = $1 FOR UPDATE",
             &[&url.as_str()],
         )
         .await
         .map_err(pg_error(at))?;
-    row.map(|r| get(&r, 0, at)).transpose()
+    row.map(|r| Ok((get(&r, 0, at)?, get(&r, 1, at)?)))
+        .transpose()
 }
 
 /// The id of the `host` row of `url`, inserted when it is new. Two writers of one new host at once give one row: the
@@ -373,29 +372,4 @@ pub async fn host_rows(c: &impl GenericClient, ids: &[i32]) -> Result<Vec<HostRo
             })
         })
         .collect()
-}
-
-/// Whether the shipped list of `release` was seeded: a `job` row `discover:seed` names it.
-pub async fn seeded(c: &impl GenericClient, release: &str) -> Result<bool, Error> {
-    let at = "read the seed job";
-    let row = c
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM job WHERE name = $1 AND args ->> 'release' = $2)",
-            &[&SEED_JOB, &release],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    get(&row, 0, at)
-}
-
-/// The `job` row of a seed of `release` that ended at `at`, written in the transaction of the last URLs.
-pub async fn seed_done(c: &impl GenericClient, release: &str, at: SystemTime) -> Result<(), Error> {
-    c.execute(
-        "INSERT INTO job (name, args, state, started, ended) \
-         VALUES ($1, jsonb_build_object('release', $2::text), 'done', $3, $3)",
-        &[&SEED_JOB, &release, &at],
-    )
-    .await
-    .map_err(pg_error("write the seed job"))?;
-    Ok(())
 }

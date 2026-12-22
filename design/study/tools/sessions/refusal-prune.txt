@@ -1,4 +1,4 @@
-$ bigbrotr prune --kind 7 --until 2027-01-01
+$ bigbrotr prune --kind 7 --before 2027-01
 {err}✗{/} {b}prune refused: the file still collects kind 7 for this period.{/}
 
   bigbrotr.toml:18 stores kind 7 at level meta, since 2026-01-01. prune
@@ -9,11 +9,11 @@ $ bigbrotr prune --kind 7 --until 2027-01-01
   Ways forward:
     set "7" = "skip" in [collect.kinds], then:
       bigbrotr config check
-      docker compose restart collect
-      bigbrotr prune --kind 7 --until 2027-01-01
-    bigbrotr prune --kind 7 --until 2027-01-01 --dry-run
+      bigbrotr config env && docker compose up -d
+      bigbrotr prune --kind 7 --before 2027-01
+    bigbrotr prune --kind 7 --before 2027-01 --dry-run
                             shows the rows and the space; deletes nothing
 
 Nothing was deleted.
 $ echo $?
-1
+2

@@ -625,6 +625,80 @@ async fn lookups_do_not_grow_with_the_kind() {
     );
 }
 
+// Property: bb.tagged reads the events key range of each author of the tag, so its rows read do not grow with the kind,
+// for up to 100 authors; the answer is the same above that. 300,000 events of kind 1 in 5,000 authors over 32 days,
+// the tag t = a on 100 of them by 100 authors, t = b on 101 by 101 authors, and t = c on 3 events of one author with
+// 50,000 events. The reads of a and c stay under 2 granules for each tag row, 2% of the kind for c; b is read
+// over the kind and the months. Hostile: a tag with no row, and an author whose 4-byte prefix is that of a tagged one, with an event at
+// the same created_at, give nothing. Source of truth: the ids written here, and the read_rows of the query log.
+#[tokio::test]
+async fn tagged_reads_its_authors_only() {
+    const T0: u64 = 1_734_000_000; // 2024-12-12
+    const GRANULE: u64 = 1_024; // of events; tags has 8,192
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let at = format!("{T0} - number * 11");
+    let filler = bytes32("number % 5000", "filler");
+    feed_events(&db, 250_000, 1, &filler, &at, 1, 0).await;
+    feed_events(&db, 50_000, 1, &bytes32("7", "busy"), &at, 2, 0).await;
+    // The tagged events: author i has event i of its batch.
+    for (value, rows, author, ins) in [
+        ("a", 100, bytes32("number", "a"), 3),
+        ("b", 101, bytes32("number", "b"), 4),
+        ("c", 3, bytes32("7", "busy"), 5),
+    ] {
+        feed_events(&db, rows, 1, &author, &format!("{T0} - number"), ins, 0).await;
+        ch.query_raw(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT kind, pubkey, created_at, id, sig, [['t', '{value}']], content, content_len, level, ins - 1 \
+             FROM events WHERE ins = {ins}"
+        ))
+        .execute()
+        .await
+        .unwrap();
+        ch.query_raw(&format!(
+            "INSERT INTO tags SELECT 't', '{value}', created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins \
+             FROM events WHERE has(tags, ['t', '{value}'])"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    let collide = format!(
+        "toFixedString(concat(substring({}, 1, 4), substring({}, 5, 28)), 32)",
+        bytes32("0", "a"),
+        bytes32("0", "z")
+    );
+    feed_events(&db, 1, 1, &collide, &T0.to_string(), 9, 0).await;
+    ch.query("OPTIMIZE TABLE events FINAL")
+        .execute()
+        .await
+        .unwrap();
+
+    let sql = |value: &str| {
+        format!("SELECT id FROM bb.tagged(name = 't', value = '{value}') ORDER BY id")
+    };
+    let mut read = Vec::new();
+    for (value, rows, ins) in [("a", 100, 3), ("b", 101, 4), ("c", 3, 5), ("none", 0, 6)] {
+        let expected: Vec<String> = ch
+            .query(&format!(
+                "SELECT lower(hex({})) AS id FROM numbers({rows}) ORDER BY id",
+                feed_id("number", ins)
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        let (ids, n, _) = read_cost(&db, &sql(value), &format!("tagged_{value}")).await;
+        assert_eq!(ids, expected, "t = {value}");
+        read.push(n);
+    }
+    // The tags table is one granule for each of its two reads.
+    let locators = 2 * 204;
+    assert!(read[0] <= 2 * 100 * GRANULE + locators, "{read:?}");
+    assert!(read[2] <= 2 * 3 * GRANULE + locators, "{read:?}");
+    assert!(read[3] <= 2 * GRANULE + locators, "{read:?}");
+}
+
 // Property: bb.feed is exact at any count of copies of a locator row. 200 events of kind 1, event i at T0 + i, with
 // their by_time rows in N unmerged parts, N = 1 to 6 and then 50: at each N the feed is the same 100 events, i = 199
 // down to 100. The view of the second review read a window of the newest 400 by_time rows, so it gave 80 events at

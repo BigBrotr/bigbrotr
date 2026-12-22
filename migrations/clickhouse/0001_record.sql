@@ -219,7 +219,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 -- One row per prune or keep action; a new version of the row after each step
 CREATE TABLE IF NOT EXISTS prune_log (
-  id         UInt64 CODEC(LZ4),            -- the PostgreSQL sequence prune_id, never reused
+  id         UInt64 CODEC(LZ4),            -- one above every id here, taken under the job lock prune
   at         DateTime64(3) CODEC(LZ4),     -- start of the action
   what       Enum8('months' = 1, 'provenance' = 2, 'kind' = 3, 'author' = 4, 'id' = 5,
                    'keep' = 6, 'import' = 7, 'level' = 8) CODEC(LZ4),
@@ -726,12 +726,11 @@ GRANT INSERT ON relay_state_log TO census;
 CREATE DATABASE IF NOT EXISTS bb;
 
 -- The CPU share of every read: reads take at most half the cores; inside the reads the operator comes first.
--- A query with no workload (the writers at v0.3) is not scheduled, so a read never waits for it to end.
+-- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
 -- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
 -- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
 CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
-CREATE OR REPLACE WORKLOAD writes IN all SETTINGS priority = 0;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
 
@@ -889,7 +888,7 @@ SELECT s.id AS id, r.url AS relay_url, s.relay AS relay, s.access AS access, s.m
 FROM bigbrotr.sessions AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
-COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Exact: rows merged with FINAL.';
+COMMENT 'One row per session, the proof of coverage: what was asked of which address, over which window, and how it ended. Slow: give a relay, the registry id. Exact: rows merged with FINAL.';
 
 CREATE OR REPLACE VIEW bb.sample (
   id         String        COMMENT 'The event id asked, lower-case hex.',
@@ -1117,14 +1116,46 @@ CREATE OR REPLACE VIEW bb.tagged (
   pubkey     String COMMENT 'Public key of the author, lower-case hex.',
   created_at UInt64 COMMENT 'The time the author wrote, Unix seconds, as signed.'
 ) AS
+WITH
+  -- the pubkey prefixes of the tag rows, 101 at most: more than 100 authors have no key range each
+  (SELECT groupArray(pk4) FROM (
+     SELECT DISTINCT pk4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String} LIMIT 101)) AS a
 SELECT lower(hex(e.id)) AS id, e.kind AS kind, lower(hex(e.pubkey)) AS pubkey, e.created_at AS created_at
 FROM bigbrotr.events AS e FINAL
-WHERE (e.kind, e.created_at, substring(e.pubkey, 1, 4), substring(e.id, 1, 4)) IN
+-- The events key range of each author, as in bb.feed: kind and created_at from the tuple, the pubkey prefix from
+-- startsWith. A tag of more than 100 authors reads every event of the kinds and months of its rows.
+WHERE (length(a) > 100
+       OR startsWith(e.pubkey, a[1]) OR startsWith(e.pubkey, a[2]) OR startsWith(e.pubkey, a[3]) OR startsWith(e.pubkey, a[4])
+       OR startsWith(e.pubkey, a[5]) OR startsWith(e.pubkey, a[6]) OR startsWith(e.pubkey, a[7]) OR startsWith(e.pubkey, a[8])
+       OR startsWith(e.pubkey, a[9]) OR startsWith(e.pubkey, a[10]) OR startsWith(e.pubkey, a[11]) OR startsWith(e.pubkey, a[12])
+       OR startsWith(e.pubkey, a[13]) OR startsWith(e.pubkey, a[14]) OR startsWith(e.pubkey, a[15]) OR startsWith(e.pubkey, a[16])
+       OR startsWith(e.pubkey, a[17]) OR startsWith(e.pubkey, a[18]) OR startsWith(e.pubkey, a[19]) OR startsWith(e.pubkey, a[20])
+       OR startsWith(e.pubkey, a[21]) OR startsWith(e.pubkey, a[22]) OR startsWith(e.pubkey, a[23]) OR startsWith(e.pubkey, a[24])
+       OR startsWith(e.pubkey, a[25]) OR startsWith(e.pubkey, a[26]) OR startsWith(e.pubkey, a[27]) OR startsWith(e.pubkey, a[28])
+       OR startsWith(e.pubkey, a[29]) OR startsWith(e.pubkey, a[30]) OR startsWith(e.pubkey, a[31]) OR startsWith(e.pubkey, a[32])
+       OR startsWith(e.pubkey, a[33]) OR startsWith(e.pubkey, a[34]) OR startsWith(e.pubkey, a[35]) OR startsWith(e.pubkey, a[36])
+       OR startsWith(e.pubkey, a[37]) OR startsWith(e.pubkey, a[38]) OR startsWith(e.pubkey, a[39]) OR startsWith(e.pubkey, a[40])
+       OR startsWith(e.pubkey, a[41]) OR startsWith(e.pubkey, a[42]) OR startsWith(e.pubkey, a[43]) OR startsWith(e.pubkey, a[44])
+       OR startsWith(e.pubkey, a[45]) OR startsWith(e.pubkey, a[46]) OR startsWith(e.pubkey, a[47]) OR startsWith(e.pubkey, a[48])
+       OR startsWith(e.pubkey, a[49]) OR startsWith(e.pubkey, a[50]) OR startsWith(e.pubkey, a[51]) OR startsWith(e.pubkey, a[52])
+       OR startsWith(e.pubkey, a[53]) OR startsWith(e.pubkey, a[54]) OR startsWith(e.pubkey, a[55]) OR startsWith(e.pubkey, a[56])
+       OR startsWith(e.pubkey, a[57]) OR startsWith(e.pubkey, a[58]) OR startsWith(e.pubkey, a[59]) OR startsWith(e.pubkey, a[60])
+       OR startsWith(e.pubkey, a[61]) OR startsWith(e.pubkey, a[62]) OR startsWith(e.pubkey, a[63]) OR startsWith(e.pubkey, a[64])
+       OR startsWith(e.pubkey, a[65]) OR startsWith(e.pubkey, a[66]) OR startsWith(e.pubkey, a[67]) OR startsWith(e.pubkey, a[68])
+       OR startsWith(e.pubkey, a[69]) OR startsWith(e.pubkey, a[70]) OR startsWith(e.pubkey, a[71]) OR startsWith(e.pubkey, a[72])
+       OR startsWith(e.pubkey, a[73]) OR startsWith(e.pubkey, a[74]) OR startsWith(e.pubkey, a[75]) OR startsWith(e.pubkey, a[76])
+       OR startsWith(e.pubkey, a[77]) OR startsWith(e.pubkey, a[78]) OR startsWith(e.pubkey, a[79]) OR startsWith(e.pubkey, a[80])
+       OR startsWith(e.pubkey, a[81]) OR startsWith(e.pubkey, a[82]) OR startsWith(e.pubkey, a[83]) OR startsWith(e.pubkey, a[84])
+       OR startsWith(e.pubkey, a[85]) OR startsWith(e.pubkey, a[86]) OR startsWith(e.pubkey, a[87]) OR startsWith(e.pubkey, a[88])
+       OR startsWith(e.pubkey, a[89]) OR startsWith(e.pubkey, a[90]) OR startsWith(e.pubkey, a[91]) OR startsWith(e.pubkey, a[92])
+       OR startsWith(e.pubkey, a[93]) OR startsWith(e.pubkey, a[94]) OR startsWith(e.pubkey, a[95]) OR startsWith(e.pubkey, a[96])
+       OR startsWith(e.pubkey, a[97]) OR startsWith(e.pubkey, a[98]) OR startsWith(e.pubkey, a[99]) OR startsWith(e.pubkey, a[100]))
+  AND (e.kind, e.created_at, substring(e.pubkey, 1, 4), substring(e.id, 1, 4)) IN
       (SELECT kind, created_at, pk4, id4 FROM bigbrotr.tags WHERE name = {name:String} AND value = {value:String})
   -- a prefix only narrows: the tags of the event decide
   AND arrayExists(t -> t[1] = {name:String} AND t[2] = {value:String}, e.tags)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. Events at level meta keep no tags.';
+COMMENT 'The events with the single-letter tag {name} = {value}, through the tags locator. A tag of more than 100 authors is slow: it reads the kinds and months of its events. Events at level meta keep no tags.';
 
 -- bb.coverage and bb.presence read the sessions of every address that the relay map counts as the relay, and the
 -- removed windows from prune_log (docs/spec/data.md#presence): the arg of months, provenance and keep is the JSON array
@@ -1193,15 +1224,24 @@ CREATE OR REPLACE VIEW bb.presence (
 WITH
   {at:DateTime64(3)} AS t,
   unhex({id:String}) AS eid,
-  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the author
-  (SELECT (count(), any(created_at), any(kind), any(pubkey), any(pref)) FROM (
-     SELECT kind, created_at, pubkey, pref FROM (
-       SELECT kind, created_at, pubkey, 0 AS pref FROM bb.event_by_id(id = {id:String})
-       UNION ALL
-       SELECT kind, created_at, lower(hex(pk4)) AS pubkey, 1 AS pref FROM bigbrotr.id_index
-       WHERE id8 = substring(eid, 1, 8))
-     ORDER BY pref, created_at LIMIT 1)) AS e,
-  e.1 AS known, e.2 AS ca, e.3 AS k, e.4 AS author, e.5 AS gone,
+  -- the locator rows of the first 8 bytes of the id, and the stored events on them, each by its events key range, as in
+  -- bb.event_by_id. A text that is no whole id names no event.
+  (SELECT groupArray((kind, created_at, pk4)) FROM (
+     SELECT DISTINCT kind, created_at, pk4 FROM bigbrotr.id_index
+     WHERE length(eid) = 32 AND id8 = substring(eid, 1, 8) ORDER BY created_at LIMIT 8)) AS l,
+  (SELECT groupUniqArray((kind, created_at, toFixedString(substring(pubkey, 1, 4), 4), pubkey, id)) FROM bigbrotr.events
+   WHERE (startsWith(pubkey, l[1].3) OR startsWith(pubkey, l[2].3) OR startsWith(pubkey, l[3].3) OR startsWith(pubkey, l[4].3)
+          OR startsWith(pubkey, l[5].3) OR startsWith(pubkey, l[6].3) OR startsWith(pubkey, l[7].3) OR startsWith(pubkey, l[8].3))
+     AND has(l, (kind, created_at, substring(pubkey, 1, 4))) AND substring(id, 1, 8) = substring(eid, 1, 8)) AS b,
+  -- the event: its body, else (gone = 1) its locator row when the body was removed, with the first 4 bytes of the
+  -- author. A locator row of a stored event with another id is not that row.
+  arrayFilter(x -> x.5 = eid, b) AS body,
+  arrayFilter(x -> NOT has(arrayMap(y -> (y.1, y.2, y.3), b), x), l) AS lost,
+  empty(body) AS gone,
+  gone = 0 OR notEmpty(lost) AS known,
+  if(gone, lost[1].2, body[1].2) AS ca,
+  if(gone, lost[1].1, body[1].1) AS k,
+  lower(if(gone, hex(lost[1].3), hex(body[1].4))) AS author,
   toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
   -- the actions that removed the event or its sightings: how many, the last start day of one that still runs (0: none
   -- runs), and the newest. An id row names the event, so it holds also when no table knows the id any more. A kind row

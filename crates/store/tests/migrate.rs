@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
-    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, migrate, statements,
+    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, migrate, statements,
 };
 use bigbrotr_store::ops::backup::manifest::{
     Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
@@ -1329,6 +1329,87 @@ async fn pre_backup_required() {
     assert_eq!(doc.applied[0].name, "probe_three");
 }
 
+// Property: an installation that `restore` made needs no backup `pre-<version>` before the first migration after it:
+// the mark of the restore is newer than both ledgers and every epoch, and the document names that backup. After that
+// migration, or once collect has written an epoch, the exception is over. Hostile: a mark older than the ledgers (a
+// restore before the last migration), a mark with no id, and a `restore` row that is not done are no such mark. The
+// target is not read for an installation with the mark (its closure fails here). Source of truth:
+// docs/spec/deploy.md#upgrade, the job and batch rows planted here, and the ledgers.
+#[tokio::test]
+async fn restored_installation_needs_no_pre_backup() {
+    let db = TempDb::new().await;
+    let folder = Folder::new(&db);
+    let here = || -> Result<BackupTarget, Error> { Ok(folder.target()) };
+    let gone = || -> Result<BackupTarget, Error> {
+        Err(Error::BackupFailed {
+            detail: "the test gives no target".to_owned(),
+            fix: String::new(),
+        })
+    };
+    db.clickhouse()
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}')")
+        .execute()
+        .await
+        .unwrap();
+    let chain = with(&[after(1, "probe", PROBE), after(2, "probe_two", PROBE_TWO)]);
+    let run = async |n: usize, target: &TargetOf<'_>, plan: bool| {
+        let o = Options {
+            files: files(&chain[..CLICKHOUSE.len() + n]),
+            backup: Some(target),
+            plan,
+            ..Options::new()
+        };
+        migrations::run(db.store(), &o).await
+    };
+    let mark = async |values: &str| {
+        db.postgres()
+            .batch_execute(&format!(
+                "INSERT INTO job (name, args, state, started, ended) VALUES ('restore', {values})"
+            ))
+            .await
+            .unwrap();
+    };
+
+    mark("'{\"id\": \"old\"}', 'done', to_timestamp(1796774400), to_timestamp(1796774400)").await;
+    mark("'{}', 'done', now(), now()").await;
+    mark("'{\"id\": \"cut\"}', 'failed', now(), now() + interval '1 day'").await;
+    mark("'{\"id\": \"now\"}', 'running', now(), NULL").await;
+    let e = run(1, &here, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
+
+    mark("'{\"id\": \"2026-12-18T1000Z\"}', 'done', now(), now()").await;
+    let epoch = async |n: i64, w: &str| {
+        db.postgres()
+            .batch_execute(&format!(
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({n}, 'collect', {w}, 20796, 1, 1)"
+            ))
+            .await
+            .unwrap();
+    };
+    epoch(1, "to_timestamp(1796774400)").await;
+    let doc = run(1, &gone, true).await.unwrap();
+    assert_eq!(doc.backup.result, BackupResult::Restored);
+    epoch(2, "now()").await;
+    let e = run(1, &here, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "collect wrote since the restore: {e}");
+    assert_eq!(ch_versions(&db).await.len(), CLICKHOUSE.len());
+    db.postgres()
+        .batch_execute("DELETE FROM batch WHERE epoch = 2")
+        .await
+        .unwrap();
+    for plan in [true, false] {
+        let doc = run(1, &gone, plan).await.unwrap();
+        assert_eq!(doc.backup.result, BackupResult::Restored);
+        assert_eq!(doc.backup.id.as_deref(), Some("2026-12-18T1000Z"));
+    }
+    assert!(has_table(&db, "probe").await);
+
+    let e = run(2, &here, false).await.unwrap_err();
+    assert_eq!(e.exit_code(), 2, "a migration ran since the restore: {e}");
+    assert!(!has_table(&db, "probe_two").await);
+}
+
 /// The rows of `migration_announce` as text, read with SQL of this test.
 async fn announce_rows(db: &TempDb) -> Vec<String> {
     db.postgres()
@@ -1572,8 +1653,9 @@ async fn mutations(db: &TempDb) -> u64 {
 
 // Property: `--plan` prints a heavy file with its tables and the size of its rewrite; migrate applies the schema part
 // of a heavy file and runs no rewrite; the rewrite waits until `--confirm=<full name>` queues one job row for
-// maintain, and a second confirm adds none; a confirm of an unknown or online name is exit 2 and writes nothing; a
-// confirm of a heavy file still pending applies it and queues it in one run. Sources of truth: system.parts and
+// maintain, and a second confirm adds none; a rewrite that failed is queued again by the next confirm, one that runs or
+// is done is not, and the document says the state of the newest row; a confirm of an unknown or online name is exit 2
+// and writes nothing; a confirm of a heavy file still pending applies it and queues it in one run. Sources of truth: system.parts and
 // system.mutations of ClickHouse, the job table read by SQL, and the rewrite run here by hand.
 #[tokio::test]
 async fn heavy_waits_for_confirm() {
@@ -1679,6 +1761,31 @@ async fn heavy_waits_for_confirm() {
         serde_json::json!({"engine": "clickhouse", "version": heavy.version, "name": "heavy_probe"})
     );
     assert_eq!(mutations(&db).await, 0, "migrate never runs a rewrite");
+    let confirm = async || {
+        let o = Options {
+            files: files(one),
+            confirm: Some(&name),
+            ..Options::new()
+        };
+        let doc = migrations::run(db.store(), &o).await.unwrap();
+        (doc.rewrites[0].state.clone(), jobs(&db).await.len())
+    };
+    let end = async |state: &str| {
+        db.postgres()
+            .execute(
+                "UPDATE job SET state = $1 WHERE id = (SELECT max(id) FROM job)",
+                &[&state],
+            )
+            .await
+            .unwrap();
+    };
+    end("running").await;
+    assert_eq!(confirm().await, ("running".to_owned(), 1));
+    end("failed").await;
+    assert_eq!(confirm().await, ("queued".to_owned(), 2), "again");
+    assert_eq!(confirm().await, ("queued".to_owned(), 2), "once");
+    end("done").await;
+    assert_eq!(confirm().await, ("done".to_owned(), 2));
 
     // A heavy file still pending, confirmed in the same run.
     let two_name = two.full_name();
@@ -1696,7 +1803,7 @@ async fn heavy_waits_for_confirm() {
         .collect();
     assert_eq!(
         states,
-        [(name.as_str(), "queued"), (two_name.as_str(), "queued")]
+        [(name.as_str(), "done"), (two_name.as_str(), "queued")]
     );
     assert_eq!(mutations(&db).await, 0);
 

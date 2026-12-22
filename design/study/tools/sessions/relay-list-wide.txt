@@ -1,7 +1,7 @@
 %% width: 120
 %% reason: the terminal page shows a terminal of 120 columns
 $ bigbrotr relay list --limit 10
-URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
+URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D    ON NO OTHER 2027-05
 wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,118  3.1 % (of 1,861 covering)
 wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
 wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417  4.4 % (of 1,861 covering)
@@ -16,11 +16,11 @@ ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     93
 2,104 matching {dim}·{/} collected 2,104 on 1,612 addresses and 72 CDN addresses {dim}·{/} known 24,118
 paused (rate limit) 12 {dim}·{/} refuse this installation 4
 seen 30d: events of the last 30 days seen by this installation on the relay.
-seen only here: events of 2027-05 seen on this relay and on no other collected relay, as a share of its events
+on no other: events of 2027-05 seen on this relay and on no other collected relay, as a share of its events
 that month; "of 1,861 covering" is relays_covered, the collected relays that covered the month.
 
 $ bigbrotr relay list --network tor --health down
-URL                         STATE   HEALTH      CLASS  RTT P50   SEEN 30D    SEEN ONLY HERE 2027-05
-ws://k3vd2oplbqzt6xk4fsmd…  active  {err}○{/} down      nip77        –      63,540  0 % (of 1,861 covering)
-ws://w6tpczhm2nfrsdyqa7jx…  active  {err}○{/} down      paged        –           0  –
+URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D    ON NO OTHER 2027-05
+ws://k3vd2oplbqzt6xk4fsmd…  active  {err}○{/} down      nip77        —      63,540  0 % (of 1,861 covering)
+ws://w6tpczhm2nfrsdyqa7jx…  active  {err}○{/} down      paged        —           0  —
 2 matching {dim}·{/} network tor {dim}·{/} health down: unreachable from this installation
