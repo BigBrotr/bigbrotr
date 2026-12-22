@@ -947,11 +947,10 @@ def self_test():
             reads = []
 
             def read():
-                if os.path.exists(path):
-                    reads.append(path)
-                    if len(reads) == 2:
-                        act()
-                return wall() + 7200 * bool(reads)
+                reads.append(bool(reads) and os.path.exists(path))  # never at the first read: watch() counts from there
+                if sum(reads) == 2:
+                    act()
+                return wall() + 7200 * any(reads)
             return read
         DEFAULT_TIMEOUT, TIMEOUT, clock = 3600, {"long": 10 * 3600}, jump(started, lambda: open(go, "w").close())
         long = {"long": ("touch %s; n=0; until [ -e %s ]; do n=$((n+1)); [ $n -lt 6000 ] || exit 1; sleep 0.05; done; echo 'months 6'"
