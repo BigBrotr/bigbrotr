@@ -68,8 +68,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     // `init` writes the name of the install folder; a hand-made `.env` without it still names the installation.
-    let instance = env("BIGBROTR_INSTANCE")
-        .filter(|s| !s.trim().is_empty())
+    let instance = config
+        .identity
+        .name
+        .clone()
+        .or_else(|| env("BIGBROTR_INSTANCE").filter(|s| !s.trim().is_empty()))
         .unwrap_or_else(|| "bigbrotr".to_owned());
     // The switch of the posts: maintain reads both target files under the file rules above, so a broken file stops it
     // with exit 2, but it posts nothing to them until it keeps the alert state in `alert_state` (#2042). With the
