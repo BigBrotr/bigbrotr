@@ -1,0 +1,691 @@
+//! The runner of the job statements (docs/spec/statistics.md#slices, #in-place, #limits) on real engines, on tables
+//! that each test makes: the go-ahead before each block, the named parameters, the slices and the counts they are cut
+//! from, and the statement that puts a step in place.
+
+// clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::time::{Duration, SystemTime};
+
+use bigbrotr_jobs::stats::run::{self, Counts, Job, Slice, place};
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::{Bulk, Disk, Live};
+use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::testkit::TempDb;
+use tokio_postgres::Client;
+
+/// The end of each wait of a test for an event: a runner that never comes to it turns the test red instead of hanging
+/// the gate. Far above the worst stall of the dev disk seen (120 s).
+const WAIT_MAX: Duration = Duration::from_secs(1_800);
+
+async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    tokio::time::timeout(WAIT_MAX, wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: not in {WAIT_MAX:?}"))
+}
+
+/// Runs a statement of the test itself, outside the door.
+async fn exec(db: &TempDb, sql: &str) {
+    if let Err(e) = db.clickhouse().query(sql).execute().await {
+        panic!("{sql}: {e}");
+    }
+}
+
+/// The store of the test as a job has it. No disk is that full: the go-ahead of each test is the row it writes.
+fn job(db: &TempDb) -> Job<'_> {
+    Job {
+        store: db.store(),
+        disk_free_min: DiskFreeMin::Bytes(1),
+    }
+}
+
+/// The session of collect in a test: it holds the collect lock (docs/spec/data.md#postgresql, "One collect per
+/// database"), so the go-ahead of a job is the `governor` row, which this session writes
+/// (docs/spec/flow.md#governor).
+async fn collect(db: &TempDb) -> Client {
+    let (pg, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let took: bool = pg
+        .query_one(
+            "SELECT pg_try_advisory_lock(x'6262636f6c6c6563'::bigint)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(took, "the collect lock");
+    pg
+}
+
+/// Writes a fresh `governor` row with the go-ahead `bulk`.
+async fn governor(pg: &Client, bulk: Bulk) {
+    let row = row::Governor {
+        at: SystemTime::now(),
+        credit: 0,
+        cap: 1,
+        epoch_ms: 2_000,
+        live: Live::Reading,
+        bulk,
+        guard: Disk::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 1,
+        wanted: 0,
+        reason: "test".to_owned(),
+        stages: serde_json::json!({}),
+    };
+    row::upsert(pg, &row).await.unwrap();
+}
+
+/// `work` while the row gives the go-ahead, written again each second as collect writes it at each tick: a row older
+/// than 30 s is no go-ahead, and a slow host can take longer than that for one statement.
+async fn with_go_ahead<T>(pg: &Client, work: impl Future<Output = T>) -> T {
+    let renew = async {
+        loop {
+            governor(pg, Bulk::MayStart).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        out = work => out,
+        () = renew => unreachable!("the renewal has no end"),
+    }
+}
+
+/// `block`, held by the row `bulk` until the runner has read it, then started. The test takes the table `governor` twice,
+/// so each read of the runner waits on a lock that `pg_locks` shows: the first one gets `bulk`, and the second one
+/// proves that the runner asked again and did not start. Then the statement `marker` runs, and the row gives the
+/// go-ahead.
+async fn held_then_started<T>(
+    db: &TempDb,
+    pg: &Client,
+    bulk: Bulk,
+    marker: &str,
+    block: impl Future<Output = T>,
+) -> T {
+    const LOCK: &str = "BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE";
+    governor(pg, bulk).await;
+    let released = Cell::new(false);
+    let hold = async {
+        pg.batch_execute(LOCK).await.unwrap();
+        within("the runner asks", waiting_read(pg)).await;
+        pg.batch_execute("COMMIT").await.unwrap();
+        pg.batch_execute(LOCK).await.unwrap();
+        within("the runner asks again", waiting_read(pg)).await;
+        exec(db, marker).await;
+        governor(pg, Bulk::MayStart).await;
+        released.set(true);
+        pg.batch_execute("COMMIT").await.unwrap();
+        with_go_ahead(pg, std::future::pending::<()>()).await;
+    };
+    tokio::select! {
+        out = block => {
+            assert!(released.get(), "a block ran with the go-ahead {bulk:?}");
+            out
+        }
+        () = hold => unreachable!("the renewal has no end"),
+    }
+}
+
+/// Returns once a session waits for the table `governor`, which `pg` holds.
+async fn waiting_read(pg: &Client) {
+    loop {
+        let waits: bool = pg
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waits {
+            return;
+        }
+    }
+}
+
+// Property: with `bulk = pause` no block starts; the go-ahead starts the first one; a `pause` row written between two
+// blocks holds the second until the next go-ahead. A read (`rows`) and work that a caller begins after `may_start` wait
+// as a block does. Source of truth: the `governor` rows that the test writes, and `system.query_log` as the admin user:
+// the order in which the server began the blocks and the marker that the test sent while the runner was held, each
+// block with a bulk id of its kind.
+#[tokio::test]
+async fn asks_go_ahead_before_each_block() {
+    let db = TempDb::new().await;
+    exec(
+        &db,
+        "CREATE TABLE blocks (n UInt64) ENGINE = MergeTree ORDER BY n",
+    )
+    .await;
+    let pg = collect(&db).await;
+    let job = job(&db);
+    let block = |n: u64| async move {
+        run::statement(
+            job,
+            "INSERT INTO blocks SELECT {n:UInt64}",
+            &[("n", n.into())],
+            "block",
+        )
+        .await
+        .unwrap();
+    };
+    held_then_started(&db, &pg, Bulk::Pause, "SELECT 'held 1'", block(1)).await;
+    with_go_ahead(&pg, block(2)).await;
+    held_then_started(&db, &pg, Bulk::Pause, "SELECT 'held 3'", block(3)).await;
+    let read = run::rows::<u64>(job, "SELECT n FROM blocks ORDER BY n", &[], "read");
+    let read = held_then_started(&db, &pg, Bulk::Stop, "SELECT 'held 4'", read).await;
+    assert_eq!(read.unwrap(), [1, 2, 3]);
+    // Work of a caller that is no `statement` and no `rows`: the bytes of a file, as `export` streams them.
+    let file = async {
+        run::may_start(job).await;
+        let sql = "SELECT n FROM blocks ORDER BY n DESC";
+        let file = job.store.job_query(sql, "file").unwrap();
+        file.fetch_bytes("CSV").unwrap().collect().await.unwrap()
+    };
+    let file = held_then_started(&db, &pg, Bulk::Pause, "SELECT 'held 5'", file).await;
+    assert_eq!(file, "3\n2\n1\n");
+
+    let logged: Vec<(String, String)> = db
+        .query_log(
+            "SELECT query, query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND (query LIKE 'INSERT INTO blocks%' OR query LIKE 'SELECT \\'held%' OR query LIKE 'SELECT n FROM blocks%') \
+             ORDER BY query_start_time_microseconds",
+            9,
+        )
+        .await;
+    let order: Vec<&str> = logged
+        .iter()
+        .map(|(q, _)| q.trim_end().trim_end_matches('\''))
+        .collect();
+    let begin = [
+        "SELECT 'held 1",
+        "INSERT INTO blocks SELECT ",
+        "INSERT INTO blocks SELECT ",
+        "SELECT 'held 3",
+        "INSERT INTO blocks SELECT ",
+        "SELECT 'held 4",
+        "SELECT n FROM blocks",
+        "SELECT 'held 5",
+        "SELECT n FROM blocks ORDER BY n DESC",
+    ];
+    assert_eq!(order.len(), begin.len(), "{order:?}");
+    for (got, begin) in order.iter().zip(begin) {
+        assert!(got.starts_with(begin), "{order:?}");
+    }
+    for (query, id) in &logged {
+        let kind = match query {
+            q if q.starts_with("INSERT") => "block",
+            q if q.contains("DESC") => "file",
+            q if q.starts_with("SELECT n") => "read",
+            _ => continue,
+        };
+        assert!(
+            id.starts_with(&format!("bulk:{}:{kind}.", db.name())),
+            "{id}"
+        );
+    }
+}
+
+// Property (hostile input): a named parameter is a value, never text of the statement: a string with a quote, a `;`, a
+// backslash, a tab, a line break and a `?` comes back as it was, alone and in an `Array`; so do 2^64 − 1, a list of
+// numbers, an empty list and a `Bool`; a `?` of the SQL text stays a `?`. A value that is not of the type the SQL
+// names, and a parameter of the SQL with no value, are refused with the engine's error, which names the statement.
+// Source of truth: the values sent.
+#[tokio::test]
+async fn params_are_values() {
+    let db = TempDb::new().await;
+    let pg = collect(&db).await;
+    let job = job(&db);
+    with_go_ahead(&pg, async {
+        let hostile = "'); DROP TABLE x; -- \\ \t \n ? {n:UInt64}";
+        let text = [("s", hostile.into())];
+        let text = run::rows::<String>(job, "SELECT {s:String}", &text, "text");
+        assert_eq!(text.await.unwrap(), [hostile]);
+        let list = [("list", vec![hostile, ""].into())];
+        let texts = "SELECT arrayJoin({list:Array(String)})";
+        let texts = run::rows::<String>(job, texts, &list, "texts");
+        assert_eq!(texts.await.unwrap(), [hostile, ""]);
+        let numbers = "SELECT arrayJoin({list:Array(UInt32)})";
+        for months in [vec![202_601_u32, 202_602], vec![]] {
+            let list = [("list", months.clone().into())];
+            let got = run::rows::<u32>(job, numbers, &list, "numbers");
+            assert_eq!(got.await.unwrap(), months);
+        }
+        let last = [("n", u64::MAX.into())];
+        let last = run::rows::<u64>(job, "SELECT {n:UInt64}", &last, "last");
+        assert_eq!(last.await.unwrap(), [u64::MAX]);
+        let (flag, mark) = ([("b", true.into())], "SELECT {b:Bool}, '?'");
+        let mark = run::rows::<(bool, String)>(job, mark, &flag, "mark");
+        assert_eq!(mark.await.unwrap(), [(true, "?".to_owned())]);
+        let refused = run::rows::<u8>(
+            job,
+            "SELECT {n:UInt8}",
+            &[("n", "1; SELECT 2".into())],
+            "typed",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("the job statement typed"), "{refused}");
+        assert!(refused.contains("BAD_QUERY_PARAMETER"), "{refused}");
+        let missing = run::rows::<u8>(job, "SELECT {n:UInt8}", &[], "missing");
+        let missing = missing.await.unwrap_err().to_string();
+        assert!(missing.contains("the job statement missing"), "{missing}");
+        assert!(missing.contains("UNKNOWN_QUERY_PARAMETER"), "{missing}");
+    })
+    .await;
+}
+
+/// The counts of `rows`, one `created_at` per row, as `count` gives them for `k`: a cell above `k` has its parts.
+fn counted(rows: &[u64], k: u64) -> Counts {
+    let of = |width: u64, keep: &dyn Fn(u64) -> bool| {
+        let mut cells = BTreeMap::new();
+        for t in rows.iter().filter(|t| keep(**t)) {
+            *cells.entry(t - t % width).or_insert(0) += 1;
+        }
+        cells
+    };
+    let hours = of(3600, &|_| true);
+    let minutes = of(60, &|t| hours[&(t - t % 3600)] > k);
+    let seconds = of(1, &|t| minutes.get(&(t - t % 60)).is_some_and(|n| *n > k));
+    Counts {
+        hours,
+        minutes,
+        seconds,
+    }
+}
+
+/// A name, the groups of rows (`at`), and the slices of at most 10 rows that hold them.
+type Case = (&'static str, Vec<Vec<u64>>, Vec<Slice>);
+
+/// `n` rows at the second `t`.
+fn at(t: u64, n: usize) -> Vec<u64> {
+    vec![t; n]
+}
+
+// Property: whole hours pack into slices of at most K rows, the oldest first; an hour above K is split by minute, then
+// by second; a second above K is one slice; every row is in exactly one slice, also at 0 and at 2^64 − 1, and an hour
+// at K is not split. Source of truth: the slices written by hand from docs/spec/statistics.md#slices for rows whose
+// seconds are given here, and the rows themselves, counted again in each slice.
+#[test]
+fn slices_pack_hours() {
+    const H: u64 = 3600;
+    let slice = |a, b| Slice { a, b };
+    let cases: [Case; 7] = [
+        ("no row", vec![], vec![]),
+        (
+            "hours pack up to K, and an hour at K fits alone",
+            vec![at(5, 4), at(H, 6), at(3 * H + 7, 1), at(9 * H, 10)],
+            vec![
+                slice(0, 2 * H - 1),
+                slice(3 * H, 4 * H - 1),
+                slice(9 * H, 10 * H - 1),
+            ],
+        ),
+        (
+            "an hour above K by minute",
+            vec![at(H, 5), at(H + 60, 6), at(H + 3599, 4), at(2 * H, 1)],
+            vec![
+                slice(H, H + 59),
+                slice(H + 60, 2 * H - 1),
+                slice(2 * H, 3 * H - 1),
+            ],
+        ),
+        (
+            "a minute above K by second, and a second above K alone",
+            vec![
+                at(H, 1),
+                at(H + 1, 25),
+                at(H + 2, 9),
+                at(H + 59, 1),
+                at(H + 60, 1),
+            ],
+            vec![
+                slice(H, H),
+                slice(H + 1, H + 1),
+                slice(H + 2, H + 59),
+                slice(H + 60, H + 119),
+            ],
+        ),
+        (
+            "months apart",
+            vec![at(1_600_000_000, 1), at(1_790_000_000, 1)],
+            vec![slice(1_599_998_400, 1_790_002_799)],
+        ),
+        (
+            "the first and the last second",
+            vec![at(0, 1), at(u64::MAX, 1)],
+            vec![slice(0, u64::MAX)],
+        ),
+        (
+            "the last second above K",
+            vec![at(u64::MAX, 11), at(u64::MAX - 1, 1)],
+            vec![slice(u64::MAX - 1, u64::MAX - 1), slice(u64::MAX, u64::MAX)],
+        ),
+    ];
+    for (name, rows, expected) in cases {
+        let rows = rows.concat();
+        let got = run::slices(&counted(&rows, 10), 10);
+        assert_eq!(got, expected, "{name}");
+        let inside = |s: &Slice| rows.iter().filter(|t| (s.a..=s.b).contains(t)).count();
+        assert_eq!(got.iter().map(inside).sum::<usize>(), rows.len(), "{name}");
+        assert!(
+            got.iter().all(|s| inside(s) <= 10 || s.a == s.b),
+            "{name}: a slice above K is one second"
+        );
+    }
+    // The minutes of an hour above K are missing: the hour stays one slice, and no row is lost.
+    let mut counts = counted(&at(H, 11), 10);
+    counts.minutes.clear();
+    assert_eq!(run::slices(&counts, 10), [slice(H, 2 * H - 1)]);
+}
+
+// Property: `count` gives the cells that `slices` needs: the rows of both record tables together, of the insert days
+// asked for and of the range asked for, by hour, with the minutes of an hour above K and the seconds of a minute above
+// K; the slices cut from them hold each row once, at most K of them. Source of truth: the rows that the test writes,
+// counted again by the test's own SQL inside each slice.
+#[tokio::test]
+async fn counts_split_wide_hours() {
+    const HOUR: u64 = 1_790_002_800;
+    let db = TempDb::new().await;
+    let pg = collect(&db).await;
+    // On insert day 20001: 3 events and 30 sightings in one hour, 20 of them in one minute and 12 in one second; an
+    // event at the last second that a relay can send. Outside the count: an insert day before and one after.
+    let sightings = |ins: u16, first: u64, step: u64, n: u64| {
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, kind, ins) \
+             SELECT {first} + number * {step}, reinterpretAsFixedString(toUInt256(number + {first} * 1000)), 1, 'live', \
+             0, 0, 1, {ins} FROM numbers({n})"
+        )
+    };
+    let events = |ins: u16, first: u64, n: u64| {
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, ins, content_len, level) \
+             SELECT 1, toFixedString('a', 32), {first} + number, \
+             reinterpretAsFixedString(toUInt256(number + {ins})), {ins}, 0, 'meta' FROM numbers({n})"
+        )
+    };
+    for sql in [
+        sightings(20_001, HOUR + 60, 1, 8),
+        sightings(20_001, HOUR + 90, 0, 12),
+        sightings(20_001, HOUR + 600, 60, 10),
+        sightings(20_000, HOUR, 1, 50),
+        sightings(20_002, HOUR, 1, 50),
+        events(20_001, HOUR, 3),
+        events(20_001, u64::MAX, 1),
+        events(20_002, HOUR, 5),
+    ] {
+        exec(&db, &sql).await;
+    }
+    let job = job(&db);
+    let both = ["sightings", "events"];
+    let counts = run::count(job, &both, (20_001, 20_001), 0..=u64::MAX, 10);
+    let counts = with_go_ahead(&pg, counts).await.unwrap();
+    let last_hour = u64::MAX - u64::MAX % 3600;
+    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 33), (last_hour, 1)]));
+    assert_eq!(counts.minutes.len(), 12);
+    assert_eq!(counts.minutes[&(HOUR + 60)], 20);
+    assert_eq!(counts.seconds.len(), 9);
+    assert_eq!(counts.seconds[&(HOUR + 90)], 12);
+    let mut inside = Vec::new();
+    for s in run::slices(&counts, 10) {
+        let n: u64 = db
+            .clickhouse()
+            .query(
+                "SELECT count() FROM (SELECT created_at FROM sightings WHERE ins = 20001 \
+                 UNION ALL SELECT created_at FROM events WHERE ins = 20001) WHERE created_at BETWEEN ? AND ?",
+            )
+            .bind(s.a)
+            .bind(s.b)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert!(
+            n <= 10 || (s.a, s.b) == (HOUR + 90, HOUR + 90),
+            "{s:?}: {n}"
+        );
+        inside.push(n);
+    }
+    assert_eq!(inside.iter().sum::<u64>(), 34, "{inside:?}");
+
+    // One table, several insert days, one range: what a rebuild of a table that reads `events` alone counts.
+    let counts = run::count(job, &["events"], (0, 20_002), HOUR..=HOUR + 3599, 10);
+    let counts = with_go_ahead(&pg, counts).await.unwrap();
+    assert_eq!(counts.hours, BTreeMap::from([(HOUR, 8)]));
+    assert_eq!((counts.minutes.len(), counts.seconds.len()), (0, 0));
+}
+
+/// The rows of `table` in this order: month, key, value.
+async fn months(db: &TempDb, table: &str) -> Vec<(u32, String, u64)> {
+    db.clickhouse()
+        .query(&format!(
+            "SELECT month, k, n FROM {table} ORDER BY month, k, n"
+        ))
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+fn cells(rows: &[(u32, &str, u64)]) -> Vec<(u32, String, u64)> {
+    rows.iter().map(|&(m, k, n)| (m, k.to_owned(), n)).collect()
+}
+
+async fn parts(db: &TempDb, table: &str) -> u64 {
+    db.clickhouse()
+        .query("SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = ? AND active")
+        .bind(table)
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+/// The statements that changed `table` so far, as the door sent them: the words after its name.
+async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
+    let ids: Vec<(String, String)> = db
+        .query_log(
+            &format!(
+                "SELECT query, query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                 AND startsWith(query, '{start}') ORDER BY query_start_time_microseconds"
+            ),
+            n,
+        )
+        .await;
+    ids.into_iter()
+        .map(|(query, id)| {
+            assert!(id.starts_with(&format!("bulk:{}:", db.name())), "{id}");
+            query
+                .strip_prefix(start)
+                .unwrap()
+                .split(" SETTINGS")
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
+        .collect()
+}
+
+// Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` of two parts, and an
+// attach from an empty one changes nothing; `replace_partition` leaves no row of the old month, drops the month with no
+// new row and leaves the other months; `exchange` swaps the two tables; a `<table>_next` left with other columns than
+// the table, or with rows, is dropped and made again, and the attach succeeds. Source of truth: the rows that the test
+// writes, read by its own client, `system.parts`, and `system.query_log`: the statements that changed each table.
+#[tokio::test]
+async fn place_is_one_statement() {
+    let db = TempDb::unmigrated().await;
+    let store = db.store();
+    // An insert day. A `<table>_next` of an earlier definition is in the way.
+    for sql in [
+        "CREATE TABLE day (month UInt32, k String, n UInt64, ins UInt16) \
+         ENGINE = ReplacingMergeTree ORDER BY (month, k, ins) SETTINGS storage_policy = 'derived'",
+        "INSERT INTO day VALUES (202601, 'a', 1, 1)",
+        "CREATE TABLE day_next (old String) ENGINE = MergeTree ORDER BY old",
+        "INSERT INTO day_next VALUES ('left')",
+    ] {
+        exec(&db, sql).await;
+    }
+    let next = place::next(store, "day").await.unwrap();
+    exec(&db, "SYSTEM STOP MERGES day_next").await;
+    exec(&db, "INSERT INTO day_next VALUES (202601, 'a', 2, 2)").await;
+    exec(&db, "INSERT INTO day_next VALUES (202602, 'b', 3, 2)").await;
+    assert_eq!(parts(&db, "day_next").await, 2);
+    place::attach(store, next).await.unwrap();
+    let day = cells(&[(202_601, "a", 1), (202_601, "a", 2), (202_602, "b", 3)]);
+    assert_eq!(months(&db, "day").await, day);
+    // The next step begins with no row of the last one, and has none to attach.
+    let next = place::next(store, "day").await.unwrap();
+    assert_eq!(months(&db, "day_next").await, []);
+    place::attach(store, next).await.unwrap();
+    assert_eq!(months(&db, "day").await, day);
+    let attach = "ATTACH PARTITION tuple() FROM day_next";
+    assert_eq!(changes(&db, "ALTER TABLE day ", 2).await, [attach, attach]);
+
+    // A month of a monthly table.
+    for sql in [
+        "CREATE TABLE monthly (month UInt32, k String, n UInt64) ENGINE = MergeTree PARTITION BY month \
+         ORDER BY (month, k) SETTINGS storage_policy = 'derived'",
+        "INSERT INTO monthly VALUES (202601, 'x', 1)",
+        "INSERT INTO monthly VALUES (202602, 'a', 1), (202602, 'gone', 1)",
+        "INSERT INTO monthly VALUES (202602, 'gone too', 1)",
+    ] {
+        exec(&db, sql).await;
+    }
+    let next = place::next(store, "monthly").await.unwrap();
+    exec(&db, "INSERT INTO monthly_next VALUES (202602, 'a', 5)").await;
+    exec(&db, "INSERT INTO monthly_next VALUES (202602, 'b', 6)").await;
+    place::replace_partition(store, next, 202_602)
+        .await
+        .unwrap();
+    let kept = (202_601, "x", 1);
+    assert_eq!(
+        months(&db, "monthly").await,
+        cells(&[kept, (202_602, "a", 5), (202_602, "b", 6)])
+    );
+    // A run with no row for the month: the month goes, and once more with nothing left to drop.
+    for _ in 0..2 {
+        let next = place::next(store, "monthly").await.unwrap();
+        place::replace_partition(store, next, 202_602)
+            .await
+            .unwrap();
+        assert_eq!(months(&db, "monthly").await, cells(&[kept]));
+    }
+    assert_eq!(
+        changes(&db, "ALTER TABLE monthly ", 3).await,
+        [
+            "REPLACE PARTITION ID '202602' FROM monthly_next",
+            "DROP PARTITION ID '202602'",
+            "DROP PARTITION ID '202602'",
+        ]
+    );
+
+    // A whole table.
+    let next = place::next(store, "day").await.unwrap();
+    exec(&db, "INSERT INTO day_next VALUES (202603, 'c', 9, 3)").await;
+    place::exchange(store, next).await.unwrap();
+    assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
+    assert_eq!(months(&db, "day_next").await, day);
+    assert_eq!(
+        changes(&db, "EXCHANGE TABLES ", 1).await,
+        ["day_next AND day"]
+    );
+}
+
+// Property (restricted): a user that may read and insert but not create, drop or alter cannot begin a step nor put one
+// in place, and each refusal leaves the table as it was; the same step as the owner of the tables then succeeds. Source
+// of truth: the engine's refusal, and the rows of the table read by the test's own client.
+#[tokio::test]
+async fn a_refused_step_changes_nothing() {
+    let db = TempDb::new().await;
+    let store = db.store();
+    exec(
+        &db,
+        "CREATE TABLE day (month UInt32, k String, n UInt64) ENGINE = MergeTree ORDER BY (month, k)",
+    )
+    .await;
+    exec(&db, "INSERT INTO day VALUES (202601, 'a', 1)").await;
+    let before = months(&db, "day").await;
+    let limited = db.store_as("collect").await;
+    let denied = |e: bigbrotr_jobs::Error| {
+        let e = e.to_string();
+        assert!(e.contains("ACCESS_DENIED"), "{e}");
+    };
+    denied(place::next(&limited, "day").await.unwrap_err());
+    for way in 0..3 {
+        let next = place::next(store, "day").await.unwrap();
+        exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
+        let refused = match way {
+            0 => place::attach(&limited, next).await,
+            1 => place::replace_partition(&limited, next, 202_601).await,
+            _ => place::exchange(&limited, next).await,
+        };
+        denied(refused.unwrap_err());
+        assert_eq!(months(&db, "day").await, before);
+    }
+    let next = place::next(store, "day").await.unwrap();
+    exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
+    place::attach(store, next).await.unwrap();
+    assert_eq!(
+        months(&db, "day").await,
+        cells(&[(202_601, "a", 1), (202_601, "b", 2)])
+    );
+}
+
+// Property: a step passes the drop limits of the engine: for a user whose limits are 1 byte, a plain `DROP TABLE` of a
+// `<table>_next` with rows is refused, and `next`, a replaced month, a dropped month and an exchange succeed. Source of
+// truth: docs/spec/data.md#drop-limits (the month replace of `prune::drops_pass_engine_limits`), and the engine's
+// refusal read here.
+#[tokio::test]
+async fn place_passes_the_drop_limits() {
+    let db = TempDb::unmigrated().await;
+    let name = format!("{}_limits", db.name());
+    for sql in [
+        format!("CREATE SETTINGS PROFILE {name} SETTINGS max_partition_size_to_drop = 1, max_table_size_to_drop = 1"),
+        format!(
+            "CREATE USER {name} IDENTIFIED WITH sha256_password BY '{}' SETTINGS PROFILE {name}",
+            db.clickhouse_password()
+        ),
+        format!("GRANT ALL ON {}.* TO {name}", db.name()),
+        "CREATE TABLE monthly (month UInt32, k String, n UInt64) ENGINE = MergeTree PARTITION BY month \
+         ORDER BY (month, k)"
+            .to_owned(),
+        "INSERT INTO monthly VALUES (202601, 'a', 1), (202602, 'a', 1)".to_owned(),
+        "CREATE TABLE monthly_next AS monthly".to_owned(),
+        "INSERT INTO monthly_next VALUES (202601, 'left', 1)".to_owned(),
+    ] {
+        exec(&db, &sql).await;
+    }
+    let store = db.store_as(&name).await;
+    let steps = async {
+        let plain = db.clickhouse_as(&name);
+        let plain = plain.query("DROP TABLE monthly_next").execute().await;
+        let next = place::next(&store, "monthly").await?;
+        exec(&db, "INSERT INTO monthly_next VALUES (202601, 'b', 2)").await;
+        place::replace_partition(&store, next, 202_601).await?;
+        let next = place::next(&store, "monthly").await?;
+        place::replace_partition(&store, next, 202_602).await?;
+        let replaced = months(&db, "monthly").await;
+        let next = place::next(&store, "monthly").await?;
+        place::exchange(&store, next).await?;
+        Ok::<_, bigbrotr_jobs::Error>((plain, replaced))
+    }
+    .await;
+    exec(&db, &format!("DROP USER {name}")).await;
+    exec(&db, &format!("DROP SETTINGS PROFILE {name}")).await;
+    let (plain, replaced) = steps.unwrap();
+    let plain = plain.unwrap_err().to_string();
+    assert!(
+        plain.contains("TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT"),
+        "{plain}"
+    );
+    assert_eq!(replaced, cells(&[(202_601, "b", 2)]));
+    assert_eq!(months(&db, "monthly").await, []);
+}
