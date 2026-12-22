@@ -1,11 +1,20 @@
-//! `bigbrotr event` and the `bigbrotr relay` commands as processes on the engines of compose.yaml
-//! (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test database, as the CLI
-//! reads it in an installation; the rows are written with the SQL of `common/record.rs`, never with product code.
+//! `bigbrotr event`, the `bigbrotr relay` commands and `bigbrotr backup list` as processes on the engines of
+//! compose.yaml (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
+//! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
+//! with product code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "read/backup.rs"]
+mod backup;
 mod common;
+#[path = "read/event.rs"]
+mod event;
+#[path = "read/pages.rs"]
+mod pages;
 #[path = "common/record.rs"]
 mod record;
+#[path = "read/relay.rs"]
+mod relay;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -163,7 +172,9 @@ async fn exit_codes() {
     }
     let out = bigbrotr(&["relay", "block", url], &env, "");
     assert!(
-        text(&out.stderr).contains("--confirm=spam.example.net"),
+        text(&out.stderr).contains(&format!(
+            "bigbrotr relay block {url} --confirm=spam.example.net"
+        )),
         "{}",
         text(&out.stderr)
     );
@@ -387,6 +398,52 @@ async fn terminal_output_is_inert() {
             .contains("\u{202e}\u{2060}\u{2066}"),
         "{doc}"
     );
+}
+
+// Property: `relay show --json` of a relay whose share of the bodies that no other relay gave is above 25% lists the
+// alert `SeenOnNoOtherHigh` with the share, also with no live socket; with no share, or with exactly 25%, it lists
+// none. Source of truth: docs/spec/api.md#res-relay (`alerts`), docs/spec/flow.md#alerts, the rows written here.
+#[tokio::test]
+async fn show_lists_seen_on_no_other() {
+    let db = record::database().await;
+    let now = record::now_ms();
+    let shares = [(1, "0.31"), (2, "NULL"), (3, "0.25")];
+    let relays = shares.map(|(id, _)| (id, format!("wss://r{id}.example")));
+    let rows: Vec<R> = relays
+        .iter()
+        .map(|(id, url)| R::active(*id, url, *id, "up"))
+        .collect();
+    record::registry(&db, &rows, now).await;
+    for (id, share) in shares {
+        db.postgres()
+            .execute(
+                &format!(
+                    "INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) \
+                     VALUES ({id}, now(), 'backoff', 3, {share})"
+                ),
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+    let file = config(&db, "alerts", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let mut got = Vec::new();
+    for (_, url) in &relays {
+        let out = bigbrotr(&["relay", "show", url, "--json"], &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let alerts = inert_json(&out)["alerts"].take();
+        got.push(
+            alerts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["name"].clone(), a["value"].clone()))
+                .collect::<Vec<_>>(),
+        );
+    }
+    let fires = ("SeenOnNoOtherHigh".into(), "seen on no other 31.0%".into());
+    assert_eq!(got, [vec![fires], vec![], vec![]]);
 }
 
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a

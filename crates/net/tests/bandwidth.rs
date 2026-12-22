@@ -170,15 +170,17 @@ mod bandwidth {
         }
     }
 
-    /// 8 replay relays serve 2 months, 4 by `REQ` pages and 4 by NIP-77, to actors under one budget of 1 MB/s: from
-    /// the start, the bytes read for history up to each instant stay within 1 MB/s × t, so at 60 s within 61 MB, and
+    /// 8 replay relays serve 2 months, 4 by `REQ` pages and 4 by NIP-77, to actors under one budget of 100 KB/s: from
+    /// the start, the bytes read for history up to each instant stay within 100 KB/s × t, so at 60 s within 6 MB, and
     /// the meters' bytes stay within that plus the receive queues of the history sockets. At the end
     /// `bb_net_received_bytes_total{method}` equals the meters per method. The `EVENT` frames of the pages are padded
-    /// to 2,500 B, the size that a page reserves per event, so that more than 60 MB come with few copies to verify.
+    /// to 2,500 B, the size that a page reserves per event, so that more than 6 MB come with few copies to verify.
+    /// The first requests leave 1.8 s of the budget unused, which hides a rate too high until it gives more than that:
+    /// 60 s show an error of 3 %.
     #[tokio::test(start_paused = true)]
     async fn caps_history() {
-        const RATE: u64 = 1_000_000;
-        let (corpus, w) = days(60, 110);
+        const RATE: u64 = 100_000;
+        let (corpus, w) = days(60, 11);
         let mut cfg = config(corpus, 8, Vec::new());
         cfg.classes = (0..8)
             .map(|i| {

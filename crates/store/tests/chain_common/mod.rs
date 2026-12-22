@@ -70,9 +70,15 @@ pub(crate) fn permit() -> Permit {
 
 /// `n` relays in the registry of `db`, ids in the order of their URLs.
 pub(crate) async fn relays(db: &TempDb, n: usize) -> Vec<RelayId> {
+    relays_of(db, "example.com", n).await
+}
+
+/// `relays` on hosts under `domain`: with a domain of its own, an epoch has relays and hosts that no epoch before it
+/// wrote, so each step of its chain has a row to send.
+pub(crate) async fn relays_of(db: &TempDb, domain: &str, n: usize) -> Vec<RelayId> {
     let mut out = Vec::new();
     for i in 0..n {
-        let url = canonical(&format!("wss://relay{i}.example.com")).unwrap();
+        let url = canonical(&format!("wss://relay{i}.{domain}")).unwrap();
         out.push(db.store().relay_id(&url, "operator").await.unwrap());
     }
     out

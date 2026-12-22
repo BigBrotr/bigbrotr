@@ -18,12 +18,13 @@ use std::future::Future;
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
+use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, RoleStatus};
 use crate::pg::{Again, Connection, Slot, relay_key};
@@ -101,6 +102,23 @@ impl Coordination {
             Some(None) => RelayLookup::NoRow,
             Some(Some(row)) => RelayLookup::Row(Box::new(row)),
         })
+    }
+
+    /// The URL of the relay with the number `relay`, for a command that names a relay by the number that logs and
+    /// notifications print (docs/spec/cli.md#grammar); `None` when no relay has it. The pseudo relay of an import has
+    /// no host and is no relay to name.
+    pub async fn relay_url(&self, relay: RelayId) -> Result<Option<RelayUrl>, Error> {
+        let Ok(id) = i32::try_from(relay.0) else {
+            return Ok(None);
+        };
+        let rows = self
+            .run(Again::Always, |c| async move {
+                let rows = registry::relay_rows(&c, &[id]).await;
+                (c, rows)
+            })
+            .await?;
+        let row = rows.into_iter().find(|r| r.host.is_some());
+        Ok(row.and_then(|r| canonical(&r.url).ok()))
     }
 
     /// W, in Unix milliseconds: the highest `w` of collect, as `Store::w_ms` reads it; `None` before its first epoch.

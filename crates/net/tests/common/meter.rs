@@ -7,6 +7,7 @@
 // Test code: clippy.toml allows these in #[test] functions only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -82,7 +83,7 @@ impl Meter {
 
     /// The bytes written to the actor that it has not read: in the kernel queues of each connection now.
     pub(crate) fn queued(&self) -> u64 {
-        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let table = queues();
         self.conns().iter().filter_map(|c| queued(&table, c)).sum()
     }
 
@@ -90,7 +91,7 @@ impl Meter {
     /// open connection. A closed connection keeps what it had read at the last call that found it open: its socket
     /// read nothing after, and the kernel dropped what it held.
     pub(crate) fn read_all(meters: &[&Meter]) -> u64 {
-        let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+        let table = queues();
         let mut read = 0;
         for m in meters {
             for c in m.conns.lock().unwrap().iter_mut() {
@@ -109,31 +110,33 @@ impl Meter {
     }
 }
 
+/// The send and receive queues of each IPv4 socket, by its local and remote port.
+type Queues = HashMap<(u16, u16), (u64, u64)>;
+
+/// The kernel table now, read and parsed once for every connection of a check: the host can hold thousands of sockets.
+fn queues() -> Queues {
+    let port = |addr: &str| u16::from_str_radix(addr.rsplit(':').next().unwrap(), 16).unwrap();
+    let bytes = |hex: &str| u64::from_str_radix(hex, 16).unwrap();
+    let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    let mut queues = Queues::new();
+    for line in table.lines().skip(1) {
+        let mut fields = line.split_whitespace().skip(1);
+        let ports = (port(fields.next().unwrap()), port(fields.next().unwrap()));
+        let (tx, rx) = fields.nth(1).unwrap().split_once(':').unwrap();
+        queues.entry(ports).or_insert((bytes(tx), bytes(rx)));
+    }
+    queues
+}
+
 /// The bytes queued in the kernel on the connection `c`: the receive queue of the actor's socket and the send
 /// queue of the meter's; `None` when both sockets are gone.
-fn queued(table: &str, c: &Conn) -> Option<u64> {
-    let actor = queue(table, c.actor_port, c.meter_port);
-    let meter = queue(table, c.meter_port, c.actor_port);
+fn queued(table: &Queues, c: &Conn) -> Option<u64> {
+    let actor = table.get(&(c.actor_port, c.meter_port));
+    let meter = table.get(&(c.meter_port, c.actor_port));
     if actor.is_none() && meter.is_none() {
         return None;
     }
-    Some(actor.map_or(0, |(_, rx)| rx) + meter.map_or(0, |(tx, _)| tx))
-}
-
-/// The send and receive queues of the IPv4 socket with ports `local` and `remote`; `None` when it is gone.
-fn queue(table: &str, local: u16, remote: u16) -> Option<(u64, u64)> {
-    let port = |addr: &str| u16::from_str_radix(addr.rsplit(':').next().unwrap(), 16).unwrap();
-    for line in table.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if port(fields[1]) == local && port(fields[2]) == remote {
-            let (tx, rx) = fields[4].split_once(':').unwrap();
-            return Some((
-                u64::from_str_radix(tx, 16).unwrap(),
-                u64::from_str_radix(rx, 16).unwrap(),
-            ));
-        }
-    }
-    None
+    Some(actor.map_or(0, |(_, rx)| *rx) + meter.map_or(0, |(tx, _)| *tx))
 }
 
 /// Copies both ways until either side ends; logs each write to the actor.

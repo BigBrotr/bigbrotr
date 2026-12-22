@@ -3,11 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_store::ops::Hooks;
-use bigbrotr_store::ops::backup::list::{self, ListDoc};
+use bigbrotr_store::ops::backup::list::{self, ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::{Point, Report, run, run_with};
-use bigbrotr_store::ops::{Marks, OpsReport};
+use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
@@ -115,16 +114,14 @@ async fn list_reads_manifests() {
         assert_eq!(item.bytes_written, m.bytes_written);
     }
     assert!(doc.items[0].pieces_shared > 0 && doc.items[1].pieces_shared == 0);
+    // With no flag of the page, the page of the command is that list.
+    let page = list::page(db.store(), &target, 100, None).await.unwrap();
+    assert_eq!(page, doc);
     let report = OpsReport::Backup(Report::List(doc));
     assert_eq!(report.exit_code(), 0);
     let json: serde_json::Value = serde_json::from_str(&super::json(&report)).unwrap();
     assert_eq!(json["format"], "bigbrotr.backup.list/1");
     assert_eq!(json["next"], serde_json::Value::Null);
-    let OpsReport::Backup(backup) = &report else {
-        unreachable!()
-    };
-    let text = backup.render(Marks::PIPE);
-    assert!(text.starts_with("backups at s3://"), "{text}");
 
     target
         .put(
@@ -141,5 +138,70 @@ async fn list_reads_manifests() {
         "{e}"
     );
     target.remove("backups/notes").await.unwrap();
+    clean(&target).await;
+}
+
+/// The manifest of a complete backup with no table.
+fn empty_manifest(id: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
+        "bytes_written": 1, "schema": {"clickhouse": 1, "postgres": 1}, "epoch": {"last_acked": 1, "ins": 1},
+        "tables": [], "postgres": [], "config": []
+    }))
+    .unwrap()
+}
+
+// Property: the pages of a target are its complete backups, newest first, each once: `next` is null on the last page,
+// also when that page is full or when only folders with no manifest are older; a backup that ends between two pages is
+// newer than the cursor, so the walk goes on unchanged; an empty target is one empty page. A cursor of another target,
+// or any other text, is refused with exit 2 and never read as the first page. Source of truth: the manifests written
+// here and docs/spec/api.md#pagination.
+#[tokio::test]
+async fn pages_of_a_target() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let read = async |limit: usize, after: Option<&str>| {
+        let page = list::page(db.store(), &target, limit, after).await?;
+        let ids: Vec<String> = page.items.into_iter().map(|i| i.id).collect();
+        Ok::<_, bigbrotr_store::Error>((ids, page.next))
+    };
+    assert_eq!(read(2, None).await.unwrap(), (Vec::new(), None));
+    let put = async |id: &str| {
+        let path = format!("backups/{id}/BACKUP.json");
+        target.put(&path, empty_manifest(id)).await.unwrap();
+    };
+    for id in [
+        "2027-01-02T0000Z",
+        "2027-01-04T0000Z",
+        "2027-01-05T0000Z",
+        "2027-01-06T0000Z",
+    ] {
+        put(id).await;
+    }
+    for id in ["2027-01-01T0000Z", "2027-01-03T0000Z"] {
+        let path = format!("backups/{id}/postgres/relay.copy.zst");
+        target.put(&path, b"x".to_vec()).await.unwrap();
+    }
+    let (first, next) = read(2, None).await.unwrap();
+    assert_eq!(first, ["2027-01-06T0000Z", "2027-01-05T0000Z"]);
+    let next = next.unwrap();
+    put("2027-01-07T0000Z").await;
+    let (second, end) = read(2, Some(&next)).await.unwrap();
+    assert_eq!(second, ["2027-01-04T0000Z", "2027-01-02T0000Z"]);
+    assert_eq!(end, None);
+    let (one, more) = read(1, Some(&next)).await.unwrap();
+    assert_eq!(one, ["2027-01-04T0000Z"]);
+    let (last, end) = read(1, more.as_deref()).await.unwrap();
+    assert_eq!((last, end), (vec!["2027-01-02T0000Z".to_owned()], None));
+
+    let other = TempDb::new().await;
+    let elsewhere = super::backup::target(&other).await;
+    for (target, cursor) in [(&elsewhere, next.as_str()), (&target, ""), (&target, "e30")] {
+        let e = list::page(db.store(), target, 2, Some(cursor))
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{cursor}: {e}");
+        assert!(e.to_string().starts_with(NOT_ITS_CURSOR), "{cursor}: {e}");
+    }
     clean(&target).await;
 }

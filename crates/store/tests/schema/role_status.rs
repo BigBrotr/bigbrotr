@@ -75,7 +75,7 @@ async fn snapshot(c: &mut Client) -> Transaction<'_> {
 // and the columns of docs/spec/data.md#postgresql, and the values written here, read back with SQL.
 #[tokio::test]
 async fn role_rows_one_per_role() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     assert_eq!(role_status::list(pg).await.unwrap(), []);
 
@@ -179,7 +179,7 @@ async fn role_rows_one_per_role() {
 // docs/spec/data.md#postgresql and the SQLSTATE that PostgreSQL gives.
 #[tokio::test]
 async fn role_rows_refuse_what_no_role_writes() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     role_status::upsert(
         pg,
@@ -251,7 +251,7 @@ async fn role_rows_refuse_what_no_role_writes() {
 // of truth: the key `role` of docs/spec/data.md#postgresql and the rows read with SQL.
 #[tokio::test]
 async fn two_ticks_of_one_role_at_once() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let other = second(&db).await;
     let old = row(
@@ -293,7 +293,7 @@ async fn two_ticks_of_one_role_at_once() {
 // here, each in one transaction.
 #[tokio::test]
 async fn list_reads_the_snapshot_of_status() {
-    let db = TempDb::new().await;
+    let db = TempDb::postgres_only().await;
     let pg = db.postgres();
     let maintain_1 = row(
         Role::Maintain,
