@@ -167,7 +167,7 @@ Every time parameter of the API and every time flag of the CLI takes one of thes
 - A statistics or coverage resource takes a day or a month only: its axis has no finer grain. Another form there is `400 invalid-filter`.
 - In a JSON filter (`POST /v1/events/query`, `bigbrotr query '<filter>'`) `since` and `until` are a JSON number (seconds, as in NIP-01) or a string in one of the forms.
 
-One parser reads the forms for both surfaces (`core::time`), so the CLI and the API cannot differ. Test `time_values_one_grammar`: each form, on each parameter that takes it, as a CLI flag and in a filter, gives the same instant; `until=2026-11-30` includes an event of the last second of that day and not one of the next second; raw milliseconds in `at` are refused with the hint "an integer is seconds".
+One parser reads the forms for both surfaces (`core::time`), so the CLI and the API cannot differ. Test `time_values_one_grammar`: each form, on each parameter that takes it, as a CLI flag and in a filter, gives the same instant; `until=2026-11-30` includes an event of the last second of that day and not one of the next second; an integer after the year 3000 in `at`, `arrived_since` or `arrived_until` (a value in milliseconds) is refused with the hint "an integer is seconds"; in `since` and `until` of the event list every integer is taken, because an author can sign any number.
 
 Release: v0.4 (the parser, the filter of the query core, the flags of the read commands); v0.6 (HTTP).
 
