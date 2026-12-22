@@ -72,12 +72,8 @@ fn role(global: &Global, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await?;
         let held = cycle::start(&store, &Wall).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat {
-            coordination: Coordination::connect(&pg).await?,
-            since: SystemTime::now(),
-            fields: held.fields(),
-            wait: WRITE_WAIT,
-        };
+        let heartbeat =
+            Heartbeat::connect(&pg, SystemTime::now(), held.fields(), WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {

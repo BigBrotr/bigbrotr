@@ -45,12 +45,7 @@ struct Beat {
 
 impl Beat {
     async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
-        let heartbeat = Heartbeat {
-            coordination: Coordination::connect(url).await.unwrap(),
-            since: at(0),
-            fields,
-            wait,
-        };
+        let heartbeat = Heartbeat::connect(url, at(0), fields, wait).await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
         Beat {
@@ -88,6 +83,13 @@ async fn waiting(db: &TempDb) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
 }
 
+/// The writes of the row that PostgreSQL has not ended, also those that this process gave up.
+async fn in_flight(db: &TempDb) -> i64 {
+    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active' \
+               AND query LIKE 'INSERT INTO role_status%'";
+    db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
 async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     let first = Instant::now();
     while !done().await {
@@ -99,6 +101,12 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     }
 }
 
+/// Keeps each write of the row that PostgreSQL commits, in the order of the writes, in the table `seen`.
+const SEE: &str = "CREATE TABLE seen (n bigserial, state text, since timestamptz, fields jsonb); \
+    CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+      INSERT INTO seen (state, since, fields) VALUES (NEW.state, NEW.since, NEW.fields); RETURN NEW; END$$; \
+    CREATE TRIGGER see AFTER INSERT OR UPDATE ON role_status FOR EACH ROW EXECUTE FUNCTION see()";
+
 struct NoName;
 
 impl Resolve for NoName {
@@ -108,7 +116,8 @@ impl Resolve for NoName {
 }
 
 // Property: a tick that PostgreSQL refuses and ticks that hang on a lock of the table end no round and no run: a round
-// closes and is stored in each case, the row keeps the last tick written, and a later tick writes it. The login of the
+// closes and is stored in each case, the row keeps the last tick written, and a later tick writes it. A tick that was
+// given up does not go on waiting in PostgreSQL, so a long lock collects no connections. The login of the
 // heartbeat may read, insert and update `role_status` and nothing else, which is enough; the refusal is its UPDATE
 // revoked. A heartbeat whose `stop` is dropped, as at a run that failed, leaves the row `running`. Source of truth:
 // issue #2242 (the third box), docs/spec/data.md#postgresql (`role_status`: `stopped` at a clean stop only); `GRANT`
@@ -190,17 +199,17 @@ async fn a_tick_refused_or_hung_ends_no_round() {
     refused.task.await.unwrap();
     assert_eq!(row(&db).await, running(3));
 
-    let hung = Beat::start(&restricted, fields, Duration::from_millis(200)).await;
+    let hung = Beat::start(&restricted, fields, Duration::from_secs(1)).await;
     pg.batch_execute("BEGIN; LOCK TABLE role_status IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     hung.tick(4).await;
     hung.tick(5).await;
-    until("two writes wait", async || waiting(&db).await == 2).await;
+    until("no write waits", async || waiting(&db).await == 0).await;
     close_round(2).await;
     assert_eq!(row(&db).await, running(3));
     pg.batch_execute("COMMIT").await.unwrap();
-    // The writes given up can still land, and on a busy host so can a later one: a tick sent now is written in the end.
+    // On a busy host a tick can be given up with no lock too: a tick sent now is written in the end.
     let mut n = 5;
     until("a tick after the hang is written", async || {
         n += 1;
@@ -228,15 +237,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
 async fn stopped_is_the_last_write() {
     let db = TempDb::new().await;
     let pg = db.postgres();
-    pg.batch_execute(
-        "CREATE TABLE seen (n bigserial, state text, at timestamptz, since timestamptz, fields jsonb); \
-         CREATE FUNCTION see() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
-           INSERT INTO seen (state, at, since, fields) VALUES (NEW.state, NEW.at, NEW.since, NEW.fields); \
-           RETURN NEW; END$$; \
-         CREATE TRIGGER see AFTER INSERT OR UPDATE ON role_status FOR EACH ROW EXECUTE FUNCTION see()",
-    )
-    .await
-    .unwrap();
+    pg.batch_execute(SEE).await.unwrap();
     let (read, fields) = watch::channel(Map::new());
     let beat = Beat::start(&db.postgres_url(), fields, LONG).await;
     beat.tick(1).await;
@@ -278,4 +279,83 @@ async fn stopped_is_the_last_write() {
         ]
     );
     assert_eq!(row(&db).await.unwrap().0, "stopped");
+}
+
+// Property: `stopped` is the last write of a run also when PostgreSQL stalls for longer than each wait of the
+// heartbeat: the commit of a tick hangs, and the heartbeat gives that tick and `stopped` up. PostgreSQL ends the tick
+// between them, so only these two are in flight, and `stopped` waits for the tick: after the stall the row says
+// `stopped`. Source of truth: docs/spec/data.md#postgresql (`role_status`: `stopped` at a clean stop); the stall
+// is a deferred trigger, which PostgreSQL runs at the commit, on an advisory lock that this test holds;
+// `pg_stat_activity` for the writes in flight, and the writes in their order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopped_is_last_after_a_stall() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    pg.batch_execute(SEE).await.unwrap();
+    pg.batch_execute(
+        "CREATE FUNCTION stall() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN \
+           PERFORM pg_advisory_xact_lock_shared(42); RETURN NULL; END$$; \
+         CREATE CONSTRAINT TRIGGER stall AFTER INSERT OR UPDATE ON role_status \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION stall(); \
+         SELECT pg_advisory_lock(42)",
+    )
+    .await
+    .unwrap();
+    let (_read, fields) = watch::channel(Map::new());
+    let beat = Beat::start(&db.postgres_url(), fields, WRITE_WAIT).await;
+    // On a busy host a tick can be given up before its commit: the ticks go on until one waits there.
+    let mut n = 0;
+    until("a commit stalls", async || {
+        n += 1;
+        beat.tick(n).await;
+        let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        pg.query_one(sql, &[]).await.unwrap().get::<_, i64>(0) == 1
+    })
+    .await;
+    beat.tick(n + 1).await;
+    beat.clean.send(()).unwrap();
+    beat.task.await.unwrap();
+    until("the stalled tick and `stopped` are in flight", async || {
+        in_flight(&db).await == 2
+    })
+    .await;
+    assert_eq!(row(&db).await, None);
+
+    pg.batch_execute("SELECT pg_advisory_unlock(42)")
+        .await
+        .unwrap();
+    until("no write is in flight", async || in_flight(&db).await == 0).await;
+    let seen: Vec<String> = pg
+        .query("SELECT state FROM seen ORDER BY n", &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(seen, ["running", "stopped"]);
+    assert_eq!(row(&db).await.unwrap().0, "stopped");
+}
+
+// Property: the connection of the ticks is the one of the URL with a `statement_timeout`, for a URL with parameters and
+// one without, and for a password with a `?`. Source of truth: the PostgreSQL manual, "Connection URIs" (parameters
+// after the first `?`, joined by `&`) and "options" (`-c name=value`, percent-encoded in a URI).
+#[test]
+fn ticks_have_a_server_limit() {
+    for (url, limited_url) in [
+        (
+            "postgres://u@h:5432/db",
+            "postgres://u@h:5432/db?options=-c%20statement_timeout%3D4000",
+        ),
+        (
+            "postgres://u:p?w@h/db",
+            "postgres://u:p?w@h/db?options=-c%20statement_timeout%3D4000",
+        ),
+        (
+            "postgres://u@h/db?connect_timeout=5",
+            "postgres://u@h/db?connect_timeout=5&options=-c%20statement_timeout%3D4000",
+        ),
+    ] {
+        assert_eq!(limited(url, Duration::from_secs(4)), limited_url);
+    }
 }
