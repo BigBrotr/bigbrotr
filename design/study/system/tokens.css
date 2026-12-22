@@ -10,8 +10,8 @@
   --bb-night: #0F0D15;
 
   /* type */
-  --font-text: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Iosevka Fixed", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-text: "Atkinson Hyperlegible Next", "BigBrotr Text Fallback", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Iosevka Fixed", "BigBrotr Mono Fallback", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 14px;   /* interface */

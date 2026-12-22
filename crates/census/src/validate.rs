@@ -4,11 +4,12 @@
 //! (docs/spec/census.md#registry-writes). The seeds of a release enter as candidates (`cycle::Held::seed`), and each
 //! pass of the run validates the due ones.
 //!
-//! Budget, before each dial (`budget`, also of the random path of `catch_all`): the pause of the host of the URL, its
-//! counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`). A host with no relay
-//! has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits). A host at its hourly ceiling,
-//! or a budget that cannot be read or counted, gets no dial and no write: the next pass tries again. A refused answer
-//! is no attempt: it pauses the host for both roles, and the next attempt comes after the pause.
+//! Budget, before each dial, in the turn of the host (`budget`, also of the random path of `catch_all`): the pause of
+//! the host of the URL, its counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
+//! A host with no relay has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits) but the
+//! table of the process. A host at its hourly ceiling, there (`Turn::open`) or in its rows, or a budget that cannot be
+//! read or counted, gets no connection and no write: the next pass tries again. A refused answer is no attempt: it
+//! pauses the host for both roles, and the next attempt comes after the pause.
 //!
 //! Hostile relays: `net::validate` reads every answer within its timeouts; a relay text never enters a log or a row.
 
@@ -16,7 +17,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::relay_state::CheckReason;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::addr::CONNECTIONS_PER_HOST;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
@@ -28,7 +29,7 @@ use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::checks::{HOST_GAP, Net, PARALLEL, system_time};
+use crate::checks::{Net, PARALLEL, system_time};
 
 /// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
 /// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
@@ -49,33 +50,43 @@ pub enum Outcome {
     /// No attempt counted: a refused answer, a pause of the host, or no evidence on the relay. The next attempt
     /// comes at this time.
     Later(SystemTime),
-    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted. Nothing is written, and the
-    /// next pass tries again.
+    /// No connection: the host is at its hourly ceiling, or the URL at its own in the table of the process, or the
+    /// budget was not read or counted. Nothing is written, and the next pass tries again.
     Late,
 }
 
-/// One attempt on `url` at `at_ms` (the instant of its count): the budget of its host, then steps 1 to 3 on `net`.
-/// A refused answer writes its pause into the rows of the host, for collect.
+/// One attempt on `url` at `at_ms`, the time of its write (`written`): the turn of its host (`Net::turn`), `HOST_GAP`
+/// after any other open of the census to it, then the budget of the host at the time that the turn came, then steps 1
+/// to 3 on `net`. A refused answer writes its pause into the rows of the host, for collect.
 pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64) -> Outcome {
-    let at = system_time(at_ms);
+    let again = Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS)));
+    // Not dialled before v0.5 (docs/spec/census.md#networks): it takes no turn and counts no connection.
+    if url.network() != Network::Clearnet {
+        return again;
+    }
+    let turn = net.turn(url).await;
+    // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
+    let at = system_time(net.clock.unix_ms());
     match budget(net, url, at).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
         Budget::Late => return Outcome::Late,
     }
-    match steps::attempt(url, &net.guard, &net.resolver, &net.table).await {
+    // The attempt is one open of the census to its host: it holds the turn of the host to its end. On the heap: the
+    // future of a dial is large, and each caller would hold it.
+    let step = Box::pin(steps::attempt(url, &net.guard, &net.resolver, &net.table));
+    let Some(step) = turn.open(step).await else {
+        return Outcome::Late;
+    };
+    match step {
         Step::Pass => Outcome::Passed,
-        Step::Fail(f) if matches!(f.reason, CheckReason::NotApplicable | CheckReason::Monitor) => {
-            Outcome::Later(system_time(at_ms.saturating_add(AGAIN_MS)))
-        }
+        Step::Fail(f) if f.reason == CheckReason::Monitor => again,
         Step::Fail(f) => Outcome::Failed(f),
         Step::Paused(pause) => Outcome::Later(system_time(pause.until_ms)),
         // `steps::attempt` paused the host in the table of the process; its rows in PostgreSQL get it too.
-        Step::Refused(..) => Outcome::Later(
-            write_pause(net, url, at)
-                .await
-                .unwrap_or_else(|| system_time(at_ms.saturating_add(AGAIN_MS))),
-        ),
+        Step::Refused(..) => write_pause(net, url, at)
+            .await
+            .map_or(again, Outcome::Later),
     }
 }
 
@@ -203,10 +214,11 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 }
 
 /// One pass: the candidates due at the time of `clock` (`Store::due_candidates`), the URLs of one host one after the
-/// other, `HOST_GAP` apart, at most `PARALLEL` hosts at once; each outcome is written as soon as its attempt ends,
-/// with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay
-/// block`, a listed URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`).
-/// Returns the tally of the pass, which its log line gives; `Err` at the first read or write that fails.
+/// other, each in the turn of the host, at most `PARALLEL` hosts at once; each outcome is written as soon as its
+/// attempt ends, with the time of `clock` at the start of the attempt. A candidate that another writer took meanwhile
+/// (a `relay block`, a listed URL), or whose count another attempt changed meanwhile, gets no write
+/// (`CensusLock::validated`). Returns the tally of the pass, which its log line gives; `Err` at the first read or
+/// write that fails.
 pub async fn pass<R: Resolve + Sync>(
     net: &Net<R>,
     store: &Store,
@@ -245,7 +257,7 @@ pub async fn pass<R: Resolve + Sync>(
     Ok(tally)
 }
 
-/// The attempts of the due candidates of one host, `HOST_GAP` apart when one dialled.
+/// The attempts of the due candidates of one host, one after the other; each takes the turn of the host.
 async fn host<R: Resolve + Sync>(
     net: &Net<R>,
     lock: &CensusLock,
@@ -253,14 +265,9 @@ async fn host<R: Resolve + Sync>(
     candidates: Vec<Candidate>,
 ) -> Result<Tally, Error> {
     let mut tally = Tally::default();
-    let mut dialed = false;
     for c in candidates {
-        if dialed {
-            net.clock.sleep(HOST_GAP).await;
-        }
         let at_ms = clock.now_ms();
         let outcome = attempt(net, &c.url, at_ms).await;
-        dialed = matches!(outcome, Outcome::Passed | Outcome::Failed(_));
         let Some(v) = written(c.attempts, &outcome, at_ms) else {
             tally.late += 1;
             continue;
