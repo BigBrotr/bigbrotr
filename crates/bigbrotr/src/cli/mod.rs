@@ -25,7 +25,7 @@ pub(crate) use fail::{Class, Failure, confirmed, relay_url};
 
 /// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
-#[command(name = "bigbrotr", version)]
+#[command(name = "bigbrotr", version = bigbrotr_net::VERSION)]
 pub(crate) struct Cli {
     #[command(flatten)]
     pub(crate) global: Global,

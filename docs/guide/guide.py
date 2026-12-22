@@ -362,12 +362,14 @@ def workspace_version(root):
     return tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
 
 
-def same_build(binary, root):
-    """The binary and the guide come from one version: the version the binary prints is the workspace version of the
-    tree of the guide. A binary of another commit with the same version is caught by the check of every command."""
-    want = "bigbrotr %s" % workspace_version(root)
+def same_build(binary, root, commit):
+    """The binary and the guide come from one commit: the binary prints the workspace version of the tree of the guide
+    and, after a "+", the first 7 digits of the commit of that tree. A release names no commit (docs/spec/collect.md
+    #user-agent): a plain version passes, and the check of every command catches one of another commit."""
+    plain = "bigbrotr %s" % workspace_version(root)
+    want = "%s+%s" % (plain, commit[:7])
     got = run(binary, "--version").strip()
-    if got != want:
+    if got not in (plain, want):
         raise SystemExit("build: the binary prints %r but the guide is of %r: build both from one commit" % (got, want))
 
 
@@ -439,7 +441,7 @@ def mdbook(src, out, title, mdbook_bin):
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin):
     """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary."""
-    same_build(binary, root)
+    same_build(binary, root, commit)
     guide = root / "docs/guide"
     errors = check(guide, root, binary)
     if errors:

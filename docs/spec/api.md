@@ -215,8 +215,6 @@ Release: v0.6 (the routes); the path form is fixed from that release, so the web
 <a id="presence"></a>
 ### Presence
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 Every surface that says whether a relay had an event uses the four words of [data.md#presence](data.md#presence), at an instant `at`. The default `at` is `as_of`, or the time of the request before collect gave a W ([Conventions](#conventions)); the parameter `at` (a time value, [Time values](#time-values)) asks for an earlier instant, and the CLI flag `bigbrotr event <id> --at <time>` does the same ([cli.md#event](cli.md#event)).
 
 | Word | On the surface | Proof that comes with it |
@@ -234,8 +232,6 @@ Release: v0.3 (`served`, `announced`, `absent` from sessions with `absent_as_of_
 
 <a id="denominators"></a>
 ### Denominators
-
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
 
 A count of what BigBrotr saw depends on what it asked. Such a count always comes with its denominator, in the same document. The two coverage numbers have one definition each, owned by [statistics.md#coverage](statistics.md#coverage): `relays_collected(M)`, the canonical relays that collect read at any time from the start of month M to the cut (a `sessions` row, or a `checks` row of collect); `relays_covered(M, K)`, those of them whose `coverage_month` row covers at least 90% of the month's window for kind K, with K not skipped; for a number that has no kind, K is every kind the configuration does not skip. So `relays_covered ≤ relays_collected` always.
 
@@ -358,18 +354,18 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 
 | Earlier name (in an example, in a text or in the code) | Name | Where | The issue that changes it |
 |---|---|---|---|
-| `ins` | `insert_day`, a date | every `bb.*` view; the export files | `v03-store-schema-view-names`; #691 |
-| `cut.ins_max` (a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | `MANIFEST.json`; `bb.derived_state` | #691; `v03-store-schema-view-names` |
-| `422 invalid-filter` for an `as_of` that is not kept | `422 cut-not-kept` | the statistics reads; [cli.md#stats](cli.md#stats), [statistics.md](statistics.md), [web.md](web.md) | `v04-core-problem-cut-not-kept` |
-| `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | `v04-core-event-relays` |
-| `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | `v04-core-event-relays` |
-| `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes; the export files | `v03-store-schema-view-names`; #691 (the files) |
+| `ins` | `insert_day`, a date | every `bb.*` view; the export files | #2385; #691 |
+| `cut.ins_max` (a day number in the manifest); `done_ins` | `cut.as_of`, a date everywhere; `as_of` in the views | `MANIFEST.json`; `bb.derived_state` | #691; #2385 |
+| `422 invalid-filter` for an `as_of` that is not kept | `422 cut-not-kept` | the statistics reads; [cli.md#stats](cli.md#stats), [statistics.md](statistics.md), [web.md](web.md) | #2396 |
+| `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
+| `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
+| `src`, `relay_url`, `canonical_url`, `alias_of_url`; `relay` as a number; `content_len`; `state` of `bb.transition`; `n` of `bb.retention`; `tbl` of `bb.derived_state`; `bb.sample` | `import_id`, `relay`, `relay`, `alias_of`; `relay_id`; `content_bytes`; `change`; `gone_events`; `table_name`; `bb.spot_check` | the base `bb.*` views ([data.md#views](data.md#views)); the recipes; the export files | #2385; #691 (the files) |
 | `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
-| the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*`; the events files | `v03-store-schema-view-names`, #692; #691 |
+| the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*`; the events files | #2385, #692; #691 |
 | `seen_only_here` | `seen_on_no_other` | `bb.seen_on_no_other` | #692 |
-| the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | `v04-serve-filter-grammar` |
-| `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | `v03-app-status-parts` |
-| `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | `v03-app-alert-seen-on-no-other` |
+| the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
+| `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | #2410 |
+| `relay_status.sole_source`, the alert `SoleSourceHigh`, the step `sole_closed` | `seen_on_no_other`, `SeenOnNoOtherHigh`, `no_other_closed` | [flow.md#sole-source](flow.md#sole-source), [flow.md#alerts](flow.md#alerts), `alerts` of `bigbrotr.relay/1` | #2392 |
 | `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
@@ -464,14 +460,12 @@ Release: v0.4 (core, `query --count`); v0.6 (HTTP).
 <a id="resources"></a>
 ## Resources
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 Every resource is served from v0.6. The column "Data from" gives the release whose data the resource needs; a field whose data comes later is `null` until then.
 
 | Method and path | Returns | Reads | Data from |
 |---|---|---|---|
 | `GET /v1/meta` | what this installation has: version, schemas, access mode, provenance, levels, enabled surfaces, statistics state | PostgreSQL, configuration | v0.3 |
-| `GET /v1/events/{id}` | signed event, storage level, presence summary, the author's write relays, marks, references; `{id}` is an id or an address | `id_index` or the `events` key | v0.3 (marks v0.4) |
+| `GET /v1/events/{id}` | signed event, storage level, presence summary, the author's write relays, marks, references; `{id}` is an id or a coordinate | `id_index` or the `events` key | v0.3 (marks v0.4) |
 | `GET /v1/events/{id}/relays` | every collected relay of the event with its presence word, its sightings and its proof (at v0.3 the page of [Sightings of an event](#res-sightings), [#names](#names)) | the `bb.*` lookup views; `coverage_span` from v0.4 | v0.3 |
 | `GET /v1/events?…` | page of events, newest first or by arrival | by filter | v0.4 |
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
@@ -547,12 +541,11 @@ x-bigbrotr-as-of-ms: 1796812937104
 - `write_relays` answers the question a person has first: is the event on the relays where its author said they write? It reads the author's kind 10002 version that held at the event's `created_at` (the relays with no marker or the `write` marker; [statistics.md#write-relay-span](statistics.md#write-relay-span)), never the current one, and gives the presence word of the event on each. `relay_list` is the id of that version and `list_created_at` its `created_at`. It is `null` when no stored version held that time, or that version is stored at `meta`. A declared relay that is not collected counts `unknown`. Only the versions that this installation stored count, and the page says so. At v0.3 the core reads the versions from the `events` key (kind 10002, the author), with the rules of [data.md#current-state](data.md#current-state); from v0.4 it reads `write_relay_span`.
 - `versions` counts every stored version of the event's coordinate ([data.md#current-state](data.md#current-state)), this one included, so it is never 0; the CLI prints it as "current version of 3" ([cli.md#event](cli.md#event)). It is `null` for a kind that is neither replaceable nor addressable.
 - `references`: exact counts of stored events that cite this event with an `e` tag, through `tags`: `cited_by_notes` (kind 1 events that tag the id: replies, mentions and quotes alike, because the NIP-10 marker stays in the body), reactions (kind 7), reposts (kinds 6 and 16), zaps (kind 9735). They are counted inside the request budget; when a count does not fit, `references` is `null`, never an inexact number.
-- `ins`: the insert day of the first copy, the same value as the column `ins` of `bb.event` and of the export ([data.md#events](data.md#events)).
+- `insert_day`: the day on which this installation wrote the first copy, a date: the value of the column `ins` of `bb.event` and of the export ([data.md#events](data.md#events)).
 - `deletion_request` and `vanish_request` (v0.4) say which request marks the event: `{"id", "created_at"}` of the newest valid request of the author, `null` when there is none. The time is the one that `deletion` keeps ([statistics.md#deletion](statistics.md#deletion)); the id is one read of `tags`. Only the event document has them: an item of a list has the marks.
-- `marks.deleted`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanished`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deleted`, `expired` and `vanished` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
+- `marks.deletion_requested`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanish_requested`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deleted`, `expired` and `vanished` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
 - Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`, and `missing` names each of them with `not_recorded` ([Missing words](#conventions)). The surface says "not recorded", never "0 relays". The insert period is read from `config_log` and the insert day: it is `off` when a row with provenance `off` holds some instant of that day (the newest row at or before the start of the day, or a row inside it) and no sighting of this installation (`src = 0`) was written on that day; a day with a change of provenance and a recorded sighting reads `all`.
 - `event --scan --since D` ([cli.md#event](cli.md#event)) finds the body by a read of `events` from `D`, with no `id_index`. It runs under the limits of SQL, not under the budget of a resource read ([Budget](#budget)). The lookup views of sightings and presence read through `id_index`, so in a scan answer `sightings`, `presence` and `write_relays` are `null` and the answer says it came from a scan.
-- In `public` mode an anonymous request for an event with `marks.deleted`, `marks.vanished` or `marks.expired` true gets `content`, `tags` and `sig` set to `null`; `level` keeps its value. The archive relay never serves a partial event, so it does not serve such events at all ([#archive-relay](#archive-relay)).
 - An id not in `id_index` while an insert day is marked for rebuild: `503 index-incomplete`. With the index complete: `404 not-found`.
 
 Release: v0.3 (CLI `event`: the event, the presence summary with `unknown_by_reason`, `first_live_ms`, the write relays at `created_at`); v0.4 (marks, references, `write_relay_span`); v0.5 (`gone`, `gone_by_cause`); v0.6 (HTTP).
@@ -653,8 +646,6 @@ Release: v0.4 (the query core and the CLI); v0.6 (HTTP).
 <a id="res-events"></a>
 ### Event list
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 ```text
 $ curl -s 'http://localhost:7070/v1/events?authors=npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6&kinds=1,30023&since=1793491200&limit=2'
 {
@@ -685,7 +676,7 @@ $ curl -s http://localhost:7070/v1/events/query -H 'content-type: application/js
 
 The body is one filter, a JSON object with the keys of [Query encoding](#query-encoding), at most 64 KiB; `cursor` is a query parameter. One filter per request: a union of filters is the job of the archive relay.
 
-- An item holds the signed event alone under `event`, as in the event document: a verifier takes it as it is. Beside it are `level` and `marks`, the four marks of the event document ([Event](#res-event)), from the same tables (`current`, `deletion`; `null` before v0.4). A marked event stays in the list. In `public` mode an anonymous request gets `content`, `tags` and `sig` set to `null` for an item with `marks.deleted`, `marks.vanished` or `marks.expired` true, as on the event resource.
+- An item holds the signed event alone under `event`, as in the event document: a verifier takes it as it is. Beside it are `level` and `marks`, the four marks of the event document ([Event](#res-event)), from the same tables (`current`, `deletion`; `null` before v0.4). A marked event stays in the list.
 - `skipped_kinds` lists the kinds of the filter that `[collect.kinds]` stores at `skip` (`[]` when none, and for a filter with no `kinds`). When every kind of the filter is at `skip`, `items` is `null`, `next` is `null` and `missing` is `{"items": "not_collected"}`: the installation never asked for these kinds, so an empty list would read as "none exist". `/v1/count` answers the same way, with `count` `null`.
 - An item of a page by arrival carries `arrived_ms` after `marks` ([Following new data](#arrival)).
 - A search answer (`search`, v0.9) adds `matching` to the page and `match` to each item ([Text search](#search)).
@@ -694,8 +685,6 @@ Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (
 
 <a id="res-relays"></a>
 ### Relays
-
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
 
 `GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`), `q` (substring of URL or name), `sort` (`events_30d`, `url`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.availability`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
 
@@ -1208,8 +1197,6 @@ Release: v0.10.
 <a id="res-coverage"></a>
 ### Coverage
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 `GET /v1/coverage` answers "how much of the past did the relays give us". It reads the coverage tables `coverage_month` and `coverage_span` ([statistics.md](statistics.md)), which the job builds from the closed `req` and `neg` sessions ([data.md#sessions](data.md#sessions)). Parameters: `by` (`relay`, default, or `month`), `relay`, `network`, `state`, `method` (`req`, `neg`), `status`, `since` and `until` (months), `month`, `limit`, `cursor`. Statuses and the rule "a window without an `ok` session is unknown" are those of [data.md#sessions](data.md#sessions).
 
 ```text
@@ -1245,6 +1232,7 @@ $ curl -s http://localhost:7070/v1/meta
   "access": "public",
   "provenance": [ { "from_day": "2026-01-02", "to_day": null, "mode": "all" } ],
   "levels": { "default": "full", "rules": { "encrypted": "lean", "20000-29999": "skip" } },
+  "marked": "full",
   "imports": [ { "import_id": 1, "name": "export:staging", "day": "2027-01-12" } ],
   "identity": { "name": "Example Observatory", "contact": "mailto:ops@example.org" },
   "surfaces": { "api": true, "web": true, "census": "full", "geo": false, "relay": false, "search": "disabled", "nip66": false, "nip85": "off", "rank": "no_seeds" },
@@ -1256,7 +1244,7 @@ $ curl -s http://localhost:7070/v1/meta
 }
 ```
 
-`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`: `"off"` when the census role does not run (no status row of `census`, or its `state` is `stopped`, [Status](#res-status)). No key of `bigbrotr.toml` turns the census off: the service runs always ([deploy.md#services](deploy.md#services)), and `docker compose up -d census` starts it again; a census that stopped without a clean exit is `stale`, keeps its level here, and its relays read health `unknown` ([Conventions](#conventions)). `search` is `disabled`, `building` or `ready`; `search_progress` is the share of the text index built, 0 to 100, while `search` is `building`, and `null` otherwise (read from the build of maintain, [Text search](#search)); `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no_seeds"`, `"no_converged_run"`, `"over_memory_bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`. `identity` holds `[identity] name` and `contact` as the file writes them ([config.md#identity](config.md#identity)), each `null` when unset: the same contact that the `User-Agent` sends to relays; the page `/about` prints it.
+`/v1/meta` is the one source of what an installation has, for every surface: the web states, the API and the CLI read their "not recorded", "not collected" and "not measured by this installation" from it ([web.md#states](web.md#states)). `marked` is the value of `[collect] marked` in the file that `serve` loaded: the highest level at which this installation keeps a marked event ([config.md#marked](config.md#marked)). `collection.roles` lists the running roles (`["census"]` for a monitor-only installation); `collection.scope` is `registry` (every relay of the registry) or `list` (only the relays of a list, with their count in `relays`); `census` is `"off"`, `"basic"` (v0.3: `open` and `read`) or `"full"`: `"off"` when the census role does not run (no status row of `census`, or its `state` is `stopped`, [Status](#res-status)). No key of `bigbrotr.toml` turns the census off: the service runs always ([deploy.md#services](deploy.md#services)), and `docker compose up -d census` starts it again; a census that stopped without a clean exit is `stale`, keeps its level here, and its relays read health `unknown` ([Conventions](#conventions)). `search` is `disabled`, `building` or `ready`; `search_progress` is the share of the text index built, 0 to 100, while `search` is `building`, and `null` otherwise (read from the build of maintain, [Text search](#search)); `search_analyzer` names the analyzer of the text index, `{"name": "bigbrotr", "version": 1}` for analyzer v1, and is `null` while `search` is `disabled` ([Text search](#search), v0.9); `rank` is `"no_seeds"`, `"no_converged_run"`, `"over_memory_bound"` or `"ready"`; `nip66` says whether NIP-66 publication is on; `nip85` is `"off"`, `"served"`, `"pushed"` or `"served and pushed"`. Provenance periods and the levels per kind are in `provenance` and `levels`; an installation with only imported data has `collection.roles` empty and its imports in `imports`. `identity` holds `[identity] name` and `contact` as the file writes them ([config.md#identity](config.md#identity)), each `null` when unset: the same contact that the `User-Agent` sends to relays; the page `/about` prints it.
 
 `/v1/meta` holds no host names, paths, relay lists or resource values. In `public` mode it is served to anonymous requests with the anonymous budget; in `private` mode it needs a token like every resource. The page `/about` renders it ([web.md](web.md#about)).
 
@@ -1267,7 +1255,7 @@ Release: v0.3 (the data, `identity`; no CLI command prints it); v0.6 (HTTP); v0.
 
 `/v1/status` is the resource of the status page and of an external check. `bigbrotr status --json` prints the same document. It reads the status row that each role writes to PostgreSQL every 10 s, and the table `alert_state` that `maintain` writes from those rows ([flow.md#alerts](flow.md#alerts)), so it works with ClickHouse stopped.
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (the status golden of `core/tests/doc.rs`).
+Built today: #2411 replaces the text below, which a gate test reads (the status golden of `core/tests/doc.rs`).
 
 ```text
 $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
@@ -1412,11 +1400,13 @@ Release: v0.3 (the CLI problems of `event` and `relay`); v0.6 (HTTP).
 <a id="access"></a>
 ## Access modes
 
-`serve` has two access modes, set in `[serve] access` ([config.md](config.md)). The same rules hold for the API, the web interface and the archive relay: they are one process and one listener. The peer address is never a security boundary: a connection from 127.0.0.1, from the Docker gateway or from the internet gets the same answer. Two separate things decide access: a token says who may read the operator view, and the mode says whether anonymous requests may read the public resources.
+`serve` has two access modes, set in `[serve] access` ([config.md](config.md)). The same rules hold for the API, the web interface and the archive relay: they are one process and one listener. The peer address is never a security boundary: a connection from 127.0.0.1, from the Docker gateway or from the internet gets the same answer.
+
+**The one rule of `public` mode.** A token is needed only for an operator resource (`/v1/status`, `/v1/config`, their pages, SQL) and for a credential (the path of a relay with `secret_path`). Every other route and page answers without one, with the record as it is stored: an event marked deleted, vanished or expired is served as any other, with its marks. Limits hold the cost ([Budget](#budget)), never a token. What a stranger must not read, the installation does not keep: the levels of [config.md#levels](config.md#levels), and `[collect] marked` for marked events ([config.md#marked](config.md#marked)).
 
 | | `private` (default) | `public` |
 |---|---|---|
-| Anonymous request | `401 token-required` on every resource and page except `/login`, `/healthz` and the stylesheet | the public resources and pages: meta, events, sightings, event list, counts, relays, relay pages, coverage, authors, statistics, home, map, search |
+| Anonymous request | `401 token-required` on every resource and page except `/login`, `/healthz` and the stylesheet | every resource and page but those of the operator |
 | Valid token or session cookie | everything | everything, including the operator view |
 | `/v1/status`, `/v1/config`, status and config pages | token | token |
 | Budget per request | operator values | operator values with a token; anonymous values otherwise ([Budget](#budget)) |
@@ -1594,6 +1584,7 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     transfer_overflow_mode = 'throw' CONST,
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows (#search)
     use_skip_indexes_if_final = 1 CONST,
+    use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';
 ALTER USER reader_public SETTINGS PROFILE 'bb_public';
@@ -1919,8 +1910,6 @@ Release: v0.4 (the documentation page).
 <a id="archive-relay"></a>
 ## Archive relay
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 `serve` runs a read-only Nostr relay at `ws://host:7070/relay`: same port, same token, the root path stays with the web interface. It serves only `full` events, and the installation's own events ([nip66.md#own-events](nip66.md#own-events)).
 
 | Message | Behaviour | Limit |
@@ -1930,14 +1919,14 @@ Release: v0.4 (the documentation page).
 | `COUNT` | NIP-45 `{"count": n}`, always exact: the number of events that a `REQ` of the same filters would serve with no `limit` | the request budget; over it, `CLOSED` with `blocked:` (NIP-45: a refusal is a `CLOSED`) |
 | `NEG-OPEN` | NIP-77 on the filter set; the client asks for what it lacks with `REQ {ids}` | 1,000,000 records per session, 2 sessions per connection, 16 per instance (start values, see the `Open:` line below) |
 | `EVENT` | refused: `["OK", id, false, "blocked: read-only archive"]` | — |
-| `AUTH` | needed in `private` mode: a token in the `Authorization` header of the upgrade request, or NIP-42 with a pubkey listed in the tokens file. The relay sends its challenge at the connection only in `private` mode, and in `public` mode only before an `EOSE` with the hint `auth` ("NIP-67", below); the `relay` tag of the answer must name `[serve] url` ([config.md#serve](config.md#serve)), and its `created_at` must be within 10 minutes | 8 connections per client address; one more gets HTTP 429 with `Retry-After: 60` (start value) at the upgrade |
+| `AUTH` | needed in `private` mode: a token in the `Authorization` header of the upgrade request, or NIP-42 with a pubkey listed in the tokens file. The relay sends its challenge at the connection, only in `private` mode; the `relay` tag of the answer must name `[serve] url` ([config.md#serve](config.md#serve)), and its `created_at` must be within 10 minutes | 8 connections per client address; one more gets HTTP 429 with `Retry-After: 60` (start value) at the upgrade |
 
 Conformance rules:
 
 - Same subscription id: the new `REQ` replaces the old one; the old `EOSE` never reaches the new one.
 - `limit: 0`: no history, `EOSE` at once, then the live tail.
 - Replaceable and addressable kinds: only the current version (the `current` table).
-- Events marked deleted (NIP-09), vanished (NIP-62) or expired (NIP-40) are not served. HTTP and SQL show them with marks.
+- An event with the mark `deletion_requested` (NIP-09), `vanish_requested` (NIP-62) or `expired` (NIP-40) is served as any other, while it is stored `full` ([config.md#marked](config.md#marked)). A Nostr event has no place for a mark, so a client reads the requests themselves (kinds 5 and 62) or the marks over HTTP. The relay claims none of the three NIPs: `supported_nips` does not list 9, 40 or 62.
 - A filter whose kinds are all stored `lean` or `meta`: `CLOSED` with `"unsupported: not stored in full here"`, never a silent empty answer.
 - A filter with no read path inside the budget: `CLOSED` with `"blocked: …"` and the fields to add.
 - A slow client whose send buffer passes 1 MiB (start value): `CLOSED` with `"error: slow consumer"`. No unbounded buffer.
@@ -1945,9 +1934,8 @@ Conformance rules:
 - Prefixes are the NIP-01 ones: `blocked`, `rate-limited`, `invalid`, `restricted`, `auth-required`, `unsupported`, `error`.
 - **The relay sends the signals that collect obeys** ([collect.md#backoff](collect.md#backoff), [collect.md#nip77](collect.md#nip77)): a `CLOSED` with `rate-limited:` carries the wait in milliseconds as its 4th element (NIP-01: its absence "MUST NOT be read as an instruction to retry immediately"); a `NEG-ERR` for size carries the cap as its 4th element (NIP-77), beside the text; a connection over the cap of its address gets HTTP 429 with `Retry-After`.
 - **What a wrong request gets.** Before AUTH in `private` mode: `CLOSED` or `NEG-ERR` with `auth-required:`. An AUTH by a pubkey outside the tokens file: `OK false` with `restricted:`; with a wrong `relay` tag, challenge or time: `OK false` with `invalid:`. The 21st subscription of a connection: `CLOSED` with `blocked:` and the limit. A filter that is not valid: `CLOSED` with `invalid:`. A frame that is no JSON array, or an unknown verb: a `NOTICE` with `invalid:`, and the connection stays.
-- **NIP-67.** `EOSE` carries the completeness hint: `["EOSE", <sub>, ["finish"]]` when every stored event of the filters was sent, `["more"]` when the answer ended at a `limit` or at `max_limit`; the core knows it from its cursor. A filter with `limit: 0` asks for no stored event: its `EOSE` has two elements and no hint. When an answer leaves out a protected event for a connection that is not authenticated, the relay sends its `AUTH` challenge and then the `EOSE` with the hint `auth` beside `finish` or `more`. An old client reads the first two elements. A `created_at` second that holds more matching events than `max_limit` cannot be paged with `until` on any NIP-01 relay: the hint is `more`, and NIP-77 or an export reads such a second whole.
-- **Protected events (NIP-70).** In `public` mode an event with the tag `["-"]` is not served to an anonymous reader: not by `REQ`, not in a `COUNT`, not in a NIP-77 set, not by a search. A reader with a token, or authenticated with a pubkey of the tokens file, gets it; in `private` mode every reader is such a reader. It is the read-time rule of deleted, vanished and expired events. For an anonymous request in `public` mode a read by id over HTTP gives the marked form: `marks.protected` true, and `content`, `tags` and `sig` `null`. SQL and export keep the event, with the mark `protected`, and the statistics count it. Why: the author said that the event "is not intended to be republished by third parties" (NIP-70), and an archive that serves it to anyone is that third party; the operator's own reads are not a republication.
-- **One set for `REQ`, `COUNT` and NIP-77.** The set of a `NEG-OPEN` and the number of a `COUNT` are the events that a `REQ` of the same filters would serve: `full` events, current versions, with none of the events that the rules above hold back, and the own events for a filter whose `authors` names a signing key. So every id of a NIP-77 set is served by `REQ {ids}`, and the relay passes the spot checks that collect runs on other relays ([collect.md#spot-checks](collect.md#spot-checks)).
+- **NIP-67.** `EOSE` carries the completeness hint: `["EOSE", <sub>, ["finish"]]` when every stored event of the filters was sent, `["more"]` when the answer ended at a `limit` or at `max_limit`; the core knows it from its cursor. A filter with `limit: 0` asks for no stored event: its `EOSE` has two elements and no hint. An old client reads the first two elements. A `created_at` second that holds more matching events than `max_limit` cannot be paged with `until` on any NIP-01 relay: the hint is `more`, and NIP-77 or an export reads such a second whole.
+- **One set for `REQ`, `COUNT` and NIP-77.** The set of a `NEG-OPEN` and the number of a `COUNT` are the events that a `REQ` of the same filters would serve: `full` events, current versions, and the own events for a filter whose `authors` names a signing key. So every id of a NIP-77 set is served by `REQ {ids}`, and the relay passes the spot checks that collect runs on other relays ([collect.md#spot-checks](collect.md#spot-checks)).
 - The live tail carries old events while history runs: a client that wants only new events sets `since`.
 - The NIP-11 document is generated from the effective limits, never written by hand, and follows today's NIP-11: `software` is the URL of the project, `self` is the key that signs the NIP-66 own events, the identity key or the key of `[census.publish] key_file` (absent while no publication is on), `pubkey` or `contact` comes from `[identity] contact` (a `nostr:npub` gives `pubkey`, another URI `contact`; absent when not set), and the answer carries the three CORS headers of the NIP.
 
@@ -1980,7 +1968,7 @@ t      dir  message
   "description": "Read-only archive of this BigBrotr install. Events are served unchanged and verifiable.",
   "software": "https://github.com/BigBrotr/bigbrotr", "version": "0.9.0",
   "self": "d2a94b10…3f7c", "contact": "mailto:ops@example.org",
-  "supported_nips": [1, 11, 42, 45, 50, 67, 70, 77],
+  "supported_nips": [1, 11, 42, 45, 50, 67, 77],
   "limitation": { "max_message_length": 131072, "max_subscriptions": 20, "max_subid_length": 64, "max_limit": 500,
                   "default_limit": 100, "auth_required": true, "restricted_writes": true }
 }
@@ -1988,7 +1976,7 @@ t      dir  message
 
 Exit tests of v0.9: strfry syncs from the archive relay with NIP-77; the relay equals HTTP on 1,000 filters; a `REQ` by the identity key returns the newest 30166 and 10166, byte-equal to the pushed ones; a second installation collects from the archive relay, and its probe gives class `nip77` with no session that ends `violation` or `inconsistent` and no flag `broad filters refused` (`relay::judged_by_collect`): the relay passes the rules that collect applies to every other relay.
 
-<a id="relay-equals-http"></a>**The relay equals HTTP.** `crates/serve/tests/data/filters-1000.jsonl` holds 1,000 lines, each one NIP-01 filter object with a `limit` of at most 500, over the read paths of [Read paths](#read-paths). For a filter, the events the relay sends up to `EOSE` equal, field by field and in order (both by `created_at` descending, then `id` ascending, [Pagination](#pagination)), the first `limit` servable items of `POST /v1/events/query` with the same filter: the items whose event document (`GET /v1/events/{id}`) has a `level` other than `full`, or `marks.deleted`, `marks.vanished`, `marks.expired` or `marks.replaced` true, or, for an anonymous reader in `public` mode, `marks.protected` true, are taken out, and the next pages are read (the cursor) until `limit` items remain or the pages end, so the relay fills its `limit` with servable events as a NIP-01 relay does. The relay's `CLOSED` answers a filter that HTTP refuses (400 or 422; a 503 is asked again), with the prefix `invalid:` for 400 and `blocked:` for 422; a filter with `kinds`, each of them stored `lean` or `meta` by `[collect.kinds]`, gets `CLOSED` `unsupported:` (above), and no HTTP item of it may be at level `full`. Own events, the events whose id is a row of `own_events`, are taken out of the relay's answer: HTTP does not list them ([Own events](#archive-relay)), and the relay adds them only for a filter whose `authors` names a key of the installation. Any other event, also a stored copy signed by a key of the installation, is compared as it is. The held-out check runs on a stack whose collect is stopped, so both reads see the same record ([EXIT v0.9](../EXIT.md#v0.9) row 3).
+<a id="relay-equals-http"></a>**The relay equals HTTP.** `crates/serve/tests/data/filters-1000.jsonl` holds 1,000 lines, each one NIP-01 filter object with a `limit` of at most 500, over the read paths of [Read paths](#read-paths). For a filter, the events the relay sends up to `EOSE` equal, field by field and in order (both by `created_at` descending, then `id` ascending, [Pagination](#pagination)), the first `limit` servable items of `POST /v1/events/query` with the same filter: the items whose event document (`GET /v1/events/{id}`) has a `level` other than `full`, or `marks.replaced` true, are taken out, and the next pages are read (the cursor) until `limit` items remain or the pages end, so the relay fills its `limit` with servable events as a NIP-01 relay does. The relay's `CLOSED` answers a filter that HTTP refuses (400 or 422; a 503 is asked again), with the prefix `invalid:` for 400 and `blocked:` for 422; a filter with `kinds`, each of them stored `lean` or `meta` by `[collect.kinds]`, gets `CLOSED` `unsupported:` (above), and no HTTP item of it may be at level `full`. Own events, the events whose id is a row of `own_events`, are taken out of the relay's answer: HTTP does not list them ([Own events](#archive-relay)), and the relay adds them only for a filter whose `authors` names a key of the installation. Any other event, also a stored copy signed by a key of the installation, is compared as it is. The held-out check runs on a stack whose collect is stopped, so both reads see the same record ([EXIT v0.9](../EXIT.md#v0.9) row 3).
 
 **The NIP-77 cap.** A `NEG-OPEN` over the cap gets `NEG-ERR` with the text `blocked: <n> records, limit <cap>; narrow the filter` and the cap as its 4th element, so a person and a program read the cap of the server from the answer. The cap is a constant ([config.md#constants](config.md#constants)); the harden phase lowers it when 16 sessions at the cap do not fit the serve share of the smallest memory ([EXIT v0.9](../EXIT.md#v0.9) row 5).
 
