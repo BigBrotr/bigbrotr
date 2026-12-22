@@ -493,7 +493,7 @@ installation, and every reader gets it as it is stored, with the mark.
 The operator of this installation: Example Observatory, ops@example.org
 ```
 
-  The kinds and levels come from `kinds`; when `marked` of `/v1/meta` is `lean` or `meta`, the paragraph on deletion requests ends "From the day it is marked, its content is not kept" ([config.md#marked](config.md#marked)); the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
+  The kinds and levels come from `kinds`; when `marked` of `/v1/meta` is `lean` or `meta`, the paragraph on deletion requests ends "Its content is not kept once the day on which it was marked has closed; an event marked before this rule was set can still be whole" ([config.md#marked](config.md#marked)); the last line is `[identity]` and is not printed when none is set. The project handles no removal requests ([product.md#out-of-scope](product.md#out-of-scope)); the contact is the operator's.
 
 - **Words.** "events seen", never "all events of this key": the installation sees a part. "expected", with its three conditions said once in the head of the block. "not returned when asked on D", never "deleted from the relay". "still served on D", never "ignored the deletion": a relay may never have received the request.
 - A kind stored `lean` says "counts are exact, content is not kept". A gift-wrap key (`gift_wrap_key`) says "every event of this key is a kind 1059 gift wrap: it is in no author statistic".

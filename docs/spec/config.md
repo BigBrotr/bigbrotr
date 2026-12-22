@@ -425,9 +425,18 @@ An event is **marked** when its author deleted it (a kind 5) or vanished (a kind
 
 - The lower of the two levels holds: with `"7" = "meta"` a marked kind 7 stays at `meta`.
 - The marks, and where and when the event was seen, always stay, so the answers about deletion do not change. The requests themselves (kinds 5 and 62) are never lowered.
-- `maintain` lowers an event when the insert day closes on which it became marked, also an event that was marked already when its first copy came in ([data.md#marked-level](data.md#marked-level)).
-- It is for good: no later copy, import, `refetch` or raised level brings the rest back. Another value of the key acts on the events that become marked from then on; for those marked before there is `bigbrotr prune --marked --to lean|meta` ([Prune](#prune)).
+- `maintain` lowers an event when the insert day closes on which it became marked ([data.md#marked-level](data.md#marked-level)). Until then the event is stored and served whole, also one that was marked already when its first copy came in; longer when the day job is behind.
+- Another value of the key acts on the events that become marked from then on. Those marked before stay whole until `bigbrotr prune --marked --to lean|meta` ([Prune](#prune)).
+- It is for good: no later copy, import, `refetch` or raised level brings the rest back. Only a restore does: it brings back each event as the backup holds it, and a `prune --marked` of after the backup must run again ([deploy.md#restore](deploy.md#restore)).
 - An import takes the value of the installation that imports. An operator who wants the whole record and a public face without the content of marked events runs two installations.
+
+When the rest is gone, counted from the close of that day (start values; [data.md#marked-gone](data.md#marked-gone)):
+
+| From | When |
+|---|---|
+| every page, route, view and export | at once |
+| the disk, and SQL on the table `bigbrotr.events` without `FINAL` | when the month is rewritten: at most 90 days later, or later while there is no room for it (1.4 × the month above the history guard) |
+| the backups | 35 days after that rewrite; a backup with a tag holds it until a newer one takes its place |
 
 Release: v0.5
 
@@ -895,19 +904,28 @@ changes against the running configuration
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
   collect.marked  full → lean                                      bigbrotr.toml:12
-      an event that becomes deleted, vanished or expired from now on loses its content, for good
-      events marked before stay as stored. To lower them: bigbrotr prune --marked --to lean (--dry-run counts them)
+      an event that becomes deleted, vanished or expired from now on loses its content, for good, once the day on which it was marked has closed
+        from the disk up to 90 days later, or later while there is no room for the rewrite; from the backups 35 days after that
+      events marked before stay whole. To lower them: bigbrotr prune --marked --to lean (--dry-run counts them)
 apply   restart collect, maintain: docker compose restart collect maintain
         live sockets close for a few seconds; the gap is fetched again as req
 ```
 
-A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`.
+A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the `apply` line of a change of `marked` names `serve` too, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
 
 Example, what a public installation serves (v0.6):
 
 ```
 public    a reader with no token gets every page and route but status, config and SQL, and the record as it is stored
           events marked deleted, vanished or expired are served with their marks · collect.marked = full: whole
+```
+
+With `marked = "lean"` the second line ends in two more, and with `"meta"` the first of them says `without content, signature and tags`:
+
+```
+          events marked deleted, vanished or expired are served with their marks · collect.marked = lean:
+            without content once the day on which they were marked has closed; whole until then
+            those marked before the key was set: whole until bigbrotr prune --marked --to lean
 ```
 
 Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
@@ -938,7 +956,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back | maintain |
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
-| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain |
+| `marked` | the events that become marked from now on; nothing that was lowered comes back | maintain; from v0.6 also serve |
 | `max_event_size`, `auth` | from now on | collect |
 | `[identity]` | the `User-Agent` and the kind 0 | collect, census |
 | `memory` | new limits for every service | `config env`, then `docker compose up -d` |
@@ -999,7 +1017,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 
 The rewriting forms delete rows with a lightweight delete, or with `--marked` write a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); neither frees space by itself. Every prune writes a `prune_log` action; a partition with a `prune_log` action since its last compaction is compacted by maintain with `OPTIMIZE TABLE … PARTITION … FINAL`, under the same order and free-space rules as every compaction ([data.md#compaction](data.md#compaction)). So space returns after the prune, not when a partition happens to pass a part-count threshold.
 
-`--kind N --to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
+`--kind N --to lean|meta` writes the poorer copy first and then deletes the richer rows, partition by partition under the governor, so a crash between the two steps loses nothing ([data.md#prune](data.md#prune)). The rewrites that return space run under the history guard but never under the collection guard, smallest partition first, and only while free space minus the partition size stays above the engine refusal; each rewrite returns space before the next starts. `--marked` rewrites nothing itself, so it needs only the room of the rows it writes ([data.md#marked-level](data.md#marked-level)). So a full disk is freed by `--before` at once, and by the other forms as soon as free space is above the collection guard. Under it, or with no room for its next partition, a rewrite exits 1 (not enough disk) and changes nothing; one that loses its room between two partitions exits 1 too, with its row `running`, and the next prune or start of maintain with room goes on ([data.md#prune](data.md#prune)). `prune` and `status --why disk` say which forms free space now, and list the partitions that can be dropped now, with their sizes.
 
 `prune` stops (exit 2) when the file still collects what it would delete:
 

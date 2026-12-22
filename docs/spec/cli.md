@@ -1216,6 +1216,7 @@ config     wrote bigbrotr.toml.restored (the file of the backup); compare, then:
 derived    locators: maintain rebuilds them after start
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
+What a prune removed or lowered after that time is back: run those prunes again.
 NIP-66 publishing stays off until you turn it on again.
 ```
 
@@ -1270,7 +1271,8 @@ Type the kind to confirm: 4
 $ ./bigbrotr prune --marked --to lean
 plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
          content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
-frees    as maintain compacts the 61 partitions; backups made before keep the content until 2027-06-22
+gone     from every page, route and view now; from the disk as maintain compacts the 61 partitions (1.9 TB to write, about 5 h 20 min, one at a time)
+         from the backups 35 days after that; a backup with a tag keeps it: bigbrotr backup list
 after    collect.marked = full: events that become marked from now on keep the level of their kind
 Type marked to confirm: marked
 ✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
@@ -1282,7 +1284,7 @@ Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
 
-A rewrite (`--kind`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+A rewrite (`--kind`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 

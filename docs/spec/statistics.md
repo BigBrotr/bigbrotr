@@ -38,7 +38,7 @@ Release: v0.4
 
 **Lock.** The job holds the job lock `day_pass` while it uses the working tables; a rebuild uses them too and holds the same lock ([#rebuild](#rebuild)). The step of each table runs under the job lock of that table ([data.md#postgresql](data.md#postgresql)), which the roll-up of the table also takes ([#roll-up](#roll-up)).
 
-**Failure.** A step that fails sets `state = 'failed'` on its table and keeps its `done_ins`; the steps that come after it in the order of dependencies wait for it, and the other tables go on. `maintain` tries the failed table again at the next check; a failed `author_kind` or `current` is rebuilt instead ([#sum-once](#sum-once)). Its delay grows and the `DerivedLag` alert fires after 24 h ([flow.md#alerts](flow.md#alerts)). A table without a `derived` row is new (a migration added it): `maintain` builds it with a rebuild ([#rebuild](#rebuild)), which creates the row. `marked` is a step with no table of its own: it lowers the marked events ([data.md#marked-level](data.md#marked-level)), and its `derived` row starts at the last closed day.
+**Failure.** A step that fails sets `state = 'failed'` on its table and keeps its `done_ins`; the steps that come after it in the order of dependencies wait for it, and the other tables go on. `maintain` tries the failed table again at the next check; a failed `author_kind` or `current` is rebuilt instead ([#sum-once](#sum-once)). Its delay grows and the `DerivedLag` alert fires after 24 h ([flow.md#alerts](flow.md#alerts)). A table without a `derived` row is new (a migration added it): `maintain` builds it with a rebuild ([#rebuild](#rebuild)), which creates the row. `marked` is a step with no table of its own: it lowers the marked events ([data.md#marked-level](data.md#marked-level)), and its `derived` row, when there is none, starts at the last closed day.
 
 <a id="slices"></a><a id="day-slices"></a><a id="wide-day"></a>**Slices.** The job never holds the keys of a whole day in memory. A slice is a range of `created_at` with at most K rows of day *d*, counted in the tables that the fill reads: the `sightings` rows and the `events` rows of the two counts below together for the day job, the `events` rows alone for a fill that reads only `events` (the rebuild of `kind_day`, `author_kind`, `author_day`, `deletion` or `expiration`); K is the jobs memory divided by 400 B (start value): 4.5 M rows at `memory = "11GB"`, 2.0 M at `"6GB"` (estimates, [#limits](#limits)). One query per record table counts the rows of day *d* per `created_at` hour:
 
@@ -284,7 +284,7 @@ Rebuild of one table:
 
 A rebuild takes two job locks before step 1: the lock of the table, `rebuild:<table>`, and then `day_pass` ([#day-job](#day-job)). `bigbrotr maintain rebuild` exits with an error when another process holds `rebuild:<table>`, and waits for `day_pass` while the day job of `maintain` holds it, with one line that says so; `maintain` starts no day while a rebuild holds `day_pass`. A rebuild asks the go-ahead before each month. A rebuild that stops is started again from step 1. `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month` and the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`) are rebuilt by running the monthly job for every month; `follows`, `relay_list`, `write_relay_span`, `relay_declared`, `relay_list_stats`, `author_cohort`, `author_dist`, `follow_span` and `mutes` by their own step; `gone_month` by its step over every audit month; `relay_census_day` by its day step for every day, as `relay_reach`; `coverage_span` and `coverage_month` by their step ([#coverage](#coverage)) run once over the relays of every closed session that ended on or before D, with `as_of = D`; `relay_reach` by its day step for every day, from `relay_state_log` and `checks`. `rank` is not rebuilt: the next daily run writes it; `rank_runs` and `headline_log` are never rebuilt ([#rank](#rank), [#headline-log](#headline-log)).
 
-**Locators** (`id_index`, `tags`, `by_time`, `by_author`) take steps 1, 3 and 7 directly on the table (after a `TRUNCATE`), and for step 4 one `INSERT ... SELECT` per `created_at` month that reads every row of `events` in the month, with no `ins` limit, because the chain keeps writing the locators during the rebuild (a duplicate row merges away); their `derived` row is used only for `state`. While `state = 'rebuilding'`, a miss in the locator answers "index incomplete", as with an open mark ([data.md#locators](data.md#locators)).
+**Locators** (`id_index`, `tags`, `by_time`, `by_author`) take steps 1, 3 and 7 directly on the table (after a `TRUNCATE`), and for step 4 one `INSERT ... SELECT` per `created_at` month that reads every row of `events` in the month, with no `ins` limit, because the chain keeps writing the locators during the rebuild (a duplicate row merges away); from v0.5 the read for `tags`, and that of a marked day ([data.md#locators](data.md#locators)), has `FINAL`, so a tag that a lowered row left out does not come back ([data.md#marked-gone](data.md#marked-gone)); their `derived` row is used only for `state`. While `state = 'rebuilding'`, a miss in the locator answers "index incomplete", as with an open mark ([data.md#locators](data.md#locators)).
 
 Why per month and in key order: all sightings of an event share its `created_at`, so a month is exact on its own, and a one-pass rebuild of `relay_day` or `author_relay` needed 34 to 40 GB of memory on the test corpus (measured). The pairs of a month of 29.6 M rows, grouped in the order of the `sightings` key, took 64 MiB; with a hash they passed 1.86 GiB (measured, 4 threads).
 
@@ -297,7 +297,7 @@ When a table is rebuilt:
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
-| a restore | every table but `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
+| a restore | every table but `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)); the step `marked` has no table and goes on from the `done_ins` of the backup |
 | `prune --import N` ([data.md#prune](data.md#prune)) | every table but `rank`, `rank_runs` and `headline_log` |
 | a broken part of the table set aside by the engine ([data.md#unclean-stop](data.md#unclean-stop)) | that table |
 | a step of a `sum` table that did not end ([#sum-once](#sum-once)) | `author_kind`, `current` |
@@ -349,7 +349,7 @@ The rule:
 
 1. `maintain` compares the levels of each new `config_log` row with the row before it ([data.md#small-record](data.md#small-record)). For each kind K that is raised and each table that the table above marks for that raise (from `meta`: each table that reads K; from `lean` to `full`: `facet_month` alone), it writes a `level_raise` row (table, K) in state `waiting` ([data.md#postgresql](data.md#postgresql)).
 2. The mark waits while a `refetch` of kind K runs, and until it ends. With no refetch running, it waits one day.
-3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `deletion` holds several kinds per part, and a rebuild is cheaper than a delete mutation (`deletion` about 20 s on the test corpus in one pass, estimate; the sliced form is not measured).
+3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `deletion` holds several kinds per part, and a rebuild is cheaper than a delete mutation (`deletion` about 20 s on the test corpus in one pass, estimate; the sliced form is not measured). From v0.5, with `[collect] marked` below `"full"`, the rebuild of `deletion` lowers the events that it marks for the first time, before it puts its table in place ([data.md#marked-level](data.md#marked-level)).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
 5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
@@ -840,7 +840,7 @@ SELECT toUInt32(least(intDiv(exp, 86400), 4294967295)), kind, pubkey, created_at
 FROM bigbrotr.day_new WHERE exp > 0;          -- readded rows too: this finds stored events, it counts nothing
 ```
 
-The stored events with an `expiration` tag, by the day on which it passes: the step `marked` reads one day of it to find the events that expire with no new row ([data.md#marked-level](data.md#marked-level)). No other table of the record is keyed by that time, and a scan of `tags` of every event each day is the other way to find them. The table is filled whatever `[collect] marked` says, so a later change of the key misses no event. A row whose event a prune removed finds nothing. Needs: any level. Measured on bucket 00: 0.27% of the events have the tag (7,020 of 2,616,019), 70 B per row, so 0.2 B per stored event.
+The stored events with an `expiration` tag, by the day on which it passes: the step `marked` reads one day of it to find the events that expire with no new row ([data.md#marked-level](data.md#marked-level)). No other table of the record is keyed by that time, and a scan of `tags` of every event each day is the other way to find them. The table is filled whatever `[collect] marked` says, so a later change of the key misses no event. A row whose event a prune removed finds nothing. A tag with the value `0`, or with no number, is no expiration, as for the mark ([data.md#current-state](data.md#current-state)). Needs: any level. Measured on bucket 00: 0.27% of the events have the tag (7,020 of 2,616,019), 70 B per row, so 0.2 B per stored event.
 
 Release: v0.5
 
@@ -915,8 +915,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 
 -- input of the step: every competing kind 10002 version, with the created_at of the next one
 WITH v AS (
-  SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.level) AS tags,
-         max(e.level) AS level, min(e.ins) AS ins
+  SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.ver) AS tags,
+         argMax(e.level, e.ver) AS level, min(e.ins) AS ins
   FROM bigbrotr.events AS e WHERE e.kind = 10002
   GROUP BY e.pubkey, e.created_at, e.id),
 a AS (     -- the arrival of a version, as day_new takes it: each pair on its first insert day,
@@ -2452,8 +2452,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 -- after each current step, into follow_span_next, then EXCHANGE TABLES as for follows
 INSERT INTO bigbrotr.follow_span_next
 WITH v AS (
-  SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.level) AS tags,
-         max(e.level) AS level, min(e.ins) AS ins
+  SELECT e.pubkey AS pubkey, e.created_at AS created_at, e.id AS id, argMax(e.tags, e.ver) AS tags,
+         argMax(e.level, e.ver) AS level, min(e.ins) AS ins
   FROM bigbrotr.events AS e WHERE e.kind = 3
   GROUP BY e.pubkey, e.created_at, e.id),
 a AS (     -- the arrival of a version, as day_new takes it: each pair on its first insert day,
