@@ -759,7 +759,7 @@ fn governed_flow(
     );
     flow::Flow {
         governor,
-        steer: flow::Steer::new(summary.pool.credit(), wanted, actors, shares),
+        steer: flow::Steer::new(summary.pool.credit(), wanted, neg, actors, shares),
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
@@ -772,7 +772,6 @@ fn governed_flow(
         dedupe_entries: metrics.dedupe_entries.clone(),
         map_entries: None,
         collect,
-        neg,
     }
 }
 
