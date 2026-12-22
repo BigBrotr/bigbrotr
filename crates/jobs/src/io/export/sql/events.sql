@@ -56,8 +56,8 @@ SELECT
                 GROUP BY pubkey, target) AS r
             ON r.pubkey = v.pubkey AND r.target = v.coordinate
     WHERE v.created_at <= r.asked) AS Bool) AS deletion_requested,
-  -- a value above 2^64 - 1 is saturated: more than 19 digits are never at or before a cut
-  CAST(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2], '^0*[0-9]{1,19}$')
+  -- 0 is no expiration; a value above 2^64 - 1 is saturated: more than 19 digits are never at or before a cut
+  CAST(match(arrayFirst(t -> t[1] = 'expiration', e.tags)[2], '^0*[1-9][0-9]{0,18}$')
     AND toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) <= last_second AS Bool) AS expired,
   CAST((e.pubkey, e.id) IN (
     SELECT v.pubkey, v.id

@@ -8,7 +8,7 @@ One row per relay URL of the registry, with its state at the cut. Files: `relays
 
 | Column | Type | Meaning |
 |---|---|---|
-| `relay_id` | UINTEGER | Registry id of the URL. |
+| `relay_id` | UINTEGER | Registry number of the URL. |
 | `url` | VARCHAR | The URL: canonical form with its path. |
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
 | `network` | VARCHAR | clearnet, tor, i2p, loki, or import for the pseudo relay of an import. |
@@ -28,7 +28,7 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 |---|---|---|
 | `id` | UBIGINT | Session id, never reused. |
 | `url` | VARCHAR | The URL that was asked. |
-| `relay_id` | UINTEGER | Registry id of the URL. |
+| `relay_id` | UINTEGER | Registry number of the URL. |
 | `access` | VARCHAR | anon, or auth after NIP-42 AUTH. |
 | `method` | VARCHAR | live (arrival window), req (REQ walk) or neg (NIP-77). |
 | `filter` | VARCHAR | The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds. |
@@ -38,7 +38,7 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 | `ended` | TIMESTAMP WITH TIME ZONE | When the session ended. |
 | `found` | UBIGINT | Copies or ids found. |
 | `missing` | UBIGINT | neg: ids that the relay announced and did not serve. |
-| `remote_ids` | UBIGINT | neg: size of the set of the relay for the window; 0 for req and live. |
+| `remote_ids` | UBIGINT | neg: size of the set of the relay for the window; NULL for req and live. |
 | `bytes` | UBIGINT | Bytes received in the session. |
 | `messages` | UBIGINT | Relay messages received. |
 | `pages` | UINTEGER | REQ pages or NEG-MSG rounds. |
@@ -58,7 +58,7 @@ One row per spot check: an event id that a relay was asked for again. Files: `sa
 | `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
 | `kind` | USMALLINT | Event kind. |
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
-| `session` | UBIGINT | The session that sampled the id (sessions.id). |
+| `session` | UBIGINT | The session whose spot check asked the id (sessions.id). |
 | `claim` | VARCHAR | Why the id was asked: known, announced, elsewhere or deleted_target. |
 | `outcome` | VARCHAR | What the relay did: served, not_served or not_checkable. |
 | `asked_at` | TIMESTAMP WITH TIME ZONE | The last request for the id, UTC milliseconds. |

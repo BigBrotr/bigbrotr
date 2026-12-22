@@ -53,5 +53,5 @@ WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
                   FROM checks AS c JOIN hosts AS h ON h.host = c.host WHERE c.relay IS NULL),
      latest AS (SELECT * FROM of_relay
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
-SELECT c.relay, c.type, c.checked_at AS "at", c.status, c.reason, c.ms, r.health
+SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health
 FROM latest AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.relay;

@@ -11,6 +11,7 @@ pub mod refusal;
 pub mod relay_state;
 pub mod retry;
 pub mod session;
+mod shell;
 pub mod sign;
 mod time;
 pub mod url;
@@ -20,6 +21,7 @@ pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use shell::shell_word;
 pub use time::unix_ms;
 
 /// SHA-256 of the NIP-01 serialization of an event.

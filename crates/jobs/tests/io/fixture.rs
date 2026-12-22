@@ -202,7 +202,7 @@ pub(crate) fn events() -> Vec<Stored> {
             of(2, NOV + 41, 1984, &[&["p", &"aa".repeat(32)]], "report"),
             "meta",
         ),
-        // expiration: at the last second of the cut, one second later, past 2^64, and no number
+        // expiration: at the last second of the cut, one second later, past 2^64, no number, and 0, which is none
         of(
             2,
             OCT + 1,
@@ -226,6 +226,7 @@ pub(crate) fn events() -> Vec<Stored> {
             "never",
         ),
         of(2, OCT + 4, 1, &[&["expiration", "tomorrow"]], "no number"),
+        of(2, OCT + 13, 1, &[&["expiration", "0"]], "no expiration"),
         // a vanish request to every relay, one to a list and one with no relay
         of(3, OCT + 5, 1, &[], "before").vanished(),
         of(3, OCT + 6, 62, &[&["relay", "ALL_RELAYS"]], "").vanished(),
@@ -468,7 +469,7 @@ pub(crate) async fn empty() -> TempDb {
         ),
         // three starts of collect up to the cut, two with one configuration, and one after it
         format!(
-            "INSERT INTO config_log VALUES \
+            "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES \
              ({}, unhex(repeat('a1', 32)), 'all', '{{\"default\":\"full\"}}'), \
              ({}, unhex(repeat('a1', 32)), 'all', '{{\"default\":\"full\"}}'), \
              ({}, unhex(repeat('b2', 32)), 'all', '{{\"default\":\"full\",\"7\":\"lean\",\"1984\":\"meta\"}}'), \

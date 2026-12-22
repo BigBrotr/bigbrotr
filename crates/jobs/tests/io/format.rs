@@ -154,7 +154,13 @@ fn duckdb_reads_golden() {
                 "{table}"
             );
         }
-        for view in ["bb.event", "bb.sighting", "bb.relay"] {
+        for view in [
+            "bb.event",
+            "bb.sighting",
+            "bb.relay",
+            "bb.relay_check_latest",
+            "bb.spot_check",
+        ] {
             let columns = duckdb(
                 &folder,
                 &format!("SELECT column_name FROM (DESCRIBE {view})"),
@@ -206,6 +212,14 @@ fn duckdb_reads_golden() {
             format!("lean,{}", level("lean")),
             "meta,0".to_owned()
         ]
+    );
+    // only a NIP-77 session has the set of the relay
+    assert_eq!(
+        duckdb(
+            &folder,
+            "SELECT id, method, remote_ids FROM bb.session ORDER BY id"
+        ),
+        ["1,live,NULL", "2,req,NULL", "3,req,NULL", "4,neg,4"]
     );
     // the two checks of the relay a.example are its own and the one of its host; the live bucket is no check of it
     assert_eq!(

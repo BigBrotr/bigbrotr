@@ -188,7 +188,7 @@ pub const TABLES: [Table; 6] = [
         what: "One row per relay URL of the registry, with its state at the cut.",
         monthly: false,
         parquet: &[
-            col("relay_id", "UINTEGER", "Registry id of the URL."),
+            col("relay_id", "UINTEGER", "Registry number of the URL."),
             col("url", "VARCHAR", "The URL: canonical form with its path."),
             RELAY,
             col(
@@ -242,7 +242,7 @@ pub const TABLES: [Table; 6] = [
         parquet: &[
             col("id", "UBIGINT", "Session id, never reused."),
             col("url", "VARCHAR", "The URL that was asked."),
-            col("relay_id", "UINTEGER", "Registry id of the URL."),
+            col("relay_id", "UINTEGER", "Registry number of the URL."),
             col("access", "VARCHAR", "anon, or auth after NIP-42 AUTH."),
             col(
                 "method",
@@ -283,7 +283,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "remote_ids",
                 "UBIGINT",
-                "neg: size of the set of the relay for the window; 0 for req and live.",
+                "neg: size of the set of the relay for the window; NULL for req and live.",
             ),
             col("bytes", "UBIGINT", "Bytes received in the session."),
             col("messages", "UBIGINT", "Relay messages received."),
@@ -328,7 +328,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "session",
                 "UBIGINT",
-                "The session that sampled the id (sessions.id).",
+                "The session whose spot check asked the id (sessions.id).",
             ),
             col(
                 "claim",
@@ -680,12 +680,21 @@ impl Folder {
         }
     }
 
-    pub(super) fn create(root: &Path) -> io::Result<Folder> {
+    /// Takes `root` for one export; `None` when something is there, such as the files of an export that started after
+    /// the check. Of two exports one alone makes the folder of the first table, so one alone writes.
+    pub(super) fn create(root: &Path) -> io::Result<Option<Folder>> {
         fs::create_dir_all(root)?;
-        Ok(Folder {
+        if !Folder::is_free(root)? {
+            return Ok(None);
+        }
+        match fs::create_dir(root.join(TABLES[0].name)) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            made => made?,
+        }
+        Ok(Some(Folder {
             root: root.to_owned(),
             files: Vec::new(),
-        })
+        }))
     }
 
     /// Starts the file `path`, a path below the folder with `/`.

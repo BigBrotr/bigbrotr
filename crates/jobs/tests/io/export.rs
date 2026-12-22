@@ -676,7 +676,8 @@ async fn manifest_last() {
         );
         assert_eq!(code, 2);
         assert!(
-            text.contains(&format!("the folder {} is not empty", out.display())),
+            text.contains(&format!("the folder {} is not empty", out.display()))
+                && !text.contains("delete"),
             "{text}"
         );
         assert_eq!(files(&out), left);
@@ -767,6 +768,14 @@ async fn refusals() {
     assert_eq!(code, 2);
     assert!(
         text.contains(&format!("cannot make the folder {}", out.display())),
+        "{text}"
+    );
+    // an empty folder that is there and takes no file
+    let (code, text) = refusal(export(&db, command(&locked)).await);
+    assert_eq!(code, 2);
+    assert!(
+        text.contains(&format!("cannot make the folder {}", locked.display()))
+            && !text.contains("delete"),
         "{text}"
     );
     let file = dir.join("file");
@@ -1003,6 +1012,236 @@ async fn filters() {
             );
         }
     }
+}
+
+/// The second of a UTC day, by coreutils.
+fn second(day: &str) -> u64 {
+    let out = Command::new("date")
+        .args(["-u", "-d", day, "+%s"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+// Property: the folder of a month holds each session whose window meets the month: the window that a history session
+// covered, or the one that it asked when it covered nothing, so a refusal is in the month that was refused and not in
+// the one after, where `t_from = t_to` lies; and the arrival window of a live session. The end of a window is not in
+// it. A session with no window at all is in the month of its instant, and every session is in the folder with no
+// filter. Source of truth: the months in the comments of this test, from docs/spec/data.md#sessions and
+// docs/spec/collect.md#sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_of_a_month() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    exec(&db, "TRUNCATE TABLE sessions").await;
+    let [oct, nov, dec] = ["2026-10-01", "2026-11-01", "2026-12-01"].map(second);
+    let row = |id: u64,
+               method: &str,
+               status: &str,
+               filter: &str,
+               [t_from, t_to]: [u64; 2],
+               ms: [u64; 2]| {
+        let [started, ended] = ms.map(|ms| format!("fromUnixTimestamp64Milli({ms}, 'UTC')"));
+        format!(
+            "({id}, 1, 'anon', '{method}', '{filter}', {t_from}, {t_to}, {started}, {ended}, 'verified', '{status}')"
+        )
+    };
+    let asked = |since: u64, end: u64| format!("{{\"since\":{since},\"until\":{}}}", end - 1);
+    let walk = |id, status, [since, end]: [u64; 2], covered| {
+        let later = (dec + 86_400) * 1000;
+        row(
+            id,
+            "req",
+            status,
+            &asked(since, end),
+            covered,
+            [later, later + 60_000],
+        )
+    };
+    let live = |id, ms| row(id, "live", "ok", "{}", [0, 0], ms);
+    let rows = [
+        // October
+        walk(101, "ok", [oct, nov], [oct, nov]),
+        walk(102, "refused_auth", [oct, nov], [nov, nov]),
+        live(103, [(nov - 3600) * 1000, nov * 1000]),
+        // November: the third walk stopped, and covered its last eleven days
+        walk(111, "ok", [nov, dec], [nov, dec]),
+        walk(112, "refused_auth", [nov, dec], [dec, dec]),
+        walk(113, "interrupted", [nov, dec], [dec - 11 * 86_400, dec]),
+        live(114, [nov * 1000, nov * 1000]),
+        row(
+            115,
+            "neg",
+            "violation",
+            "{}",
+            [dec - 1, dec - 1],
+            [(dec + 60) * 1000, (dec + 61) * 1000],
+        ),
+        // both: a live session that ended in the first second of November, and the recovery of a gap
+        live(121, [(nov - 3600) * 1000, nov * 1000 + 1]),
+        row(
+            122,
+            "req",
+            "interrupted",
+            &asked(nov - 600, nov + 100),
+            [nov + 100, nov + 100],
+            [(nov + 99) * 1000, (nov + 101) * 1000],
+        ),
+    ];
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, tls, status) \
+             VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+    for (name, since, until, holds) in [
+        (
+            "october",
+            Some("2026-10"),
+            Some("2026-10"),
+            "101,102,103,121,122",
+        ),
+        (
+            "november",
+            Some("2026-11"),
+            Some("2026-11"),
+            "111,112,113,114,115,121,122",
+        ),
+        (
+            "ten-days",
+            Some("2026-11-01"),
+            Some("2026-11-10"),
+            "111,112,114,121,122",
+        ),
+        ("all", None, None, "101,102,103,111,112,113,114,115,121,122"),
+    ] {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            since: since.map(str::to_owned),
+            until: until.map(str::to_owned),
+            ..command(&out)
+        };
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        if has_duckdb() {
+            let ids = "SELECT string_agg(id, ' ' ORDER BY id) FROM bb.session";
+            assert_eq!(duckdb(&out, ids), [holds.replace(',', " ")], "{name}");
+        }
+        assert_eq!(
+            manifest.tables["sessions"].rows,
+            count(holds.split(',').count()),
+            "{name}"
+        );
+    }
+}
+
+// Property: two exports to one target never spoil each other: one writes the whole folder, the other exits 2, whether
+// the folder was complete before it wrote or both run at one time, and its text tells nobody to delete the folder.
+// Source of truth: `sha256sum` and the list of the files of the export that ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_exports_one_target() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let refused = |done, out: &Path| {
+        let (code, text) = refusal(done);
+        assert_eq!(code, 2, "{text}");
+        let says = format!("the folder {} is not empty", out.display());
+        assert!(text.contains(&says) && !text.contains("delete"), "{text}");
+    };
+
+    // the second one starts and ends between the plan of the first and its first file
+    let out = dir.join("in-turn");
+    let run = Run {
+        job: Job {
+            store: db.store(),
+            postgres_url: &db.postgres_url(),
+            disk_free_min: DiskFreeMin::Bytes(1),
+        },
+        version: "0.4.0",
+        commit: "3f9c2ab",
+        now_ms: NOON,
+    };
+    let mut complete = Vec::new();
+    let first = command(&out)
+        .run(run, &mut |said| {
+            if matches!(said, Said::Plan(_)) {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current()
+                        .block_on(export(&db, command(&out)))
+                        .unwrap();
+                });
+                complete = files(&out);
+            }
+        })
+        .await;
+    refused(first.map(|m| (m, String::new())), &out);
+    assert!(complete.contains(&"MANIFEST.json".to_owned()));
+    assert_eq!(files(&out), complete);
+    sums_hold(&out);
+    valid(&out);
+
+    let out = dir.join("at-once");
+    let (a, b) = tokio::join!(export(&db, command(&out)), export(&db, command(&out)));
+    let (won, lost) = if a.is_ok() { (a, b) } else { (b, a) };
+    won.unwrap();
+    refused(lost, &out);
+    assert_eq!(files(&out), complete);
+    sums_hold(&out);
+}
+
+// Property: a person can paste the command that `next time` prints: the path and the URL are one word each, and the
+// shell runs nothing that stands in them. Source of truth: `sh`, which splits the text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn next_time_is_pasted() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let url = "wss://h.example/$(id);x&y";
+    exec(
+        &db,
+        &format!(
+            "INSERT INTO relays VALUES (9, '{url}', 'clearnet', 1, 1, 0, fromUnixTimestamp64Milli({}), 'seed')",
+            i64::from(CUT) * 86_400_000
+        ),
+    )
+    .await;
+    let out = dir.join("it's a folder");
+    let cmd = ExportCmd {
+        relay: Some(url.to_owned()),
+        kinds: vec![1, 5],
+        ..command(&out)
+    };
+    let (_, said) = export(&db, cmd).await.unwrap();
+    let next = said.split_once("next time:\n").unwrap().1;
+    let script = format!(
+        "bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{}",
+        next.replace("<DIR>", "new")
+    );
+    let words = Command::new("sh").args(["-c", &script]).output().unwrap();
+    let base = out.join("MANIFEST.json");
+    assert_eq!(
+        String::from_utf8(words.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "export",
+            "--after",
+            base.to_str().unwrap(),
+            "--out",
+            "new",
+            "--kinds",
+            "1,5",
+            "--relay",
+            url
+        ],
+        "{next}"
+    );
 }
 
 // Property: the cut of a folder is the one of its plan: a day that closes while the export runs, with rows of that

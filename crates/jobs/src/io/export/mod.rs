@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::thousands;
-use bigbrotr_core::url;
+use bigbrotr_core::{shell_word, url};
 use bigbrotr_store::governor::{self, Bulk};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -144,10 +144,12 @@ impl ExportCmd {
         if self.dry_run {
             return Ok(None);
         }
-        let folder = Folder::create(&self.out).map_err(|e| Error::Refused {
-            reason: format!("cannot make the folder {}: {e}", self.out.display()),
-            fix: "give --out a folder that this user can write".to_owned(),
-        })?;
+        let folder = Folder::create(&self.out)
+            .map_err(|e| Error::Refused {
+                reason: format!("cannot make the folder {}: {e}", self.out.display()),
+                fix: "give --out a folder that this user can write".to_owned(),
+            })?
+            .ok_or_else(|| not_empty(&self.out))?;
         let mut work = Work {
             job,
             folder,
@@ -507,14 +509,21 @@ fn month(partition: &str) -> Option<(String, u64, u64)> {
 fn free(out: &Path) -> Result<(), Error> {
     match Folder::is_free(out) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(Error::Refused {
-            reason: format!("the folder {} is not empty", out.display()),
-            fix: "give --out a new folder; one with no MANIFEST.json is an export that stopped: delete it".to_owned(),
-        }),
+        Ok(false) => Err(not_empty(out)),
         Err(e) => Err(Error::Refused {
             reason: format!("cannot read {}: {e}", out.display()),
             fix: "give --out a folder that this user can read and write".to_owned(),
         }),
+    }
+}
+
+/// The text never tells to delete the folder: another export can be writing it.
+fn not_empty(out: &Path) -> Error {
+    Error::Refused {
+        reason: format!("the folder {} is not empty", out.display()),
+        fix: format!(
+            "give --out a new folder; one with no {MANIFEST} is an export that still runs, or one that stopped"
+        ),
     }
 }
 
@@ -676,7 +685,7 @@ impl fmt::Display for Said<'_> {
                 writeln!(
                     f,
                     "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
-                    out.join(MANIFEST).display(),
+                    shell_word(&out.join(MANIFEST).to_string_lossy()),
                     flags(&manifest.filter)
                 )
             }
@@ -771,7 +780,7 @@ fn flags(filter: &Filter) -> String {
         }
     }
     if let Some(url) = &filter.relay {
-        flags.push_str(&format!(" --relay {url}"));
+        flags.push_str(&format!(" --relay {}", shell_word(url)));
     }
     flags
 }

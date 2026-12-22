@@ -30,6 +30,16 @@ const HISTORY: &str =
 /// (docs/spec/collect.md#live, "The session of a recovery"). Among `req` rows, the exact complement of [`HISTORY`].
 const RECOVERY: &str = "method = 'req' AND toInt128(t_to) * 1000 > toUnixTimestamp64Milli(started)";
 
+/// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
+/// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
+/// (docs/spec/data.md#sessions). JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes both as
+/// JSON integers. A filter without them leaves the empty written window: a parse error never opens a window from 0.
+pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('Int64', 'UInt64') \
+       AND JSONType(filter, 'until') IN ('Int64', 'UInt64') \
+       AND ifNull(JSONExtract(filter, 'since', 'Nullable(UInt64)') <= JSONExtract(filter, 'until', 'Nullable(UInt64)'), 0), \
+     (JSONExtractUInt(filter, 'since'), least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1), \
+     (t_from, t_to))";
+
 /// The bytes served counts the sessions that ended in this span before the read (rule 3).
 const SERVED_MS: i64 = 86_400_000;
 
@@ -87,45 +97,10 @@ struct HeldRow {
 pub struct HistoryEnd {
     pub method: Method,
     pub status: Status,
-    /// The written window; when it is empty, `[since, until + 1)` of `filter`, the window the session asked.
+    /// The window that [`ASKED`] gives.
     pub asked: Window,
     /// When it ended, Unix seconds.
     pub ended: u64,
-}
-
-/// One row of the statement of `history_ends`.
-struct EndRow {
-    method: u8,
-    status: u8,
-    t_from: u64,
-    t_to: u64,
-    since: Option<u64>,
-    until: Option<u64>,
-    ended_ms: i64,
-}
-
-impl EndRow {
-    /// The asked window: the written one, else the filter's, else the written empty one; false only in the last case,
-    /// which the caller counts: collect writes `since` and `until` into the filter of each history session.
-    fn asked(&self) -> (Window, bool) {
-        let written = Window {
-            t_from: self.t_from,
-            t_to: self.t_to,
-        };
-        if !written.is_empty() {
-            return (written, true);
-        }
-        match (self.since, self.until) {
-            (Some(t_from), Some(until)) if t_from <= until => (
-                Window {
-                    t_from,
-                    t_to: until.saturating_add(1),
-                },
-                true,
-            ),
-            _ => (written, false),
-        }
-    }
 }
 
 impl Store {
@@ -294,26 +269,20 @@ impl Store {
 
     /// The closed `req` and `neg` sessions of `relay` that ended at or after `since` and are not a live recovery
     /// (docs/spec/collect.md#live, "The session of a recovery"), in the order of their end: what the rules "3 in a row"
-    /// and "Depth limit" read since the last probe (docs/spec/collect.md#spot-checks). A session that covers nothing
-    /// gives the window of its `filter`, `[since, until + 1)` of a filter that collect writes with both members as JSON
-    /// integers; a row with neither a written window nor such a filter keeps its empty written window, counted in one
-    /// log line, so it never claims a window from 0. The statement reads the rows of one relay, by the key of
-    /// `sessions`.
+    /// and "Depth limit" read since the last probe (docs/spec/collect.md#spot-checks). The rows whose window [`ASKED`]
+    /// does not know are counted in one log line: collect writes `since` and `until` into the filter of each history
+    /// session. The statement reads the rows of one relay, by the key of `sessions`.
     pub async fn history_ends(
         &self,
         relay: RelayId,
         since: SystemTime,
     ) -> Result<Vec<HistoryEnd>, Error> {
-        type Raw = (u8, u8, u64, u64, Option<u64>, Option<u64>, i64);
+        type Raw = (u8, u8, u64, u64, i64);
         let rows: Vec<Raw> = self
             .clickhouse()
             .query(&format!(
-                "SELECT toUInt8(method), toUInt8(status), t_from, t_to, \
-                   if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
-                     JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL), \
-                   if(JSONType(filter, 'until') IN ('Int64', 'UInt64'), \
-                     JSONExtract(filter, 'until', 'Nullable(UInt64)'), NULL), \
-                   toUnixTimestamp64Milli(ended) AS ended_ms \
+                "WITH {ASKED} AS asked \
+                 SELECT toUInt8(method), toUInt8(status), asked.1, asked.2, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL WHERE relay = ? AND {HISTORY} AND status != 'open' AND ended_ms >= ? \
                  ORDER BY ended_ms, id"
             ))
@@ -324,34 +293,25 @@ impl Store {
             .map_err(ch_error("read the history ends of a relay"))?;
         let mut out = Vec::with_capacity(rows.len());
         let mut bad = 0_usize;
-        for (method, status, t_from, t_to, since, until, ended_ms) in rows {
-            let r = EndRow {
-                method,
-                status,
-                t_from,
-                t_to,
-                since,
-                until,
-                ended_ms,
-            };
+        for (method, status, t_from, t_to, ended_ms) in rows {
             // The statement reads only the two methods (`req` 2, `neg` 3) and closed statuses.
-            let method = match r.method {
+            let method = match method {
                 2 => Method::Req,
                 3 => Method::Neg,
                 _ => continue,
             };
-            let Ok(status) = Status::try_from(r.status) else {
+            let Ok(status) = Status::try_from(status) else {
                 continue;
             };
-            let (asked, read) = r.asked();
-            if !read {
+            let asked = Window { t_from, t_to };
+            if asked.is_empty() {
                 bad += 1;
             }
             out.push(HistoryEnd {
                 method,
                 status,
                 asked,
-                ended: u64::try_from(r.ended_ms.div_euclid(1000)).unwrap_or(0),
+                ended: u64::try_from(ended_ms.div_euclid(1000)).unwrap_or(0),
             });
         }
         if bad > 0 {

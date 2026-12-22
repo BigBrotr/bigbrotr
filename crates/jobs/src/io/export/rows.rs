@@ -1,6 +1,7 @@
 //! The reads of a table of the folder: the statement that cuts its rows into files, and the one that gives the rows of
 //! a file (docs/spec/data.md#export).
 
+use bigbrotr_store::coverage::ASKED;
 use clickhouse::Row;
 use serde::Deserialize;
 use serde_json::Value;
@@ -283,6 +284,7 @@ impl Source {
         };
         let once = if self.twice { "LIMIT 1 BY {{key}}" } else { "" };
         sql.replace("{{rows}}", self.rows)
+            .replace("{{asked}}", ASKED)
             .replace("{{entered}}", entered)
             .replace("{{once}}", once)
             .replace("{{key}}", &self.names())

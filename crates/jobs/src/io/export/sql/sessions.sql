@@ -1,9 +1,11 @@
--- The closed sessions whose window overlaps the filter and which ended up to a cut (docs/spec/api.md#export): the
--- `created_at` window of a history session, both ends included, and the arrival window of a live one. A session that
--- covers nothing (`t_from = t_to`) says that the relay was asked, so it is a row too.
+-- The closed sessions whose window overlaps the filter and which ended up to a cut (docs/spec/data.md#export).
+-- `seconds` is the window, its end excluded: the arrival of a live session, the `created_at` window of another one.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+    AS urls,
+  if(s.method = 'live',
+     (toUInt64(toUnixTimestamp(s.started)), toUInt64(intDiv(toUnixTimestamp64Milli(s.ended) + 999, 1000))),
+     {{asked}}) AS seconds
 SELECT
   s.relay AS k1, toInt8(s.method) AS k2, s.id AS k3,
   256 + length(s.filter) + 72 * length(s.unserved) + 32 * length(mapKeys(s.rejected)) AS weight,
@@ -21,7 +23,7 @@ SELECT
   s.ended AS ended,
   s.found AS found,
   s.missing AS missing,
-  s.remote_ids AS remote_ids,
+  if(s.method = 'neg', s.remote_ids, NULL) AS remote_ids,
   s.bytes AS bytes,
   s.messages AS messages,
   s.pages AS pages,
@@ -33,8 +35,8 @@ SELECT
 FROM sessions AS s FINAL
 WHERE s.status != 'open'
   AND toUInt16(toDate(s.ended, 'UTC')) BETWEEN {first_ins:UInt16} AND {as_of:UInt16}
-  AND if(s.method = 'live', toUInt64(toUnixTimestamp(s.started)), s.t_from) <= {to:UInt64}
-  AND if(s.method = 'live', toUInt64(toUnixTimestamp(s.ended)), s.t_to) >= {from:UInt64}
+  -- the window starts in the filter, or the filter in the window: so an empty window counts where it lies
+  AND seconds.1 <= {to:UInt64} AND (seconds.1 >= {from:UInt64} OR seconds.2 > {from:UInt64})
   AND ({relay:UInt32} = 0
        OR s.relay IN (SELECT id FROM relays
                       WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32}))
