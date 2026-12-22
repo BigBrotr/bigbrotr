@@ -192,8 +192,9 @@ fn not_an_object() {
 }
 
 // Property: two filters that ask the same have one canonical JSON whatever the order of their keys and values, the
-// spelling of their references or their repeats, and `parse` of the canonical JSON gives the filter again. Source of
-// truth: the hand-written canonical text below (keys in byte order, RFC 8785 style sorting of the members).
+// spelling of their references, their repeats or their page size, and `parse` of the canonical JSON gives the filter
+// again with the default page size. Source of truth: the hand-written canonical text below (keys in byte order, RFC
+// 8785 style sorting of the members) and docs/spec/api.md#arrival (one filter hash for `limit=2` and `limit=500`).
 #[test]
 fn canonical_json() {
     let a = parsed(&json!({
@@ -217,7 +218,7 @@ fn canonical_json() {
     assert_eq!(
         a.canonical(),
         format!(
-            r##"{{"#t":["bitcoin","nostr"],"authors":["{}","{}"],"kinds":[1,7],"limit":20,"order":"created","relay":"wss://relay.example.com"}}"##,
+            r##"{{"#t":["bitcoin","nostr"],"authors":["{}","{}"],"kinds":[1,7],"order":"created","relay":"wss://relay.example.com"}}"##,
             hex64(1),
             hex64(2)
         )
@@ -225,15 +226,22 @@ fn canonical_json() {
     assert_eq!(a.hash(), b.hash());
     assert_eq!(
         parsed(&serde_json::from_str(&a.canonical()).unwrap_or_default()),
-        a
+        Filter {
+            limit: DEFAULT_LIMIT,
+            ..a.clone()
+        }
     );
 
-    // the limit and the order are part of the filter: another page size is another filter
-    let c = parsed(
-        &json!({ "kinds": [1, 7], "authors": [hex64(1), hex64(2)], "#t": ["bitcoin", "nostr"],
-        "relay": "wss://relay.example.com", "limit": 21 }),
-    );
-    assert_ne!(a.hash(), c.hash());
+    // the page size is no part of the filter, the order is
+    let page = |limit: u16, order: &str| {
+        parsed(
+            &json!({ "kinds": [1, 7], "authors": [hex64(1), hex64(2)], "#t": ["bitcoin", "nostr"],
+            "relay": "wss://relay.example.com", "limit": limit, "order": order }),
+        )
+    };
+    assert_eq!(a.hash(), page(500, "created").hash());
+    assert_eq!(a.canonical(), page(0, "created").canonical());
+    assert_ne!(a.hash(), page(20, "arrival").hash());
 
     let addr = parsed(
         &json!({ "addresses": [format!("30023:{}:a:b", hex64(3))], "since": 5, "until": 9,
@@ -242,7 +250,7 @@ fn canonical_json() {
     assert_eq!(
         addr.canonical(),
         format!(
-            r#"{{"addresses":["30023:{}:a:b"],"limit":100,"order":"arrival","search":"x","since":5,"until":9}}"#,
+            r#"{{"addresses":["30023:{}:a:b"],"order":"arrival","search":"x","since":5,"until":9}}"#,
             hex64(3)
         )
     );

@@ -2,7 +2,7 @@
 //! docs/spec/security.md#input-limits), and its canonical JSON, which the hash of a cursor reads
 //! (docs/spec/api.md#pagination).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use bigbrotr_core::nip19::{self, Coordinate, Input};
@@ -95,8 +95,9 @@ impl fmt::Display for FieldError {
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
     /// `limit`), NIP-50 (`search`) and the extensions of this core (`addresses`, `relay`, `order`): the keys of the
-    /// canonical JSON, so `parse(canonical(f))` gives `f` again. An unknown or repeated key, a value of the wrong form,
-    /// a list over its limit or an empty list is `400 invalid-filter`, with one entry per field.
+    /// canonical JSON and `limit`, so `parse(canonical(f))` gives `f` again with the default page size. An unknown or
+    /// repeated key, a value of the wrong form, a list over its limit or an empty list is `400 invalid-filter`, with
+    /// one entry per field.
     pub fn parse(json: &[u8]) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
@@ -114,13 +115,12 @@ impl Filter {
             ..Filter::default()
         };
         let mut errors = Vec::new();
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
         for (key, value) in &entries.0 {
-            if seen.contains(&key.as_str()) {
+            if !seen.insert(key.as_str()) {
                 errors.push(FieldError::new(key, "given twice"));
                 continue;
             }
-            seen.push(key.as_str());
             if let Err(reason) = filter.set(key, value) {
                 errors.push(FieldError::new(key, reason));
             }
@@ -240,8 +240,9 @@ impl Filter {
         }
     }
 
-    /// The canonical JSON of the filter: keys in byte order, each list sorted with no repeat, the limit and the order
-    /// always written, an empty list or an absent value left out. The cursor binds a page to its hash.
+    /// The canonical JSON of the rows that the filter selects: keys in byte order, each list sorted with no repeat, the
+    /// order always written, an empty list or an absent value left out. The page size is no part of it: a walk may
+    /// change `limit` and keep its cursor (docs/spec/api.md#arrival). The cursor binds a page to its hash.
     pub fn canonical(&self) -> String {
         let mut f = self.clone();
         f.normalize();
@@ -286,7 +287,6 @@ impl Filter {
             map.insert("search".into(), Value::from(search.as_str()));
         }
         map.insert("order".into(), Value::from(f.order.as_str()));
-        map.insert("limit".into(), Value::from(f.limit));
         // serde_json's map is a BTreeMap here (no preserve_order): the keys come out in byte order.
         Value::Object(map).to_string()
     }

@@ -39,7 +39,7 @@ pub struct Filter {
     pub addresses: Vec<Coordinate>,           // naddr1 or kind:pubkey:d at the edge; the current version
     pub authors: Vec<PubKey>,                 // hex, npub1 or nprofile1 at the edge; at most 1,000
     pub kinds: Vec<u16>,
-    pub tags: BTreeMap<char, Vec<String>>,    // single-letter tags only, as NIP-01; at most 1,000 values
+    pub tags: BTreeMap<char, Vec<String>>,    // single-letter tags only, as NIP-01; at most 1,000 values and 128 KiB
     pub since: Option<u64>,                   // created_at, seconds, inclusive
     pub until: Option<u64>,                   // created_at, seconds, inclusive
     pub relay: Option<RelayUrl>,              // extension: only events seen on this relay
@@ -56,6 +56,8 @@ pub struct Page<T> {
 }
 impl Query { pub async fn events(&self, f: &Filter, after: Option<&Cursor>, b: Budget) -> Result<Page<Event>, ReadError>; }
 ```
+
+The values of one tag go to ClickHouse as one query parameter, a form field of at most 131,072 bytes (`http_max_field_value_size`, the default of the engine) once escaped: a tag whose values pass it gets `400 invalid-filter` naming the tag. A statement with parameters is a multipart form, and its own text is such a field too (measured on 26.8.59: "Field value too long" for 1,000 ids and 1,000 authors as literals).
 
 The core applies the read rules on every surface: "index incomplete" instead of "not found" while an insert day is marked for rebuild; deletion (NIP-09), vanish (NIP-62) and expiry (NIP-40) marks at read time; storage levels as `null` fields; the four presence words with their proofs ([Presence](#presence)); the denominator of every count that depends on what was asked ([Denominators](#denominators)). The crate boundary is in [code.md](code.md#interfaces).
 
@@ -321,7 +323,7 @@ Every list is a page:
 { "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "missing": {}, "next": "eyJrIjpb…" , "plan": "events_key", "as_of_ms": 1796812937104 }
 ```
 
-- `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
+- `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. The canonical JSON leaves out `limit`: a walk may change its page size and keep its cursor ([Following new data](#arrival)). Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
 - A cursor sent with another filter gets `400 cursor-filter-mismatch`.
 - Fixed order per object: events by (`created_at` DESC, `id` ASC), or with `order=arrival` by (insert epoch ASC, `id` ASC); sightings by (`first_seen` ASC, relay URL ASC); relays by the `sort` parameter, then URL; checks and sessions by time DESC.
 - `limit`: default 100, maximum 500.

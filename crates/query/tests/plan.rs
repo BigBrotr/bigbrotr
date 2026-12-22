@@ -21,6 +21,8 @@ const T0: u64 = 1_796_000_000;
 const A1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+/// The author of the 1,000 addresses of `limits_run`.
+const A5: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 /// The first 8 bytes of A1: one `by_author` prefix and one `by_time` prefix for two authors.
 const A4: &str = "1111111111111111999999999999999999999999999999999999999999999999";
 /// Two ids with one 8-byte prefix and one `created_at`: one `id_index` group.
@@ -518,9 +520,10 @@ async fn paths_equal_direct() {
 }
 
 // Property: each page item has the fields of its level, `as_of_ms` and `plan` are on every page, and the boundary
-// cases of a page answer without an error: `limit` 0, no match, an unknown relay (404), and the shapes that this build
-// does not read (`422` or `400` naming the field, before any read). Source of truth: docs/spec/api.md#conventions
-// (storage level), #pagination and #read-paths.
+// cases of a page answer without an error: `limit` 0, no match, an unknown relay (404), the shapes that this build
+// does not read (`422` or `400` naming the field, before any read), a cursor of another filter (`400`), and a cursor
+// taken with another page size (the rest of the walk). Source of truth: docs/spec/api.md#conventions (storage level),
+// #pagination, #arrival and #read-paths, and a direct query over `events`.
 #[tokio::test]
 async fn pages_and_refusals() {
     let db = fixture().await;
@@ -630,11 +633,30 @@ async fn pages_and_refusals() {
         .await,
         Err(ReadError::CursorFilterMismatch)
     ));
+    // the same filter with another page size takes the cursor (docs/spec/api.md#arrival: limit=2, then limit=500)
+    let rest = q
+        .events(
+            &filter(r#"{"kinds": [1], "limit": 500}"#),
+            Some(&next),
+            Budget::OPERATOR,
+        )
+        .await
+        .unwrap();
+    let all = direct(&db, "kind = 1").await;
+    assert_eq!(
+        rest.items
+            .into_iter()
+            .map(|e| e.event.id)
+            .collect::<Vec<_>>(),
+        all[2..]
+    );
 }
 
 // Property: a filter with every list at its limit (1,000 values each, 64-character tag values) and `limit` 500 runs
-// on each path it takes, inside the statement limits of the engine, and gives the ids of the direct query. Source of
-// truth: docs/spec/security.md#input-limits and a direct query over `events`.
+// on each path it takes, inside the statement limits of the engine and the operator budget, and gives the ids of the
+// direct query; 1,000 addresses give the current version of each. Source of truth: docs/spec/security.md#input-limits,
+// a direct query over `events`, and the versions of the fixture under docs/spec/data.md#current-state (the newest
+// version of each `d` that is no more than a day after its first sighting).
 #[tokio::test]
 async fn limits_run() {
     let db = fixture().await;
@@ -710,6 +732,52 @@ async fn limits_run() {
         assert_eq!(page.plan, *plan);
         let got: Vec<String> = page.items.into_iter().map(|e| e.event.id).collect();
         assert_eq!(got, expected, "{plan:?}");
+    }
+
+    // 1,000 addresses of one author, each with an older version, the first 10 with a version from the future: the
+    // current version of each, read under the budget, walked in two pages, with a tag of the filter too
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 30023, unhex('{A5}'), {T0} + created, SHA256(concat(toString(created), 'v')), \
+             unhex(repeat('00', 64)), [['d', concat('d', toString(number % 1000))], ['t', 'x']], 'x', 1, 'full', {INS} \
+             FROM (SELECT number, multiIf(number < 1000, 1000 + number, number < 2000, number - 1000, \
+             400000 + number) AS created FROM numbers(2010))"
+        ),
+    )
+    .await;
+    // seen half a second after it was made, but the versions from the future at T0
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(if(created_at > {T0} + 300000, \
+             {T0} * 1000, created_at * 1000 + 500))), {INS}, kind FROM events WHERE pubkey = unhex('{A5}')"
+        ),
+    )
+    .await;
+    let expected = direct(
+        &db,
+        &format!(
+            "pubkey = unhex('{A5}') AND created_at BETWEEN {} AND {}",
+            T0 + 1000,
+            T0 + 1999
+        ),
+    )
+    .await;
+    assert_eq!(expected.len(), 1_000);
+    let list: Vec<String> = (0..1_000).map(|i| format!("\"30023:{A5}:d{i}\"")).collect();
+    for extra in ["", r##", "#t": ["x"]"##] {
+        let f = filter(&format!(
+            r#"{{"addresses": [{}], "limit": 500{extra}}}"#,
+            list.join(", ")
+        ));
+        let (ids, plan) = walk(&q, &f).await;
+        assert_eq!(plan, Plan::Address);
+        assert_eq!(ids, expected, "{extra}");
+        let count = q.count(&f, Budget::OPERATOR).await.unwrap();
+        assert_eq!(count.count, 1_000);
     }
 }
 

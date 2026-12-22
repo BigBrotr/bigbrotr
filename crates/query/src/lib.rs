@@ -79,7 +79,7 @@ pub struct Query {
 
 impl Query {
     /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
-    /// `reader` the other paths, until the store opens a read door of its own to this crate (#2196).
+    /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
     /// `coordination` reads the marks of `marked_day`.
     pub async fn new(
         store: Store,

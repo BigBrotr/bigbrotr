@@ -32,9 +32,10 @@ fn refused(text: &str) -> String {
 }
 
 // Property: a cursor gives its position only to the filter it was made for: filter B gets `400
-// cursor-filter-mismatch` with a cursor of filter A, and A written with its keys and values in another order gets the
-// position. Source of truth: docs/spec/api.md#pagination (the cursor carries the hash of the canonical JSON of the
-// filter) and docs/spec/security.md#input-limits.
+// cursor-filter-mismatch` with a cursor of filter A, and A written with its keys and values in another order, or with
+// another page size, gets the position. Source of truth: docs/spec/api.md#pagination (the cursor carries the hash of
+// the canonical JSON of the filter), docs/spec/api.md#arrival (`limit=2`, then `limit=500` with its cursor) and
+// docs/spec/security.md#input-limits.
 #[test]
 fn bound_to_filter() {
     let a = filter(json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10 }));
@@ -45,18 +46,19 @@ fn bound_to_filter() {
     let text = Cursor::after(&a, key()).to_string();
     let cursor = Cursor::parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(cursor.key(&a_reordered).ok(), Some(key()));
+    let a_500 = filter(json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 500, "since": 10 }));
+    assert_eq!(cursor.key(&a_500).ok(), Some(key()));
     assert!(matches!(
         cursor.key(&b),
         Err(ReadError::CursorFilterMismatch)
     ));
     assert_eq!(cursor.key(&b).err().map(|e| e.problem().status), Some(400));
 
-    // every field of a filter is part of it, the page size too
+    // every field of a filter that selects rows is part of it, the order too
     for other in [
         json!({ "kinds": [1], "#t": ["nostr"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#t": ["nostr", "x"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#r": ["nostr"], "limit": 20, "since": 10 }),
-        json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 21, "since": 10 }),
         json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "order": "arrival" }),
         json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "until": 99 }),
     ] {
