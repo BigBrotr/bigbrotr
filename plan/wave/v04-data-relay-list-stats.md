@@ -14,5 +14,5 @@ Depends on: #695, #696, v04-schema-questions
 **Acceptance**
 - [ ] `relay_list_stats_equals_direct`: a fixture with five lists (markers `read`, `write` and none; an alias URL; a URL of no relay; a relay that is `down`; a `dormant` relay; a list with no URL, size 0 from `current`); every row of the five classes equals a direct query on the kind 10002 winners, `relays` and the registry state
 - [ ] `relay_list_stats::active_share`: of three authors active in the last ended month, the two with a list count under `listed` and one under `not_listed`; a gift-wrap key is in neither
-- [ ] `relay_declared_counts_authors`: on the fixture of `stats::relay_declared` of #696, `authors_seen` is the authors seen on the relay and `declared_authors` those of them whose current list names it, any marker; an author with only a kind 4 event on the relay is in neither
+- [ ] `relay_declared_counts_authors`: on the fixture of `stats::relay_declared` of #696, `authors_seen` is the authors seen on the relay and `declared_authors` those of them whose current list names it, any marker; a key with only kind 1059 events on the relay is in neither
 - [ ] `relay_list_stats::swapped_whole`: after a new kind 10002 version that drops a relay, the next step gives the new counts and no row of the old table stays

@@ -342,13 +342,13 @@ A table added later that reads tags or content from `day_new` joins the first tw
 
 The rule:
 
-1. `maintain` compares the levels of each new `config_log` row with the row before it ([data.md#small-record](data.md#small-record)). For each kind K raised from `meta` and each table marked in the table above, it writes a `level_raise` row (table, K) in state `waiting` ([data.md#postgresql](data.md#postgresql)).
+1. `maintain` compares the levels of each new `config_log` row with the row before it ([data.md#small-record](data.md#small-record)). For each kind K that is raised and each table that the table above marks for that raise (from `meta`: each table that reads K; from `lean` to `full`: `facet_month` alone), it writes a `level_raise` row (table, K) in state `waiting` ([data.md#postgresql](data.md#postgresql)).
 2. The mark waits while a `refetch` of kind K runs, and until it ends. With no refetch running, it waits one day.
 3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `current` and `deletion` hold several kinds per part, and a rebuild is cheaper than a delete mutation (one-pass times of the first design on the test corpus: `current` 70.1 s, measured; `deletion` about 20 s, estimate; the sliced form is not measured).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
 5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
-`config check` prints, for each raise from `meta`, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". For `current` it takes the time of the `relay_day` rebuild, 389 s on the test corpus as one pass (measured), because the rebuild of `current` reads `sightings` too; the sliced form is not measured, and the line says so.
+`config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". For `current` it takes the time of the `relay_day` rebuild, 389 s on the test corpus as one pass (measured), because the rebuild of `current` reads `sightings` too; the sliced form is not measured, and the line says so.
 
 Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`), v0.5 (the wait for `refetch`), v0.10 (`author_counts`, the zap tables)
 
@@ -949,12 +949,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 INSERT INTO bigbrotr.author_relay
 SELECT toFixedString(substring(pubkey, 1, 8), 8) AS pk8, relay, mi, count()
 FROM bigbrotr.day_pairs               -- the author of each pair is in day_pairs: no join, no key set
-WHERE mi BETWEEN {d1} AND {d2} AND readded = 0 AND kind NOT IN ({withheld})   -- authors only, and no kind that a reader with no token gets no list of
+WHERE mi BETWEEN {d1} AND {d2} AND readded = 0 AND kind != 1059   -- authors only
   AND pubkey != toFixedString('', 32)                             -- a pair with no body row has no author
 GROUP BY pk8, relay, mi;
 ```
 
-The author comes first in the key because the main read is "relays of an author"; "authors of a relay" was measured fast enough on this key. Pairs of kind 1059 events are left out, so every `pk8` is an author ([README.md#vocabulary](README.md#vocabulary)); so are the pairs of the other withheld kinds, the encrypted and the restricted kinds of the kind registry (`{withheld}`: 14 kinds, [data.md#kind-registry](data.md#kind-registry)): the table says on which relays an author's events are, and for a direct message that is a fact about its two parties. `bb.author_relay` gives beside the events of each (author, relay) its `first_insert_day`, the smallest `ins` of the key, at no cost: a first sighting time in milliseconds per (author, relay) would more than double the table, from 3.4 B to about 8 B a row (+1.6 to 2.3 GB on the 390.3 M rows of the test corpus, estimate from the measured bytes of `first_seen`), and is not kept. Questions: q-40, q-42, q-80 (by relay), q-86. Needs: provenance `all`. Measured (on the earlier definition, with the kind 1059 pairs): 390.3 M rows, 1.34 GB; 2.97 s per day; rebuild 704.7 s, 40.0 GB; relays of an author 4–5 ms (direct 68 ms); distinct authors of a large relay 0.14 s (direct 130.5 s). The author of each pair comes from `events` in the day pass, one slice at a time (188 M rows read on the replay day, measured on the first design, where this step read them).
+The author comes first in the key because the main read is "relays of an author"; "authors of a relay" was measured fast enough on this key. Pairs of kind 1059 events are left out, so every `pk8` is an author ([README.md#vocabulary](README.md#vocabulary)). `bb.author_relay` gives beside the events of each (author, relay) its `first_insert_day`, the smallest `ins` of the key, at no cost: a first sighting time in milliseconds per (author, relay) would more than double the table, from 3.4 B to about 8 B a row (+1.6 to 2.3 GB on the 390.3 M rows of the test corpus, estimate from the measured bytes of `first_seen`), and is not kept. Questions: q-40, q-42, q-80 (by relay), q-86. Needs: provenance `all`. Measured (on the earlier definition, with the kind 1059 pairs): 390.3 M rows, 1.34 GB; 2.97 s per day; rebuild 704.7 s, 40.0 GB; relays of an author 4–5 ms (direct 68 ms); distinct authors of a large relay 0.14 s (direct 130.5 s). The author of each pair comes from `events` in the day pass, one slice at a time (188 M rows read on the replay day, measured on the first design, where this step read them).
 
 Release: v0.4 (first set)
 
@@ -985,7 +985,7 @@ GROUP BY ar.relay
 SETTINGS join_use_nulls = 1;
 ```
 
-`declared / events` is the declared share of a relay. `authors_seen` is the authors with an event seen on the relay, the withheld kinds left out as in `author_relay`, and `declared_authors` those of them whose current list names it; the authors that declare a relay, seen there or not, are in `relay_list_stats` ([#relay-list-stats](#relay-list-stats)). Questions: q-42, q-113. Needs: provenance `all`, `lean` or `full` for kind 10002. Cost: about 7.0 s per rebuild (estimate: the measured query "declared against seen for all authors" reads the same rows). `pk8` collisions are as in `author_relay`.
+`declared / events` is the declared share of a relay. `authors_seen` is the authors with an event seen on the relay, and `declared_authors` those of them whose current list names it; the authors that declare a relay, seen there or not, are in `relay_list_stats` ([#relay-list-stats](#relay-list-stats)). Questions: q-42, q-113. Needs: provenance `all`, `lean` or `full` for kind 10002. Cost: about 7.0 s per rebuild (estimate: the measured query "declared against seen for all authors" reads the same rows). `pk8` collisions are as in `author_relay`.
 
 Release: v0.4 (first set)
 
@@ -1618,7 +1618,7 @@ The distributions over the authors of the record: one row per metric and value, 
 | `lifetime` | `0`: one `created_at`; `i`: 2^(i−1) ≤ seconds from the first to the last `created_at` < 2^i (an author can sign any date: the last row is 64) | v0.4 |
 | `first_ins` | the insert month (YYYYMM) of the first stored event of the author: "new to this installation" ([#author-kind](#author-kind)) | v0.4 |
 | `gift_wrap_keys` | `0`: the keys whose every stored event is kind 1059 | v0.4 |
-| `seen_on_relays` | the relays that an event of the author was seen on, the withheld kinds left out as in `author_relay` ([#author-relay](#author-relay)); 100: 100 or more. The sum over `b` is the authors with such a pair | v0.4 |
+| `seen_on_relays` | the relays that an event of the author was seen on, from `author_relay` ([#author-relay](#author-relay)); 100: 100 or more. The sum over `b` is the authors with such a pair | v0.4 |
 | `followers`, `follows` | `0`: none; `i`: 2^(i−1) ≤ the count < 2^i; over the keys of `follows` | v0.10 |
 | `list_age` | the age of the current kind 3 list in whole years at the cut: floor((86,400 × (cut + 1) − `created_at`) / 31,536,000), 0 for a list whose `created_at` is after the cut; over the authors with a list | v0.10 |
 | `mutual` | `1`: the edges of `follows` that have their reverse edge; `0`: the others | v0.10 |
@@ -2952,7 +2952,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-110 | Authors per kind, NIP, family and month; events per author; the share of the most active authors | `author_volume_month` (4.7 s for a month, 4,728 rows, measured) | v0.4 |
 | q-111 | Cohorts; authors that are new, stayed, returned and left; active days | `author_cohort` (11.5 s for the whole table, 3,903 rows, measured) | v0.4 |
 | q-112 | Relays read, in the order of size, against events seen | `holder_month` (`rank`, `cover`), `bb.relay_cover` (26.3 s for a month, 1,510 rows, measured) | v0.4 |
-| q-113 | Relays per author; authors seen on one relay; authors per relay | `author_dist` (`seen_on_relays`); `relay_declared` (`authors_seen`, `declared_authors`); the withheld kinds are in no pair, as in `author_relay` | v0.4 |
+| q-113 | Relays per author; authors seen on one relay; authors per relay | `author_dist` (`seen_on_relays`); `relay_declared` (`authors_seen`, `declared_authors`) | v0.4 |
 | q-114 | Events seen only inside one group of relays | `holder_month`: `no_other_host`, `no_other_network` (v0.4); address, AS, country, stated operator and software (v0.5) | v0.4; v0.5 |
 | q-115 | Concentration: the share of the 1, 5 and 10 largest, the sum of the squared shares, the smallest number for half | a read of one ranked list ([#reads](#reads)): relays by pairs and `cover` (`holder_month`), a dim of `relay_census_day`, the declared relays (`relay_list_stats`), clients (`facet_month`), zap signers (`zap_signer_month`); no table | v0.5 |
 | q-116 | Relay lists: how many, how long, how old; the relays that authors declare; declared relays that do not answer or are not known | `relay_list_stats` | v0.4 |
@@ -2981,8 +2981,8 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-139 | What a day of collection brought; what this installation asks of one relay | `seen_day`; direct on `sessions` by relay | v0.4 |
 | q-140 | Events expected on declared relays and seen, over all relays | a read of `selective_absence` for the month | v0.8 |
 | q-141 | Deleted events by kind and by time to deletion | later row | later |
-| q-142 | One author's events of the last 90 days on relays: relays per event, events on one relay, events on no declared relay | direct per author, as the outbox check (q-42): `by_author`, the `events` and `sightings` keys, `write_relay_span`; at most the latest 2,000 events of the window (start value; 452 events read 579,810 `sightings` rows in 0.18 s, measured, own engine); an anonymous reader gets it without the withheld kinds | v0.4 |
-| q-143 | One author's deletion requests and what each relay did | direct per author: `by_author` (kinds 5 and 62), the targets through `id_index`, then the `sightings` key, `samples` and `transitions`, by the classes of [#deletion-compliance](#deletion-compliance); at most the latest 20 requests (start value); an anonymous reader gets it without the withheld kinds; not measured | v0.8 |
+| q-142 | One author's events of the last 90 days on relays: relays per event, events on one relay, events on no declared relay | direct per author, as the outbox check (q-42): `by_author`, the `events` and `sightings` keys, `write_relay_span`; at most the latest 2,000 events of the window (start value; 452 events read 579,810 `sightings` rows in 0.18 s, measured, own engine) | v0.4 |
+| q-143 | One author's deletion requests and what each relay did | direct per author: `by_author` (kinds 5 and 62), the targets through `id_index`, then the `sightings` key, `samples` and `transitions`, by the classes of [#deletion-compliance](#deletion-compliance); at most the latest 20 requests (start value); not measured | v0.8 |
 | q-144 | Relays that serve restricted kinds with no AUTH | `restricted_served` | v0.5 |
 | q-145 | What a second point of view saw that this one did not | later row | later |
 
