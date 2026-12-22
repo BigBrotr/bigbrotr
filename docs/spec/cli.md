@@ -1424,7 +1424,8 @@ Three rules hold for every form:
 $ ./bigbrotr prune --before 2025-01 --dry-run
 error: bigbrotr.toml still collects this period: since = "all" asks history for months before 2025-01.
 Deleting them now would let history fetch them again. Move since forward first, then run prune:
-  since = "2025-01-01"   (then: bigbrotr config check, docker compose restart collect)
+  since = "2025-01-01"
+  then: bigbrotr config env && docker compose up -d
 Nothing was changed.
 $ echo $?
 2

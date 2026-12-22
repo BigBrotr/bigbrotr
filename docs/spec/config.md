@@ -708,7 +708,8 @@ changes against the running configuration
       disk about 18.1 GB more (content 17.4 GB × 1.04)
       memory 0.65 GB of the clickhouse share 5.49 GB (estimate: row ≤ 48 GB of text; largest part 5.2 GB of text)
       about 1 h (estimate: 434.4 M rows took 3.6 h on one core; here 120.4 M rows, one partition at a time)
-apply   restart maintain: docker compose restart maintain
+apply   bigbrotr config env && docker compose up -d
+        it restarts maintain
 ```
 
 <a id="search-guard"></a>
@@ -722,7 +723,7 @@ The table is a plan; the guard acts on facts of the engine, so search never stop
 
 Then maintain applies Off and records in its status row the reason `memory`, the time, the ClickHouse share, and the rows and text of the largest part. Collection goes on: the chain sends the epoch of an insert that failed again, as when ClickHouse is down ([collect.md#start-stop-crash](collect.md#start-stop-crash); an epoch sent again adds no second row, [data.md#transitions](data.md#transitions)), and merges go on without the index (the test `search::memory_stop` below). There is no retry loop: with the key on, maintain starts the build again only when the ClickHouse share is larger than the recorded one, or after the key went off and on ([On](#search)).
 
-The operator sees it in `maintain.text_index` of Status ([api.md#res-status](api.md#res-status)), in `bigbrotr status`, on the Status page ([web.md#status](web.md#status)), as the warning `TextIndexStopped` ([flow.md#alerts](flow.md#alerts)) and in [deploy.md#troubleshooting](deploy.md#troubleshooting): "text index stopped: not enough memory (largest part 434.4 M rows, 238 GB of text; clickhouse share 3.01 GB)", with the fix: raise `memory` to the row of the table (then `bigbrotr config env`, `docker compose up -d` and `docker compose restart maintain`: maintain compares the share at its start), or set `enabled = false`. `status` also prints the largest peak of an index merge or build in the last 7 days of `system.part_log` against the ClickHouse share.
+The operator sees it in `maintain.text_index` of Status ([api.md#res-status](api.md#res-status)), in `bigbrotr status`, on the Status page ([web.md#status](web.md#status)), as the warning `TextIndexStopped` ([flow.md#alerts](flow.md#alerts)) and in [deploy.md#troubleshooting](deploy.md#troubleshooting): "text index stopped: not enough memory (largest part 434.4 M rows, 238 GB of text; clickhouse share 3.01 GB)", with the fix: raise `memory` to the row of the table (then `bigbrotr config env && docker compose up -d`, which restarts maintain: it compares the share at its start), or set `enabled = false`. `status` also prints the largest peak of an index merge or build in the last 7 days of `system.part_log` against the ClickHouse share.
 
 Test: `config::search_cost` (v0.9):
 
