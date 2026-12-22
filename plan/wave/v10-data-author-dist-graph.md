@@ -15,4 +15,4 @@ Depends on: #879, #880, v04-data-author-cohort-dist
 - [ ] `author_dist::graph_metrics_equal_direct`: a fixture graph of 8 keys with a mutual pair, a key with no follower, a key with no list, a list two years old and a list of one follow; every row of the six metrics equals a count by hand
 - [ ] `author_dist::edges_add_up`: the sum of `mutual` over `b` equals the rows of `follows`, and the sum over `b` of `followers` equals the keys of an edge
 - [ ] `author_dist::counts_not_keys`: no column of the table or of its view holds a key, and the rows of `muted_by` and `reports_recd` have only a bucket and a count
-- [ ] `author_dist::v04_rows_stay`: after the run the rows of `events`, `kinds`, `lifetime`, `first_ins`, `gift_wrap_keys` and `relays` are those of the run without the graph statements
+- [ ] `author_dist::v04_rows_stay`: after the run the rows of `events`, `kinds`, `lifetime`, `first_ins`, `gift_wrap_keys` and `seen_on_relays` are those of the run without the graph statements
