@@ -267,9 +267,9 @@ impl Maintain<'_> {
         self.coordination.growth_per_day(now).await
     }
 
-    /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while a role has not
-    /// ticked since: its row is from before a `migrate` or a stop of the host, and the role starts beside maintain
-    /// (docs/spec/flow.md#alerts).
+    /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while the row of a role is
+    /// old enough for `RoleDown`: it can be from before a `migrate` or a stop of the host, and the role starts beside
+    /// maintain (docs/spec/flow.md#alerts).
     async fn evaluate(&mut self, now: SystemTime) -> Result<Option<Evaluation>, String> {
         self.load().await.map_err(|e| e.to_string())?;
         let now_ms = unix_ms(now);
@@ -316,7 +316,7 @@ impl Maintain<'_> {
         let inputs = alerts::inputs(&rows, &relays, &self.derived, &beside, now_ms)
             .map_err(|u| format!("{u:?}"))?;
         let held_ms = now_ms - self.locked_ms;
-        if (0..STALE_MS).contains(&held_ms) && inputs.silent_for(held_ms) {
+        if (0..STALE_MS).contains(&held_ms) && inputs.silent() {
             return Ok(None);
         }
         Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))

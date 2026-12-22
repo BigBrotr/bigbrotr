@@ -118,6 +118,13 @@ pub(crate) struct RoleRow {
     pub(crate) restarts_known: bool,
 }
 
+impl RoleRow {
+    /// The role did not tick for 3 ticks, and did not stop cleanly.
+    fn silent(&self) -> bool {
+        !self.stopped && self.age_ms > STALE_MS
+    }
+}
+
 /// One listed relay that is not `up` now, by its id alone: the value of a rule goes into the log of maintain, which
 /// names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,11 +204,9 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// Whether a role other than maintain has not ticked in the last `ms`, and did not stop cleanly.
-    pub(crate) fn silent_for(&self, ms: i64) -> bool {
-        self.roles
-            .iter()
-            .any(|r| r.role != MAINTAIN && !r.stopped && r.age_ms > ms)
+    /// Whether the row of a role other than maintain is old enough for `RoleDown`.
+    pub(crate) fn silent(&self) -> bool {
+        self.roles.iter().any(|r| r.role != MAINTAIN && r.silent())
     }
 }
 
@@ -212,8 +217,8 @@ pub(crate) struct Beside {
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
     pub(crate) listed: Vec<(u32, Health)>,
-    /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay keeps its
-    /// last share for ever.
+    /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay can hold its
+    /// last share until the next tick of collect.
     pub(crate) collected: BTreeSet<i32>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
@@ -559,7 +564,7 @@ fn roles_down(roles: &[RoleRow]) -> Option<String> {
                     "{} {RESTARTED} {} times in 10 min",
                     r.role, r.restarts
                 ))
-            } else if !r.stopped && r.age_ms > STALE_MS {
+            } else if r.silent() {
                 Some(format!("{} status row {} s old", r.role, r.age_ms / 1000))
             } else {
                 None
@@ -662,14 +667,17 @@ pub(crate) fn inputs(
     {
         (m.restarts, m.restarts_known) = (n, true);
     }
-    // A share that is not a number is no share: it never hides the share of another relay.
+    // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
+    // for a relay that is blocked and unblocked meanwhile. A share that is not a number never hides another relay's.
+    let sample = collect.and_then(|c| c.no_other);
     let seen_on_no_other = relays
         .iter()
+        .filter(|_| sample.is_some_and(|s| s.enough))
         .filter(|l| beside.collected.contains(&l.row.tick.relay))
         .filter_map(|l| Some((l.row.tick.relay, f64::from(l.row.tick.seen_on_no_other?))))
         .filter(|(_, share)| share.is_finite())
         .max_by(|a, b| a.1.total_cmp(&b.1));
-    let shares_read = collect.and_then(|c| c.no_other).is_some_and(|s| {
+    let shares_read = sample.is_some_and(|s| {
         if s.enough {
             // With no share at all the rows are newer than the part: the first tick of a new collect writes them first.
             seen_on_no_other.is_some() || beside.collected.is_empty()

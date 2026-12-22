@@ -14,6 +14,7 @@ use bigbrotr_store::testkit::{self, TempDb};
 use super::*;
 use crate::alerts::notify::tests::{Answering, Got, courier, idle, receiver};
 use crate::alerts::notify::{Kind, NotifyDoc};
+use crate::collect::Collecting;
 use crate::status::tests::{NOW, at, derived, governor, part};
 
 const HOUR: i64 = 3_600_000;
@@ -716,8 +717,9 @@ async fn warnings_wake_nobody() {
 }
 
 // alerts::restarts_of_maintain_stop_the_heartbeat. Property: when the part of collect counts 4 starts of maintain in 10
-// min, maintain itself fires `RoleDown`, posts it once and sends no heartbeat, as `status` says `fail` on the same
-// part; the next maintain goes on with it while a collect that started again has no count, with no second post and no
+// min, maintain itself fires `RoleDown` at its first tick, on the row that collect wrote before the start (a maintain
+// that dies within 10 s of each start has no second tick), posts it once and sends no heartbeat, as `status` says
+// `fail` on the same part; the next maintain goes on with it while a collect that started again has no count, with no second post and no
 // heartbeat; with a count of 3 it ends, with one post, and the heartbeat goes. What collect said of the age of the row
 // of maintain, and a count in a part older than 30 s, fire nothing for maintain. Source of truth: docs/spec/flow.md
 // #alerts (`RoleDown`; the heartbeat goes "while the status verdict is not `fail`"), the requests the receivers read.
@@ -734,7 +736,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     };
     let again = Some("maintain restarted 4 times in 10 min");
 
-    put(NOW, NOW, again, Some(4)).await;
+    put(NOW - 3_000, NOW - 3_000, again, Some(4)).await;
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap())
         .await
         .unwrap();
@@ -981,6 +983,89 @@ async fn no_governor_row_waits() {
     assert_eq!(
         stored_row(&db, "RepeatedBodies").await.since,
         Some(at(NOW - 60_000))
+    );
+    unlock(m).await;
+}
+
+// alerts::an_old_share_starts_nothing. Property: the share of before a `relay block` starts no `SeenOnNoOtherHigh` when
+// the relay is `active` again and its new actor has written no row yet: with a collect that ran through the block, while
+// a collect that stopped before the block is still down, and with one that started after the block. The first share of
+// the new actor above 25% fires it. Source of truth: docs/spec/flow.md#seen-on-no-other (only a running actor has a
+// share; the alert reads the shares while the part of collect is fresh), docs/spec/census.md#life-cycle (`relay
+// unblock`), the rows that the tick of collect writes.
+#[tokio::test]
+async fn an_old_share_starts_nothing() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let flood = canonical("wss://flood.example.net").unwrap();
+    let id = async |url| db.store().relay_id(url, "operator").await.unwrap().0;
+    let flood_id = i32::try_from(id(&flood).await).unwrap();
+    let other = canonical("wss://other.example.org").unwrap();
+    let other_id = i32::try_from(id(&other).await).unwrap();
+    let clock = bigbrotr_store::chain::Wall;
+    let cli = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let block = async || cli.relay_block(&flood, &clock).await.unwrap();
+    // `relay unblock`, then the census finds the relay well.
+    let active = async || {
+        cli.relay_unblock(&flood, &clock).await.unwrap();
+        let sql = "UPDATE relay SET state = 'active' WHERE id = $1";
+        pg.execute(sql, &[&flood_id]).await.unwrap();
+    };
+    // A tick of collect with an actor for each of `relays` (`None`: no tick), then one of maintain.
+    let mut both = async |c: Option<&Collecting>, relays: &[i32], now: i64| {
+        if let Some(c) = c {
+            let sample = c.tick(relays, at(now)).await;
+            let mut g = collect(now, now);
+            g.stages["collect"]["no_other"] = serde_json::to_value(sample).unwrap();
+            row::upsert(pg, &g).await.unwrap();
+        }
+        m.tick(at(now)).await;
+        let r = stored_row(&db, "SeenOnNoOtherHigh").await;
+        (r.state, r.since.map(unix_ms))
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    let all = [flood_id, other_id];
+
+    let c = Collecting::start(&db).await;
+    c.live(&[flood_id], 100_000, at(NOW));
+    let t = NOW;
+    assert_eq!(both(Some(&c), &all, t).await, (firing, Some(t)));
+    block().await;
+    c.stopped(flood_id);
+    assert_eq!(both(Some(&c), &all[1..], t + 10_000).await.0, resolved);
+    active().await;
+    assert_eq!(
+        both(None, &[], t + 20_000).await,
+        (resolved, Some(t)),
+        "a collect that ran through the block"
+    );
+    let t = NOW + 30_000;
+    assert_eq!(both(Some(&c), &all, t).await, (firing, Some(t)));
+
+    // collect stops. The block comes while its last part is fresh, `active` once it is old.
+    drop(c);
+    block().await;
+    assert_eq!(both(None, &[], t + 10_000).await.0, resolved);
+    active().await;
+    assert_eq!(
+        both(None, &[], t + 40_000).await,
+        (resolved, Some(t)),
+        "a collect that is down"
+    );
+
+    // The next collect starts while the relay is blocked, and has a sample of its own before the relay is back.
+    block().await;
+    let c = Collecting::start(&db).await;
+    let t = NOW + 100_000;
+    // No relay is alone on a body.
+    c.live(&all, 100_000, at(t));
+    assert_eq!(both(Some(&c), &all[1..], t).await.0, resolved);
+    active().await;
+    assert_eq!(
+        both(Some(&c), &all[1..], t + 10_000).await.0,
+        resolved,
+        "a collect that started after the block"
     );
     unlock(m).await;
 }

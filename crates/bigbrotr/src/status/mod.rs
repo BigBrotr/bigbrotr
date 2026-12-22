@@ -506,7 +506,8 @@ pub(crate) struct RelayDoc {
     pub(crate) invalid: Option<serde_json::Value>,
     pub(crate) silence_closes: Option<i32>,
     /// The share of the bodies that live made new in the last 24 h and that no other relay gave
-    /// (docs/spec/flow.md#seen-on-no-other); `null`: the sample holds fewer than 1,000 ids.
+    /// (docs/spec/flow.md#seen-on-no-other); `null`: collect does not ask the relay, or the sample holds fewer than
+    /// 1,000 ids.
     pub(crate) seen_on_no_other: Option<f32>,
 }
 

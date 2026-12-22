@@ -643,10 +643,10 @@ async fn inputs_from_status_rows() {
 // Property: the hostile and the race case of the inputs. A part of collect that `status` refuses gives no inputs. A
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
-// the age of the part, never of the row, and holds exactly when `status` calls collect stale. A governor row with no
-// part of collect gives no role, so no `RoleDown`. Source of truth: docs/spec/flow.md#seen-on-no-other,
-// docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor that no collect feeds keeps the
-// part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
+// the age of the part, never of the row, and holds exactly when `status` calls collect stale; the shares are then not
+// read. A governor row with no part of collect gives no role, so no `RoleDown`. Source of truth:
+// docs/spec/flow.md#seen-on-no-other, docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor
+// that no collect feeds keeps the part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
 async fn inputs_hostile_and_race() {
     // A part of collect that no collect writes: no inputs, as no status.
@@ -697,12 +697,15 @@ async fn inputs_hostile_and_race() {
             stale
         );
         let i = inputs(&rows, &relays, &d, &asked(&relays), NOW).unwrap();
-        let mut want = vec!["SeenOnNoOtherHigh"];
+        let value = (rule("SeenOnNoOtherHigh").condition)(&i);
         if stale {
-            want.push("RoleDown");
+            // The share is one that nobody renews.
+            assert_eq!(holding(&i), ["RoleDown"], "part at {part_ms}");
+            assert_eq!((value, i.shares_read), (None, false));
+            continue;
         }
-        assert_eq!(holding(&i), want, "part at {part_ms}");
-        let value = (rule("SeenOnNoOtherHigh").condition)(&i).unwrap();
+        assert_eq!(holding(&i), ["SeenOnNoOtherHigh"], "part at {part_ms}");
+        let value = value.unwrap();
         assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
         for url in [hostile.as_str(), "wss://flood.example.net"] {
             assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
@@ -732,9 +735,9 @@ async fn seen_on_no_other_fires() {
         (3, 100_000, DAY_MS, [None, None], Some(resolved)),
     ] {
         let now = NOW + n * 10_000;
-        let live = at(now - ago_ms);
-        let sample =
-            crate::collect::tick_after_live(&db, alone, other, bodies, live, at(now)).await;
+        let collect = crate::collect::Collecting::start(&db).await;
+        collect.live(&[alone], bodies, at(now - ago_ms));
+        let sample = collect.tick(&[alone, other], at(now)).await;
         let mut g = governor(now, Some(part(now)));
         g.stages["collect"]["no_other"] = serde_json::to_value(sample).unwrap();
         row::upsert(db.postgres(), &g).await.unwrap();
