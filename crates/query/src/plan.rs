@@ -18,7 +18,7 @@ pub enum Plan {
     Tags,
     /// `kinds`, no author, no tag: `by_time`, then the key of `events` (the global feed).
     ByTime,
-    /// Only `since` / `until`: `by_time` over the kinds of the window in `kind_day`.
+    /// Only `since` / `until`, or no field: `by_time` on the window, with no condition on the kind.
     Window,
     /// `order = arrival`: the walk of `by_arrival` (docs/spec/api.md#arrival).
     Arrival,

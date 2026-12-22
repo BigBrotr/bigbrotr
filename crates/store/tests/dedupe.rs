@@ -850,7 +850,7 @@ async fn window_read_takes_each_id_once() {
         .query_log(
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-                 AND query_kind = 'Select' AND user = 'collect' AND has(tables, '{}.sightings')",
+                 AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.sightings')",
                 db.name()
             ),
             1,

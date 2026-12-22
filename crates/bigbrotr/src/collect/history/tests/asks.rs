@@ -659,12 +659,16 @@ async fn recovery_window_keeps_cursor() {
     .await;
     assert_eq!(with_status(&db, shut, "refused_auth").await, 1);
     assert_eq!(cursor(&db, shut).await, None);
-    let day = 86_400 / STEP_S + 1;
     for round in 0..2 {
-        let now = role.steps();
-        // Round 0 starts its gap two steps past the refused span of relay 1, so its window lies above it.
-        let to = now.max(20) + if round == 0 { 2 } else { day };
-        steps_on(&mut role, to - now).await;
+        // Round 0 starts its gap past the refused span of relay 1, so its window lies above it. Round 1 starts a day
+        // later, when a daily walk would be due. The clock skips there: each step reads the engines, and a day of steps
+        // takes minutes on a busy host.
+        role.skip(if round == 0 {
+            20_u64.saturating_sub(role.steps())
+        } else {
+            86_400 / STEP_S + 1
+        });
+        steps_on(&mut role, 3).await;
         for (i, (relay, _)) in relays.iter().enumerate() {
             live_gap(&mut role, &db, &net, (i, *relay), |end| {
                 gap_events(50, end, 1, &format!("round {round} relay {i}"))

@@ -369,7 +369,8 @@ impl Runner {
 
     /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then each session that waits on its wanted
     /// ids or on the delete of its void rows ends `interrupted` at that instant, and the stage writes the end of every
-    /// other session as its actor reports it (`Hub::close`). The role stops the actors after.
+    /// other session as its actor reports it (`Hub::close`), also one that its actor reported before and the runner
+    /// did not read. The role stops the actors after.
     pub(super) async fn run(
         mut self,
         mut stop: oneshot::Receiver<()>,
@@ -409,6 +410,14 @@ impl Runner {
             self.interrupt(session, at).await;
         }
         self.parts.hub.close();
+        // The ends that the stage gave before that and no loop read: the stage writes them as those that come now.
+        while let Ok(t) = self.parts.toward.try_recv() {
+            if let Toward::End(e) = t
+                && self.parts.stage.send(Report::SessionEnd(e)).await.is_err()
+            {
+                tracing::warn!("the stage has ended: no final row");
+            }
+        }
     }
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.

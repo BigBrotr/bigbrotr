@@ -120,7 +120,7 @@ impl R {
 }
 
 /// Writes `relays` into PostgreSQL (hosts, relays) and their copies into ClickHouse (`hosts`, `relays`, and a
-/// `relay_canon` row per alias, then the dictionary reloaded: the relay map).
+/// `relay_canon` row per alias, then the dictionary reloaded: the relay map), beside a census that runs at `NOW`.
 pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
     let mut hosts: Vec<(u32, String, &str)> = relays
         .iter()
@@ -205,6 +205,22 @@ pub(crate) async fn registry(db: &TempDb, relays: &[R]) {
         .await;
     }
     ch(db, &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    role(db, "census", NOW, "running").await;
+}
+
+/// The status row of `role`, in place of the one it has.
+pub(crate) async fn role(db: &TempDb, role: &str, at: i64, state: &str) {
+    pg(
+        db,
+        &format!(
+            "DELETE FROM role_status WHERE role = '{role}'; \
+             INSERT INTO role_status (role, at, state, since, fields) \
+             VALUES ('{role}', {}, '{state}', {}, '{{}}')",
+            ts(at),
+            ts(NOW - DAY)
+        ),
+    )
+    .await;
 }
 
 /// One status row of collect.

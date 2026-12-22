@@ -1,0 +1,78 @@
+//! The files that every page loads (docs/spec/web.md#speed): the stylesheet, the fonts and the icon of the design
+//! system, embedded from `design/study/system/`, so the binary serves the bytes that the design checks saw.
+
+use std::sync::LazyLock;
+
+use axum::body::Bytes;
+use axum::extract::Path;
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
+
+use super::html::Html;
+use crate::http::Problem;
+
+macro_rules! system {
+    ($($name:literal: $media:literal),+ $(,)?) => {
+        /// Name, media type, bytes.
+        const FILES: &[(&str, &str, &[u8])] = &[$((
+            $name,
+            $media,
+            include_bytes!(concat!("../../../../design/study/system/", $name)),
+        )),+];
+    };
+}
+
+system! {
+    "bigbrotr.css": "text/css; charset=utf-8",
+    "fonts/AtkinsonHyperlegibleNext-Italic.woff2": "font/woff2",
+    "fonts/AtkinsonHyperlegibleNext.woff2": "font/woff2",
+    "fonts/BigBrotrSigns.woff2": "font/woff2",
+    "fonts/BigBrotrSignsMono.woff2": "font/woff2",
+    "fonts/IosevkaFixed-Regular.woff2": "font/woff2",
+    "fonts/IosevkaFixed-SemiBold.woff2": "font/woff2",
+    "mark/favicon.svg": "image/svg+xml",
+}
+
+/// The sheet of the signs, without the element around it: each page holds the symbols once, and a sign is a `<use>` of
+/// one of them.
+pub(super) static SIGNS: LazyLock<Html> = LazyLock::new(|| {
+    let sheet = include_str!("../../../../design/study/system/signs.svg");
+    let symbols = sheet.find("<symbol").zip(sheet.rfind("</svg>"));
+    Html::embedded(
+        symbols
+            .and_then(|(from, to)| sheet.get(from..to))
+            .unwrap_or_default(),
+    )
+});
+
+/// The first segments of the path of every file: the version, and the hash of the files, because two builds of one
+/// version can differ and a browser keeps a file for a year.
+pub(super) static BASE: LazyLock<String> = LazyLock::new(|| {
+    let mut hash = blake3::Hasher::new();
+    for (_, _, bytes) in FILES {
+        hash.update(bytes);
+    }
+    let hash = hash.finalize().to_hex();
+    let hash = hash.get(..8).unwrap_or_default();
+    format!("/static/{}-{hash}", env!("CARGO_PKG_VERSION"))
+});
+
+/// `/static/{build}/{*file}`.
+pub(super) async fn file(Path((build, name)): Path<(String, String)>) -> Response {
+    let file = FILES.iter().find(|(file, _, _)| *file == name);
+    let (Some((_, media, bytes)), true) = (file, BASE.strip_prefix("/static/") == Some(&build))
+    else {
+        return Problem::not_found("this build has no such file").into_response();
+    };
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(media)),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+        ],
+        Bytes::from_static(bytes),
+    )
+        .into_response()
+}
