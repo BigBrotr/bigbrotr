@@ -1187,6 +1187,25 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 }
 ```
 
+The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why, without the value.
+
+```text
+$ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
+{
+  "format": "bigbrotr.problem/1",
+  "type": "/docs/problems#invalid-filter",
+  "title": "The filter is not valid",
+  "status": 400,
+  "detail": "kinds: value 0 is not a kind (0 to 65535); limit: not a number from 0 to 500",
+  "errors": [
+    { "field": "kinds", "reason": "value 0 is not a kind (0 to 65535)" },
+    { "field": "limit", "reason": "not a number from 0 to 500" }
+  ],
+  "fix": ["fix the fields shown"],
+  "request_id": "01JEZ7B1Q0D5F8T2W6H4Y9M3KD"
+}
+```
+
 | type | status | When | What to do |
 |---|---|---|---|
 | `invalid-filter` | 400 or 422 | 400: unknown parameter, invalid id, too many values, a parameter the question does not take; 422: an `as_of` outside the days that can be asked, or on a question not kept per insert day ([Citing a number](#cut)), or `search` while search is `disabled`, or a `search` that gives no token ([Text search](#search)); `errors[]` lists each field | fix the fields shown; for an earlier cut of `active-authors` or `overlap`, the SQL recipe |
@@ -1789,7 +1808,7 @@ Release: v0.9.
 <a id="search"></a>
 ## Text search (NIP-50)
 
-NIP-50 search arrives with a ClickHouse `text` index on `content` (GA from ClickHouse 26.2, no setting; preprocessor = analyzer v1, tokenizer `splitByNonAlpha`), added with no data by the v0.9 migration ([data.md#events](data.md#events)) and built by maintain when `[search] enabled` is on ([config.md#search](config.md#search)). It serves the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
+NIP-50 search arrives with a ClickHouse `text` index on `content` (GA from ClickHouse 26.2, no setting; preprocessor = analyzer v1, tokenizer `splitByNonAlpha`), added with no data by the schema file ([data.md#events](data.md#events)) and built by maintain when `[search] enabled` is on ([config.md#search](config.md#search)). It serves the `search` field of `/v1/events`, the archive relay and the web search page. Until then the web box sends unrecognized input to a page that lists the accepted forms ([web.md#home](web.md#home)).
 
 - Grammar: terms are joined by AND; `"…"` is a phrase, and so is a query word that gives more than one token (`比特币`, `e-mail`); unknown `key:value` tokens are ignored; a query that gives no token (empty, or only separators) is refused with `422 invalid-filter` and `errors[]` naming `search`. The candidates of a query come from the index as the AND of all its tokens. Then the core checks each phrase on each candidate in SQL: its tokens are adjacent and in order in the tokens of the candidate, and each run of Han, Hiragana and Katakana characters in it is a substring of the normal form of the candidate (`content` after the first four steps of analyzer v1). So `比特币` does not match `比特 币`. The experimental phrase search of the ClickHouse index is not used. The check costs 2 to 150 µs per candidate warm, by the length of the text (10 phrases, measured): at the cap of 10,000 candidates at most 1.5 s on top of the ranking (estimate), so a phrase over long texts can pass the anonymous 5 s, and at the operator cap of 25,000 the operator 10 s (25,000 × 0.54 ms ≈ 13.5 s, estimate); the hard limits then stop it with `422`, and the harden phase corrects the caps from a measurement of phrase searches. A CJK word is the AND of its characters: on the 58 words of two to four characters among 100 random CJK words, the candidates were 1.9 × the matches at p50 and 78 × at p90 (measured), so 10 of the 100 words had more than 10,000 candidates but at most 10,000 matches and get `422`. An index of character pairs would refuse 1 of them (estimate from a scan) but cannot find a word of one character (42 of the 100); the single characters stay.
 - One declared, versioned analyzer for index and query, named in `/v1/meta` as `search_analyzer` (name and version). Analyzer v1: invalid UTF-8 is replaced (`toValidUTF8`), then Unicode NFKC normalization, then lower case, then every final sigma `ς` becomes `σ`. Then each Han, Hiragana and Katakana character is a token of its own, and so is each emoji: a character with the Unicode property `Extended_Pictographic` (Unicode 16.0). Any other token is a run of Unicode letters, marks and digits that starts with a letter or digit. Every other character separates tokens, so punctuation, emoji modifiers, the zero-width joiner and variation selectors are never tokens: `👍🏽` gives `👍`, and `👨‍👩‍👧` gives `👨`, `👩`, `👧`. No stemming and no stop words. CJK text has no spaces between words, so a token per character is the only split that finds a word inside a run: with one token per run, `比特币` was found in 1,182 events against 13,817 by a substring scan of the raw text (measured). Marks are part of a token: without them Hindi and Thai words are cut apart (हिन्दी gives ह, न, द). A query term goes through the same steps. A query whose analysis gives no token gets `422`. The fold of `ς` keeps a token free of its neighbours: Unicode lower case writes a final `Σ` as `ς` or `σ` by the characters around it and looks past `.` and `:`, so without the fold `ΟΔΟΣ` gives `οδος` and `ΟΔΟΣ.ΑΒ` gives `οδοσ` (measured, ClickHouse 26.8). From v1.0 a new analyzer is the next version and a full index rebuild; before v1.0 a change edits analyzer v1, and the index is built again ([README.md#no-trail](README.md#no-trail)).
