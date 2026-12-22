@@ -16,7 +16,7 @@ use bigbrotr_replay::generate::{self, Args, SPAN, Shape, UNIT, UNTIL};
 use serde_json::Value;
 
 /// A file of its own under the target folder of the integration tests, never /tmp (RAM on the host); removed when
-/// the test ends, since the files of one run hold about 800 MB.
+/// the test ends, since the files of one run hold about 500 MB.
 struct Out(PathBuf);
 
 impl Drop for Out {
@@ -42,11 +42,13 @@ fn generate(events: u64, seed: u64, threads: usize, name: &str) -> Out {
     path
 }
 
-/// Property: the same seed gives the same bytes, whatever the thread count (the default of the CLI, 1, 8), and
-/// another seed another file; no `.part` file is left. Source of truth: byte comparison of the files.
+/// Property: the same seed gives the same bytes, whatever the thread count (the default of the CLI, 1, 2, 8), and
+/// another seed another file; no `.part` file is left. The file has 3 blocks, the last one short, so 1 thread writes
+/// one at a time, 2 threads write two rounds and 8 threads have more places than blocks. Source of truth: byte
+/// comparison of the files.
 #[test]
 fn same_seed_same_file() {
-    let n = 100_000;
+    let n = 33_000;
     let cli = out("seed7-default.jsonl.zst");
     generate::run(&Args {
         events: n,
@@ -56,7 +58,7 @@ fn same_seed_same_file() {
     })
     .unwrap();
     let a = std::fs::read(&cli.0).unwrap();
-    for threads in [1, 8] {
+    for threads in [1, 2, 8] {
         let b = generate(n, 7, threads, &format!("seed7-{threads}.jsonl.zst"));
         let b = std::fs::read(&b.0).unwrap();
         assert!(
@@ -67,19 +69,20 @@ fn same_seed_same_file() {
     let other = generate(n, 8, 8, "seed8.jsonl.zst");
     let other = std::fs::read(&other.0).unwrap();
     assert!(a != other, "seed 8 wrote the file of seed 7");
-    assert_eq!(lines(&cli.0).count(), 100_000);
+    assert_eq!(lines(&cli.0).count(), 33_000);
     let mut part = cli.0.clone().into_os_string();
     part.push(".part");
     assert!(!Path::new(&part).exists());
 }
 
 /// Property: every line is an event that passes the full admission of core (id computed again, Schnorr signature
-/// checked), ids are distinct, `created_at` is in the 5 years before `UNTIL`, and the events have many authors.
-/// Source of truth: `core::parse` and `verify::admit`, which `crates/core/tests/differential.rs` checks against the
-/// `nostr` crate; never a check of the generator by itself.
+/// checked), ids are distinct, also between the two blocks of the file, `created_at` is in the 5 years before
+/// `UNTIL`, and the events have many authors: 20,000 draws of 10,000 keys give 8,647 on average, with a standard
+/// deviation of 28. Source of truth: `core::parse` and `verify::admit`, which `crates/core/tests/differential.rs`
+/// checks against the `nostr` crate; never a check of the generator by itself.
 #[test]
 fn events_verify() {
-    let path = generate(100_000, 3, 8, "verify.jsonl.zst");
+    let path = generate(20_000, 3, 8, "verify.jsonl.zst");
     let policy = KindPolicy::all(Level::Full);
     let mut ids = HashSet::new();
     let mut authors = HashSet::new();
@@ -100,8 +103,8 @@ fn events_verify() {
         authors.insert(e.pubkey);
         count += 1;
     }
-    assert_eq!(count, 100_000);
-    assert!(authors.len() > 9_000, "{} authors", authors.len());
+    assert_eq!(count, 20_000);
+    assert!(authors.len() > 8_400, "{} authors", authors.len());
 }
 
 /// Property: on 1,000,000 events the count of each kind, the count of events with `nsec1` in content

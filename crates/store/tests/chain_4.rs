@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod chain_common;
+#[path = "../../replay/tests/common/rounds.rs"]
+mod rounds;
 
 use std::collections::HashSet;
 
@@ -28,7 +30,7 @@ mod chain {
     use bigbrotr_store::writer::{Hot, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
-    use proptest::test_runner::TestRunner;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
 
     use super::*;
 
@@ -988,6 +990,14 @@ mod chain {
         "batch",
     ];
 
+    /// The draws of the random epochs, other ones in each run (`rounds::seed`).
+    fn draws() -> TestRunner {
+        TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(rounds::seed()),
+            ..Config::default()
+        })
+    }
+
     /// A step of a random epoch, in the order the chain receives it.
     #[derive(Clone, Debug)]
     enum Op {
@@ -1146,13 +1156,13 @@ mod chain {
         }
     }
 
-    // Property: the order of `cold_flush_and_session_order` over 200 random epochs of hot and cold rows, known copies
-    // and `neg` announcements of earlier events, sessions and moves, with a hot month that turns on and off inside an
-    // epoch, a refused step or none and some crashes: a final row is never in the record before a row of its relay
-    // received in its window, `pinned` is the receive time of the oldest row of its relay not in the record, and
-    // `doctor` finds no session beyond data, no cursor beyond acknowledged data and no sighting without its body.
-    // Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor` (lane
-    // store-ops).
+    // Property: the order of `cold_flush_and_session_order` over 200 random epochs (`rounds::rounds`) of hot and cold
+    // rows, known copies and `neg` announcements of earlier events, sessions and moves, with a hot month that turns on
+    // and off inside an epoch, a refused step or none and some crashes: a final row is never in the record before a
+    // row of its relay received in its window, `pinned` is the receive time of the oldest row of its relay not in the
+    // record, and `doctor` finds no session beyond data, no cursor beyond acknowledged data and no sighting without
+    // its body. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor`
+    // (lane store-ops).
     #[tokio::test]
     async fn random_epochs() {
         let db = TempDb::without_fsync().await;
@@ -1160,7 +1170,7 @@ mod chain {
         let starts = month_starts(&db, &RANDOM_MONTHS).await;
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
-        let mut runner = TestRunner::deterministic();
+        let mut runner = draws();
         let strategy = random();
         let mut sent: Vec<Sent> = Vec::new();
         // Each `neg` announcement `(id, relay)`: its `wanted` row, written first, is deleted by a move after it.
@@ -1170,9 +1180,13 @@ mod chain {
         let mut map = Map::new();
         let mut open: [Option<(u64, i64)>; 3] = [None; 3];
         let (mut now, mut recv, mut number, mut next_session) = (CLOCK0, RECV0, 0, 300);
-        for step in 0..200 {
+        // Not 50: two seeded bugs of the cold buffers (a buffer that waits while its month is hot, a `pinned` time that
+        // no epoch clears after a crash) each got through 50 rounds in 2 runs of 8.
+        let rounds = rounds::rounds(200);
+        for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("step {step}: {c:?}");
+            let before = sent.len();
             number += 1;
             now += c.advance_ms;
             let mut epoch = testkit::epoch(number);
@@ -1278,7 +1292,10 @@ mod chain {
                 random_checks(&db, &relays, &sent, &announced, false, &at).await;
                 refuse_step(&db, FAULTS[f], false).await;
             }
-            if c.crash {
+            // One run of 440 draws no crash, and a crash can lose no row: until one did, the first epoch of the second
+            // half that has rows of its own and no refused step crashes too.
+            let due = step >= rounds / 2 && !sent.iter().any(|s| s.lost);
+            if c.crash || due && c.fault.is_none() && sent.len() > before {
                 // The writer dies with the sealed epoch and the cold rows: what the record lacks now is lost.
                 let present: HashSet<(String, u32)> = db
                     .clickhouse()
@@ -1314,12 +1331,16 @@ mod chain {
             map.confirm(number);
             random_checks(&db, &relays, &sent, &announced, true, &at).await;
         }
-        while !cold.is_empty() {
+        // At least one epoch: after a crash in the last round, the first epoch of the new writer clears `pinned`.
+        loop {
             number += 1;
             let mut epoch = testkit::epoch(number);
             cold.fill(&mut epoch, now, true);
             testkit::seal(&mut epoch, now, recv);
             w.commit(&epoch).await.unwrap();
+            if cold.is_empty() {
+                break;
+            }
         }
         random_checks(&db, &relays, &sent, &announced, true, "drained").await;
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
@@ -1549,14 +1570,15 @@ mod chain {
             })
     }
 
-    // Property: over 200 random epochs of hot and cold rows, with a refused step or none and some crashes, final rows
-    // that move the live `pos` (each set with its own value, or a clear) or a history cursor, whose `ended` lies up to
-    // 40 ms before the newest row (so a later row often has the earlier `ended`, and rows wait for cold rows), the
-    // committed value of each cursor column never goes back to an earlier change; after the last epoch, with no row
-    // held, it is the last change sent. A crash loses only the changes after the committed one. After each
-    // acknowledgement `doctor` finds no session beyond data and no cursor beyond acknowledged data. Restricted: the
-    // writer is the user `collect`. Source of truth: the list of changes that the test sent, in its order
-    // (docs/spec/flow.md#move-order), against the `cursor` rows read by SQL; the invariants of `bigbrotr doctor`.
+    // Property: over 200 random epochs (`rounds::rounds`) of hot and cold rows, with a refused step or none and some
+    // crashes, final rows that move the live `pos` (each set with its own value, or a clear) or a history cursor,
+    // whose `ended` lies up to 40 ms before the newest row (so a later row often has the earlier `ended`, and rows
+    // wait for cold rows), the committed value of each cursor column never goes back to an earlier change; after the
+    // last epoch, with no row held, it is the last change sent. A crash loses only the changes after the committed
+    // one. After each acknowledgement `doctor` finds no session beyond data and no cursor beyond acknowledged data.
+    // Restricted: the writer is the user `collect`. Source of truth: the list of changes that the test sent, in its
+    // order (docs/spec/flow.md#move-order), against the `cursor` rows read by SQL; the invariants of `bigbrotr
+    // doctor`.
     #[tokio::test]
     async fn moves_never_go_back() {
         let db = TempDb::without_fsync().await;
@@ -1564,7 +1586,7 @@ mod chain {
         let starts = month_starts(&db, &RANDOM_MONTHS).await;
         let base = synthetic(1).remove(0);
         let (mut w, mut cold) = random_writer(&db).await;
-        let mut runner = TestRunner::deterministic();
+        let mut runner = draws();
         let strategy = moves();
         let mut live: Vec<Column> = (0..3).map(|_| Column::new()).collect();
         let mut hist: Vec<Column> = (0..3).map(|_| Column::new()).collect();
@@ -1588,7 +1610,10 @@ mod chain {
             }
         }
 
-        for step in 0..200 {
+        // Not 50: a held row that passes an earlier one of its cursor (two seeded bugs) got through 50 rounds in 2 runs
+        // of 6.
+        let rounds = rounds::rounds(200);
+        for step in 0..rounds {
             let c = strategy.new_tree(&mut runner).unwrap().current();
             let at = format!("step {step}: {c:?}");
             number += 1;
@@ -1664,7 +1689,8 @@ mod chain {
                 check(&db, &relays, &mut live, &mut hist, &at).await;
                 refuse_step(&db, FAULTS[f], false).await;
             }
-            if c.crash {
+            // One run of 440 draws no crash, so one crash is sure.
+            if c.crash || crashes == 0 && step == rounds / 2 {
                 // The writer dies with the sealed epoch and its held rows: the changes not committed are lost.
                 check(&db, &relays, &mut live, &mut hist, &at).await;
                 for col in live.iter_mut().chain(hist.iter_mut()) {
@@ -1699,12 +1725,16 @@ mod chain {
                 );
             }
         }
-        while !cold.is_empty() {
+        // At least one epoch: after a crash in the last round, the first epoch of the new writer clears `pinned`.
+        loop {
             number += 1;
             let mut epoch = testkit::epoch(number);
             cold.fill(&mut epoch, now, true);
             testkit::seal(&mut epoch, now, recv);
             w.commit(&epoch).await.unwrap();
+            if cold.is_empty() {
+                break;
+            }
         }
         check(&db, &relays, &mut live, &mut hist, "drained").await;
         for (k, col) in live.iter().chain(&hist).enumerate() {
