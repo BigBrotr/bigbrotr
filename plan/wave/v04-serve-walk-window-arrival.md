@@ -2,16 +2,16 @@ Title: Every page of a walk has the window of the first, and a walk by arrival s
 Type: Feature
 Labels: critical
 Milestone: v0.4
-Lane: serve, store-schema
-Depends on: v04-serve-filter-grammar
+Lane: serve
+Depends on: v04-serve-filter-grammar, v04-store-epoch-number, #2319, #2004
 
-**Goal.** A service follows "everything that arrived since yesterday" from a date, and a walk that starts with `24h` or `now` reads one window on every page.
+**Goal.** A service follows what arrived since a date, whoever wrote it, and a walk that starts with `24h` or `now` reads one window on every page.
 
-**Context.** `docs/spec/api.md#pagination` ("All pages of a walk have one window"), `#arrival` ("Where the walk starts"). Today `Filter::hash()` of `crates/query/src/filter.rs` takes the times in seconds, so page 2 of a span has another hash, and the walk by arrival starts at the first epoch (`crates/query/src/walk.rs`, #685). The PostgreSQL table `batch` has one row per epoch (15.8 M a year), the primary key `epoch` and no index on the time `w`; no code deletes a row.
+**Context.** `docs/spec/api.md#pagination` ("All pages of a walk have one window"), `#arrival` ("Where the walk starts", "What an arrival is"), `docs/spec/flow.md#epoch-number`. Today `Filter::hash()` of `crates/query/src/filter.rs` takes the times in seconds, so page 2 of a span has another hash; the walk by arrival (#685, #2319) starts at the first epoch. An epoch number is the millisecond of its seal (#v04-store-epoch-number); a block of an import is an epoch with `by_arrival` rows (#2004).
 
-**Design.** The hash takes a span and `now` as written and every other time as its instant; the cursor of such a filter holds `b`, the two instants of page 1, and a later page reads them there. `arrived_since` and `arrived_until` map an instant to an epoch by a search on the key of `batch`: `w` of the rows of the writer `collect` grows with the epoch, so about 24 key reads find it, and a step that lands on a row of an import moves to the next row of `collect`. The row function is in `crates/store/src/pg/rows/`; the schema does not change. `arrived_since=now` gives an empty page and a cursor; past `arrived_until` `next` is `null`. Ordinary cases: `arrived_since` before the first epoch; an instant inside a run of import rows; an epoch whose `w` equals the bound; a day as `arrived_until`. Out of scope: the cut of a statistics walk (#700); HTTP (#787).
+**Design.** The hash takes a span and `now` as written and every other time as its instant; the cursor of such a filter holds `b`, the two instants of page 1, and a later page reads them there. `arrived_since` is a position: the first row whose epoch number is at or after the instant, with no read of `batch`. `arrived_since=now` gives an empty page and the cursor of the end. With `arrived_until`, `next` is `null` on the page that reaches the last epoch at or before it, once the end of the walk is at or after it. Cases: `arrived_since` before the first epoch; an epoch at the bound; a day as `arrived_until`. Out of scope: the cut of a statistics walk (#700); HTTP (#787).
 
 **Acceptance**
-- [ ] `arrival_starts_at_an_instant` (real engines): with epochs before, at and after an instant T, `arrived_since=T` gives every id of the epoch at T and of the later ones once and none of the earlier; `arrived_until=T` gives the epoch at T as its last and then `next` `null`; `now` gives no item and a cursor that brings the next epoch
+- [ ] `arrival_starts_at_an_instant` (real engines): with epochs before, at and after an instant T, `arrived_since=T` gives every id of the epoch at T and of the later ones once, none of the earlier; `arrived_until=T` gives the epoch at T as its last, and `next` is `null` once a later epoch is acknowledged; `now` gives no item, and its cursor brings the next epoch; the same with T inside a run of import blocks, with T after the last epoch of collect, and on a record of an import alone
 - [ ] `walk::one_window`: page 2 of `--since 24h`, asked one hour later with the cursor of page 1, has the bounds of page 1 and its hash
-- [ ] `arrival::epoch_search_is_bounded` (real engines): on a `batch` of 100,000 rows with a run of 500 import rows, the search of an instant inside the run reads at most 600 rows, and of an instant elsewhere at most 30
+- [ ] `arrival_waits_for_an_open_epoch` (real engines, `bigbrotr query --sort arrived_ms`): the writer `import:7` has an open number, taken with `open_epoch::take`, and collect acknowledges two epochs above it; the walk gives no row above the open number; after the block is written and acknowledged, the walk gives its rows, then those of the two epochs, each id once

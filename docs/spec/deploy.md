@@ -541,7 +541,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 ```json
 { "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": "daily", "bigbrotr": "0.3.0",
-  "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1290441, "ins": 20486 },
+  "schema": { "clickhouse": 14, "postgres": 9 }, "epoch": { "last_acked": 1770027262031, "ins": 20486 },
   "schema_files": { "clickhouse": ["9f2c…", "…"], "postgres": ["41d0…", "…"] },
   "database": "bigbrotr", "bytes_written": 612004118,
   "tables": [ { "table": "events", "partition": "202701", "rows": 51872310, "bytes": 18530227114,
