@@ -195,9 +195,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{
-        Month, civil, date, day, days, days_from_civil, days_in_month, partition, utc,
-    };
+    use super::{Month, civil, date, day, days, days_from_civil, days_in_month, partition, utc};
     use crate::testkit::TempDb;
 
     // Property: the day number gives the UTC calendar date, and each month its length, leap years included.
