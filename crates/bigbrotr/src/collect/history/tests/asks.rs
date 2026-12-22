@@ -848,7 +848,7 @@ pub(super) async fn runner_alone(
             .1,
         },
         Setup {
-            listed: relays.iter().map(|(_, u)| u.as_str().to_owned()).collect(),
+            listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
             since,
             provenance: true,
