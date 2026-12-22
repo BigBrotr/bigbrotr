@@ -21,12 +21,12 @@ mod history;
 mod live;
 pub mod status;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -52,7 +52,7 @@ use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::live::Kinds;
 use crate::msg::{Filter, RelayMsg};
-use crate::probe::Probed;
+use crate::probe::{self, Probed};
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
 use crate::walk::Gap;
@@ -202,16 +202,18 @@ pub enum Report {
     /// content (docs/spec/collect.md#dedupe-map, fill rule 4), so a NIP-77 session does not fetch it again.
     Skipped(Skipped),
     /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
-    /// request that went out and that no admitted copy answered (an `EOSE`, a `CLOSED` that is no refusal, silence,
-    /// a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial or send, credit
-    /// 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut.
-    /// `refused`: a refusal or a host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed
-    /// nothing (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an
-    /// answered id is in none. `rejected`: the copies of the fetch that it did not keep, by reason, with the keys of
-    /// `SessionEnd::rejected` (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this
-    /// is the one report of these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: the 1%
-    /// rule ended the fetch, over all its copies; the ids of that request that did not come are `missed`, those of the
-    /// requests after it `unsent`. No `Fetched` after `stop`.
+    /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
+    /// refusal, silence, a lost socket), and the ids that came as a kind at `skip`. `unsent`: the ids of a request that
+    /// never went out (a host pause, a failed dial or send, credit 0), that the relay refused
+    /// (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut. `refused`: a refusal or a
+    /// host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed nothing
+    /// (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an answered id
+    /// is in none. `rejected`: the copies of the fetch that it did not keep, but the first copy of a bad body in each
+    /// repeat (docs/spec/collect.md#verification, "The 1% rule"), by reason, with the keys of `SessionEnd::rejected`
+    /// (`out_of_filter` for an id not asked, `skipped`); a fetch has no row of its own, so this is the one report of
+    /// these counts (docs/spec/collect.md#verification, "Where counters go"). `violation`: that rule ended the fetch;
+    /// the ids of that request that did not come are `missed`, those of the requests after it `unsent`. No `Fetched`
+    /// after `stop`.
     Fetched {
         session: SessionId,
         relay: RelayId,
@@ -285,7 +287,8 @@ pub struct Skipped {
 /// the first 20 of each list, the most that the reservation of the session covers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Samples {
-    /// Need ids whose body is known, asked up to 3 times: one never served ends the session `violation`.
+    /// Need ids whose body is known, asked until 3 answers served none of those left: one never served ends the
+    /// session `violation`.
     pub need: Vec<EventId>,
     /// Have ids, asked once: one served ends the session `inconsistent`.
     pub have: Vec<EventId>,
@@ -577,9 +580,10 @@ impl Handle {
         let _ = self.checks.send(Check { session, ids });
     }
 
-    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time, each id
-    /// once. Its copies come as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts
-    /// of the copies that it did not keep.
+    /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. The ids
+    /// that a cut answer left are asked again (docs/spec/collect.md#class, "Limits from measurement"). Its copies come
+    /// as `Copy` of `session`, then one `Fetched` with the ids that did not come and the counts of the copies that it
+    /// did not keep.
     pub fn fetch(&self, ids: Vec<EventId>, session: SessionId) {
         let _ = self.work.send(Work::Fetch { ids, session });
     }
@@ -727,6 +731,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         sink,
         broad: Arc::new(watch::channel(broad).0),
         limit_zero_ignored: Arc::new(AtomicBool::new(false)),
+        page: Arc::new(AtomicU32::new(probe::PAGE_START)),
         kinds,
         history_kinds,
         skips_stored,
@@ -778,6 +783,9 @@ struct Ctx<R> {
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
+    /// The relay's page (docs/spec/collect.md#class), the `limit` of each page of a walk and of the live recovery: the
+    /// history part lowers it to the cut that a walk measured, and a probe sets it back.
+    page: Arc<AtomicU32>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
@@ -800,6 +808,7 @@ impl<R> Clone for Ctx<R> {
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
+            page: Arc::clone(&self.page),
             kinds: Arc::clone(&self.kinds),
             history_kinds: Arc::clone(&self.history_kinds),
             skips_stored: self.skips_stored,
@@ -846,6 +855,10 @@ struct Running {
     skips_stored: bool,
     /// The last copy of a stored kind at `skip` that `admit` read, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
+    /// A body fetch: each id whose body `admit` rejected, with the `pages` at its last copy. A cut answer leaves such an
+    /// id, so the fetch asks it again and gets the same body: the first copy of it in a later request counts nothing
+    /// (docs/spec/collect.md#verification, "The 1% rule"). `None` in every other session.
+    bad: Option<HashMap<EventId, u64>>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
@@ -893,13 +906,14 @@ impl Running {
         self.pages += 1;
     }
 
-    /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit
-    /// of its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
+    /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit of
+    /// its bytes, or why it is none; a copy that is none drops its permit here. `Err(())` when the 1% rule ends the
     /// session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller counts
     /// (`skipped`): a walk reads the copies of its boundary second twice and counts each once
-    /// (docs/spec/collect.md#req-walk, rule 2). The caller counts an admitted copy in `found` when it keeps it. A copy
-    /// of a stored kind at `skip` waits in `skip` with its permit for the caller to report it (`Ctx::skip`): it is
-    /// parsed again on the verify pool for it, as `Reject::Skipped` holds no kind and no content.
+    /// (docs/spec/collect.md#req-walk, rule 2). A bad body that a fetch asked again is not counted again (`bad`). The
+    /// caller counts an admitted copy in `found` when it keeps it. A copy of a stored kind at `skip` waits in `skip`
+    /// with its permit for the caller to report it (`Ctx::skip`): it is parsed again on the verify pool for it, as
+    /// `Reject::Skipped` holds no kind and no content.
     async fn admit<R>(
         &mut self,
         r: Received,
@@ -909,26 +923,28 @@ impl Running {
         let limits = &shared.limits;
         let (policy, fingerprints) = (Arc::clone(&self.policy), Arc::clone(&shared.fingerprints));
         let max_event_size = limits.max_event_size;
-        let skips = self.skips_stored;
-        let (r, verdict, skipped) = shared
+        let (skips, fetch) = (self.skips_stored, self.bad.is_some());
+        let (r, verdict, event) = shared
             .verify
             .run(move || {
                 let verdict = admit(&r, &policy, max_event_size, &*fingerprints);
-                // An ephemeral copy never: no NIP-77 set lists one, and they come at about 31 M a day.
-                let skipped = match verdict {
+                let event = match verdict {
+                    // An ephemeral copy never: no NIP-77 set lists one, and they come at about 31 M a day.
                     Err(Reject::Skipped { .. }) if skips => parse(&r.raw)
                         .ok()
                         .map(|p| p.event)
                         .filter(|e| e.kind.class() != Some(KindClass::Ephemeral)),
-                    _ => None,
+                    Err(Reject::Skipped { .. }) | Ok(_) => None,
+                    Err(_) if fetch => parse(&r.raw).ok().map(|p| p.event),
+                    Err(_) => None,
                 };
-                (r, verdict, skipped)
+                (r, verdict, event)
             })
             .await;
         let reject = match verdict {
             Ok(copy) => return Ok(Ok((copy, r.permit))),
             Err(skip @ Reject::Skipped { .. }) => {
-                if let Some(event) = skipped {
+                if let Some(event) = event {
                     self.skip = Some(Skipped {
                         relay: r.relay,
                         session: r.session,
@@ -941,6 +957,15 @@ impl Running {
             }
             Err(reject) => reject,
         };
+        if let (Some(event), Some(bad)) = (event, &mut self.bad)
+            && bad
+                .insert(event.id, self.pages)
+                .is_some_and(|last| last < self.pages)
+        {
+            // On neither side of the 1% rule.
+            self.received -= 1;
+            return Ok(Err(reject));
+        }
         let key = match reject {
             Reject::TooLarge(kind) => format!("too_large:{}", kind.0),
             other => other.reason().to_owned(),
@@ -1017,6 +1042,7 @@ impl<R> Ctx<R> {
             rejected: BTreeMap::new(),
             skips_stored: self.skips_stored,
             skip: None,
+            bad: None,
             sent: None,
             within: None,
             span,

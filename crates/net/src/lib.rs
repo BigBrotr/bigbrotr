@@ -32,12 +32,16 @@ macro_rules! site {
     };
 }
 
+/// The version of this build: of a release the plain version, of any other build `<version>+<7 digits of its commit>`
+/// (`build.rs`).
+pub const VERSION: &str = env!("BIGBROTR_VERSION");
+
 /// The `User-Agent` of every upgrade and every HTTP request of the installation (docs/spec/collect.md#user-agent):
-/// the software, its version and the operators page. It names no person: an operator contact comes only from
-/// `[identity] contact` (`user_agent`).
+/// the software, its version (`VERSION`) and the operators page. It names no person: an operator contact comes only
+/// from `[identity] contact` (`user_agent`).
 pub const USER_AGENT: &str = concat!(
     "bigbrotr/",
-    env!("CARGO_PKG_VERSION"),
+    env!("BIGBROTR_VERSION"),
     " (+",
     site!(),
     "/operators)"
