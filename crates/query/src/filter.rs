@@ -2,9 +2,10 @@
 //! docs/spec/security.md#input-limits), and its canonical JSON, which the hash of a cursor reads
 //! (docs/spec/api.md#pagination).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::url::{self, RelayUrl};
 use bigbrotr_core::{EventId, PubKey};
@@ -19,8 +20,6 @@ pub const MAX_VALUES: usize = 1_000;
 /// The page size when the filter names none.
 pub const DEFAULT_LIMIT: u16 = 100;
 pub const MAX_LIMIT: u16 = 500;
-/// An error echoes input only as a JSON string cut at this many characters (docs/spec/api.md#errors).
-const ECHO_CHARS: usize = 256;
 
 /// The order of a list (docs/spec/api.md#pagination).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,39 +64,12 @@ pub struct Filter {
     pub limit: u16,
 }
 
-/// One field of a refused filter and why, in fixed words: the input is echoed only in `field`, cut.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldError {
-    /// The key of the field, `#t` for a tag; `cursor` for a cursor; empty for the whole filter.
-    pub field: String,
-    pub reason: String,
-}
-
-impl FieldError {
-    pub(crate) fn new(field: &str, reason: impl Into<String>) -> FieldError {
-        FieldError {
-            field: field.chars().take(ECHO_CHARS).collect(),
-            reason: reason.into(),
-        }
-    }
-}
-
-impl fmt::Display for FieldError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.field.is_empty() {
-            f.write_str(&self.reason)
-        } else {
-            write!(f, "{}: {}", self.field, self.reason)
-        }
-    }
-}
-
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
     /// `limit`), NIP-50 (`search`) and the extensions of this core (`addresses`, `relay`, `order`): the keys of the
     /// canonical JSON and `limit`, so `parse(canonical(f))` gives `f` again with the default page size. An unknown or
     /// repeated key, a value of the wrong form, a list over its limit or an empty list is `400 invalid-filter`, with
-    /// one entry per field.
+    /// one entry per field, its first reason.
     pub fn parse(json: &[u8]) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
             Ok(e) => e,
@@ -107,7 +79,7 @@ impl Filter {
                 } else {
                     format!("not JSON at line {} column {}", e.line(), e.column())
                 };
-                return Err(invalid(vec![FieldError::new("", reason)]));
+                return Err(invalid(vec![ProblemField::new("", reason)]));
             }
         };
         let mut filter = Filter {
@@ -115,14 +87,17 @@ impl Filter {
             ..Filter::default()
         };
         let mut errors = Vec::new();
-        let mut seen: HashSet<&str> = HashSet::new();
+        // each key read so far, and whether it is refused
+        let mut seen: HashMap<&str, bool> = HashMap::new();
         for (key, value) in &entries.0 {
-            if !seen.insert(key.as_str()) {
-                errors.push(FieldError::new(key, "given twice"));
-                continue;
-            }
-            if let Err(reason) = filter.set(key, value) {
-                errors.push(FieldError::new(key, reason));
+            let reason = match seen.get(key.as_str()) {
+                Some(true) => continue,
+                Some(false) => Some("given twice".to_owned()),
+                None => filter.set(key, value).err(),
+            };
+            seen.insert(key, reason.is_some());
+            if let Some(reason) = reason {
+                errors.push(ProblemField::new(key, reason));
             }
         }
         if !errors.is_empty() {
@@ -216,19 +191,22 @@ impl Filter {
             ("kinds", self.kinds.len()),
         ] {
             if n > MAX_VALUES {
-                errors.push(FieldError::new(field, too_many()));
+                errors.push(ProblemField::new(field, too_many()));
             }
         }
         for (letter, values) in &self.tags {
             let field = format!("#{letter}");
             if !letter.is_ascii_alphabetic() {
-                errors.push(FieldError::new(&field, "a tag name is one letter"));
+                errors.push(ProblemField::new(
+                    &field,
+                    "a tag name is one letter".to_owned(),
+                ));
             } else if values.len() > MAX_VALUES {
-                errors.push(FieldError::new(&field, too_many()));
+                errors.push(ProblemField::new(&field, too_many()));
             }
         }
         if self.limit > MAX_LIMIT {
-            errors.push(FieldError::new(
+            errors.push(ProblemField::new(
                 "limit",
                 format!("not a number from 0 to {MAX_LIMIT}"),
             ));
@@ -301,7 +279,7 @@ impl Filter {
 }
 
 /// `400 invalid-filter` with these fields.
-pub(crate) fn invalid(errors: Vec<FieldError>) -> ReadError {
+pub(crate) fn invalid(errors: Vec<ProblemField>) -> ReadError {
     ReadError::InvalidFilter {
         status: 400,
         errors,
