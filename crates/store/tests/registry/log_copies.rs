@@ -427,12 +427,13 @@ async fn failed_call_leaves_the_epoch() {
 
     let on_copies = format!("SELECT ON {}.relay_state_log", db.name());
     let admin = db.clickhouse();
-    let revoke = format!("REVOKE {on_copies} FROM census");
+    let user = db.user("census");
+    let revoke = format!("REVOKE {on_copies} FROM {user}");
     admin.query(&revoke).execute().await.unwrap();
     let refused = lock.copy_missing(&census, &mut epoch).await.unwrap_err();
     assert!(refused.to_string().contains("ACCESS_DENIED"), "{refused}");
     assert!(epoch.is_empty());
-    let grant = format!("GRANT {on_copies} TO census");
+    let grant = format!("GRANT {on_copies} TO {user}");
     admin.query(&grant).execute().await.unwrap();
 
     assert!(lock.copy_missing(&census, &mut epoch).await.is_err());

@@ -267,9 +267,12 @@ pub(crate) fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> Pa
     file
 }
 
-/// The error of `SELECT 1` as `user` with `password`, or `None` when it logs in.
+/// The error of `SELECT 1` as the user of that very name, which the user step sets, with `password`, or `None` when it
+/// logs in.
 async fn login(db: &TempDb, user: &str, password: &str) -> Option<String> {
-    db.clickhouse_as(user)
+    db.clickhouse()
+        .clone()
+        .with_user(user)
         .with_password(password)
         .query("SELECT 1")
         .execute()
@@ -408,7 +411,8 @@ async fn key_file_rules() {
     assert_eq!(logins, [None, None]);
 }
 
-/// A store of the test pair as `user`, with the password of the engine URL, as a role connects with its own URL.
+/// A store of the test pair as `TempDb::user(user)`, with the password of the engine URL, as a role connects with its
+/// own URL.
 async fn store_as(db: &TempDb, user: &str) -> Store {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
     let pg = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES.to_owned());
@@ -417,7 +421,11 @@ async fn store_as(db: &TempDb, user: &str) -> Store {
     let password = db.clickhouse_password();
     let pg_base = pg.rsplit_once('/').unwrap().0;
     Store::connect(
-        &format!("{scheme}://{user}:{password}@{host}/{}", db.name()),
+        &format!(
+            "{scheme}://{}:{password}@{host}/{}",
+            db.user(user),
+            db.name()
+        ),
         &format!("{pg_base}/{}", db.name()),
     )
     .await
@@ -577,8 +585,7 @@ async fn collect_runs_governor() {
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
 // and census and reader, which no migration grants a system table, get the engine's ACCESS_DENIED. Source of truth:
 // a part of `checks` detached by the admin user, and system.detached_parts as the admin user; without the grant the
-// engine refuses the read as collect too (code 497, issue #1529). Every test database migrates the shared engine, so
-// the GRANT has run again many times before this test reads it.
+// engine refuses the read as collect too (code 497, issue #1529).
 #[tokio::test]
 async fn collect_reads_detached_parts() {
     const COUNT: &str =
@@ -627,11 +634,12 @@ const NOT_ENOUGH_SPACE: &str =
 
 // Property: collect reads the count of each error code in system.errors, and of that table only the columns name, value
 // and remote; no other user reads it (#1946, #1936). Hostile: `SELECT *`, `last_error_message` and `query_id` as
-// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again on the
-// shared engine while collect reads, as the migrate of every other test database does. Restricted: census and the
+// collect, which can hold the text or the id of a query of another user. Race: the GRANT of the file runs again while
+// collect reads, as the user step of an installation runs it at each start. Restricted: census and the
 // reader of the test (the grants of reader) get code 497. Sources of truth: an insert that the engine refuses with
 // code 243 (NOT_ENOUGH_SPACE) under `min_free_disk_bytes_to_perform_insert` above the free disk, which the count of
-// collect follows; the count of the admin user after it; system.grants as the admin user.
+// collect follows; the count of the admin user after it; system.grants as the admin user, of every user but those of
+// other tests.
 #[tokio::test]
 async fn collect_reads_error_counts() {
     let db = TempDb::new().await;
@@ -663,10 +671,11 @@ async fn collect_reads_error_counts() {
         bigbrotr_store::migrations::statements(bigbrotr_store::migrations::CLICKHOUSE[0].sql)
             .into_iter()
             .find(|s| s.contains(" ON system.errors TO collect"))
-            .unwrap();
+            .unwrap()
+            .replace(" TO collect", &format!(" TO {}", db.user("collect")));
     let again = async {
         for _ in 0..20 {
-            ch.query_raw(grant).execute().await.unwrap();
+            ch.query_raw(&grant).execute().await.unwrap();
         }
     };
     let reads = async {
@@ -708,15 +717,18 @@ async fn collect_reads_error_counts() {
     }
     let granted: Vec<(String, String)> = ch
         .query(
-            "SELECT ifNull(user_name, ''), ifNull(column, '') FROM system.grants \
-             WHERE database = 'system' AND table = 'errors' ORDER BY user_name, column",
+            "SELECT ifNull(user_name, '') AS user, ifNull(column, '') FROM system.grants \
+             WHERE database = 'system' AND table = 'errors' AND (startsWith(user, ?) OR NOT startsWith(user, 't_')) \
+             ORDER BY user, column",
         )
+        .bind(db.name())
         .fetch_all()
         .await
         .unwrap();
-    let want: Vec<(String, String)> = ["name", "remote", "value"]
-        .map(|c| ("collect".to_owned(), c.to_owned()))
-        .to_vec();
+    let want: Vec<(String, String)> = ["collect".to_owned(), db.user("collect")]
+        .iter()
+        .flat_map(|user| ["name", "remote", "value"].map(|c| (user.clone(), c.to_owned())))
+        .collect();
     assert_eq!(granted, want);
 }
 

@@ -351,8 +351,8 @@ def zaps_skip_page():
                        "Zap receipts are not stored, so there is no amount to count. Receipt amounts need kind "
                        f"{d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its "
                        "tags.",
-                       "A raised level applies to new events and imports. Edit the file, check it, restart collect.",
-                       ways=['[collect.kinds] "9735" = "lean"', "bigbrotr config check", AN.RESTART]))
+                       "A raised level applies to new events and imports. Edit the file, check it, apply it.",
+                       ways=['[collect.kinds] "9735" = "lean"', "bigbrotr config check", AN.APPLY]))
     return ST.qpage("stats-zaps-skip.html", "/stats/zaps", ZAPS_Q, "money", json=ZAPS_JSON, cli=ZAPS_CLI, facts=ZAPS_FACTS,
                     complete_words="not collected", note=note, meaning_=ZAP_MEANING,
                     main=[ST.change_block("/stats/zaps", zaps_form(), zaps_targets(), span=12)], how=ZAPS_HOW,

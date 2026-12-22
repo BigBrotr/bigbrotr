@@ -1,1 +1,1 @@
-$ docker compose restart collect
+$ bigbrotr config env && docker compose up -d

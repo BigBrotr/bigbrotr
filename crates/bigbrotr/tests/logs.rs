@@ -18,7 +18,7 @@ use serde_json::Value;
 mod common;
 
 use common::role::{
-    CLEAN_STOP, Collect, count, env, epochs, live_open, recent, replay, replay_at, urls, wait_until,
+    Collect, DEADLINE, count, env, epochs, live_open, recent, replay, replay_at, urls, wait_until,
 };
 
 /// A marker no log line holds by chance: 16 random hex digits after a prefix.
@@ -342,7 +342,7 @@ async fn epoch_line_once_across_a_kill() {
     let killed = Instant::now();
     while pg_others(&db).await > 0 {
         assert!(
-            killed.elapsed() < common::role::DEADLINE,
+            killed.elapsed() < DEADLINE,
             "the killed process's connections stay"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -446,11 +446,7 @@ async fn terminal_is_compact() {
             "{:?}",
             text.lock().unwrap()
         );
-        assert!(
-            first.elapsed() < common::role::DEADLINE,
-            "{:?}",
-            text.lock().unwrap()
-        );
+        assert!(first.elapsed() < DEADLINE, "{:?}", text.lock().unwrap());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let pid = std::fs::read_to_string(&pid_file).unwrap();
@@ -464,7 +460,7 @@ async fn terminal_is_compact() {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        assert!(first.elapsed() < CLEAN_STOP, "no exit after SIGTERM");
+        assert!(first.elapsed() < DEADLINE, "no exit after SIGTERM");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     reader.join().unwrap();

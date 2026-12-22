@@ -97,8 +97,7 @@ def gb(v):
 
 
 # ---- the states: one form (web.md#states); /rank adds the HTTP line, the author page the rank_state
-APPLY = ["bigbrotr config check", "docker compose restart maintain census"]     # [rank] (config.md#reload)
-APPLY_MEMORY = ["bigbrotr config check", "bigbrotr config env", "docker compose up -d"]     # memory: new limits
+APPLY = ["bigbrotr config check", "bigbrotr config env && docker compose up -d"]     # the one way (config.md#reload)
 NO_SEEDS = ("note", "No ranking: set <code>[rank] seeds</code>, for example your own key",
             "A personalized rank is a point of view: the program never chooses whose. With no seed keys there is no "
             "ranking job and no rank on any surface. The first run comes after the next closed day.",
@@ -108,7 +107,7 @@ OVER_STATE = ("err", "The follow graph is over the memory bound",
               f"The job counts keys and edges before it loads the graph, and does not run over the bound, 1/16 of "
               f"<code>memory</code>: the counts are below. Fewer seeds do not help: the graph is the same for any seeds. With "
               f"{MEM}={NB}{q(OVER_MEMORY, 'GB')} the bound is {gb(OVER_MEMORY / 16)}, if the machine has that memory.",
-              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY_MEMORY)
+              [f'[resources] memory = "{OVER_MEMORY}GB"'] + APPLY)
 # The words of web.md#author in place of a rank, by rank_state: the author page shows one line and links /rank,
 # which keeps the full notice.
 ABSENT = {"no seeds": "no ranking: set <code>[rank] seeds</code>, for example your own key",

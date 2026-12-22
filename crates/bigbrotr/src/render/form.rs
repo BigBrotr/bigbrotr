@@ -5,9 +5,10 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::SetupGap;
+pub(crate) use bigbrotr_core::doc::thousands;
 use serde::Serialize;
 
-use super::inert::inert_line;
+use super::inert::{LINE_CHARS, inert_line};
 use crate::cli::Style;
 use crate::config::GB;
 use crate::date::Date;
@@ -19,19 +20,6 @@ pub(crate) const DASH: &str = "—";
 pub(crate) const DOT: &str = " · ";
 
 const DAY_MS: i64 = 86_400_000;
-
-/// 2212 as `2,212`.
-pub(crate) fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
 
 /// `3.0 M`.
 pub(crate) fn millions(n: u64) -> String {
@@ -100,6 +88,16 @@ pub(crate) fn whole(x: f64) -> u64 {
 /// `a / b`; 0 when `b` is 0.
 pub(crate) fn ratio(a: u64, b: u64) -> f64 {
     if b == 0 { 0.0 } else { float(a) / float(b) }
+}
+
+/// The width of the first column of a list of URLs on a terminal: the longest text, at most the `LINE_CHARS` where
+/// `inert_line` cuts it. 0 in a pipe, which pads nothing.
+pub(crate) fn first_width<'a>(texts: impl Iterator<Item = &'a str>, style: &Style) -> usize {
+    if !style.tty {
+        return 0;
+    }
+    let longest = texts.map(|t| t.chars().count()).max().unwrap_or(0);
+    longest.min(LINE_CHARS)
 }
 
 /// A count: separators on a terminal, bare digits in a pipe.
@@ -294,7 +292,8 @@ pub(crate) fn table(
 #[cfg(test)]
 mod tests {
     use super::{
-        between, bytes, gb, gb_short, gb1, milli, millions, second, size, span, thousands, window,
+        Style, between, bytes, first_width, gb, gb_short, gb1, milli, millions, second, size, span,
+        thousands, window,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -313,6 +312,27 @@ mod tests {
         assert_eq!(millions(2_950_000), "3.0 M");
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(999), "999");
+    }
+
+    // Property: the first column of a list of URLs is as wide as its longest text in characters, not in bytes, and at
+    // most the 200 where a line cuts a text; no text and a pipe give 0. Source of truth: docs/spec/cli.md#output (a table
+    // aligns on a terminal and is tab-separated in a pipe), counted by hand.
+    #[test]
+    fn first_width_of_urls() {
+        let style = |tty| Style {
+            tty,
+            color: false,
+            quiet: false,
+        };
+        let long = "x".repeat(201);
+        for (texts, width) in [
+            (vec![], 0),
+            (vec!["wss://a.example", "wss://è.example/b"], 17),
+            (vec!["wss://a.example", &long], 200),
+        ] {
+            assert_eq!(first_width(texts.iter().copied(), &style(true)), width);
+            assert_eq!(first_width(texts.iter().copied(), &style(false)), 0);
+        }
     }
 
     // Property: a duration keeps two units at most and rounds to the smaller one. Source of truth: the durations of

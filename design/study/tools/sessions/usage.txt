@@ -1,19 +1,17 @@
 $ bigbrotr relay lsit
-{err}✗{/} {b}relay has no command "lsit".{/} Did you mean "list"?
+error: unrecognized subcommand 'lsit'
 
-  Ways forward:
-    bigbrotr relay list
-    bigbrotr relay --help
+  tip: a similar subcommand exists: 'list'
+
+Usage: bigbrotr relay [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
 $ echo $?
 2
 $ bigbrotr relay list --sort rtt
-{err}✗{/} {b}relay list has no flag --sort.{/}
+error: invalid value 'rtt' for '--sort <SORT>'
+  [possible values: events_30d, url, open_p50_ms, last_check_ms]
 
-  Lists come sorted by sightings in the last 24 h. relay list takes --state,
-  --network, --nip, --collected, --limit, --cursor and the global flags.
-
-  Ways forward:
-    bigbrotr relay list --json | jq -s 'sort_by(.rtt_open_seconds)'
-    bigbrotr relay list --help
+For more information, try '--help'.
 $ echo $?
 2
