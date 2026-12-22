@@ -236,6 +236,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             permit,
         };
         let admitted = s.admit(r, &self.ctx.shared).await;
+        self.ctx.skip(s.skip.take()).await;
         match admitted {
             Ok(Ok(_)) => s.found += 1,
             Ok(Err(Reject::Skipped { .. })) => s.skipped(),

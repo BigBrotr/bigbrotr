@@ -23,7 +23,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
 use bigbrotr_net::actor::{Limits, LocalSet, Report, SessionEnd, Stop};
 use bigbrotr_net::addr::{Clock, REQUESTS_PER_MINUTE, Table};
-use bigbrotr_net::msg::{ClientMsg, RelayMsg};
+use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::neg::{Client, MESSAGE_MAX, NegError, Step};
 use bigbrotr_replay::{Class as ReplayClass, Nip77};
 use common::DAY;
@@ -99,7 +99,7 @@ fn reconcile(
         Client::new(of(window.clone()), local, usize::try_from(frame).unwrap()).unwrap();
     let mut relay = relay(remote, frame);
     let sub = sub(&window);
-    let open = client.open().encode();
+    let open = client.open(None).encode();
     let head = format!(
         r#"["NEG-OPEN","{sub}",{{"since":{},"until":{}}},""#,
         window.start,
@@ -288,7 +288,7 @@ fn over_limit_closes() {
     for cycle in [1, 2] {
         let mut client = Client::new(of(0..1_000), local_ids.clone(), 4_096).unwrap();
         let mut relay = relay(&remote, 4_096);
-        let mut sent = payload(&client.open().encode());
+        let mut sent = payload(&client.open(None).encode());
         let mut answers = Vec::new();
         for _ in 0..cycle {
             let answer = relay_frame("neg-0-1000", &relay.reconcile(&sent).unwrap());
@@ -566,7 +566,7 @@ fn frames_parse_strictly() {
 #[test]
 fn client_frames_encode() {
     let client = Client::new(of(1_000..2_000), vec![(1_500, EventId([0x11; 32]))], 4_096).unwrap();
-    let open = client.open();
+    let open = client.open(None);
     let ClientMsg::NegOpen { payload, .. } = &open else {
         panic!("{open:?}")
     };
@@ -574,6 +574,13 @@ fn client_frames_encode() {
         open.encode(),
         format!(
             r#"["NEG-OPEN","neg-1000-2000",{{"since":1000,"until":1999}},"{}"]"#,
+            hex(payload)
+        )
+    );
+    assert_eq!(
+        client.open(Some(Arc::from([Kind(1), Kind(7)]))).encode(),
+        format!(
+            r#"["NEG-OPEN","neg-1000-2000",{{"kinds":[1,7],"since":1000,"until":1999}},"{}"]"#,
             hex(payload)
         )
     );
@@ -655,12 +662,27 @@ fn count_parses_strictly() {
     assert_eq!(RelayMsg::kind(br#"{"COUNT":1}"#), None);
     assert_eq!(RelayMsg::kind(b"[5]"), None);
 
+    let mut filter = Filter {
+        kinds: None,
+        since: Some(10),
+        until: Some(19),
+        limit: None,
+    };
     let count = ClientMsg::Count {
         sub: "h1".to_owned(),
-        since: 10,
-        until: 19,
+        filter: filter.clone(),
     };
     assert_eq!(count.encode(), r#"["COUNT","h1",{"since":10,"until":19}]"#);
+    // The kinds of the history sessions, when they are listed (docs/spec/config.md#filters).
+    filter.kinds = Some(Arc::from([Kind(0), Kind(1)]));
+    let count = ClientMsg::Count {
+        sub: "h1".to_owned(),
+        filter,
+    };
+    assert_eq!(
+        count.encode(),
+        r#"["COUNT","h1",{"kinds":[0,1],"since":10,"until":19}]"#
+    );
 }
 
 /// The client frame limit lies in 4,096 B to 500,000 B (docs/spec/collect.md#class), whatever the session passes:
@@ -676,7 +698,7 @@ fn frame_limit_held_in_bounds() {
 
     let mut client = Client::new(of(0..u64::MAX), local, usize::MAX).unwrap();
     let mut relay = relay(&remote, 500_000);
-    let mut sent = payload(&client.open().encode());
+    let mut sent = payload(&client.open(None).encode());
     let mut largest = 0;
     loop {
         let answer = relay_frame(&sub(&(0..u64::MAX)), &relay.reconcile(&sent).unwrap());

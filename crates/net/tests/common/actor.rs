@@ -318,7 +318,13 @@ impl Parts {
         sink: actor::Sink,
     ) -> Handle {
         match self {
-            Self::Both(gap_from_ms) => actor::spawn(relay, url, gap_from_ms, shared, pool, sink),
+            Self::Both(gap_from_ms) => {
+                let stored = actor::Stored {
+                    gap_from_ms,
+                    ..actor::Stored::default()
+                };
+                actor::spawn(relay, url, stored, shared, pool, sink)
+            }
             Self::Probe => actor::spawn_probe(relay, url, shared, pool, sink),
         }
     }
