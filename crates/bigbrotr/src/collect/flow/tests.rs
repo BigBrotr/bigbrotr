@@ -583,9 +583,10 @@ fn sole_source_of_the_last_24_hours() {
 
 // Property: the share of the 7 days counts the bodies created in those 7 days, by whatever method they came: a relay
 // with no live socket has a share; an older body counts for nobody, so the relay whose history is read first gains
-// nothing; a copy of another relay ends the share of that body; what arrived 7 days ago leaves the sum; and under 1,000 sampled
-// ids no relay has a share. Source of truth: docs/spec/collect.md#relays, rule 2 (the copies that no other collected
-// relay sent in the last 7 days); the counts by hand. Hostile: a relay that floods its own history of a year ago.
+// nothing; a copy of another relay ends the share of that body; what arrived 7 days ago leaves the sum; and under 1,000
+// sampled ids no relay has a share. Source of truth: docs/spec/collect.md#relays, rule 2 (the copies that no other
+// collected relay sent in the last 7 days); the counts by hand. Hostile: a relay that floods its own history of a year
+// ago.
 #[test]
 fn share_of_the_last_7_days() {
     let (hour, day) = (3_600_000, 86_400_000);
@@ -2848,7 +2849,8 @@ fn answer_events(corpus: &[bigbrotr_core::Event], req: &bigbrotr_replay::Req) ->
         .unwrap_or(0)
 }
 
-/// The limits of a configuration with the keys `resources` of its `[resources]` and the start values of every other key.
+/// The limits of a configuration with the keys `resources` of its `[resources]` and the start values of every other
+/// key.
 fn config_with(resources: &str) -> config::Derived {
     static FILES: AtomicU64 = AtomicU64::new(0);
     let seeds = config::seeds::parse(

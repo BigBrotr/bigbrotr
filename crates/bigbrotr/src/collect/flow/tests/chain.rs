@@ -427,8 +427,8 @@ async fn heavy_relay(share: config::Collect) {
     // Its rows go out after their 300 s, 4 months an epoch; then it reads again, opens a new live session after 60 s
     // of reading, and asks its gap as `req`. The frames that it sent before its reads stopped come in once they start
     // again, so they can fill its quota again at any time; and once it reads again, it sends one more event of each of
-    // 64 months, which fills it again for sure. So each time it holds its quota the clock moves on by 300 s and epochs go
-    // out until it holds less.
+    // 64 months, which fills it again for sure. So each time it holds its quota the clock moves on by 300 s and epochs
+    // go out until it holds less.
     let mut cold = role.cold.clone();
     let mut again = false;
     let mut since = None;

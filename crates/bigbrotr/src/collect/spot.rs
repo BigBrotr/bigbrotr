@@ -3,8 +3,9 @@
 //! need ids whose body is known, which are its `neg` sightings until its samples pass (with those of the bodies that
 //! come on other relays meanwhile), and a random sample of its have ids. `history::Checker` adds what the record says:
 //! the missing known ids of a walk's stretch (`missing_known`) and, for both, the ids held elsewhere, and gives the
-//! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The actor says
-//! what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check went.
+//! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The actor
+//! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
+//! went.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -151,8 +152,8 @@ impl Claims {
 }
 
 /// The ids that a relay gave or announced in a session, which no sample of the ids held elsewhere may ask. The record
-/// can still say that only other relays gave them: a sighting of the relay waits for its epoch or, by NIP-77, for the end
-/// of the session. By NIP-77 an id that the relay has and did not announce is in its local set, so in the record.
+/// can still say that only other relays gave them: a sighting of the relay waits for its epoch or, by NIP-77, for the
+/// end of the session. By NIP-77 an id that the relay has and did not announce is in its local set, so in the record.
 #[derive(Debug)]
 pub(super) enum Named {
     /// The ids that a walk returned in the stretch, with their `created_at`.
@@ -277,8 +278,8 @@ pub(super) struct Came {
 
 impl Sampled {
     /// How each claim did (docs/spec/collect.md#spot-checks): a need sample fails with one id not served, every other
-    /// sample with one served; else one id that is not checkable leaves the claim untested. A claim with no id in `came`
-    /// is no check.
+    /// sample with one served; else one id that is not checkable leaves the claim untested. A claim with no id in
+    /// `came` is no check.
     pub(super) fn results(&self, came: &Came) -> Vec<(SpotKind, SpotResult)> {
         self.0
             .iter()
@@ -564,17 +565,18 @@ mod tests {
     }
 
     // Property: what each claim of a check counts, from what came of its ids. The need sample passes only when every id
-    // came and fails with one that was asked to the end and did not; a have, walk or elsewhere sample fails with one that
-    // came and passes when the relay answered for all without one; an id that is not checkable leaves its claim
+    // came and fails with one that was asked to the end and did not; a have, walk or elsewhere sample fails with one
+    // that came and passes when the relay answered for all without one; an id that is not checkable leaves its claim
     // `not_checkable` unless another id fails it. A sample with no id, or whose request never went out, counts nothing.
     // Hostile: a relay that serves one id of 3 and closes, one that refuses the request. Source of truth:
-    // docs/spec/collect.md#spot-checks (the table of the claims, "Not checkable", the table of what each check
-    // writes); the cases written out here.
+    // docs/spec/collect.md#spot-checks (the table of the claims, "Not checkable", the table of what each check writes);
+    // the cases written out here.
     #[test]
     fn results_case_table() {
         use SpotKind::{Elsewhere, Have, Need, Walk};
         use SpotResult::{Failed, NotCheckable, Passed};
-        // The ids 1 to 3 are the need sample, 11 to 13 the have one, 21 to 23 the walk's, 31 to 33 those held elsewhere.
+        // The ids 1 to 3 are the need sample, 11 to 13 the have one, 21 to 23 the walk's, 31 to 33 those held
+        // elsewhere.
         let of = |ns: &[u32]| ns.iter().map(|n| id(*n)).collect::<Vec<_>>();
         let all = Sampled(vec![
             (Need, of(&[1, 2, 3])),
@@ -635,11 +637,12 @@ mod tests {
 
     // Property: the need sample is taken from the held need ids and the held arrivals, the have sample from the have
     // ids, both without an id of a restricted kind or an id whose kind the map does not know. The end decides once:
-    // `ok` after the actor got its samples gives every held need id its `neg` sighting; `inconsistent` and `violation` fail and give
-    // none; any other end, and `ok` with no samples asked, proves nothing and gives none. On every end the held
-    // arrivals are handed on, so their rows can go (race: a body before the end; the end decides what it gives). Source
-    // of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"), #spot-checks (the NIP-77
-    // rows, "What a failed check does"), #restricted (rule 1); the kinds of the events made here.
+    // `ok` after the actor got its samples gives every held need id its `neg` sighting; `inconsistent` and `violation`
+    // fail and give none; any other end, and `ok` with no samples asked, proves nothing and gives none. On every end
+    // the held arrivals are handed on, so their rows can go (race: a body before the end; the end decides what it
+    // gives). Source of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"),
+    // #spot-checks (the NIP-77 rows, "What a failed check does"), #restricted (rule 1); the kinds of the events made
+    // here.
     #[test]
     fn claims_sample_and_verdict() {
         let keys = fixtures::keys();

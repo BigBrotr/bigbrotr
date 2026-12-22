@@ -793,8 +793,8 @@ impl Role {
             let sink = sink.clone();
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
-                    // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes the
-                    // way of those reports.
+                    // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes
+                    // the way of those reports.
                     if matches!(r, Report::Samples { .. }) {
                         let _ = sink.send(r).await;
                         continue;

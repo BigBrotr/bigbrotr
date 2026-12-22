@@ -112,10 +112,10 @@ pub(crate) struct After {
 
 /// The class and the depth limit after `ends`, the history sessions of the relay in the order of their end: those since
 /// its last probe at `probed_at`, and before them those of the last `RECENT_OK_S`, which only show the windows that it
-/// serves. `class` is the one of its row: the class that the probe gave, or the one that this rule left there, which the
-/// same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the class
-/// that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status ends
-/// the run. An `inconsistent` `req` session whose asked window lies below the window of an `ok` `req` session that
+/// serves. `class` is the one of its row: the class that the probe gave, or the one that this rule left there, which
+/// the same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the
+/// class that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status
+/// ends the run. An `inconsistent` `req` session whose asked window lies below the window of an `ok` `req` session that
 /// ended in the `RECENT_OK_S` before it does not count: its top becomes the depth limit and the class stays
 /// (docs/spec/collect.md#spot-checks).
 pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {

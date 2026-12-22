@@ -20,9 +20,10 @@ async fn live_rows(db: &TempDb) -> Vec<(String, i64, i64)> {
 // Property: a collect with `relays = "discovered"` starts on an empty registry and follows it with no restart: a relay
 // that `relay add` puts there gets its live socket, one that turns `dormant` loses its socket at the next read and its
 // open session ends `interrupted`, one that turns `active` again gets a new live session, whose first request asks the
-// time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well. Source of truth: docs/spec/collect.md#relays (the read of
-// every 30 s) and #live ("Recovery after a gap"); the live subscriptions and the requests that the replay relay
-// counted, and `sessions FINAL` by SQL. Race: the relay turns `dormant` while its live session runs.
+// time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well. Source
+// of truth: docs/spec/collect.md#relays (the read of every 30 s) and #live ("Recovery after a gap"); the live
+// subscriptions and the requests that the replay relay counted, and `sessions FINAL` by SQL. Race: the relay turns
+// `dormant` while its live session runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registry_change() {
     let db = TempDb::new().await;

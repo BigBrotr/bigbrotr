@@ -215,9 +215,9 @@ fn open_sockets(net: &bigbrotr_replay::Handle, relays: usize) -> usize {
 
 // Property: with a history pool of one socket, one relay at a time has a probe or a history session, every relay gets
 // its history, and at most one history socket is open beside the live ones: the idle socket of a relay closes when the
-// next relay needs its place. Source of truth: docs/spec/flow.md#permits (the sockets of the history pool are those that
-// the share holds); the sessions by SQL: none starts before the one before it ended; the open connections in the table of
-// the kernel. Restricted: the smallest pool.
+// next relay needs its place. Source of truth: docs/spec/flow.md#permits (the sockets of the history pool are those
+// that the share holds); the sessions by SQL: none starts before the one before it ended; the open connections in the
+// table of the kernel. Restricted: the smallest pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_history_socket_serves_all() {
     let db = TempDb::new().await;

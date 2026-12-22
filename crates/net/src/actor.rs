@@ -867,10 +867,10 @@ struct Running {
     skips_stored: bool,
     /// The last copy of a stored kind at `skip` that `admit` read, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
-    /// A body fetch: the id of each body that `admit` rejected and that parses as an event, with the `pages` at its last
-    /// copy. A cut answer leaves such an id, so the fetch asks it again and gets the same body: the first copy of it in a
-    /// later request counts nothing (docs/spec/collect.md#verification, "The 1% rule"). A body that does not parse gives
-    /// no id: each repeat counts it again in `rejected`. `None` in every other session.
+    /// A body fetch: the id of each body that `admit` rejected and that parses as an event, with the `pages` at its
+    /// last copy. A cut answer leaves such an id, so the fetch asks it again and gets the same body: the first copy of
+    /// it in a later request counts nothing (docs/spec/collect.md#verification, "The 1% rule"). A body that does not
+    /// parse gives no id: each repeat counts it again in `rejected`. `None` in every other session.
     bad: Option<HashMap<EventId, u64>>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,

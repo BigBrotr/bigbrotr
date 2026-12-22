@@ -164,10 +164,10 @@ mod tests {
     }
 
     // Property: a case table of the live budget: the relays with a live place and the reason of each other one. Source
-    // of truth: docs/spec/collect.md#relays, rules 1 to 3 (a relay with a live socket keeps it; a free place goes to the
-    // highest share of the last 7 days, then in the order of the seed list, then by relay id; the reasons `live budget`
-    // and `address cap`); the sets by hand. Restricted: a budget of 0, and one smaller than the places in use. Hostile:
-    // a relay on a full address with the highest share takes no place from the others.
+    // of truth: docs/spec/collect.md#relays, rules 1 to 3 (a relay with a live socket keeps it; a free place goes to
+    // the highest share of the last 7 days, then in the order of the seed list, then by relay id; the reasons `live
+    // budget` and `address cap`); the sets by hand. Restricted: a budget of 0, and one smaller than the places in use.
+    // Hostile: a relay on a full address with the highest share takes no place from the others.
     #[test]
     fn live_budget_order() {
         use Reason::{AddressCap, LiveBudget};
@@ -314,8 +314,8 @@ mod tests {
 
     // Property: at "8GB", 5 MB/s and 1,812 active relays, the first 806 of the seed list hold a live socket beside a
     // history pool of 20, and each other relay is in `revisit` for the live budget. The `config check` half at "6GB" is
-    // in tests/config/check.rs. Source of truth: the worked case "a shared machine, discovered" and the test sentence of
-    // docs/spec/config.md#shares, by hand. Restricted: a machine that holds less than half of the relays live.
+    // in tests/config/check.rs. Source of truth: the worked case "a shared machine, discovered" and the test sentence
+    // of docs/spec/config.md#shares, by hand. Restricted: a machine that holds less than half of the relays live.
     #[test]
     fn live_first_under_memory() {
         let share = config::Split::of(8_000_000_000).collect;

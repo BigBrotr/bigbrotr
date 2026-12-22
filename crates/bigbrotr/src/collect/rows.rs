@@ -730,9 +730,9 @@ impl Rows {
 
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
-/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the runner
-/// counted (`None`: not counted, the row keeps its value) and the sole-source share (`None`: under the floor of the
-/// sample, NULL).
+/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
+/// runner counted (`None`: not counted, the row keeps its value) and the sole-source share (`None`: under the floor of
+/// the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,

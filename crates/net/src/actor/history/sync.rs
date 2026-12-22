@@ -580,12 +580,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// be a cut (docs/spec/collect.md#class, "Limits from measurement"). A copy that passes admission proves its id
     /// served, whatever ends the answer; a `CLOSED` that refuses nothing (`auth-required:`, `restricted:` or another
     /// prefix) and an answer with no `EOSE` (silence, a closed socket, a message above the limit) leave the ids of
-    /// the request not checkable. Collect gets what came of each id before the end (`Report::Checked`). The copies are `req` copies of the session, as the bodies of a fetch: their
-    /// sightings stay whatever the status. The status of the session: `violation` for a need id still not served,
-    /// else `inconsistent` for a served have or held-elsewhere id, else `ok`. A request that cannot go out ends it
-    /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent
-    /// or given back for a dial (`History::open`), `interrupted` for a failed dial or send and at `stop`; the 1% rule
-    /// `violation`.
+    /// the request not checkable. Collect gets what came of each id before the end (`Report::Checked`). The copies are
+    /// `req` copies of the session, as the bodies of a fetch: their sightings stay whatever the status. The status of
+    /// the session: `violation` for a need id still not served, else `inconsistent` for a served have or held-elsewhere
+    /// id, else `ok`. A request that cannot go out ends it as one of the walk: `refused` in a host pause or at a
+    /// refusal, `budget` at credit 0 with the reservation spent or given back for a dial (`History::open`),
+    /// `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
     async fn spot(&mut self, session: SessionId, s: &mut Running, answers: Permit) -> Status {
         let (reply, given) = oneshot::channel();
         self.ctx.report(Report::Samples { session, reply }).await;

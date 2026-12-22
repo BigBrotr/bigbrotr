@@ -128,8 +128,8 @@ pub(super) enum Toward {
     },
 }
 
-/// `session` of `relay` waits for the ids of the spot check of `stretch`, with permits for their answer in its hands. It
-/// goes to `history::Checker` and not to the runner, whose plan step can take minutes.
+/// `session` of `relay` waits for the ids of the spot check of `stretch`, with permits for their answer in its hands.
+/// It goes to `history::Checker` and not to the runner, whose plan step can take minutes.
 #[derive(Debug)]
 pub(super) struct SpotCheck {
     pub(super) session: SessionId,
@@ -395,9 +395,9 @@ impl Hub {
         self.state().sampled.remove(&session)
     }
 
-    /// The ids of a stretch of `session` with the top `top` were not read for its spot check: a stretch of a walk, or the
-    /// window of a NIP-77 session. Said before the check is answered, so before the end of the session, whoever writes
-    /// it.
+    /// The ids of a stretch of `session` with the top `top` were not read for its spot check: a stretch of a walk, or
+    /// the window of a NIP-77 session. Said before the check is answered, so before the end of the session, whoever
+    /// writes it.
     pub(super) fn unproved(&self, session: SessionId, top: u64) {
         let mut s = self.state();
         if s.sessions.contains(&session) {

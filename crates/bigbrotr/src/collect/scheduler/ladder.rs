@@ -724,10 +724,11 @@ mod tests {
     proptest! {
         // Property: over random ends of 3 relays (every kind of #history-wait), registry leaves and clock steps that
         // cross 1 h and 24 h of a run, a relay waits exactly while a wait of the model runs, checked at each step and
-        // at the last millisecond of the model's wait and the one after, and has the failures of the model. No failure: `ok`, `refused`, `budget`,
-        // `violation`, unserved ids, an `unsent` id of another holder, a stop, a live recovery. Hostile: a run of
-        // only failures and violations never ends, however long. Source of truth: docs/spec/collect.md#history-wait;
-        // the model folds the ends again with `core::retry` (the waits of docs/spec/collect.md#backoff).
+        // at the last millisecond of the model's wait and the one after, and has the failures of the model. No failure:
+        // `ok`, `refused`, `budget`, `violation`, unserved ids, an `unsent` id of another holder, a stop, a live
+        // recovery. Hostile: a run of only failures and violations never ends, however long. Source of truth:
+        // docs/spec/collect.md#history-wait; the model folds the ends again with `core::retry` (the waits of
+        // docs/spec/collect.md#backoff).
         #[test]
         fn waits_match_retry(
             events in prop::collection::vec(

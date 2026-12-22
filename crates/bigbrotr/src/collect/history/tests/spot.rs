@@ -847,8 +847,8 @@ async fn absent_elsewhere_served_is_inconsistent() {
 // proves nothing by it: its sessions end `ok` and no claim of them counts as passed or failed. N and M (NIP-77) and P
 // (paged) hold 20 events of 2023-11 and leave those with an even first byte out of their set and broad answers; the
 // record holds those as `live` sightings of all three, the others from X, and 3 more events of the month from X only.
-// M's local set holds the others too, so its session has no need sample that shows the refusal. Hostile: the relays hide
-// events and refuse the request that would show it. Oracles: the request log of each relay, `sessions FINAL`, read
+// M's local set holds the others too, so its session has no need sample that shows the refusal. Hostile: the relays
+// hide events and refuse the request that would show it. Oracles: the request log of each relay, `sessions FINAL`, read
 // with SQL of this test; docs/spec/collect.md#spot-checks ("Not checkable").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_refusal_not_checkable() {
@@ -1081,8 +1081,8 @@ async fn depth_limit_keeps_class() {
 // judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds an
 // `ok` `req` window that ended 3 h before that probe, a deeper `inconsistent` one of 5 min after it, and the depth
 // limit that this one gave. H hides events that it serves by id, so its windows fail now: 3 of them move it to `live`,
-// with the depth limit in place, and the deep one is not one of the 3. Hostile: H. Oracles: `sessions FINAL` with SQL of
-// this test; docs/spec/collect.md#spot-checks ("Depth limit": in the last 7 days, and it counts in no run).
+// with the depth limit in place, and the deep one is not one of the 3. Hostile: H. Oracles: `sessions FINAL` with SQL
+// of this test; docs/spec/collect.md#spot-checks ("Depth limit": in the last 7 days, and it counts in no run).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn depth_limit_outlives_a_later_failure() {
     let db = TempDb::new().await;
@@ -1192,9 +1192,10 @@ async fn depth_limit_outlives_a_later_failure() {
 // the check of that walk, fails no check: an id is asked only when its `created_at` is at least 1 h before the start of
 // the session. The plan's clock starts at the wall clock. P (paged) has 5 events of the last day; the tap holds its
 // reports from the check of the stretch that holds now − 30 min on. Then Q, which collect reads too, pushes an event of
-// now − 1 min, P gets it as well, and the check runs. The record also holds one event of now − 2 h from X that P does not
-// have: that one is asked (the control). Race: the event reaches P between the last page and the check. Oracles: the request
-// log of P and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("Only settled ids").
+// now − 1 min, P gets it as well, and the check runs. The record also holds one event of now − 2 h from X that P does
+// not have: that one is asked (the control). Race: the event reaches P between the last page and the check. Oracles:
+// the request log of P and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("Only
+// settled ids").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn late_event_not_asked() {
     let db = TempDb::new().await;

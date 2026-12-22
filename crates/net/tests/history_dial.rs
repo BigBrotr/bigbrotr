@@ -643,9 +643,9 @@ mod history_dial {
     /// Property: with a pool of one history socket (`Table::history_pool`) three relays get their body fetches, each on
     /// a socket that closes when the next relay needs the place, not at its idle close 600 s later, and at most one is
     /// open or in its dial at one time. Race: the three fetches come at once, then twice more while the sockets change
-    /// hands. Restricted: the smallest pool. Hostile: the relay whose idle socket holds the place goes away without a word:
-    /// its place still goes to the next one. Source of truth: docs/spec/collect.md#limits ("History sockets"); the
-    /// upgrades that each relay counts, the clock and the places of the table.
+    /// hands. Restricted: the smallest pool. Hostile: the relay whose idle socket holds the place goes away without a
+    /// word: its place still goes to the next one. Source of truth: docs/spec/collect.md#limits ("History sockets");
+    /// the upgrades that each relay counts, the clock and the places of the table.
     #[tokio::test(start_paused = true)]
     async fn idle_socket_gives_its_place() {
         let net = replay(config(fixtures::synthetic(EVENTS), 3, Vec::new())).await;

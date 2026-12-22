@@ -1,6 +1,6 @@
-//! The part of collect in the connection budget that it shares with the census and the CLI (docs/spec/collect.md#limits,
-//! "The connection budget is shared through PostgreSQL"): 12 new connections an hour to a relay and 60 to a host, of
-//! all roles together.
+//! The part of collect in the connection budget that it shares with the census and the CLI
+//! (docs/spec/collect.md#limits, "The connection budget is shared through PostgreSQL"): 12 new connections an hour to a
+//! relay and 60 to a host, of all roles together.
 //!
 //! The table of `net::addr` holds collect to that budget and counts its own connections as it lets each through. This
 //! task writes each of them into `relay_status` at once, for the other roles, and every 10 s tells the table what the
@@ -27,7 +27,8 @@ const READ_EVERY: Duration = Duration::from_secs(10);
 /// before the census opens them.
 const CENSUS_PER_RELAY: usize = 2;
 /// What the census opens to one host between two reads, at most: it starts one connection a second to a host
-/// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its relays.
+/// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its
+/// relays.
 const CENSUS_PER_READ: usize = 10;
 
 /// The new connections of the others in one hour, by relay URL and by host.

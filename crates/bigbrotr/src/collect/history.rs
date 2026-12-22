@@ -1,10 +1,10 @@
 //! The history runner of collect (docs/spec/collect.md#scheduler, #sessions, #nip77, #relays, #class, #backoff): one
 //! task that runs the pure functions of `scheduler` on what the store and the actors say, and applies their result.
 //!
-//! Every `READ_EVERY` (`Setup::every`) it reads the registry, the probe fields and the coverage, stops the actor of each
-//! relay that is no longer `active` (`registry::stops`), gives the live places (`relays::place`), starts an actor for
-//! each relay that has none, also at the start of the role, probes each relay with no class, and runs `plan::next`. A
-//! window that the plan opens is loaded into the dedupe map with one scan, which gives the local set of each NIP-77
+//! Every `READ_EVERY` (`Setup::every`) it reads the registry, the probe fields and the coverage, stops the actor of
+//! each relay that is no longer `active` (`registry::stops`), gives the live places (`relays::place`), starts an actor
+//! for each relay that has none, also at the start of the role, probes each relay with no class, and runs `plan::next`.
+//! A window that the plan opens is loaded into the dedupe map with one scan, which gives the local set of each NIP-77
 //! session in it; each `Assign::History` becomes `Handle::history`.
 //!
 //! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
@@ -12,10 +12,11 @@
 //! before a range is read, so it opens the whole free range, `Runner::measure` counts it and the part that
 //! `plan::fit_around` gives opens; the plan runs again after each window that opens, as its sessions depend on the cut.
 //!
-//! The spot checks (docs/spec/collect.md#spot-checks) get their ids from `Checker`, on a task of its own: a session that
-//! waits for them holds permits, and a step of the plan can load a window for minutes (docs/spec/flow.md#idle-pools).
-//! A relay whose session failed its check is judged at the first step after the record holds that end (`Runner::judge`):
-//! the rules "3 in a row" and "Depth limit" read every history end since its probe, also those before a restart.
+//! The spot checks (docs/spec/collect.md#spot-checks) get their ids from `Checker`, on a task of its own: a session
+//! that waits for them holds permits, and a step of the plan can load a window for minutes
+//! (docs/spec/flow.md#idle-pools). A relay whose session failed its check is judged at the first step after the record
+//! holds that end (`Runner::judge`): the rules "3 in a row" and "Depth limit" read every history end since its probe,
+//! also those before a restart.
 //!
 //! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
 //! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
@@ -141,12 +142,12 @@ const PROBE_BEFORE_S: u64 = 3_600;
 /// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
-/// Up to this many ids that a session named in its window, one read gives the ids held elsewhere of the whole window: it
-/// holds that many more than a sample, about 1 MB.
+/// Up to this many ids that a session named in its window, one read gives the ids held elsewhere of the whole window:
+/// it holds that many more than a sample, about 1 MB.
 const POOL_NAMED: usize = 20_000;
 
-/// The addresses of a relay with no live place on any of them are looked up again after this long (start value): a relay
-/// can move to another address.
+/// The addresses of a relay with no live place on any of them are looked up again after this long (start value): a
+/// relay can move to another address.
 const LOOK_AGAIN: Duration = Duration::from_secs(3_600);
 /// The session of no actor: `Runner::end_actor` asks its samples for the echo alone.
 const NO_SESSION: SessionId = SessionId(u64::MAX);
@@ -654,7 +655,8 @@ impl Runner {
         }
     }
 
-    /// Whether a socket of the actor of `relay` is open and in use: its live socket, or its history socket in a session.
+    /// Whether a socket of the actor of `relay` is open and in use: its live socket, or its history socket in a
+    /// session.
     fn reads(&self, relay: RelayId) -> bool {
         read_actors(&self.parts.actors)
             .get(&relay)
@@ -948,8 +950,8 @@ impl Runner {
     }
 
     /// The class and the depth limit of each relay with a failed session that the record holds now
-    /// (docs/spec/collect.md#spot-checks, "What a failed check does"): a change goes to the tick of the relay status rows
-    /// and into `probes`. A read that fails is read again at the next step.
+    /// (docs/spec/collect.md#spot-checks, "What a failed check does"): a change goes to the tick of the relay status
+    /// rows and into `probes`. A read that fails is read again at the next step.
     async fn judge(&mut self, probes: &mut BTreeMap<RelayId, pg::Probed>) {
         for (relay, ended) in self.failed.clone() {
             // A relay with no actor waits: its row keeps its class until the next one.
@@ -1012,8 +1014,8 @@ impl Runner {
         }
     }
 
-    /// Whether a probe of `relay` goes out now (docs/spec/collect.md#class): not in the pause of its host, and, when its
-    /// last new connection failed, not in the wait of its live part or of its failed probes. A relay that answered
+    /// Whether a probe of `relay` goes out now (docs/spec/collect.md#class): not in the pause of its host, and, when
+    /// its last new connection failed, not in the wait of its live part or of its failed probes. A relay that answered
     /// since is up, whatever waits.
     fn may_probe(&self, relay: RelayId, now: SystemTime) -> bool {
         let paused = |u| self.parts.table.paused(&u).is_some();

@@ -911,9 +911,9 @@ fn disk_free_min_forms() {
 
 /// Property: `bandwidth` and `transfer_per_month` take their unit or "0" for no limit; the history pool follows
 /// `bandwidth` at 80 sockets per MB/s and never goes below the history floor, so the smallest `bandwidth` still gives
-/// history its sockets, one per relay when there are fewer relays; expected live traffic above `transfer_per_month` is a
-/// warning. Source of truth: docs/spec/config.md#resources, #shares and #constants ("History pool"), the 2.2 TB a month
-/// of live at 3 M a day.
+/// history its sockets, one per relay when there are fewer relays; expected live traffic above `transfer_per_month` is
+/// a warning. Source of truth: docs/spec/config.md#resources, #shares and #constants ("History pool"), the 2.2 TB a
+/// month of live at 3 M a day.
 #[test]
 fn network_limits() {
     let (code, doc) = check(

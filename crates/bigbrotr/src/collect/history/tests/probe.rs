@@ -10,10 +10,11 @@ use super::*;
 // id gets the flag `broad filters refused`, and with it no live subscription and no walk, both when this installation
 // holds an id that the relay gave and on a fresh database for that relay, where the ids of the last 24 h that other
 // relays gave are asked. K has one known id of 2023-11. F gave nothing; X gave 5 events of 2 h before the plan's first
-// instant, one of a day after it, so younger than now − 1 h, and one of a restricted kind: F is asked the 5 alone. Hostile: both relays claim to be empty
-// (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`). Oracles: the flag and the sessions by SQL; the
-// requests and the live subscriptions that each replay relay counted; docs/spec/collect.md#class (step 4: the newest
-// known id, else at most 20 ids held elsewhere of the last 24 h, at most now − 1 h).
+// instant, one of a day after it, so younger than now − 1 h, and one of a restricted kind: F is asked the 5 alone.
+// Hostile: both relays claim to be empty (`Hostile::EmptyAnswer`, as nostr-rs-relay with `limit_scrapers`). Oracles:
+// the flag and the sessions by SQL; the requests and the live subscriptions that each replay relay counted;
+// docs/spec/collect.md#class (step 4: the newest known id, else at most 20 ids held elsewhere of the last 24 h, at most
+// now − 1 h).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn broad_filters_refused() {
     let db = TempDb::new().await;

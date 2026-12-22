@@ -2,9 +2,9 @@
 //! every actor and by `dial`. It bounds the opens and the sockets on one resolved address, and the new connections,
 //! the requests and the refusal pause of one host; it spaces the opens of the process by the gap of its pace. A limit
 //! that is reached makes only that address or host wait; the pace makes each open wait for its turn. The history
-//! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open. Each role dials
-//! on the table of its own process, which holds it to its part of the other sockets of an address and of the requests
-//! of a host (`Part`): the parts of collect and of the census add up to the totals of the installation.
+//! sockets of collect also share a pool (`Table::history_pool`), which bounds what the process holds open. Each role
+//! dials on the table of its own process, which holds it to its part of the other sockets of an address and of the
+//! requests of a host (`Part`): the parts of collect and of the census add up to the totals of the installation.
 //!
 //! The opens, the requests and the pace count on sliding windows of the monotonic clock: a limit of `n` in a span
 //! holds for every span, not only for aligned ones. The new connections of a relay and of a host count in the UTC
@@ -1386,10 +1386,10 @@ mod tests {
     }
 
     /// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a
-    /// dial over it asks the socket idle longest to close and gets its place, one socket for one dial. Work that comes to
-    /// a socket which was asked keeps it, and the next idle one is asked. A lower bound closes the idle sockets over it
-    /// at once. A live socket and a table with no pool have no part in it. Source of truth: docs/spec/collect.md#limits
-    /// ("History sockets"), the places held here, by hand.
+    /// dial over it asks the socket idle longest to close and gets its place, one socket for one dial. Work that comes
+    /// to a socket which was asked keeps it, and the next idle one is asked. A lower bound closes the idle sockets over
+    /// it at once. A live socket and a table with no pool have no part in it. Source of truth:
+    /// docs/spec/collect.md#limits ("History sockets"), the places held here, by hand.
     #[test]
     fn pool_closes_the_idle_longest() {
         use futures_util::FutureExt;

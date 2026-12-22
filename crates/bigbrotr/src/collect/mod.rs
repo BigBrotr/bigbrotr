@@ -680,12 +680,12 @@ where
     gone(store, ticks).await;
 }
 
-/// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`, bytes a
-/// second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start,
-/// on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in the role
-/// (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With `samples` each
-/// NIP-77 session asks the samples of its spot checks, which provenance `off` has not (docs/spec/collect.md#nip77). The
-/// role and the tests build it here.
+/// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`,
+/// bytes a second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the
+/// start, on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in
+/// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
+/// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
+/// (docs/spec/collect.md#nip77). The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
