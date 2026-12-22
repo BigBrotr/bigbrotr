@@ -853,7 +853,6 @@ collect.since                         all                                       
 collect.keep                          off                                                default
 collect.provenance                    all                                                default
 collect.default                       full                                               default
-collect.marked                        full: a marked event keeps the level of its kind   default
 collect.kinds.encrypted               lean → 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234   default
 ephemeral kinds                       skip → 20000-29999                                 default
 collect.auth                          off                                                default
@@ -1164,7 +1163,6 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
-# marked = "full"                    # highest level of a deleted, vanished or expired event: "full", "lean", "meta"; lowered for good
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

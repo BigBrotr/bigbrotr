@@ -435,7 +435,6 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
-# marked = "full"                    # highest level of a deleted, vanished or expired event: "full", "lean", "meta"; lowered for good
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
