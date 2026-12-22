@@ -49,7 +49,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[collect] auth` | `"off"` | 41 of 1,960 hosts with a NIP-11 document declare `auth_required` (2.1%), 78 of 1,476 relays carry `R auth` in the NIP-66 feed (5.3%); the largest AUTH-gated class, direct messages for the involved key, is closed to every key | measured (test corpus; live NIP-66 feed) |
 | `[collect.kinds] encrypted` | `"lean"` | ciphertext has no use for analysis; the encrypted kinds are 9.8% of events and 43.5% of the raw content bytes; the sender, the recipient tag, the time and the size stay. A relay backup writes `"full"` | measured (buckets 00 and 01) |
 | ephemeral kinds (no rule) | `skip` | relays do not store them, so history can never cover them | — |
-| `[identity] name`, `contact`, `nip05` | unset | nobody is named without consent (P12); relays see the software and the operators page | — |
+| `[identity] name`, `contact`, `nip05`, `licence` | unset | nobody is named without consent (P12); relays see the software and the operators page; an export states no licence | — |
 | `[census] canary` | `[]`: a pool of 9 `active` relays on 9 hosts with the most answered census checks in the last 7 days, 3 per probe ([census.md#canary](census.md#canary)) | a fault of this machine's network reads `unknown`, not a relay fault | start value |
 | `[census] directories` | `[]` | an outbound connection only to a list the user names | — |
 | `[census] write_probe` | `false` | a write to Nostr needs a key and consent (P12) | — |
@@ -187,7 +187,7 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 | Table | Family | Read by | From |
 |---|---|---|---|
 | `[collect]`, `[collect.kinds]` | what to collect and store | collect; census reads `relays` and `networks` | v0.1 |
-| `[identity]` | who runs the installation, as relays see it | collect, census | v0.5 |
+| `[identity]` | who runs the installation, as relays and readers see it | collect, census; the read commands, `export` and serve read `name` and `licence` | v0.4 (`name`, `licence`), v0.5 (`contact`, `nip05`) |
 | `[census]`, `[census.publish]` | what to measure and publish | census | v0.3 (`canary`), v0.5 (the rest) |
 | `[rank]`, `[rank.publish]` | the seed keys of the ranking; whether to publish it as NIP-85 | maintain; census reads `[rank.publish] relays` | v0.10 |
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
@@ -437,21 +437,24 @@ Release: v0.5
 <a id="identity"></a>
 ## [identity]
 
-Optional. Who runs this installation, as relays see it.
+Optional. Who runs this installation, as relays and readers see it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation |
+| `name` | text, at most 64 characters (start value) | the name of the person or group that runs the installation. It names the installation in every `cite` line and in the manifest of an export (`cut.source.name`, [api.md#cut](api.md#cut)) |
 | `contact` | a URI: `https:`, `mailto:` or `nostr:npub1…` | how a relay operator reaches them |
 | `nip05` | a NIP-05 identifier | shown in the identity key's kind 0 |
+| `licence` | an SPDX identifier (`CC0-1.0`, `CC-BY-4.0`) | the licence that the operator gives to the observations of this installation (its sightings, sessions and checks) in an export folder: the key `licence` of the manifest and a line of its `README.md` ([data.md#export](data.md#export)). Unset: the manifest says `null` and the README says "no licence stated". It says nothing about the events: they belong to their authors |
 
 Every WebSocket upgrade and every HTTP request sends `User-Agent: bigbrotr/<version> (+<operators page URL>)` ([Constants](#constants)). The operators page says what BigBrotr asks, how often, and how to rate-limit or block it. With `contact` set, the contact is added: `bigbrotr/0.5.0 (+https://bigbrotr.com/operators; mailto:ops@example.org)`. The `User-Agent` is never a browser value and never random.
 
 The name of the installation in notifications (the `instance` field) is `[identity] name` when set; otherwise it is `BIGBROTR_INSTANCE` in `.env`, which `init` writes with the name of the install folder (from v0.3, [deploy.md#monitoring](deploy.md#monitoring)). Never the host name: inside a container it changes at each recreate.
 
+A document and an export folder name the installation by `[identity] name` only, and by `null` when it is not set: `BIGBROTR_INSTANCE` is the name of a folder on the operator's disk and does not leave the machine. The second name of the source is the public part of the identity key ([census.md#keys](census.md#keys)). `bigbrotr config env` is its one writer: at each run it reads `secrets/identity_key` and writes the public part as the line `BIGBROTR_IDENTITY_NPUB` inside the marked block of `.env` ([deploy.md#compose](deploy.md#compose)); with no key file the block has no such line. `init`, `bigbrotr key new identity` and `bigbrotr key import identity` run it, and a restore runs it after the kept key is copied in ([deploy.md#restore](deploy.md#restore), step 5), so the line never names a key that was thrown away. The read commands and serve name the installation from this line, without the key file, which only the roles that sign hold ([security.md#secrets](security.md#secrets)). `export` does not read the line: it takes `source.npub` from the key file that signs its manifest ([data.md#export](data.md#export)).
+
 When NIP-66 publishing is on, the identity key publishes a kind 0: `name` and `nip05` when set, and an `about` line made from the version and `contact` ([nip66.md#monitor-identity](nip66.md#monitor-identity)). Without `[identity]` the kind 0 has no `name` (P12: no name is invented), and `config check` prints the line `relays see  bigbrotr/<version> (+https://bigbrotr.com/operators), no operator contact` ([config check](#config-check)).
 
-Release: v0.3 (the `User-Agent`), v0.5 (the table)
+Release: v0.3 (the `User-Agent`), v0.4 (`name`, `licence`, `BIGBROTR_IDENTITY_NPUB`), v0.5 (`contact`, `nip05`, the kind 0)
 
 <a id="census"></a>
 ## [census]
@@ -904,7 +907,7 @@ A file change applies when the role that reads it restarts. There is one code pa
 | `provenance` | from now on; rows already written stay | collect |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, also `config env` + `docker compose up -d` for the `collect` service | collect |
 | `max_event_size`, `auth` | from now on | collect |
-| `[identity]` | the `User-Agent` and the kind 0 | collect, census |
+| `[identity]` | the `User-Agent` and the kind 0; `name` and `licence` from the next answer and the next export | collect, census; serve from v0.6 (the read commands and `export` read the file at each run) |
 | `memory` | new limits for every service | `config env`, then `docker compose up -d` |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
