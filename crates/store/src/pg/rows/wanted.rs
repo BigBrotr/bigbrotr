@@ -1,6 +1,7 @@
 //! `wanted`: the NIP-77 ids that a relay announced and whose body is missing, the pending sightings on disk
-//! (docs/spec/collect.md#nip77). At most 1,000,000 rows per relay: the governor reads `count_relay` and gives a relay
-//! at its cap no NIP-77 credit; after 3 failed attempts an id leaves and counts in the session's `missing`.
+//! (docs/spec/collect.md#nip77). At most 1,000,000 rows per relay: the history plan reads `count_relay` and gives a
+//! relay at its cap no NIP-77 credit; after 3 failed attempts an id leaves and counts in the session's `missing`.
+//! `wanted_count` holds the number of rows beside the table (docs/spec/data.md#wanted-count).
 
 use std::time::SystemTime;
 
@@ -91,44 +92,55 @@ pub async fn attempt(c: &impl GenericClient, keys: &[Key]) -> Result<Vec<Key>, E
         .collect()
 }
 
-/// The rows of `relay`, in id order.
-pub async fn list_relay(c: &impl GenericClient, relay: i32) -> Result<Vec<Wanted>, Error> {
-    let at = "read wanted rows";
-    let rows = c
-        .query(
-            "SELECT id, relay, at, attempts FROM wanted WHERE relay = $1 ORDER BY id",
+/// Counts the rows of `wanted` themselves and writes `wanted_count` new: one read of the whole table, so only at the
+/// first tick of a governor. The triggers of `wanted` keep the counts right through a rollback, a restart and a crash;
+/// a restore does not: it loads the rows and the counts, and its load of the rows counts them once more. One message
+/// without `BEGIN` is one transaction, and an error leaves none open. In one snapshot: the count of a statement that
+/// commits after the snapshot is neither deleted nor counted here, so it stays beside the new ones; a `fold` at the
+/// same time makes this an error (40001), which changes nothing.
+pub async fn recount(c: &impl GenericClient) -> Result<(), Error> {
+    c.batch_execute(
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; \
+         DELETE FROM wanted_count; \
+         INSERT INTO wanted_count (relay, n) SELECT relay, count(*) FROM wanted GROUP BY relay",
+    )
+    .await
+    .map_err(pg_error("count wanted rows"))
+}
+
+/// Puts the sum of the `wanted_count` rows of each relay in their place, so the counts stay a few rows per relay. One
+/// statement: it takes the committed rows that it deletes and no other, so a count that commits beside it stays.
+pub async fn fold(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        "WITH folded AS (DELETE FROM wanted_count WHERE relay IN \
+           (SELECT relay FROM wanted_count GROUP BY relay HAVING count(*) > 1) RETURNING relay, n) \
+         INSERT INTO wanted_count (relay, n) \
+         SELECT relay, sum(n)::bigint FROM folded GROUP BY relay HAVING sum(n) <> 0",
+        &[],
+    )
+    .await
+    .map_err(pg_error("fold the counts of wanted"))?;
+    Ok(())
+}
+
+/// The number of rows of `wanted`, from `wanted_count`: the `wanted` signal of the governor
+/// (docs/spec/flow.md#governor).
+pub async fn count(c: &impl GenericClient) -> Result<i64, Error> {
+    let row = c
+        .query_one("SELECT coalesce(sum(n), 0)::bigint FROM wanted_count", &[])
+        .await
+        .map_err(pg_error("read the counts of wanted"))?;
+    get(&row, 0, "read the counts of wanted")
+}
+
+/// The number of rows of one relay, from `wanted_count`, against its cap of 1,000,000.
+pub async fn count_relay(c: &impl GenericClient, relay: i32) -> Result<i64, Error> {
+    let row = c
+        .query_one(
+            "SELECT coalesce(sum(n), 0)::bigint FROM wanted_count WHERE relay = $1",
             &[&relay],
         )
         .await
-        .map_err(pg_error(at))?;
-    rows.iter()
-        .map(|r| {
-            Ok(Wanted {
-                key: Key {
-                    id: get::<Id>(r, 0, at)?.0,
-                    relay: get(r, 1, at)?,
-                },
-                at: get(r, 2, at)?,
-                attempts: get(r, 3, at)?,
-            })
-        })
-        .collect()
-}
-
-/// All rows: the `wanted` signal of the governor (docs/spec/flow.md#governor).
-pub async fn count(c: &impl GenericClient) -> Result<i64, Error> {
-    let row = c
-        .query_one("SELECT count(*) FROM wanted", &[])
-        .await
-        .map_err(pg_error("count wanted rows"))?;
-    get(&row, 0, "count wanted rows")
-}
-
-/// The rows of one relay, against its cap of 1,000,000.
-pub async fn count_relay(c: &impl GenericClient, relay: i32) -> Result<i64, Error> {
-    let row = c
-        .query_one("SELECT count(*) FROM wanted WHERE relay = $1", &[&relay])
-        .await
-        .map_err(pg_error("count wanted rows"))?;
-    get(&row, 0, "count wanted rows")
+        .map_err(pg_error("read the counts of wanted"))?;
+    get(&row, 0, "read the counts of wanted")
 }
