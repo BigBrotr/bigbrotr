@@ -231,21 +231,22 @@ pub(crate) struct Status {
     pub(crate) at: i64,
     pub(crate) refused_until: Option<i64>,
     pub(crate) refused_since: Option<i64>,
-    pub(crate) sole_source: Option<f32>,
+    pub(crate) seen_on_no_other: Option<f32>,
 }
 
 pub(crate) async fn status(db: &TempDb, relay: u32, s: &Status) {
     pg(
         db,
         &format!(
-            "INSERT INTO relay_status (relay, at, socket, class, refused_until, refused_since, sole_source, attempts) \
+            "INSERT INTO relay_status (relay, at, socket, class, refused_until, refused_since, seen_on_no_other, \
+             attempts) \
              VALUES ({relay}, {}, '{}', {}, {}, {}, {}, 0)",
             ts(s.at),
             s.socket,
             s.class.map_or("NULL".to_owned(), pq),
             s.refused_until.map_or("NULL".to_owned(), ts),
             s.refused_since.map_or("NULL".to_owned(), ts),
-            opt(s.sole_source),
+            opt(s.seen_on_no_other),
         ),
     )
     .await;

@@ -8,13 +8,22 @@
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
 };
+use bigbrotr_store::ops::backup::list::ListDoc;
+use bigbrotr_store::ops::page::Page;
 use serde_json::{Value, json};
 
-use super::event::{absence, event};
-use super::examples::{absent_items, cli_status, golden, output, spec};
-use super::relay::{checks, relay, relays, sessions};
+use super::event::event;
+use super::examples::{
+    absence, absent_items, backup_list, backups, checks, cli_status, golden, output, relays,
+    sessions, spec,
+};
+use super::form::Listing;
+use super::relay::relay;
 use super::status::status;
 use crate::cli::Style;
+use crate::rebuild::{
+    Month, RebuildDoc, RebuildFormat, Statistics, first_line, month_line, rebuilt_text,
+};
 
 const TTY: Style = Style {
     tty: true,
@@ -320,14 +329,170 @@ fn event_of_api_md() {
 fn absence_of_api_md() {
     let mut page: Value = golden("sightings");
     page["items"] = Value::Array(absent_items());
+    // The cursor of the last of the two: `{"k": <its URL>, "f": <the hash of the filter>}`
+    // (docs/spec/api.md#pagination).
+    page["next"] =
+        "eyJrIjoid3NzOi8vbm9zdHIuZWludW5kendhbnppZy5zcGFjZSIsImYiOiIzZjFjOGE2ZTUyZDkwYjQ3In0"
+            .into();
     let page: SightingsDoc = serde_json::from_value(page).unwrap();
     assert_eq!(page.items.len(), 2);
     let want = output(
         "cli.md",
         "event",
-        "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence",
+        "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2",
     );
     assert_content(&absence(&page, &TTY), &want);
+}
+
+/// The document of `backup list` of docs/spec/cli.md#backup gives the text of its example, and in a pipe its row with
+/// the values as they are.
+#[test]
+fn backup_list_of_cli_md() {
+    let doc: ListDoc = serde_json::from_value(backup_list()).unwrap();
+    assert_eq!(
+        backups(&doc, &TTY),
+        output("cli.md", "backup", "$ ./bigbrotr backup list")
+    );
+    let pipe = Style { tty: false, ..TTY };
+    assert_eq!(
+        backups(&doc, &pipe),
+        "2027-05-16T0911Z\t—\t612004118\t31\t4\t42\t112\n"
+    );
+    let quiet = Style { quiet: true, ..TTY };
+    assert_eq!(backups(&doc, &quiet), "2027-05-16T0911Z\n");
+    let empty = ListDoc {
+        items: Vec::new(),
+        ..doc
+    };
+    assert_eq!(
+        backups(&empty, &TTY),
+        "backups at file:///mnt/usb/bigbrotr-backups\nnone is complete\n"
+    );
+    assert_eq!(backups(&empty, &pipe), "");
+}
+
+/// Property: with `--all` the pages of a list are one table on a terminal: the header once, before the first page, a
+/// column never narrower than on the page before, the footer after the last page, and no line that names the rest. A
+/// page asked for alone names the next one. Source of truth: docs/spec/cli.md#output, `--all`.
+#[test]
+fn pages_of_one_table() {
+    let mut pages: Vec<SessionsDoc> = Vec::new();
+    for id in [7, 123_456_789, 8] {
+        let mut page: SessionsDoc = golden("sessions");
+        page.items.truncate(1);
+        page.items[0].id = id;
+        pages.push(page);
+    }
+    let every = Page {
+        all: true,
+        ..Page::default()
+    };
+    let mut listing = Listing::new(&every);
+    let text: Vec<String> = pages
+        .iter()
+        .map(|p| super::relay::sessions(p, &TTY, &mut listing))
+        .collect();
+    let rows: Vec<&str> = text.iter().flat_map(|t| t.lines()).collect();
+    assert_eq!(rows.len(), 4, "{text:?}");
+    assert!(rows[0].starts_with("STARTED (UTC)"), "{text:?}");
+    let place = |row: &str| row.find("  neg");
+    assert!(place(rows[1]).is_some(), "{text:?}");
+    assert!(place(rows[2]) > place(rows[1]), "{text:?}");
+    assert_eq!(place(rows[3]), place(rows[2]), "{text:?}");
+
+    let (list, mut listing) = (relay_page(false), Listing::new(&every));
+    listing.more = true;
+    let first = super::relay::relays(&list, &TTY, &mut listing);
+    assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
+    listing.more = false;
+    let last = super::relay::relays(&list, &TTY, &mut listing);
+    assert_eq!(last.lines().count(), list.items.len() + 1, "{last}");
+    assert!(
+        last.contains("1,482 matching") && !last.contains(" more"),
+        "{last}"
+    );
+    assert!(relays(&list, &TTY).contains(" more\n"));
+}
+
+/// The document of `bigbrotr rebuild <table>` with these months.
+fn rebuilt(
+    table: &str,
+    statistics: Option<Statistics>,
+    months: Vec<(String, f64)>,
+    elapsed_s: f64,
+) -> RebuildDoc {
+    RebuildDoc {
+        format: RebuildFormat::V1,
+        ok: true,
+        table: table.to_owned(),
+        statistics,
+        months: months
+            .into_iter()
+            .map(|(month, took_s)| Month { month, took_s })
+            .collect(),
+        elapsed_s,
+    }
+}
+
+/// `n` months from January 2023, the first in 1.2 s and the last in `last`.
+fn months_of(n: usize, last: f64) -> Vec<(String, f64)> {
+    (0..n)
+        .map(|i| {
+            let took = if i + 1 == n { last } else { 1.2 };
+            (format!("{}-{:02}", 2023 + i / 12, i % 12 + 1), took)
+        })
+        .collect()
+}
+
+/// Property: a run of `rebuild` of a statistics table and of a locator prints its example of docs/spec/cli.md#rebuild:
+/// the first line, a line per month and the last lines, each in at most 80 columns. The example leaves months out at
+/// its `…` line. In a pipe the last line is one row, with the same first columns for both kinds of table.
+#[test]
+fn rebuild_of_cli_md() {
+    // 41 months from 2023-01 to 2027-05: the record has none of 2023-02 to 2024-01.
+    let day = Statistics {
+        epoch: 4,
+        insert_day: "2027-05-11".to_owned(),
+        rows: 19_812_334,
+    };
+    let mut statistics = months_of(53, 9.8);
+    statistics.drain(1..13);
+    let mut locator = months_of(41, 1.2);
+    locator.insert(0, ("before 2020".to_owned(), 0.4));
+    locator.push(("from 2040".to_owned(), 0.1));
+    for (doc, pipe) in [
+        (
+            rebuilt("relay_day", Some(day), statistics, 389.0),
+            "relay_day\trebuilt\t41\t389\t4\t2027-05-11\t19812334\n",
+        ),
+        (
+            rebuilt("id_index", None, locator, 131.0),
+            "id_index\trebuilt\t43\t131\n",
+        ),
+    ] {
+        let shown: Vec<String> = std::iter::once(first_line(
+            &doc.table,
+            doc.statistics.as_ref().map(|s| (s, doc.months.len())),
+        ))
+        .chain(doc.months.iter().map(|m| {
+            let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
+            month_line(&m.month, u64::try_from(ms).unwrap(), &TTY)
+        }))
+        .chain([rebuilt_text(&doc, &TTY)])
+        .collect();
+        let shown = shown.concat();
+        for line in shown.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+        let command = format!("$ ./bigbrotr rebuild {}", doc.table);
+        let want = output("cli.md", "rebuild", &command);
+        let (head, tail) = want.split_once("  …\n").unwrap();
+        let got: Vec<&str> = shown.lines().collect();
+        let (first, last) = (head.lines().count(), tail.lines().count());
+        assert_eq!(got[..first].join("\n") + "\n", head);
+        assert_eq!(got[got.len() - last..].join("\n") + "\n", tail);
+        assert_eq!(rebuilt_text(&doc, &Style { tty: false, ..TTY }), pipe);
+    }
 }
 
 /// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of

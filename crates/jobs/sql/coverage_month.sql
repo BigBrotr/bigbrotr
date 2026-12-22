@@ -1,7 +1,7 @@
 -- The coverage of each created_at month that a req or neg session asked which ended on {d1} to {d2}, per relay, access
--- and method, from all its closed sessions up to {d2}, one slice {r1} to {r2} of the canonical relays
--- (docs/spec/statistics.md#coverage). {since}: the oldest created_at that history asks for.
-INSERT INTO coverage_month_slice
+-- and method, from all its closed sessions up to {d2} (docs/spec/statistics.md#coverage). {since}: the oldest
+-- created_at that history asks for.
+INSERT INTO coverage_month_next
 WITH
   toDateTime64(toDate({d1:UInt16}), 3, 'UTC') AS day_from,
   toDateTime64(toDate({d2:UInt16}) + 1, 3, 'UTC') AS cut,
@@ -10,8 +10,7 @@ WITH
     SELECT canonical AS r, access, method, t_from, t_to, toString(status) AS st, ended >= day_from AS due,
            -- 2106-02, which holds the last second of a DateTime, is the last month of every table
            toStartOfMonth(toDate(toUInt16(least(intDiv(JSONExtractUInt(filter, 'since'), 86400), 49709)))) AS asked_from,
-           toDate(toUInt16(if(JSONHas(filter, 'until'), least(intDiv(JSONExtractUInt(filter, 'until'), 86400), 49709),
-                              49709))) AS asked_to,
+           toDate(toUInt16(least(intDiv(JSONExtractUInt(filter, 'until'), 86400), 49709))) AS asked_to,
            JSONExtract(filter, 'kept', 'Array(Tuple(Int64, Int64))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
@@ -19,8 +18,8 @@ WITH
                                                     arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
               JSONExtract(filter, 'skipped', 'Array(Tuple(Int64, Int64))')) AS skipped
     FROM sessions FINAL
-    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
-      AND canonical BETWEEN {r1:UInt64} AND {r2:UInt64}
+    -- the events before the EOSE of a live REQ have a req session with no until, which asked no window
+    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut AND JSONHas(filter, 'until')
       AND canonical IN (SELECT canonical FROM sessions
                         WHERE method IN ('req', 'neg') AND status != 'open' AND ended >= day_from AND ended < cut)),
   -- the written window of each session, cut to each month that it asked: [a, b), empty when b <= a

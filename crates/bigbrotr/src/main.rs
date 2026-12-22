@@ -16,6 +16,7 @@ mod metrics;
 mod probe;
 mod prune;
 mod read;
+mod rebuild;
 // The SQL rows of the read tests, shared with the process tests of `tests/read.rs`.
 #[cfg(test)]
 #[path = "../tests/common/record.rs"]
@@ -29,20 +30,21 @@ use std::process::ExitCode;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
-use bigbrotr_store::ops::{Facts, OpsCmd};
+use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
+use bigbrotr_store::ops::backup::{self, BackupCmd};
+use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
-use clap::Parser;
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::{CommandFactory, Parser};
 
-use cli::{
-    Class, Cli, Command, ConfigCmd, Failure, Global, MaintainCmd, Out, RelayCmd, Role, SchemaCmd,
-};
+use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, Out, RelayCmd, Role, SchemaCmd};
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) => return ExitCode::from(usage(&e)),
+        Err(e) => return ExitCode::from(usage(e)),
     };
     logs::init(&cli.global, cli.command.is_role());
     let out = Out::new(&cli.global);
@@ -51,13 +53,14 @@ fn main() -> ExitCode {
 
 /// clap's own text on stderr (help and version on stdout, exit 0); a usage error exits 2, with `--json` also as a
 /// problem document.
-fn usage(e: &clap::Error) -> u8 {
+fn usage(mut e: clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return match e.print() {
             Ok(()) => 0,
             Err(_) => 1,
         };
     }
+    suggest_command(&mut e);
     let _ = e.print();
     if std::env::args().any(|a| a == "--json") {
         let detail = e.to_string();
@@ -74,6 +77,21 @@ fn usage(e: &clap::Error) -> u8 {
         cli::usage_doc(&wrong.problem);
     }
     2
+}
+
+/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap
+/// suggests only names that are near to it at the same place, so this adds that command as its suggestion.
+fn suggest_command(e: &mut clap::Error) {
+    let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
+        return;
+    };
+    if Cli::command().find_subcommand(word).is_some() {
+        let tip = format!("a command of this name exists: 'bigbrotr {word}'");
+        e.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![tip.into()]),
+        );
+    }
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
@@ -93,6 +111,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { page, facts }))) => {
+            backup_list(&page, &facts, out)
+        }
         Command::Store(cmd) => store(
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
             out,
@@ -105,22 +126,19 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         } => collect::health(out),
         Command::Census(cmd) => census::command(&cmd, global, out),
         Command::Health { role: Role::Census } => census::health(out),
-        Command::Relay(RelayCmd::Probe { url }) => probe::command(&url, out),
+        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
         Command::Status(args) => status::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
         Command::Completions { shell } => ended(deploy::completions(shell), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
-        // `relay sync` goes to the collect scheduler (#1439).
-        Command::Relay(RelayCmd::Sync { .. }) => ended(unbuilt("relay sync"), out),
+        Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
         Command::Event(args) => event::command(&args, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
-        Command::Relay(RelayCmd::Block { url, confirm }) => {
-            relay::block(&url, confirm.as_deref(), out)
-        }
-        Command::Relay(RelayCmd::Unblock { url }) => relay::unblock(&url, out),
+        Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
+        Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
         // #705: the decision and the reload of the relay map.
@@ -134,10 +152,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Jobs(JobsCmd::Io(cmd)) => match cmd {},
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
-        Command::Maintain { cmd: None } => maintain::role(global, out),
-        Command::Maintain {
-            cmd: Some(MaintainCmd::Rebuild { table, .. }),
-        } => maintain::rebuild(&table, global, out),
+        Command::Maintain => maintain::role(global, out),
+        Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }
 
@@ -210,8 +226,8 @@ fn schema_json(words: &[String], out: &Out) -> u8 {
         None => {
             let known: Vec<String> = documents.iter().map(|d| d.name.replace('.', " ")).collect();
             Failure::usage(
-                format!("no command \"{}\" prints a JSON document", words.join(" ")),
-                format!("the commands with a document: {}", known.join(", ")),
+                format!("no document has the name \"{}\"", words.join(" ")),
+                format!("the documents: {}", known.join(", ")),
                 vec!["bigbrotr schema json <command>".into()],
             )
             .print(out)
@@ -260,10 +276,10 @@ fn file_of_store(
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
 /// (docs/spec/config.md#tables). After its migrations, `migrate` runs the user step (docs/spec/deploy.md#secrets):
 /// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
-/// `--plan`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
+/// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
 /// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, out: &Out) -> u8 {
-    let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.plan);
+    let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -306,6 +322,39 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         )
         .print(out),
     }
+}
+
+/// `backup list`: the command of the store once a page (docs/spec/cli.md#backup).
+fn backup_list(page: &Page, facts: &Facts, out: &Out) -> u8 {
+    fn listed(report: &OpsReport) -> Option<&ListDoc> {
+        match report {
+            OpsReport::Backup(backup::Report::List(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+    with_store(out, async |store| {
+        out.pages(
+            page,
+            async |cursor| {
+                let page = Page {
+                    cursor: cursor.map(str::to_owned),
+                    ..page.clone()
+                };
+                let facts = facts.clone();
+                OpsCmd::Backup(BackupCmd::List { page, facts })
+                    .run(&store)
+                    .await
+                    .map_err(|e| Failure::store(&e))
+            },
+            |report| listed(report)?.next.as_ref(),
+            |report, style, listing| {
+                listed(report)
+                    .map_or_else(String::new, |doc| render::backup::list(doc, style, listing))
+            },
+        )
+        .await
+    })
+    .unwrap_or_else(|code| code)
 }
 
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
@@ -385,6 +434,20 @@ fn engines(out: &Out) -> Result<(String, String), u8> {
     }
 }
 
+/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone; `why` says what it reads there.
+fn postgres_url(why: &str) -> Result<String, Failure> {
+    std::env::var("BIGBROTR_POSTGRES_URL").map_err(|_| {
+        Failure::new(
+            Class::Usage,
+            "engine-url",
+            "BIGBROTR_POSTGRES_URL not set".into(),
+            400,
+            format!("{why}; the address comes from the environment"),
+            vec!["set BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)".into()],
+        )
+    })
+}
+
 /// The async runtime of a command that talks to the engines or the relays.
 fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
     tokio::runtime::Builder::new_multi_thread()
@@ -400,6 +463,19 @@ fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
 fn engines_and_runtime(out: &Out) -> Result<((String, String), tokio::runtime::Runtime), u8> {
     let urls = engines(out)?;
     Ok((urls, runtime(out)?))
+}
+
+/// Runs `work` on a store of the engines of the environment; `Err` is the exit code after the problem.
+fn with_store<T>(out: &Out, work: impl AsyncFnOnce(Store) -> Result<T, Failure>) -> Result<T, u8> {
+    let ((ch, pg), runtime) = engines_and_runtime(out)?;
+    runtime
+        .block_on(async {
+            let store = Store::connect(&ch, &pg)
+                .await
+                .map_err(|e| Failure::store(&e))?;
+            work(store).await
+        })
+        .map_err(|failure| failure.print(out))
 }
 
 /// The exit code of a store error. A refused login or a missing grant fails again on a retry without a change: 2
@@ -505,6 +581,9 @@ fn store_problem(e: &Error) -> ProblemDoc {
             409,
             "bigbrotr doctor",
         ),
+        Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
+            return *Failure::cursor().problem;
+        }
         Error::BackupRefused { fix, .. } => (
             "backup-refused",
             "the backup was refused".into(),

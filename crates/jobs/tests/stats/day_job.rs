@@ -32,7 +32,7 @@ pub(crate) fn all_at(day: i32) -> Vec<(String, i32, String)> {
 }
 
 /// `all_at(day)`, but for the tables of `other`.
-pub(crate) fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
+fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32, String)> {
     let mut rows = all_at(day);
     for (table, done, state) in other {
         let row = rows.iter_mut().find(|r| r.0 == *table).unwrap();
@@ -42,7 +42,7 @@ pub(crate) fn all_but(day: i32, other: &[(&str, i32, &str)]) -> Vec<(String, i32
 }
 
 /// The tables that failed in `report`, with the day.
-pub(crate) fn failed(report: &Report) -> Vec<(&'static str, i32)> {
+fn failed(report: &Report) -> Vec<(&'static str, i32)> {
     report.failed.iter().map(|f| (f.table, f.day)).collect()
 }
 

@@ -26,7 +26,7 @@ use crate::stats::sql;
 pub use session::Session;
 pub(crate) use session::pg_failed;
 pub use sliced::{Sliced, sliced};
-pub use slices::{Counts, Rows, Slice, count, slices};
+pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
 const GO_AHEAD_POLL: Duration = Duration::from_secs(1);

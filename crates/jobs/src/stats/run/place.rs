@@ -54,8 +54,8 @@ pub(super) async fn slice(store: &Store, target: Target<'_>) -> Result<(), Error
     empty_copy(store, target.table(), "slice").await
 }
 
-/// Adds the rows of `<table>_slice` to `target`, whole. `ALL`: a working table has no partition key, and a monthly
-/// table has one.
+/// Adds the rows of `<table>_slice` to `target`, all at once. `ALL`: a monthly table has a partition key, a working table
+/// has none.
 pub(super) async fn add_slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
     let table = target.table();
     let next = match target {

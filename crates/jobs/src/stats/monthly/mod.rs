@@ -11,7 +11,7 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Job, Rows, Session, Sliced, count, removed, sliced, slices};
+use crate::stats::run::{self, Job, Session, Sliced, count, removed, sliced, slices};
 use crate::stats::sql;
 
 /// A month runs again at the earliest this many days after its last run (start value).
@@ -23,9 +23,9 @@ const AGAIN_PERCENT: u128 = 1;
 #[derive(Clone, Copy, Debug)]
 pub struct Table {
     pub name: &'static str,
-    /// The `INSERT INTO <name>_slice … SELECT` of one slice (`Rows::Record`) of the month `{m}`: only record rows with
-    /// `ins <= {d}`, and every row that it writes with the month `{m}` and `as_of` = `{d}`. The rows of one key from two
-    /// slices stay apart, and the read sums them.
+    /// The `INSERT INTO <name>_slice … SELECT` of one slice (`Sliced::sql`) of the month `{m}`: only record rows with
+    /// `ins <= {d}`, and every row that it writes with the month `{m}` and `as_of` = `{d}`. The rows of one key from
+    /// two slices stay apart, and the read sums them.
     pub sql: &'static str,
 }
 
@@ -143,12 +143,11 @@ async fn locked(
         target: Target::Next(&next),
         sql: table.sql,
         params: &[("m", month.into()), ("d", d.into())],
-        rows: Rows::Record {
-            tables: &["events"],
-            days: (0, d),
-        },
+        tables: &["events"],
+        days: (0, d),
     };
-    for slice in slices(&count(job, fill.rows, seconds(month)?, k).await?, k) {
+    let counts = count(job, fill.tables, fill.days, seconds(month)?, k).await?;
+    for slice in slices(&counts, k) {
         sliced(job, session, fill, slice).await?;
     }
     // A prune writes its row before it removes the first one. So with no row here, no slice missed a removed row.

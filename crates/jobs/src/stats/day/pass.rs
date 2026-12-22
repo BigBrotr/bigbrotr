@@ -2,7 +2,7 @@
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{Job, Rows, Session, Sliced, count, removed, sliced, slices};
+use crate::stats::run::{Job, Session, Sliced, count, removed, sliced, slices};
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
@@ -32,17 +32,15 @@ pub async fn pass(
         ("removed_ev", ev.into()),
         ("removed_sg", sg.into()),
     ];
-    let rows = Rows::Record {
-        tables: &["sightings", "events"],
-        days: (d1, d2),
-    };
-    for slice in slices(&count(job, rows, 0..=u64::MAX, k).await?, k) {
+    let (tables, days) = (&["sightings", "events"], (d1, d2));
+    for slice in slices(&count(job, tables, days, 0..=u64::MAX, k).await?, k) {
         for table in TABLES {
             let fill = Sliced {
                 target: Target::Working(table),
                 sql: sql::load(table)?,
                 params: &params,
-                rows,
+                tables,
+                days,
             };
             sliced(job, session, fill, slice).await?;
         }

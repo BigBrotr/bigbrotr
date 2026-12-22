@@ -4,9 +4,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_store::config_log::policy;
 use bigbrotr_store::pg::rows::level_raise::{self as row, LevelRaise, State, Table};
 
-use super::config::policy;
 use super::run::{self, Job, Session, pg_failed};
 use super::sql;
 use crate::Error;

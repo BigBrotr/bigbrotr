@@ -1,7 +1,7 @@
 -- The coverage of each relay, access and method with a req or neg session that ended on {d1} to {d2}, from all its
--- closed sessions up to {d2}; of every relay when months were removed on those days. One slice {r1} to {r2} of the
--- canonical relays (docs/spec/statistics.md#coverage).
-INSERT INTO coverage_span_slice
+-- closed sessions up to {d2}; of every relay when months were removed on those days
+-- (docs/spec/statistics.md#coverage).
+INSERT INTO coverage_span_next
 WITH
   toDateTime64(toDate({d1:UInt16}), 3, 'UTC') AS day_from,
   toDateTime64(toDate({d2:UInt16}) + 1, 3, 'UTC') AS cut,
@@ -9,9 +9,8 @@ WITH
   read AS (
     SELECT canonical AS r, access, method, t_from, t_to, toString(status) AS st,
            JSONExtractUInt(filter, 'since') AS since,
-           -- the filter names the last second asked; one with no until asks up to the end of time
-           if(JSONHas(filter, 'until'), least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1,
-              18446744073709551615) AS until,
+           -- the filter names the last second asked
+           least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1 AS until,
            JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
@@ -22,8 +21,8 @@ WITH
                        JSONExtract(filter, 'saturated',
                                    'Array(Tuple(second UInt64, kinds Array(UInt16)))').second) AS full
     FROM sessions FINAL
-    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut
-      AND canonical BETWEEN {r1:UInt64} AND {r2:UInt64}
+    -- the events before the EOSE of a live REQ have a req session with no until, which asked no window
+    WHERE method IN ('req', 'neg') AND status != 'open' AND ended < cut AND JSONHas(filter, 'until')
       AND ((SELECT count() FROM prune_log FINAL
             WHERE what IN ('months', 'provenance', 'keep') AND at >= day_from AND at < cut) > 0
            OR canonical IN (SELECT canonical FROM sessions

@@ -1,9 +1,14 @@
 //! `config_log` (docs/spec/data.md#small-record): one row per collect start, so every surface tells "provenance was
 //! off" or "this kind was `skip`" from "nothing was there" (docs/spec/config.md#provenance, docs/spec/data.md,
-//! "Provenance `off`"). collect writes it; the coverage of the statistics reads the row at its cut. No reader is here.
+//! "Provenance `off`"). collect writes it; the coverage of the statistics reads the row at its cut.
+
+use std::ops::RangeInclusive;
 
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::policy::{KindClass, Kinds, Selector};
+use bigbrotr_core::{Kind, KindPolicy, Level};
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 use crate::{Error, Store, ch_error};
 
@@ -16,9 +21,20 @@ pub struct ConfigStart {
     pub config_hash: [u8; 32],
     pub provenance: Provenance,
     /// The effective level per kind rule, kept as its JSON text.
-    pub levels: serde_json::Value,
+    pub levels: Value,
     /// The oldest `created_at` that history asks for; 0: all, `u64::MAX`: none.
     pub since: u64,
+}
+
+/// What history asks for with one configuration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The oldest `created_at`; 0: all, `u64::MAX`: none.
+    pub since: u64,
+    /// The kinds that it does not ask for, as sorted runs `(first, last)` that never touch. A count with no kind
+    /// compares them with the notes of the sessions, so both are of `Kinds::history`
+    /// (docs/spec/statistics.md#coverage).
+    pub skipped: Vec<(u16, u16)>,
 }
 
 #[derive(clickhouse::Row, Serialize)]
@@ -55,4 +71,70 @@ impl Store {
         insert.write(&row).await.map_err(ch_error(at))?;
         insert.end().await.map_err(ch_error(at))
     }
+
+    /// What the last start or reload of collect up to the end of the insert day `cut` asked for. `None`: there was
+    /// none, or `policy` does not read its levels.
+    pub async fn asked_at(&self, cut: u16) -> Result<Option<Asked>, Error> {
+        let row: Option<(u64, String)> = self
+            .clickhouse()
+            .query(
+                "SELECT since, levels FROM config_log WHERE at < toDateTime64(toDate(?) + 1, 3, 'UTC') \
+                 ORDER BY at DESC LIMIT 1",
+            )
+            .bind(cut)
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read the config_log row at a cut"))?;
+        Ok(row.and_then(|(since, levels)| {
+            Some(Asked {
+                since,
+                skipped: Kinds::history(&policy(&levels)?)
+                    .skipped()
+                    .into_iter()
+                    .map(RangeInclusive::into_inner)
+                    .collect(),
+            })
+        }))
+    }
+}
+
+/// The level of each kind by `levels` of a `config_log` row (docs/spec/data.md#small-record). `None` for a text that
+/// gives no level to some kind.
+pub fn policy(levels: &str) -> Option<KindPolicy> {
+    let levels: Map<String, Value> = serde_json::from_str(levels).ok()?;
+    let mut default = None;
+    let mut rules = Vec::new();
+    for (left, right) in &levels {
+        let level = level(right.as_str()?)?;
+        if left == "default" {
+            default = Some(level);
+        } else {
+            rules.push((selector(left)?, level));
+        }
+    }
+    KindPolicy::new(&rules, default?).ok()
+}
+
+fn level(name: &str) -> Option<Level> {
+    Some(match name {
+        "full" => Level::Full,
+        "lean" => Level::Lean,
+        "meta" => Level::Meta,
+        "skip" => Level::Skip,
+        _ => return None,
+    })
+}
+
+fn selector(left: &str) -> Option<Selector> {
+    let kind = |text: &str| text.parse().ok().map(Kind);
+    Some(match left {
+        "encrypted" => Selector::Encrypted,
+        "regular" => Selector::Class(KindClass::Regular),
+        "replaceable" => Selector::Class(KindClass::Replaceable),
+        "addressable" => Selector::Class(KindClass::Addressable),
+        _ => match left.split_once('-') {
+            Some((lo, hi)) => Selector::Range(kind(lo)?, kind(hi)?),
+            None => Selector::Kind(kind(left)?),
+        },
+    })
 }

@@ -1,6 +1,6 @@
 -- The denominators of the created_at month {M} (YYYYMM) for the kind {K}, or with {any} for a count with no kind, at
 -- the end of the insert day {T} (docs/spec/statistics.md#coverage). {since}: the oldest created_at that history asks
--- for at the cut. {cfg_skipped}: the kinds that it does not ask for, as runs [first, last].
+-- for at the cut. {cfg_skipped}: the kinds that it does not ask for, as runs (first, last).
 WITH
   makeDate(intDiv({M:UInt32}, 100), {M:UInt32} % 100, 1) AS m_day,
   addMonths(m_day, 1) AS m_next,
@@ -42,7 +42,7 @@ WITH
     SELECT DISTINCT r FROM cov
     WHERE window_s > 0 AND covered_s >= 0.9 * window_s
       AND if({any:Bool},
-             arrayAll(k -> arrayExists(c -> c[1] <= k.1 AND k.2 <= c[2], {cfg_skipped:Array(Array(UInt16))}),
+             arrayAll(k -> arrayExists(c -> c.1 <= k.1 AND k.2 <= c.2, {cfg_skipped:Array(Tuple(UInt16, UInt16))}),
                       kinds_skipped),
              NOT arrayExists(k -> {K:UInt16} BETWEEN k.1 AND k.2, kinds_skipped))
       -- the relay had an event of the month or an older one

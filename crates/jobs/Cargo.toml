@@ -30,8 +30,7 @@ tokio-postgres.workspace = true
 bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
-# test-util: a test moves the clock over the waits of a full server (docs/spec/code.md#tests: no sleep).
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
