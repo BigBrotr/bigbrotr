@@ -22,7 +22,7 @@ use crate::date::Date;
 
 /// Besides the current and the previous month, at most this many months have open windows (rule 2).
 pub(crate) const HISTORY_MONTHS: usize = 4;
-/// A window with no running session closes this many seconds after its last one ended (rule 2).
+/// A window with no running session closes this many seconds after its last session and its last final row (rule 2).
 pub(crate) const CLOSE_AFTER_S: u64 = 600;
 /// A relay with this many `wanted` rows gets no NIP-77 credit until they go down (docs/spec/collect.md#limits).
 pub(crate) const WANTED_CAP: u64 = 1_000_000;

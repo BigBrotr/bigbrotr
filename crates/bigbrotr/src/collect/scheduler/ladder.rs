@@ -1,6 +1,7 @@
 //! The history wait (docs/spec/collect.md#history-wait): per relay, a run of failed history sessions and a run of
 //! violations, and the wait that each gives by `core::retry`. While a wait runs, the role leaves the relay out of the
-//! relays of `plan::next`, so its window closes 10 min after its last session (rule 2) and another month gets work.
+//! relays of `plan::next`, so its window closes 10 min after its last session and its last final row (rule 2), and
+//! another month gets work.
 //!
 //! In RAM only: after a restart no relay waits. No clock and no random: the role passes the time and the spread of
 //! each end. This wait shares no state with the failure ladder of the live loop.
