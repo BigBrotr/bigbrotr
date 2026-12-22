@@ -553,6 +553,12 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "another census holds this database".into(),
             "docker compose ps census",
         ),
+        // The same `import` again goes on from the checkpoint of its job row (docs/spec/collect.md#prune-pause, step 3).
+        Error::Import { .. } => (
+            ProblemType::ImportStopped,
+            "the import writes nothing more".into(),
+            "run the same import again; it goes on after its last block",
+        ),
         Error::EpochInFlight { .. } => (
             ProblemType::EpochInFlight,
             "an epoch of collect is still in flight".into(),

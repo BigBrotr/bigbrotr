@@ -272,7 +272,7 @@
           "format": "int64"
         },
         "name": {
-          "description": "`relay`, `host` or `session`.",
+          "description": "`relay`, `host`, `session` or `import`.",
           "type": "string"
         },
         "to": {

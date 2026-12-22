@@ -64,6 +64,7 @@ problem_types! {
     CensusLocked = "census-locked", 503;
     CollectFenced = "collect-fenced", 503;
     EpochInFlight = "epoch-in-flight", 503;
+    ImportStopped = "import-stopped", 503;
     SchemaMismatch = "schema-mismatch", 409;
     SchemaLocked = "schema-locked", 503;
     SchemaLost = "schema-lost", 503;

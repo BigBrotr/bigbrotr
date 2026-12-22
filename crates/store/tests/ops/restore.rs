@@ -18,7 +18,7 @@ use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
-use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, Plan, doctor};
+use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, Plan, doctor, reconcile};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
@@ -636,16 +636,23 @@ async fn refuses_non_empty() {
 // the two events planted here in the pause of the backup, the `off` row planted with them, and the cut
 // (`epoch.insert_day` of the manifest).
 //
-// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay and a session written into ClickHouse
-// after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the next relay
-// id and the next block of session ids are above every id in ClickHouse, the next row of each table whose ids come from
-// a sequence (a host, a relay, a job) takes an id above those loaded, and `doctor` counts no cursor beyond acknowledged
-// and no sequence behind the data. Source of truth: the ids planted here in the pause of the backup, the catalog of B
-// for the tables with a sequence, and the ids that B then gives. Restricted: the PostgreSQL user that restores owns the
-// database and is no superuser.
+// Property: the PostgreSQL files are older than the ClickHouse pieces: a relay, a session and an import written into
+// ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
+// next relay id, the next block of session ids and the next import id are above every id in ClickHouse, the next row of
+// each table whose ids come from a sequence (a host, a relay, a job) takes an id above those loaded, and `doctor`
+// counts no cursor beyond acknowledged and no sequence behind the data. A sighting of a later import with no `imports`
+// row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it above that `src` once. Source of
+// truth: the ids planted here in the pause of the backup, the catalog of B for the tables with a sequence, and the ids
+// that B then gives. Restricted: the PostgreSQL user that restores owns the database and is no superuser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_written_during_the_backup() {
     let a = seeded().await;
+    // The backup lists the partitions when it starts, so the later import needs one that is there.
+    a.clickhouse()
+        .query("INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')")
+        .execute()
+        .await
+        .unwrap();
     let target = target(&a).await;
     let cut: i32 = a
         .postgres()
@@ -688,6 +695,7 @@ async fn rows_written_during_the_backup() {
             "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
             "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
+            "INSERT INTO imports (id, source, format) VALUES (41, 'jsonl:late', 'jsonl')",
         ] {
             a.clickhouse().query(sql).execute().await.unwrap();
         }
@@ -768,7 +776,7 @@ async fn rows_written_during_the_backup() {
     t.ok(report.exit_code() == 0, format!("{:?}", after.findings));
     t.eq(after.invariants.unwrap().events_without_sighting, 0);
 
-    t.case("a relay and a session above the sequences");
+    t.case("a relay, a session and an import above the sequences");
     let relay: i64 = pg
         .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
         .await
@@ -823,14 +831,41 @@ async fn rows_written_during_the_backup() {
         let id: i64 = pg.query_one(insert, &[]).await.unwrap().get(0);
         assert!(id > loaded, "{table}: next id {id}, loaded up to {loaded}");
     }
-    let inv = doctor().await.invariants.unwrap();
-    assert_eq!(
+    let import = async || -> i64 {
+        pg.query_one("SELECT nextval('import_id')", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(import().await, 42);
+    let behind = async || {
+        let inv = doctor().await.invariants.unwrap();
         (
             inv.cursors_beyond_acknowledged,
-            inv.identity_sequences_behind_data
-        ),
-        (0, 0),
-        "{inv:?}"
+            inv.identity_sequences_behind_data,
+        )
+    };
+    assert_eq!(behind().await, (0, 0));
+
+    // After the check that `doctor` exits 0: this sighting has no event.
+    t.case("a sighting of an import that was cut");
+    b.clickhouse()
+        .query("INSERT INTO sightings (id, relay, method, src) VALUES (repeat('a', 32), 5000, 'import', 60)")
+        .execute()
+        .await
+        .unwrap();
+    t.eq(behind().await, (0, 1));
+    let moved = reconcile::sequences(b.store()).await.unwrap();
+    let moved: Vec<(&str, i64, i64)> = moved
+        .iter()
+        .map(|m| (m.name.as_str(), m.from, m.to))
+        .collect();
+    t.eq(moved, [("import", 43, 61)]);
+    t.eq(import().await, 61);
+    t.eq(behind().await, (0, 0));
+    t.ok(
+        reconcile::sequences(b.store()).await.unwrap().is_empty(),
+        "a second reconcile moved a sequence",
     );
     clean(&target).await;
 }

@@ -30,6 +30,7 @@ pub mod writer;
 
 use std::fmt;
 use std::future::Future;
+use std::num::NonZeroU16;
 
 use bigbrotr_core::doc::Document;
 use url::ClickHouseUrl;
@@ -95,6 +96,12 @@ pub enum Error {
     /// Another session of this database holds the census lock, exclusive or shared (docs/spec/data.md#postgresql): the
     /// census exits 1.
     CensusLocked,
+    /// The import run `run` writes nothing more (docs/spec/data.md#import): another process writes it, an insert of its
+    /// earlier process did not end, or an earlier request of it failed.
+    Import {
+        run: NonZeroU16,
+        reason: &'static str,
+    },
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
@@ -146,11 +153,7 @@ pub enum Error {
     /// An epoch of a writer with provenance `off` holds rows of `table` (`sightings` or `samples`), or the chain of such
     /// a writer got one: a bug of the code that pushed them. No row of the epoch is written and nothing is
     /// acknowledged (docs/spec/collect.md#levels, #nip77).
-    ProvenanceOffRow {
-        epoch: u64,
-        table: &'static str,
-        rows: u64,
-    },
+    ProvenanceOffRow { table: &'static str, rows: u64 },
     /// ClickHouse answered a statement of `bigbrotr sql` with an error, or with an answer of another form than asked:
     /// `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record, so a
     /// terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
@@ -186,6 +189,7 @@ impl Error {
             | Error::CollectLocked
             | Error::CollectFenced
             | Error::CensusLocked
+            | Error::Import { .. }
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
@@ -234,6 +238,7 @@ impl fmt::Display for Error {
                 "a prune or another collect changed this database while this collect had lost its lock session",
             ),
             Error::CensusLocked => f.write_str("another census holds this database"),
+            Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
             Error::EpochInFlight { after, waited_s } => write!(
@@ -265,9 +270,9 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
-            Error::ProvenanceOffRow { epoch, table, rows } => write!(
+            Error::ProvenanceOffRow { table, rows } => write!(
                 f,
-                "epoch {epoch} holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
+                "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
             Error::SqlFailed { detail, .. } => f.write_str(detail),
             Error::SqlOutFailed { reason, .. } => write!(f, "{reason}; nothing was written to it"),
@@ -299,6 +304,7 @@ impl std::error::Error for Error {
             | Error::CollectLocked
             | Error::CollectFenced
             | Error::CensusLocked
+            | Error::Import { .. }
             | Error::NoRelay { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }

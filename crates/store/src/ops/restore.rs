@@ -201,7 +201,7 @@ pub async fn plan(store: &Store, target: &Target, id: &str) -> Result<PlanDoc, E
     let m = named(&all, id, target)?;
     m.same_schema_files()?;
     // No lock is held here, so a mark can be of a restore that runs now.
-    let runs = lock::held(store.postgres(), Key::BACKUP).await?;
+    let runs = lock::held(store.postgres(), &Key::BACKUP).await?;
     empty(store, m, runs).await?;
     PlanDoc::of(store, m).await
 }
@@ -300,7 +300,7 @@ pub async fn whole(store: &Store) -> Result<(), Error> {
     let Some(id) = marked(pg).await? else {
         return Ok(());
     };
-    let (reason, fix) = if lock::held(pg, Key::BACKUP).await? {
+    let (reason, fix) = if lock::held(pg, &Key::BACKUP).await? {
         (running(&id), WAIT)
     } else {
         (stopped(&id), AGAIN)
