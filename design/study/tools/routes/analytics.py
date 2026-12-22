@@ -816,15 +816,13 @@ def relay_sa_block():
 
 
 def relay_page():
-    body = (R.header(S.RELAY, R.damus_facts(), R.JSON, [R.LIMITED, "No alert about this relay."])
-            + R.tabs("summary")
-            + R.numbers()
-            # the order of relay.html, its NIP-11 block as there; the three blocks of v0.8 come after Removals
-            + W.grid(R.health_block(), R.latest_checks(), R.seen_block(), R.soh_block(), R.history_block(),
-                     R.nip11_block(span=12), R.removals_block(), relay_idc_block(), relay_dc_block(), relay_sa_block(),
-                     R.delay_block(), R.sessions_block()))
-    return page("relay-analytics.html", R.BASE, "Relay relay.damus.io", body, place="Relays", json=R.JSON,
-                cli="bigbrotr relay show wss://relay.damus.io", state="the relay page of v0.8, with its three new blocks")
+    body = (R.header(S.RELAY, R.damus_facts(), "/v1/stats/relays/wss/relay.damus.io", answer=R.damus_answer())
+            + R.figures() + R.tabs("collection")
+            # the Collection tab of relay-collection.html; the three blocks of v0.8 come after Removals
+            + W.grid(R.removals_block(), relay_idc_block(), relay_dc_block(), relay_sa_block(), R.delay_block(), R.history_block()))
+    return page("relay-analytics.html", f"{R.BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays",
+                json="/v1/stats/relays/wss/relay.damus.io",
+                cli="bigbrotr stats relay wss://relay.damus.io", state="the tab Collection at v0.8, with its three new blocks")
 
 
 # ---------------------------------------------------------------- the charts of these pages

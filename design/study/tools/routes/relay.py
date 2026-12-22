@@ -1,10 +1,17 @@
-"""The relay page (`/relays/{scheme}/{host}[/path]`): is it healthy, what do I have from it, which copies did it stop
-serving and why, how much do I know of it (web.md#relay). Sub-views by `?view=`: checks, sessions, docs.
+"""The relay page (`/relays/{scheme}/{host}[/path]`), one page for two readers (web.md#relay). A person who chooses a
+relay asks: does it answer, how fast from here, does it take writes, does it keep events, who writes there. The
+operator of the relay asks: how does this installation see my relay, what does it ask of it, how do I limit or block
+it. The page answers first (one line of facts, one line of answer, four figures), then gives the detail in tabs by
+`?view=`: Summary, Checks, Collection, Sessions, Documents.
 
-Files: relay.html, relay-checks.html, relay-sessions.html, relay-docs.html; the states relay-refused.html (a relay
-that refuses this installation), relay-stale.html (the census is behind: health unknown), relay-not-collected.html
-(a known relay outside the `[collect] relays` list: not collected, not measured), relay-dormant.html (down for 7 days), relay-monitor-only.html (the census
-only: nothing collected), relay-alias.html (an alias address).
+Reachable, 30 d arrives with relay reach (v0.10): until then the answer line starts with the health word and the first
+figure is the open success of 7 days. routes/graph.py draws the v0.10 form from the parts of this module (reach=True).
+
+Files: relay.html, relay-checks.html, relay-collection.html, relay-sessions.html, relay-docs.html; the states
+relay-refused.html (a relay that refuses this installation), relay-stale.html (the census is behind: health unknown),
+relay-not-collected.html (a known relay outside the `[collect] relays` list: not collected, not measured),
+relay-dormant.html (down for 7 days), relay-monitor-only.html (the census only: nothing collected), relay-alias.html
+(an alias: a registry URL counted under another relay).
 """
 import random
 from datetime import datetime, timedelta, timezone
@@ -23,7 +30,7 @@ JSON = "/v1/relays/wss/relay.damus.io"
 DAYS = [datetime(2026, 11, 9, tzinfo=UTC) + timedelta(days=i) for i in range(30)]
 STOPPED = "11-21"                            # the census did not run that day (host maintenance): no round, absent
 # where the census measures from (latency.vantage, census.md#reading): families, 2-character geohash, AS number
-VANTAGE = f"{d('v4')} and {d('v6')}{SEP}g {d('u0')}{SEP}AS {d(24940)}"
+VANTAGE = f"AS {d(24940)}, area {d('u0')}, IPv4 and IPv6"      # the place a network time was measured from: once, in the Reach group
 
 
 def _health(seed, refused_from=None, ok_scale=1.0, open_ms=88, read_ms=131, per_day=288, fail_day=None):
@@ -65,7 +72,7 @@ def _health(seed, refused_from=None, ok_scale=1.0, open_ms=88, read_ms=131, per_
 
 
 R, O, RD = _health(3, fail_day="11-27")
-CAP = (f"Rounds of relay.damus.io per day, the last 30 closed UTC days, 2026-11-09 to 2026-12-08, from this installation. "
+CAP = (f"Rounds of relay.damus.io per day, the last 30 closed UTC days, 2026-11-09 to 2026-12-08. "
        "The live socket of collect delivers, so a round judges the relay every 5 min: 288 a day, the five outcomes add up "
        "to them. On 2026-11-21 the census did not run (host maintenance): no round, unknown. A limited round (new "
        "connections fail while a socket of this installation gets answers), a refused round and an unknown round leave "
@@ -122,7 +129,7 @@ API["relay-health-damus-census"] = API["relay-health-damus"]
 SEEN_DAYS = _to_total(_days(5, DAMUS["events_30d"] / 30), DAMUS["events_30d"])
 CHARTS["relay-days-damus"] = {"form": "columns", "src": ["bb.relay_day"], "api": "relay-days-damus", "asof": S.AS_OF,
                               "data": {"days": SEEN_X, "values": SEEN_DAYS, "what": "Events seen on relay.damus.io per created_at day",
-                                       "above": "events (M), seen by this installation", "below": "`created_at` day (UTC), 2026",
+                                       "above": "events (M)", "below": "`created_at` day (UTC), 2026",
                                        "tip": "events", "col_day": "Day", "col_value": "Events", "height": 96}}
 API["relay-days-damus"] = (JSON,
                             "SELECT day, n AS events\nFROM bb.relay_day\nWHERE relay_url = 'wss://relay.damus.io' AND day >= today() - 30\nORDER BY day;")
@@ -130,25 +137,144 @@ API["relay-days-damus"] = (JSON,
 
 # ---------------------------------------------------------------- parts
 def tabs(current, base=BASE):
+    """The sub-views of one relay, each a URL: the Summary reads two documents, the others one each."""
     return W.tabs([("Summary", base, current == "summary", None), ("Checks", f"{base}?view=checks", current == "checks", None),
+                   ("Collection", f"{base}?view=collection", current == "collection", None),
                    ("Sessions", f"{base}?view=sessions", current == "sessions", None),
-                   ("NIP-11 documents", f"{base}?view=docs", current == "docs", None)])
+                   ("Documents", f"{base}?view=docs", current == "docs", None)])
 
 
-def header(url, facts, json, words=None):
-    out = W.title("Relay", ent=W.esc(url), json=json, sub=facts)
-    for w in words or []:
-        out += W.say(w)
+def header(url, facts, json, words=None, answer=None, notes=""):
+    """The head of a relay page: where it is, the title, one line of short facts, the notice of a state, one line
+    of answer."""
+    out = W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url), json=json, sub=facts) + notes
+    if answer or words:
+        # the answer is one line of facts, each whole; the words under it are a sentence, which keeps the measure
+        parts = answer.split(SEP) if isinstance(answer, str) else (answer or [])
+        out += ('<section class="answer" aria-label="The answer in short">' + (W.inline(parts, "answer-l") if parts else "")
+                + "".join(f'<p class="say">{w}</p>' for w in words or []) + "</section>")
     return out
 
 
-def damus_facts():
-    return [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-            f'health {W.lens("relay_health", "up")} <span class="muted">from this installation</span>',
-            d("clearnet"),
-            f'collected: <code>live</code> and <code>history</code>, method <code>neg</code>',
-            f'known since {W.day("2024-03-11")}, discovered in an event',
+def reach_of(url):
+    """(reachable share, measured hours, unknown hours, refused hours) of the last 30 closed days (bb.relay_reach)."""
+    _, reach, unreach, unk, refused, *_ = next(r for r in S.REACH + S.REACH_TOR if r[0] == url)
+    return reach / (reach + unreach), reach + unreach, unk, refused
+
+
+def hours(v):
+    return q(f"{v:g}", "h")
+
+
+def damus_facts(health=None):
+    return [W.lens("relay_state", "active"), health or W.lens("relay_health", "up"), d("clearnet"),
+            "collected: <code>live</code> and <code>history</code>", f'known since {W.day("2024-03-11")}',
             f'aliases {a("/relays/wss/relay.damus.io/nostr", d("/nostr"))} and {d("/inbox")}']
+
+
+DECLARED_BY = S.DIRECTORY[S.RELAY]["declared_by"]     # authors whose stored relay list names the relay as a write relay
+KEEPS_D = S.DIRECTORY[S.RELAY]["keeps"][0]            # the oldest event the relay returned, in days: measured
+SUCCESS7 = (331, 336, 2, 0, 3)                        # open_success of 7 days: ok, attempted; limited, refused, unknown left out
+
+
+def success_words(ok=SUCCESS7[0], attempted=SUCCESS7[1]):
+    return f"{n(ok)} of {n(attempted)} open rounds answered in 7 days"
+
+
+def damus_answer(open_words=None, reach=False, health=None):
+    """The one line of answer. Before reach has data it starts with the health word and the open success of 7 days;
+    with reach (v0.10) it starts with the reachable share and the hours that it rests on. A part whose field has no
+    data is left out."""
+    share, measured, _, _ = reach_of(S.RELAY)
+    first = (f"Reachable {W.pct(share)} of {hours(measured)} in 30 days" if reach else
+             f"{health or W.lens('relay_health', 'up')}: {success_words()}")
+    return (first + SEP + (open_words or f"open {q(88, 'ms')} (median, 24 h)") + f"{SEP}open to read and write{SEP}"
+            f"{W.big(DAMUS['events_30d'])} events seen in 30 days{SEP}declared by {n(DECLARED_BY)} authors")
+
+
+def reach_fig(url):
+    share, measured, unk, refused = reach_of(url)
+    return ("Reachable, 30 d", a("/stats/relay-reach", W.pct(share)),
+            f"of {hours(measured)} measured" + (f"{SEP}{hours(refused)} refused" if refused else "") + f"{SEP}{hours(unk)} unknown")
+
+
+def success_fig(ok=SUCCESS7[0], attempted=SUCCESS7[1], limited=SUCCESS7[2], refused=SUCCESS7[3], unknown=SUCCESS7[4]):
+    """The first figure before reach has data: the open success of 7 days, with its counts."""
+    left = SEP.join(f"{n(v)} {w}" for v, w in ((limited, "limited"), (refused, "refused"), (unknown, "unknown")) if v)
+    return ("Open success, 7 days", f'{n(ok)} <span class="unit">of</span> {n(attempted)}',
+            "rounds attempted" + (f"{SEP}left out: {left}" if left else ""))
+
+
+def keeps_fig():
+    return ("Keeps", q(KEEPS_D, "d"), f"measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}")
+
+
+def figures(open_sub=None, reach=False, success=None):
+    """The four figures of a collected relay: is it reachable, how fast from here, what it gave, what it keeps."""
+    return W.provisional("q-119") + W.figs([
+        reach_fig(S.RELAY) if reach else (success or success_fig()),
+        ("Open, median 24 h", q(88, "ms"), open_sub or f"read {q(131, 'ms')}"),
+        ("Events seen, 30 d", a(f"/events?relay={S.RELAY}&since=2026-11-09", W.big(DAMUS["events_30d"])), f"complete to {W.day(S.COMPLETE_TO)}"),
+        keeps_fig(),
+    ], "The relay in four numbers")
+
+
+WRITES = "writes accepted, stored and kept: the write probe read its event back after 24 h"
+
+
+def factsheet(census_only=False, reach=False, success=None):
+    """The fact sheet of relay.damus.io, in six groups. census_only: this installation runs only the census, so the
+    groups of the record say "not collected". reach: the reachable share and the place among the relays of the
+    network stand first (v0.10); before it, the open success of 7 days."""
+    share, measured, unk, _ = reach_of(S.RELAY)
+    soh_events, soh_share, _ = DAMUS["soh"]
+    unexpl, audited = DAMUS["removals"]
+    nc = W.unknown(W.MONITOR)
+    reach_rows = ([f"reachable {W.pct(share)} of {hours(measured)} measured{SEP}{hours(unk)} unknown",
+                   f"more reachable than {W.pct(0.71, 0)} of {n(1_371)} clearnet relays"] if reach else
+                  [success or f"{success_words()}"])
+    groups = [
+        ("Reach", reach_rows + [f"open {q(88, 'ms')}{SEP}read {q(131, 'ms')} (medians, 24 h)",
+                                f'measured from {VANTAGE} ({a("/about", "About")})']),
+        ("Access", ["open: no AUTH and no payment, as declared and as the checks saw",
+                    WRITES, f"<code>max_limit</code> {d(500)}"]),
+        ("Keeps", [nc] if census_only else
+                  [f"no event older than {q(KEEPS_D, 'd')} was returned (measured, kinds {d(1)} and {d(7)})",
+                   f"declares {q(90, 'd')} for kinds {d(1)} and {d(7)}, {q(365, 'd')} for every other kind",
+                   f"gone with no cause in the record: {small_pct(unexpl / audited)} of {W.big(audited)} ids"]),
+        ("Holds", [nc] if census_only else
+                  [f"{W.big(DAMUS['events_30d'])} events seen in 30 days",
+                   f"on no other relay: {W.pct(soh_share)} of its events of {d(S.MONTH)}",
+                   f"first to deliver {W.pct(0.121)} of new events"]),
+        ("Who writes there", [nc] if census_only else
+                             [f"declared by {n(DECLARED_BY)} authors", f"{W.pct(0.62, 0)} of its events come from authors who declare it"]),
+        ("Software", [f"strfry {d('1.0.4')}, as declared", f"declares NIPs {d('11 42 45 50 77')}",
+                      f"tested here: {d('11 42' if census_only else '11 42 77')}", f"{d('US')}: the place of the address that answered"]),
+    ]
+    views = ["bb.relay", "bb.relay_check_latest"] + (["bb.relay_reach(30)"] if reach else [])
+    return W.provisional("q-117", "q-119", "q-121", "I7") + W.block("sheet", "Fact sheet", W.factsheet(groups), aside=f"as of {W.asof()}",
+                   source=W.src(views, json=JSON,
+                                sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{S.RELAY}';"))
+
+
+# the User-Agent of every connection and request of collect and census (census.md#identity), with the contact set
+USER_AGENT = f"bigbrotr/{W.VERSION_MARK} (+https://bigbrotr.com/operators; mailto:{S.CONTACT})"
+
+
+def operator_block(url=S.RELAY, json=JSON, last24=None, first=None, span=12):
+    """For the operator of this relay: how this installation names itself, what it did there in 24 h, where the
+    rules are, and the contact of the operator of this installation. first: the refusal line, when one is in force."""
+    last24 = last24 or (f"{n(1)} live socket{SEP}{n(0)} history sockets{SEP}{n(45)} checks{SEP}{n(RECEIVED24)} events received")
+    rows = [
+        f"This installation reads the relay as <code>{W.esc(USER_AGENT)}</code>",
+        f"In the last 24 h: {last24}",
+        f'What it asks, how often, and how to limit or block it: <a href="https://bigbrotr.com/operators">bigbrotr.com/operators</a>',
+        f'Contact of this installation: <a href="mailto:{S.CONTACT}">{S.CONTACT}</a>']
+    return W.block("operator", "For the operator of this relay", '<ul class="oplines">' + (f'<li class="first">{first}</li>' if first else "")
+                   + "".join(f"<li>{r}</li>" for r in rows) + "</ul>",
+                   span=span, source=W.src(["bb.session", "bb.relay_check_latest"], json=json,
+                                           sql=f"SELECT method, status, count() AS sessions, sum(found) AS received\nFROM bb.session\n"
+                                               f"WHERE relay_url = '{url}' AND started >= now() - INTERVAL 24 HOUR\nGROUP BY method, status;"))
 
 
 LIMITED = ("<b>limited</b> 2 rounds in 24 h: new connections fail while the sockets of this installation get answers "
@@ -162,48 +288,13 @@ def nip11_src(url, json):
                      f"WHERE h.relay_url = '{url}'\nORDER BY h.day DESC\nLIMIT 1;")
 
 
-def nums_src(url, json):
-    """The source line of "In numbers": the same views and the same SQL on every relay page."""
-    return W.src(["bb.relay_check_latest", "bb.relay_day", "bb.seen_only_here", "bb.relay_removal_month"], json=json,
-                 sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{url}';")
-
-
-def copies_fig():
-    """copies: the found of the live and req sessions (d1: those that ended in 24 h); the ids that a NIP-77 set listed
-    are copies.announced, counted apart and never as copies (api.md#res-relay)."""
-    return ("Copies, 24 h", n(COPIES24), f'<code>live</code> and <code>req</code>{SEP}since the start {W.big(COPIES_TOTAL)}'
-                                         f'{SEP}rejected {n(0)}{SEP}NIP-77 ids, apart: {W.big(ANNOUNCED24)} in 24 h, '
-                                         f'{W.big(ANNOUNCED_TOTAL)} since the start')
-
-
-def numbers():
-    census = W.figs([
-        ("Open, median of 24 h", q(88, "ms"), f'read {q(131, "ms")}{SEP}{n(45)} checks, from this installation, {VANTAGE}'),
-        ("Open success, 7 days", f'{n(331)} <span class="unit">of</span> {n(336)}',
-         f'rounds attempted; {n(2)} limited, {n(0)} refused, {n(3)} unknown are left out'),
-        ("Live session", d(f"#{LIVE_ID:,}"), f'since {d("04:20Z")}{SEP}sockets: live {d(1)}, history {d(0)}'),
-        copies_fig(),
-    ], "From the census and collect")
-    return W.block("numbers", "In numbers", census + record_figs(), aside=f"as of {W.asof()}",
-                   source=nums_src(S.RELAY, JSON))
-
-
-def record_figs():
-    soh_events, share, _ = DAMUS["soh"]
-    unexpl, audited = DAMUS["removals"]
-    return W.figs([
-        ("Seen in 30 days", a("#seen", W.big(DAMUS["events_30d"])), "by this installation"),
-        (f"Seen only here, {d(S.MONTH)}", a("#seen", W.pct(share)), f'{n(soh_events)} events{SEP}of {n(S.RELAYS_COVERED)} covering'),
-        (f"Unexplained, {d(S.MONTH)}", a("#removals", small_pct(unexpl / audited)), f'{n(unexpl)} copies of {W.big(audited)} ids audited'),
-        ("History covered", a("#history", W.pct(COV.history_of(S.RELAY)[1])),
-         f'<code>req</code> from {W.day(COV.history_of(S.RELAY)[0])}{SEP}last session {W.lens("session_status", "ok")}'),
-    ], "From the record")
-
-
-def health_block(name="relay-health-damus", vantage=VANTAGE, url=S.RELAY):
+def health_block(name="relay-health-damus", url=S.RELAY, success=None, span=12):
     """health_days of the relay document (relay_health_day): the rounds of each closed day by outcome, and the daily
-    medians of open and read. The command of the page is in its footer."""
-    return W.block("health", "Health, 30 days", W.chart(name), aside=f"from this installation, {vantage}", span=12)
+    medians of open and read. The open success of 7 days is the detail of the reachable share."""
+    success = success if success is not None else (
+        f"Open success, 7 days: {n(331)} of {n(336)} rounds attempted; {n(2)} limited, {n(0)} refused, {n(3)} unknown are left out.")
+    return W.block("health", "Health, 30 days", (W.say(success) if success else "") + W.chart(name),
+                   aside=f"complete to {W.day(S.COMPLETE_TO)}", span=span)
 
 
 def checks_rows(late=False):
@@ -217,7 +308,10 @@ def checks_rows(late=False):
          f'{q(91, "ms")}{SEP}v4 {d("203.0.113.45")}{SEP}tcp {q(61, "ms")}, tls {q(22, "ms")}, upgrade {q(8, "ms")}; dns apart, {q(18, "ms")}'
          f'{SEP}TCP v4 {d("ok")}, v6 none (no AAAA record)', "relay"],
         ["read", W.lens("check_status", "ok"), W.at(f"2026-12-09 {rnd}"), f'{q(131, "ms")}{SEP}{d(1)} event before EOSE', "relay"],
-        ["write", W.lens("check_status", "skip"), '<span class="na">–</span>', "write probe off (<code>[census] write_probe = false</code>)", "relay"],
+        ["write", W.lens("check_status", "ok"), W.at("2026-12-09 06:08:14Z"), f'accepted: {d("OK true")}{SEP}{q(212, "ms")} from EVENT to OK', "relay"],
+        ["stored", W.lens("check_status", "ok"), W.at("2026-12-09 06:08:15Z"), "read back by its id on a second connection", "relay"],
+        ["retained", W.lens("check_status", "ok"), W.at("2026-12-09 06:08:13Z"),
+         f'the probe event of the day before was returned{SEP}probe age {q(24, "h")}', "relay"],
         ["nip11", W.lens("check_status", "ok"), W.at(f"2026-12-09 {doc}"), f'strfry {d("1.0.4")}{SEP}0 conformance errors (rules v1)', "relay"],
         ["http", W.lens("check_status", "ok"), W.at(f"2026-12-09 {rnd}"), f'{d(101)} on upgrade{SEP}server {d("nginx/1.26.2")}', "relay"],
         ["dns", W.lens("check_status", "ok"), W.at("2026-12-09 08:20:41Z"), f'A {d("203.0.113.45")}{SEP}AAAA none', shared],
@@ -234,7 +328,7 @@ CHECK_COLS = [C("Check", "key"), C("Status", "state", r=True), C("At", "time", k
 def latest_checks(late=False, span=12):
     return W.block("checks", "Latest checks",
                    W.table(CHECK_COLS, checks_rows(late), form="list", size="mid", dense=True)
-                   + W.more(a(f"{BASE}?view=checks", "Every check, 30 days")),
+                   ,
                    aside=f"pace: every {q(30, 'min')}", span=span,
                    source=W.src(["bb.relay_check_latest"], json=f"{JSON}/-/checks?limit=50",
                                 sql="SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = 'wss://relay.damus.io'\nORDER BY type;"))
@@ -246,8 +340,8 @@ NIP11_AT = "2026-12-09 10:33:03Z"
 
 def nip11_block(fetched=NIP11_AT, tested="11 42 77", span=5):
     lim = W.facts([
-        ("declared NIPs", d("11 42 45 50 77")),
-        ("tested NIPs", f'{d(tested)} <span class="note">what this installation saw work</span>'),
+        ("declares NIPs", d("11 42 45 50 77")),
+        ("tested here", f'{d(tested)} <span class="note">what this installation saw work</span>'),
         ("<code>max_limit</code>", d(500)),
         ("<code>max_message_length</code>", d("131,072")),
         ("<code>auth_required</code>", d("false")),
@@ -256,26 +350,26 @@ def nip11_block(fetched=NIP11_AT, tested="11 42 77", span=5):
         ("<code>retention</code>", f'kinds {d(1)} and {d(7)}: {q(90, "d")}; every other kind: {q(365, "d")}',
          "as the relay states it: a policy, not a measurement", True),      # words in the text face, the values mono
     ])
-    return W.block("nip11", "NIP-11 document", lim + W.more(a(f"{BASE}?view=docs", "The document as text, and its versions")),
+    return W.block("nip11", "NIP-11 document", lim,
                    aside=f"fetched {W.at(fetched)}", span=span,
                    source=nip11_src(S.RELAY, JSON))
 
 
-def seen_block():
+def seen_block(span=12):
     return W.block("seen", "Events seen, 30 days", W.chart("relay-days-damus"),
-                   aside=f"complete to {W.day(S.COMPLETE_TO)}", span=8)
+                   aside=f"complete to {W.day(S.COMPLETE_TO)}", span=span)
 
 
-def soh_block():
+def soh_block(span=None):
     soh_events, share, (yes, no, unk) = DAMUS["soh"]
-    return W.block("soh", f"Seen only here, {d(S.MONTH)}",
-                   W.figs([("Share of the relay's events", W.pct(share), f"{n(soh_events)} events of the month")], "Seen only here")
+    return W.block("soh", f"On no other relay, {d(S.MONTH)}",
+                   W.figs([("Share of the relay's events", W.pct(share), f"{n(soh_events)} events of the month")], "On no other relay")
                    + W.say(f"Among {n(S.RELAYS_COVERED)} relays that covered {d(S.MONTH)}. The author declares this relay as a "
                            f"write relay for {n(yes)}, does not for {n(no)}; for {n(unk)} no stored relay list tells. "
-                           "It counts what this installation saw: a copy on a relay it does not collect counts here."),
-                   span=4,
-                   source=W.src(["bb.seen_only_here", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.damus.io?since={S.MONTH}&until={S.MONTH}",
-                                sql="SELECT declared, n\nFROM bb.seen_only_here\n"
+                           "An event on a relay that is not collected counts here."),
+                   span=span,
+                   source=W.src(["bb.seen_on_no_other", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.damus.io?since={S.MONTH}&until={S.MONTH}",
+                                sql="SELECT declared, n\nFROM bb.seen_on_no_other\n"
                                     "WHERE relay_url = 'wss://relay.damus.io' AND month = 202611;"))
 
 
@@ -292,13 +386,13 @@ def removals_block():
         rows.append([d(m), n(ret), n(sup), n(dele), n(exp), n(ncl), n(unx), n(back), W.big(aud),
                      f'<span title="{unx:,} of {aud:,} ids audited">{small_pct(unx / aud)}</span>'])
     cols = [C("Month", "key"), C("Retention", "num"), C("Superseded", "num"), C("Deleted", "num"), C("Expired", "num"),
-            C("Not classifiable", "num"), C("Unexplained", "num"), C("Back", "num"), C("Ids audited", "num"), C("Unexplained share", "num")]
-    return W.block("removals", "Removals",
-                   W.say("Copies that the relay stopped serving, by cause. Only <b>unexplained</b> is called loss: retention, "
+            C("Not classifiable", "num"), C("No cause in the record", "num"), C("Back", "num"), C("Ids audited", "num"), C("No cause, share", "num")]
+    return W.block("removals", "Removals by cause",
+                   W.say("Events that the relay did not return when an audit asked again, by cause. Retention, "
                          "a newer version, a deletion and expiry are causes that the NIPs allow. The relay declares a retention "
-                         f"of {q(90, 'd')} for kinds {d(1)} and {d(7)}, and {q(365, 'd')} for the others; no copy went for retention.")
+                         f"of {q(90, 'd')} for kinds {d(1)} and {d(7)}, and {q(365, 'd')} for the others; no event went for retention.")
                    + W.table(cols, rows, form="compare", dense=True)
-                   + W.more('Each gone copy, with its session: the view <code>bb.transition</code> (SQL below); no page lists them.'),
+                   + W.more('Each event that was not returned, with its session: the view <code>bb.transition</code> (SQL below); no page lists them.'),
                    aside="after an audit", span=12,
                    source=W.src(["bb.relay_removal_month", "bb.transition"], json="/v1/stats/relays/wss/relay.damus.io?since=2026-09&until=2026-11",
                                 sql="SELECT id, created_at, state, at, session\nFROM bb.transition\n"
@@ -317,12 +411,12 @@ def delay_block():
     # the log2 millisecond buckets of relay_lag, grouped at 1 ms, 1,024 ms and 65,536 ms
     cols = [C("Month", "key"), C("First, under 1 ms", "num", k="first"),
             C("1 ms to 1.024 s", "num", k="1 ms to 1.024 s"), C("1.024 s to 65.5 s", "num", k="1.024 s to 65.5 s"),
-            C("65.5 s or more", "num", k="65.5 s or more"), C("Copies", "num")]
-    return W.block("delay", "Arrival delay of copies",
-                   W.say("How long after the first live copy anywhere this relay's first live copy arrived, for authors that "
-                         "declare the relay as a write relay. Measured from this host: another host sees other delays.")
+            C("65.5 s or more", "num", k="65.5 s or more"), C("Events received", "num")]
+    return W.block("delay", "Arrival delay",
+                   W.say("How long after the first live arrival anywhere the event first arrived live from this relay, for "
+                         "authors that declare the relay as a write relay. Another host sees other delays.")
                    + W.table(cols, rows, form="compare", dense=True),
-                   aside="measured from this host", span=12,
+                   aside=f"measured from {VANTAGE}", span=12,
                    source=W.src(["bb.relay_lag"], json="/v1/stats/relays/wss/relay.damus.io?since=2026-09&until=2026-11",
                                 sql="SELECT month, b, n\nFROM bb.relay_lag\nWHERE relay_url = 'wss://relay.damus.io' AND month >= 202609\nORDER BY month, b;"))
 
@@ -384,9 +478,9 @@ AUDIT_ID = next(s[0] for s in SESSIONS24 if s[9] == "inconsistent")
 LIVE_ID = next(s[0] for s in SESSIONS24 if s[9] == "open")            # the live session the relay page names
 # copies.d1: the found of the live and req sessions that ended in the last 24 h; the neg sessions (the hourly revisits
 # and the audit) list ids: copies.announced, apart (api.md#res-relay)
-COPIES24 = sum(s[7] for s in SESSIONS24 if s[6] and s[1] in ("live", "req"))
+RECEIVED24 = sum(s[7] for s in SESSIONS24 if s[6] and s[1] in ("live", "req"))     # events received, 24 h: repeats included
 ANNOUNCED24 = sum(s[7] for s in SESSIONS24 if s[6] and s[1] == "neg")
-COPIES_TOTAL, ANNOUNCED_TOTAL = 352_118_407, 1_904_220_331
+RECEIVED_TOTAL, ANNOUNCED_TOTAL = 352_118_407, 1_904_220_331
 SESSIONS7 = {"open": (1, 0, 0), "ok": (6, 41, 173),     # neg: 168 hourly revisits of the last 48 h + 5 daily audits
              "interrupted": (1, 2, 0), "saturated": (0, 1, 0), "refused": (0, 0, 0),
              "budget": (0, 3, 0), "refused_auth": (0, 0, 0), "refused_size": (0, 0, 0), "refused_age": (0, 0, 0),
@@ -403,22 +497,34 @@ def sessions_block():
         rows.append([W.lens("session_status", st), n(lv), n(rq), n(ng), MEANING[st]])
     cols = [C("Status", "key"), C("live", "num"), C("req", "num"), C("neg", "num"), C("What it covers", "words", k="covers")]
     return W.block("sessions7", "Sessions by status, 7 days",
-                   W.table(cols, rows, form="list", size="mid", dense=True)
-                   + W.more(a(f"{BASE}?view=sessions", "Every session")),
+                   W.table(cols, rows, form="list", size="mid", dense=True),
                    aside=f"since {W.day('2026-12-02')}", span=12,
                    source=W.src(["bb.session"], json=f"{JSON}/-/sessions?since=1796169600",
                                 sql="SELECT method, status, count() AS sessions\nFROM bb.session\n"
                                     "WHERE relay_url = 'wss://relay.damus.io' AND started >= now() - INTERVAL 7 DAY\nGROUP BY method, status;"))
 
 
+def summary_blocks(health="relay-health-damus", success=None, operator=None, reach=False, extra=""):
+    """The Summary of a collected relay: the fact sheet beside its health and its events, then what only this relay
+    gave, and the block for the operator of the relay. extra: a block of a later release, after the health (the
+    reach of 30 days, v0.10)."""
+    # before reach has data the open success of 7 days is the first figure of the page: the health block does not say it again
+    success = success if (success is not None or reach) else ""
+    return W.grid('<div class="stack c-5">' + factsheet(reach=reach) + soh_block() + "</div>",
+                  '<div class="stack c-7">' + health_block(health, success=success) + extra + seen_block() + "</div>",
+                  operator or operator_block())
+
+
+DESCRIPTION = "up · open 88 ms (median, 24 h) · 31.4 M events seen in 30 days. As of 2026-12-09."
+DESCRIPTION_REACH = "up · reachable 99.9 % of 30 days · 31.4 M events seen in 30 days. As of 2026-12-09."
+
+
 def summary():
-    body = (header(S.RELAY, damus_facts(), JSON, [LIMITED, "No alert about this relay."])
-            + tabs("summary")
-            + numbers()
-            + W.grid(health_block(), latest_checks(), seen_block(), soh_block(), history_block(), nip11_block(span=12), removals_block(),
-                     delay_block(), sessions_block()))
-    return W.Page("relay.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON,
-                  cli="bigbrotr relay show wss://relay.damus.io", state="a token holder, a healthy collected relay")
+    body = (header(S.RELAY, damus_facts(), JSON, [LIMITED], answer=damus_answer())
+            + figures() + tabs("summary") + summary_blocks())
+    return [W.Page("relay.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON, operator=False, public=True,
+                   cli="bigbrotr relay show wss://relay.damus.io", state="an anonymous reader, a healthy collected relay",
+                   share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=DESCRIPTION)]
 
 
 # ---------------------------------------------------------------- sub-views
@@ -444,8 +550,8 @@ def checks_view():
                      q(ms, "ms") if ms else na, W.at(f"2026-12-09 {at}"), W.esc(text) if text else na])
     cols = [C("Check", "key"), C("Status", "state", r=True), C("Round", "val"), C("Reason", "val"), C("Duration", "num", k="duration"),
             C("At", "time", k="at"), C("Reason text", "words", k="text")]
-    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/checks")
-            + tabs("checks")
+    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/checks", answer=damus_answer())
+            + figures() + tabs("checks") + W.grid(latest_checks())
             + W.filters([("check", [("all", f"{BASE}?view=checks", True, None)] + [(t, f"{BASE}?view=checks&type={t}", False, None) for t in
                                     ("open", "read", "write", "nip11", "http", "dns", "ssl", "net", "geo", "live")]),
                          ("since", [("24 h", f"{BASE}?view=checks&since=1796726537", True, None), ("7 d", f"{BASE}?view=checks&since=1796208137", False, None),
@@ -455,10 +561,21 @@ def checks_view():
                       + W.cap("The round 1734 <code>open</code> failed with HTTP 503 while the live socket of this installation "
                               "was open to the host: the round counts as <b>limited</b>, not failed, and the health stays.")
                       + W.pager(f"1–{len(items)}{SEP}newest first", f"{BASE}?view=checks&since=1796726537&cursor=" + W.cursor([ms_of("2026-12-09 " + items[-1][-1]), items[-1][0]], "e19b")),
-                      aside="census rows, from this installation",
+                      aside="census rows",
                       source=W.src([], json=f"{JSON}/-/checks?since=1796726537", words="the <code>checks</code> rows: no view", pg=True)))
     return W.Page("relay-checks.html", f"{BASE}?view=checks", "Checks of relay.damus.io", body, place="Relays", json=f"{JSON}/-/checks",
-                  cli="bigbrotr relay show wss://relay.damus.io --checks", state="sub-view: checks")
+                  operator=False, public=True,
+                  cli="bigbrotr relay show wss://relay.damus.io --checks", state="tab Checks: the latest checks, then every check")
+
+
+def collection_view():
+    """The tab Collection: what this installation has from the relay. Removals by cause, the arrival delay, the
+    history coverage; from v0.8 the three analytics blocks stand after Removals."""
+    body = (header(S.RELAY, damus_facts(), f"/v1/stats/relays/wss/relay.damus.io", answer=damus_answer())
+            + figures() + tabs("collection") + W.grid(removals_block(), delay_block(), history_block()))
+    return W.Page("relay-collection.html", f"{BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays",
+                  json=["/v1/stats/relays/wss/relay.damus.io", f"/v1/coverage?relay={S.RELAY}"], operator=False, public=True,
+                  cli="bigbrotr stats relay wss://relay.damus.io", state="tab Collection: removals by cause, arrival delay, history coverage")
 
 
 def sessions_view():
@@ -472,24 +589,25 @@ def sessions_view():
         ran = f'{W.at(st)}' + ((f' to {W.at(en)}' if en[:10] != st[:10] else f' to {d(en[11:])}') if en else " to now")
         counts = ([n(found), n(miss)] if status != "open" else      # an open session counts when it ends (api.md)
                   ['<span class="words muted">counts when it ends</span>', '<span class="na">–</span>'])
-        rows.append([d(f"#{sid:,}"), W.lens("session_status", status), d(meth), d(acc), win, ran, *counts])
+        rows.append([d(sid), W.lens("session_status", status), d(meth), d(acc), win, ran, *counts])
     cols = [C("Session", "key"), C("Status", "state", r=True), C("Method", "val"), C("Access", "val"), C("Window", "words", k="window"),
             C("Ran", "words", k="ran"), C("Found", "num"), C("Missing", "num")]
-    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/sessions")
-            + tabs("sessions")
+    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/sessions", answer=damus_answer())
+            + figures() + tabs("sessions") + W.grid(sessions_block())
             + W.filters([("method", [("all", f"{BASE}?view=sessions", True, None)] + [(m, f"{BASE}?view=sessions&method={m}", False, None) for m in ("live", "req", "neg")]),
                          ("status", [("all", f"{BASE}?view=sessions", True, None)] + [(s, f"{BASE}?view=sessions&status={s}", False, None) for s in MEANING])])
             + W.block("list", "Sessions, newest first",
                       W.table(cols, rows, form="list", size="wide", dense=True)
                       + W.cap("A <code>req</code> or <code>neg</code> window is a span of <code>created_at</code>; a live session "
-                              f"covers the time it read the socket. The hourly <code>neg</code> revisit reads the last {q(48, 'h')}; the <code>neg</code> audit <span class=\"d\">#{AUDIT_ID:,}</span> ended <code>inconsistent</code>: "
+                              f"covers the time it read the socket. The hourly <code>neg</code> revisit reads the last {q(48, 'h')}; the <code>neg</code> audit <span class=\"d\">{AUDIT_ID}</span> ended <code>inconsistent</code>: "
                               "a spot check found an id it called absent, so it covers nothing and is asked again.")
                       + W.pager(f"1–{len(items)}{SEP}newest first", f"{BASE}?view=sessions&limit=10&cursor=" + W.cursor([ms_of(items[-1][5]), items[-1][0]], "7c40")),
                       source=W.src(["bb.session"], json=f"{JSON}/-/sessions",
                                    sql="SELECT id, method, access, t_from, t_to, started, ended, found, missing, status\n"
                                        "FROM bb.session\nWHERE relay_url = 'wss://relay.damus.io'\nORDER BY started DESC\nLIMIT 10;")))
     return W.Page("relay-sessions.html", f"{BASE}?view=sessions", "Sessions of relay.damus.io", body, place="Relays",
-                  json=f"{JSON}/-/sessions", cli="bigbrotr relay show wss://relay.damus.io --sessions", state="sub-view: sessions")
+                  json=f"{JSON}/-/sessions", cli="bigbrotr relay show wss://relay.damus.io --sessions", operator=False, public=True,
+                  state="tab Sessions: sessions by status, then every session")
 
 
 DOC = """{
@@ -528,9 +646,9 @@ def docs_view():
     cv = lambda v: '<span class="muted">not in the document</span>' if v == "not in the document" else f'<code class="any">{W.esc(v)}</code>'  # noqa: E731
     drows = [[f"<code>{k}</code>", cv(o), cv(nw)] for k, o, nw in diff]
     dcols = [C("Field", "key"), C("Before, a83b…c2f4", "words", k="before"), C("Now, 4f1c…77d0", "words", k="now")]
-    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/docs")
-            + tabs("docs")
-            + W.grid(
+    body = (header(S.RELAY, damus_facts(), f"{JSON}/-/docs", answer=damus_answer())
+            + figures() + tabs("docs")
+            + W.grid(nip11_block(span=12),
                 W.block("doc", "The current document",
                         W.say(f"As the relay serves it at <code>https://relay.damus.io</code> with "
                               "<code>Accept: application/nostr+json</code>, shown as escaped text. Declared, not measured.")
@@ -545,7 +663,7 @@ def docs_view():
                         W.table(cols, rows, form="list", size="", dense=True),
                         span=12, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/docs", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nWHERE h.relay_url = 'wss://relay.damus.io'\nORDER BY d.first_at DESC;"))))
     return W.Page("relay-docs.html", f"{BASE}?view=docs", "NIP-11 documents of relay.damus.io", body, place="Relays",
-                  json=f"{JSON}/-/docs", state="sub-view: NIP-11 documents")
+                  json=f"{JSON}/-/docs", operator=False, public=True, state="tab Documents: the NIP-11 document and its versions")
 
 
 # ---------------------------------------------------------------- states
@@ -568,24 +686,6 @@ BG_ROW = S.ROW[BG]
 NEXT_TRY = "2026-12-09 11:12:10Z"            # the end of the host pause: 6 h after the last refused attempt
 
 
-def bg_checks():
-    rows = [
-        ["open", W.lens("check_status", "skip"), W.at("2026-12-09 10:38:12Z"),
-         f'{d("monitor")}: host paused until {W.at(NEXT_TRY)}', "relay"],
-        ["read", W.lens("check_status", "skip"), W.at("2026-12-09 10:38:12Z"), f'{d("monitor")}: host paused', "relay"],
-        ["open", W.lens("check_status", "fail"), W.at("2026-12-09 05:12:10Z"),
-         f'the last attempt{SEP}{d("http")}: HTTP {d(429)}, no Retry-After{SEP}server {d("nginx")}', "relay"],
-        ["nip11", W.lens("check_status", "ok"), W.at("2026-12-01 23:32:11Z"), f'strfry {d("0.9.6")}{SEP}fetched before the refusals', "relay"],
-        ["dns", W.lens("check_status", "ok"), W.at("2026-12-09 08:20:41Z"), f'A {d("198.51.100.23")}{SEP}AAAA none',
-         '<span class="muted">shared by the host</span>'],
-    ]
-    return W.block("checks", "Latest checks",
-                   W.table(CHECK_COLS, [[d(r[0])] + r[1:] for r in rows], form="list", size="mid", dense=True)
-                   + W.cap("During the pause the census writes <code>skip</code> with reason <code>monitor</code> and "
-                           "opens no connection to the host."),
-                   aside="the host is paused", span=12,
-                   source=W.src(["bb.relay_check_latest"], json=f"{BG_JSON}/-/checks?limit=50",
-                                sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{BG}'\nORDER BY type;"))
 
 
 # the days before the refusals hold what was seen; from 2026-12-02 no session opens: hatched, never zero
@@ -593,7 +693,7 @@ _BG_KNOWN = sum(1 for x in SEEN_X if x < datetime(2026, 12, 2, tzinfo=UTC))
 BG_DAYS = _to_total(_days(11, BG_ROW["events_30d"] / _BG_KNOWN)[:_BG_KNOWN], BG_ROW["events_30d"]) + [None] * (len(SEEN_X) - _BG_KNOWN)
 CHARTS["relay-days-bg"] = {"form": "columns", "src": ["bb.relay_day"], "api": "relay-days-bg", "asof": S.AS_OF,
                            "data": {"days": SEEN_X, "values": BG_DAYS, "what": "Events seen on relay.nostr.bg per created_at day",
-                                    "above": "events, seen by this installation", "below": "`created_at` day (UTC), 2026; hatched: refused, no session since 12-02",
+                                    "above": "events", "below": "`created_at` day (UTC), 2026; hatched: refused, no session since 12-02",
                                     "missing": "refused: no session since 2026-12-02",
                                     "tip": "events", "col_day": "Day", "col_value": "Events", "height": 96}}
 API["relay-days-bg"] = (BG_JSON,
@@ -605,25 +705,8 @@ def bg_seen():
                    aside=f"complete to {W.day(S.COMPLETE_TO)}", span=12)
 
 
-def bg_nip11():
-    lim = W.facts([("declared NIPs", d("11 77")), ("tested NIPs", d("11")), ("<code>max_limit</code>", d(500)),
-                   ("<code>auth_required</code>", d("false")), ("<code>retention</code>", '<span class="muted">not declared</span>')])
-    return W.block("nip11", "NIP-11 document", lim, aside=f"fetched {W.at('2026-12-01 23:32:11Z')}", span=12,
-                   source=nip11_src(BG, BG_JSON))
 
 
-def bg_removals():
-    unx, aud = BG_ROW["removals"]
-    rows = [[d(S.MONTH), n(0), n(214), n(18), n(0), n(0), n(unx), n(0), W.big(aud),
-             f'<span title="{unx:,} of {aud:,} ids audited">{small_pct(unx / aud)}</span>']]
-    cols = [C("Month", "key"), C("Retention", "num"), C("Superseded", "num"), C("Deleted", "num"), C("Expired", "num"),
-            C("Not classifiable", "num"), C("Unexplained", "num"), C("Back", "num"), C("Ids audited", "num"), C("Unexplained share", "num")]
-    return W.block("removals", "Removals",
-                   W.table(cols, rows, form="compare", dense=True)
-                   + W.cap(f"The audit of {d(S.MONTH)} ran on the windows read before the refusals."),
-                   aside="after an audit", span=12,
-                   source=W.src(["bb.relay_removal_month"], json=f"/v1/stats/relays/wss/relay.nostr.bg?since={S.MONTH}&until={S.MONTH}",
-                                sql=f"SELECT *\nFROM bb.relay_removal_month\nWHERE relay_url = '{BG}' AND month = 202611;"))
 
 
 def refused_gaps():
@@ -632,7 +715,7 @@ def refused_gaps():
     body = (W.table([C("Block", "words"), C("Now", "state", k="now", cls="br"), C("Why", "words", br=True)], [
                 ["Events seen, 30 days", gone, "no session reads: every try of collect ends <code>refused</code> at the "
                                                "connection; the events before stay counted"],
-                ["Arrival delay of copies", gone, "no live copy arrives, so there is no delay to measure"],
+                ["Arrival delay", gone, "no event arrives live, so there is no delay to measure"],
                 ["Sessions", gone, f"each try ends <code>refused</code> and covers nothing; the last ones are on {a(BG_PATH + '?view=sessions', 'Sessions')}"]],
                     form="list", size="mid", dense=True)
             + W.say(f"Nothing to do on this side: the census tries again when the host pause ends, at "
@@ -646,45 +729,53 @@ def refused_gaps():
 
 
 def refused():
-    facts = [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-             W.unknown(f'refuses this installation since {W.day("2026-12-02")} (HTTP {d(429)}; host paused until {W.at(NEXT_TRY)})'),
-             d("clearnet"), "collected: <code>history</code>, method <code>req</code>",
-             f'known since {W.day("2023-02-14")}, discovered in a relay list']
-    words = [f"Every new connection gets HTTP 429. A refusal never changes the health: the census does not judge a relay "
+    refusal = W.unknown(f'refuses this installation since {W.day("2026-12-02")} (HTTP {d(429)}; host paused until {W.at(NEXT_TRY[:16])})')
+    facts = [W.lens("relay_state", "active"), refusal, d("clearnet"), "collected: <code>history</code>",
+             f'known since {W.day("2023-02-14")}']
+    words = [f"Every new connection gets HTTP 429. A refusal never changes the health: the census gives no result for a relay "
              f"that refuses it. If every round stays refused until {W.day('2027-01-01')}, the relay becomes "
              "<code>dormant</code>."]
-    dn = lambda s: f'<span class="d nowrap">{s}</span>'      # noqa: E731
-    back = W.notice("note", f"Events before {dn('2023-07')}: unknown, not zero",
-                    f"No history session has covered {dn('2020-01')} to {dn('2023-06')} on this relay yet (queued, "
-                    f'<span class="nowrap">position {d(212)} of {n(COV.QUEUE)}</span>). '
-                    f"{d(0)} sightings in that range means “not asked”, not “absent”.")
-    soh_events, share, (yes, no, unk) = BG_ROW["soh"]
+    soh_events, soh_share, _ = BG_ROW["soh"]
     unx, aud = BG_ROW["removals"]
-    census = W.figs([
-        ("Open, median of 24 h", W.unknown("no ok open check"), f"the {n(4)} attempts of 24 h were refused: HTTP {d(429)}, "
-                                                                 f"no Retry-After, server {d('nginx')}"),
-        ("Open success, 7 days", f'{n(0)} <span class="unit">of</span> {n(26)}',
-         f"rounds attempted; {n(0)} limited, {n(26)} refused, {n(0)} unknown are left out; the other rounds skipped while the host was paused"),
-        ("Live session", f'<span class="state none w">{W.signs.state_sign("none")}none open</span>', "collect waits for the pause of the host"),
-        ("Copies, 24 h", n(0), f'every try refused{SEP}since the start {W.big(38_402_117)}{SEP}rejected {n(0)}'),
-    ], "From the census and collect")
-    record = W.figs([
-        ("Seen in 30 days", a("#seen", W.big(BG_ROW["events_30d"])), f"by this installation, all before {W.day('2026-12-02')}"),
-        (f"Seen only here, {d(S.MONTH)}",
-         a("#seen", f'<span title="{soh_events:,} events: author declares the relay {yes:,} · does not {no:,} · unknown {unk:,}">{W.pct(share)}</span>'),
-         f'{n(soh_events)} events{SEP}of {n(S.RELAYS_COVERED)} covering'),
-        (f"Unexplained, {d(S.MONTH)}", a("#removals", small_pct(unx / aud)), f'{n(unx)} copies of {W.big(aud)} ids audited'),
-        ("History covered", a("#history", W.pct(COV.history_of(BG)[1])),
-         f'<code>req</code> from {W.day(COV.history_of(BG)[0])}{SEP}last session {W.lens("session_status", "refused")}'),
-    ], "From the record")
-    body = (header(BG, facts, BG_JSON, words)
-            + tabs("summary", BG_PATH)
-            + W.block("numbers", "In numbers", census + record, aside=f"as of {W.asof()}",
-                      source=nums_src(BG, BG_JSON))
-            # the order of every relay page; the block of this state leads
-            + W.grid(refused_gaps(), health_block("relay-health-bg", url=BG), bg_checks(), bg_seen(),
-                     history_block(BG, extra=back, span=12), bg_nip11(), bg_removals()))
-    return W.Page("relay-refused.html", BG_PATH, "Relay relay.nostr.bg", body, place="Relays", json=BG_JSON,
+    answer = (f"No open round answered in 7 days: {n(26)} attempted, each refused{SEP}"
+              f"{n(BG_ROW['events_30d'])} events seen in 30 days, all before {W.day('2026-12-02')}{SEP}"
+              f"declared by {n(S.DIRECTORY[BG]['declared_by'])} authors")
+    figs = W.provisional("q-119") + W.figs([
+        success_fig(0, 26, 0, 26, 0),
+        ("Open, median 24 h", W.unknown("no ok open check"), f"the {n(4)} attempts of 24 h were refused: HTTP {d(429)}, no Retry-After"),
+        ("Events seen, 30 d", n(BG_ROW["events_30d"]), f"all before {W.day('2026-12-02')}"),
+        ("Keeps", W.unknown("no limit seen"), "measured: the oldest event asked for was returned; declares no retention"),
+    ], "The relay in four numbers")
+    sheet = W.provisional("q-119", "I7") + W.block("sheet", "Fact sheet", W.factsheet([
+        ("Reach", [f"{n(0)} of {n(26)} open rounds answered in 7 days; {n(26)} refused",
+                   f"open {q(118, 'ms')}{SEP}read {q(171, 'ms')} (medians of the 24 h before the refusals)",
+                   f'measured from {VANTAGE} ({a("/about", "About")})']),
+        ("Access", ["open: no AUTH and no payment, as declared", "writes not tested: the write probe opens no connection during the pause",
+                    f"<code>max_limit</code> {d(500)}"]),
+        ("Keeps", ["no limit seen (measured)", "declares no retention",
+                   f"gone with no cause in the record: {small_pct(unx / aud)} of {n(aud)} ids"]),
+        ("Holds", [f"{n(BG_ROW['events_30d'])} events seen in 30 days", f"on no other relay: {W.pct(soh_share)} of its events of {d(S.MONTH)}"]),
+        ("Who writes there", [f"declared by {n(S.DIRECTORY[BG]['declared_by'])} authors"]),
+        ("Software", [f"strfry {d('0.9.6')}, as declared", f"declares NIPs {d('11 77')}", f"tested here: {d('11')}"]),
+    ]), aside=f"as of {W.asof()}", span=5,
+        source=W.src(["bb.relay", "bb.relay_check_latest"], json=BG_JSON,
+                     sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{BG}';"))
+    op = operator_block(BG, BG_JSON, span=12,
+                        last24=f"{n(0)} sockets open{SEP}{n(4)} connection attempts, each refused{SEP}{n(0)} events received",
+                        first=f"The relay refuses this installation since {W.day('2026-12-02')} (HTTP {d(429)}). The pause is "
+                              f"respected: no request until {d('11:12Z')}.")
+    soh = W.block("soh", f"On no other relay, {d(S.MONTH)}",
+                  W.figs([("Share of the relay's events", W.pct(soh_share), f"{n(soh_events)} events of the month")], "On no other relay")
+                  + W.say(f"Among {n(S.RELAYS_COVERED)} relays that covered {d(S.MONTH)}. The month was read before the refusals."),
+                  span=5, source=W.src(["bb.seen_on_no_other", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.nostr.bg?since={S.MONTH}&until={S.MONTH}",
+                                       sql=f"SELECT declared, n\nFROM bb.seen_on_no_other\nWHERE relay_url = '{BG}' AND month = 202611;"))
+    body = (header(BG, facts, BG_JSON, words, answer=answer)
+            + figs + tabs("summary", BG_PATH)
+            # the block of this state leads; then the order of every relay page
+            + W.grid(refused_gaps(), '<div class="stack c-5">' + sheet + soh + "</div>",
+                     '<div class="stack c-7">' + health_block("relay-health-bg", url=BG, success=f"Open success, 7 days: {n(0)} of {n(26)} "
+                     f"rounds attempted; {n(26)} refused; the other rounds were skipped while the host was paused.") + bg_seen() + "</div>", op))
+    return W.Page("relay-refused.html", BG_PATH, "Relay relay.nostr.bg", body, place="Relays", json=BG_JSON, operator=False, public=True,
                   cli=f"bigbrotr relay show {BG}", state="a relay that refuses this installation")
 
 
@@ -696,52 +787,24 @@ DORMANT_JSON = "/v1/relays/wss/relay.nostrich.de"
 def dormant_seen():
     return W.block("seen", "Events seen",
                    W.figs([("Seen in 30 days", W.unknown("not collected"), "collect contacts only active relays"),
-                           ("Last sighting", W.day("2026-11-05"), f"at {d('13:29:58Z')}, live session {d('#80,402,114')}")], "Events seen")
+                           ("Last sighting", W.day("2026-11-05"), f"at {d('13:29:58Z')}, live session {d('80402114')}")], "Events seen")
                    + W.say(f"The stored sightings stay: {W.big(2_402_118)} events were seen on this relay before it went "
                            "dormant."),
                    span=12, source=W.src(["bb.relay_day"], json=f"/v1/stats/relays/wss/relay.nostrich.de?since=2026-11&until=2026-11",
                                         sql=f"SELECT day, n AS events\nFROM bb.relay_day\nWHERE relay_url = '{DORMANT}'\nORDER BY day DESC\nLIMIT 30;"))
 
 
-def dormant_nip11():
-    lim = W.facts([("declared NIPs", d("1 11 42")), ("tested NIPs", '<span class="words">none: the latest <code>nip11</code> check failed</span>'), ("<code>max_limit</code>", d(500)),
-                   ("<code>auth_required</code>", d("false"))])
-    return W.block("nip11", "NIP-11 document", lim + W.cap("The last document fetched. The daily re-check fetches it again; it fails while DNS fails."),
-                   aside=f"fetched {W.at('2026-11-05 07:30:04Z')}", span=12,
-                   source=nip11_src(DORMANT, DORMANT_JSON))
 
 
-def dormant_history():
-    windows = [("2023-04-01", "2026-11-05", "ok")]
-    rows = [[d("req"), COV.band(windows, f"{DORMANT} req: history on created_at", "hist-nostrich-req"),
-             W.pct(COV.covered_share(windows)), '<span class="muted">none</span>',
-             '<span class="muted">nothing queued while dormant</span>']]
-    return W.block("history", "History coverage",
-                   COV.key() + W.table(HIST_COLS, rows, form="list", size="wide", dense=True)
-                   + W.cap("The windows asked before the relay went dormant. A dormant relay gets no new window."),
-                   aside=f"on <code>created_at</code>, {d('2020')} to now", span=12,
-                   source=W.src(["bb.coverage(relay_url, method, access)"], json=f"/v1/coverage?relay={DORMANT}",
-                                sql=f"SELECT t_from, t_to, sessions\nFROM bb.coverage('{DORMANT}', 'req', 'anon')\nORDER BY t_from;"))
 
 
-def dormant_removals():
-    rows = [[d("2026-10"), n(0), n(1_204), n(88), n(0), n(0), n(12), n(0), W.big(1_880_402),
-             f'<span title="12 of 1,880,402 ids audited">{small_pct(12 / 1_880_402)}</span>']]
-    cols = [C("Month", "key"), C("Retention", "num"), C("Superseded", "num"), C("Deleted", "num"), C("Expired", "num"),
-            C("Not classifiable", "num"), C("Unexplained", "num"), C("Back", "num"), C("Ids audited", "num"), C("Unexplained share", "num")]
-    return W.block("removals", "Removals",
-                   W.table(cols, rows, form="compare", dense=True)
-                   + W.cap(f"The last audit, of {d('2026-10')}. No audit runs while the relay is dormant."),
-                   aside="after an audit", span=12,
-                   source=W.src(["bb.relay_removal_month"], json="/v1/stats/relays/wss/relay.nostrich.de?since=2026-10&until=2026-10",
-                                sql=f"SELECT *\nFROM bb.relay_removal_month\nWHERE relay_url = '{DORMANT}' AND month = 202610;"))
 
 
 def dormant():
-    facts = [f'state {W.lens("relay_state", "dormant")} (down since {W.day("2026-11-05")})',
-             f'health {W.unknown("unknown")} <span class="muted">(health is judged only for an active relay)</span>',
+    facts = [f'{W.lens("relay_state", "dormant")} (down since {W.day("2026-11-05")})',
+             f'{W.unknown("unknown")} <span class="muted">(only an active relay has a health word)</span>',
              d("clearnet"), "not collected while dormant: collect contacts only active relays",
-             f'known since {W.day("2023-04-02")}, discovered in a relay list']
+             f'known since {W.day("2023-04-02")}']
     # the daily re-check: open, nip11, dns and ssl together (census.md); dns fails, so the others fail with its reason
     why = f'{d("dns")}: no A or AAAA record'
     rows = []
@@ -755,44 +818,37 @@ def dormant():
         ("Last answered round", W.day("2026-11-05"), f"at {d('13:30:02Z')}; {d('dormant')} 7 days later, {W.day('2026-11-12')}"),
         ("Re-check", f'{n(1)} <span class="unit">a day</span>', "one answered round makes it active"),
     ], "From the census")
-    body = (header(DORMANT, facts, DORMANT_JSON)
-            + tabs("summary", DORMANT_PATH)
-            + W.block("numbers", "In numbers", nums, aside=f"as of {W.asof()}", source=W.src(["bb.relay"], json=DORMANT_JSON,
-                                                                                                   sql=f"SELECT url, state, state_reason, health\nFROM bb.relay\nWHERE url = '{DORMANT}';"))
+    answer = (f"No round answered since {W.at('2026-11-05 13:30Z')}{SEP}dormant since {W.day('2026-11-12')}{SEP}"
+              "checked again once a day; one answered round makes it active")
+    op = operator_block(DORMANT, DORMANT_JSON, span=12,
+                        last24=f"{n(0)} sockets{SEP}{n(1)} re-check: open, nip11, dns and ssl together{SEP}{n(0)} events received")
+    body = (header(DORMANT, facts, DORMANT_JSON, answer=answer)
+            + nums + tabs("summary", DORMANT_PATH)
             + W.grid(W.block("checks", "Re-checks, newest first", W.table(CHECK_COLS, [[d(r[0])] + r[1:] for r in rows], form="list",
                                                                             size="mid", dense=True),
                              aside="once a day", span=12,
                              source=W.src([], json=f"{DORMANT_JSON}/-/checks?since={1796812937 - 7 * 86400}",
-                                          words="the <code>checks</code> rows: no view", pg=True)))
-            + W.grid(dormant_seen(), dormant_history(), dormant_nip11(), dormant_removals()))     # the order of every relay page
+                                          words="the <code>checks</code> rows: no view", pg=True)),
+                     dormant_seen(), op))
     return W.Page("relay-dormant.html", DORMANT_PATH, "Relay relay.nostrich.de", body, place="Relays", json=DORMANT_JSON,
-                  cli=f"bigbrotr relay show {DORMANT}", state="a dormant relay: down for 7 days")
+                  operator=False, public=True, cli=f"bigbrotr relay show {DORMANT}", state="a dormant relay: down for 7 days")
 
 
 def stale():
-    facts = [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-             f'health {W.unknown("unknown")}{SEP}last check at {W.at("2026-12-09 08:51:40Z")}',
-             d("clearnet"), f'collected: <code>live</code> and <code>history</code>, method <code>neg</code>',
-             f'known since {W.day("2024-03-11")}, discovered in an event',
-             f'aliases {a("/relays/wss/relay.damus.io/nostr", d("/nostr"))} and {d("/inbox")}']
+    facts = damus_facts(health=f'{W.unknown("unknown")}{SEP}last check at {W.at("2026-12-09 08:51Z")}')
     note = W.notice("warn", "The census is behind: health unknown",
                     f"The last census check of this relay ran {q(1, 'h')} {q(51, 'min')} ago, more than 3 × its check interval ({q(1, 'h')} {q(30, 'min')}). "
                     "A health word that old is not shown as current: it reads <code>unknown</code> until a new check runs. "
                     "The live socket of collect still delivers.",
                     ways=["bigbrotr census status", "docker compose ps census"])
-    nums = W.figs([
-        ("Open, median of 24 h", q(88, "ms"), f'last measured {d("08:38Z")}'),
-        ("Open success, 7 days", f'{n(328)} <span class="unit">of</span> {n(332)}', f'rounds attempted; {n(2)} limited, {n(0)} refused, {n(2)} unknown are left out'),
-        ("Live session", d(f"#{LIVE_ID:,}"), f'since {d("04:20Z")}{SEP}sockets: live {d(1)}, history {d(0)}'),
-        copies_fig(),
-    ], "From the census and collect")
-    body = (header(S.RELAY, facts, JSON) + note                 # the notice of this state first, then the words
-            + W.say(LIMITED) + W.say("No alert about this relay: the census being behind is said above.") + tabs("summary")
-            + W.block("numbers", "In numbers", nums + record_figs(), aside=f"as of {W.asof()}",
-                      source=nums_src(S.RELAY, JSON))
-            + W.grid(health_block(), latest_checks(late=True), seen_block(), soh_block(), history_block(), nip11_block("2026-12-09 08:33:03Z", span=12),
-                     removals_block(), delay_block(), sessions_block()))
-    return W.Page("relay-stale.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON,
+    body = (header(S.RELAY, facts, JSON, [LIMITED], notes=note,
+                   answer=(f"{W.unknown('health unknown')}: the last check ran at {d('08:38Z')}{SEP}"
+                           f"{n(328)} of {n(332)} open rounds answered in 7 days{SEP}open {q(88, 'ms')} (median, 24 h; last "
+                           f"measured {d('08:38Z')}){SEP}{W.big(DAMUS['events_30d'])} events seen in 30 days{SEP}"
+                           f"declared by {n(DECLARED_BY)} authors"))
+            + figures(open_sub=f"last measured {d('08:38Z')}", success=success_fig(328, 332, 2, 0, 2)) + tabs("summary")
+            + summary_blocks())
+    return W.Page("relay-stale.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON, operator=False, public=True,
                   cli="bigbrotr relay show wss://relay.damus.io", state="the census is behind: health unknown")
 
 
@@ -807,10 +863,9 @@ def not_collected():
     and no census round checks it: "not collected" on every block of the record, "not measured by this installation"
     on the census blocks."""
     nm, nc = "not measured by this installation", "not collected"
-    facts = [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-             f'health {W.unknown(nm)}', d("tor"),
+    facts = [W.lens("relay_state", "active"), W.unknown(nm), d("tor"),
              f"<b>not collected</b>: <code>[collect] relays</code> is a list of {n(LIST_N)} relays that does not name it",
-             f'known since {W.day("2026-08-19")}, discovered in a relay list']
+             f'known since {W.day("2026-08-19")}']
     note = W.notice("note", "Not collected, not measured: the relay is outside the list",
                     f"This installation reads and checks only the {n(LIST_N)} relays of <code>[collect] relays</code>. It "
                     "knows this relay from the registry, so the relay has a page, but no session reads it and no census "
@@ -818,27 +873,28 @@ def not_collected():
                     "or “down”.",
                     ways=[f'[collect] relays: add "{KNOWN}"', "bigbrotr config check", "docker compose restart collect census"])
     nums = W.figs([
-        ("Open, median of 24 h", W.unknown(nm), "no census round checks it"),
         ("Open success, 7 days", W.unknown(nm), "no census round checks it"),
-        ("Live session", W.unknown(nc), "outside the list"),
-        ("Copies", W.unknown(nc), "outside the list"),
-    ], "From the census and collect")
+        ("Open, median 24 h", W.unknown(nm), "no census round checks it"),
+        ("Events seen, 30 d", W.unknown(nc), "outside the list"),
+        ("Keeps", W.unknown(nc), "outside the list"),
+    ], "The relay in four numbers")
     rows = [[w, W.unknown(nc if rec else nm)] for w, rec in [
-        ("Health, 30 days", False), ("Latest checks", False), ("NIP-11 document", False), ("Events seen, 30 days", True),
-        ("Seen only here", True), ("Removals", True), ("History covered", True), ("Sessions", True)]]
+        ("Fact sheet: reach, access, software", False), ("Health, 30 days", False), ("Checks", False), ("Documents", False),
+        ("Events seen, 30 days", True), ("On no other relay", True), ("Removals by cause", True), ("History coverage", True),
+        ("Sessions", True)]]
     blocks = W.block("blocks", "The blocks of the relay page",
                      W.table([C("Block", "words"), C("Here", "state", k="here", cls="br")], rows, form="list", size="mid", dense=True)
                      + W.cap("The census blocks read “not measured by this installation”; the blocks of the record read "
                              "“not collected”."),
                      span=12, source=W.src(["bb.relay"], json=KNOWN_JSON,
                                            sql=f"SELECT url, state, health\nFROM bb.relay\nWHERE url = '{KNOWN}';"))
-    body = (header(KNOWN, facts, KNOWN_JSON)
-            + note + tabs("summary", KNOWN_PATH)
-            + W.block("numbers", "In numbers", nums, aside=f"as of {W.asof()}",
-                      source=W.src(["bb.relay"], json=KNOWN_JSON,
-                                   sql=f"SELECT url, state, health\nFROM bb.relay\nWHERE url = '{KNOWN}';"))
-            + W.grid(blocks))
+    op = operator_block(KNOWN, KNOWN_JSON, span=12, last24=f"{n(0)} sockets{SEP}{n(0)} checks{SEP}{n(0)} events received: "
+                        "the relay is outside the list, so this installation sends it nothing")
+    body = (header(KNOWN, facts, KNOWN_JSON, notes=note)
+            + nums + tabs("summary", KNOWN_PATH)
+            + W.grid(blocks, op))
     return W.Page("relay-not-collected.html", KNOWN_PATH, "Relay mlzqqphw…te63hyzr.onion", body, place="Relays", json=KNOWN_JSON,
+                  operator=False, public=True,
                   cli=f"bigbrotr relay show {KNOWN}", state="a known relay outside the [collect] relays list: not collected, not measured")
 
 
@@ -846,26 +902,26 @@ MONITOR = W.MONITOR
 
 
 def monitor_only():
-    facts = [f'state {W.lens("relay_state", "active")} <span class="muted">(validated)</span>',
-             f'health {W.lens("relay_health", "up")} <span class="muted">from this installation</span>',
-             d("clearnet"), f"<b>not collected</b>: this installation runs only the census",
-             f'known since {W.day("2024-03-11")}, discovered in an event']
-    census = W.figs([
-        ("Open, median of 24 h", q(88, "ms"), f'read {q(131, "ms")}{SEP}{n(47)} checks, from this installation'),
-        ("Open success, 7 days", f'{n(333)} <span class="unit">of</span> {n(336)}',
-         f'rounds attempted; {n(0)} limited, {n(0)} refused, {n(3)} unknown are left out'),
-        ("Live session", W.unknown("not collected"), "this installation runs only the census"),
-        ("Copies", W.unknown("not collected"), "this installation runs only the census"),
-    ], "From the census")
-    record = W.notice("note", "Events seen, seen only here, removals, history: not collected",
+    facts = [W.lens("relay_state", "active"), W.lens("relay_health", "up"), d("clearnet"),
+             "<b>not collected</b>: this installation runs only the census", f'known since {W.day("2024-03-11")}']
+    nc = W.unknown("not collected")
+    figs = W.figs([
+        success_fig(333, 336, 0, 0, 3),
+        ("Open, median 24 h", q(88, "ms"), f"read {q(131, 'ms')}"),
+        ("Events seen, 30 d", nc, "this installation runs only the census"),
+        ("Keeps", nc, f"not measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}"),
+    ], "The relay in four numbers")
+    record = W.notice("note", "Events seen, on no other relay, removals, history: not collected",
                       "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: this installation "
                       "asks no relay for events, so it has no sightings, sessions or audits. The census checks every relay.",
                       ways=W.MONITOR_WAYS)
-    body = (header(S.RELAY, facts, JSON)
-            + record + tabs("summary")
-            + W.block("numbers", "In numbers", census, aside=f"as of {W.asof()}", source=W.src(["bb.relay_check_latest"], json=JSON,
-                                                                                               sql=f"SELECT type, status, reason, ms, at\nFROM bb.relay_check_latest\nWHERE relay_url = '{S.RELAY}';"))
-            + W.grid(health_block("relay-health-damus-census"), latest_checks(span=12), nip11_block(tested="11 42", span=12)))
+    answer = (f"{W.lens('relay_health', 'up')}: {success_words(333, 336)}{SEP}open {q(88, 'ms')} (median, 24 h){SEP}"
+              "open to read and write")
+    op = operator_block(last24=f"{n(0)} sockets{SEP}{n(47)} checks{SEP}{n(0)} events received: the census asks for one event a round")
+    body = (header(S.RELAY, facts, JSON, notes=record, answer=answer)
+            + figs + tabs("summary")
+            + W.grid('<div class="stack c-5">' + factsheet(census_only=True, success=success_words(333, 336)) + "</div>",
+                     '<div class="stack c-7">' + health_block("relay-health-damus-census", success="") + "</div>", op))
     return W.Page("relay-monitor-only.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON,
                   cli="bigbrotr relay show wss://relay.damus.io", state="monitor only: the census, no collection",
                   disabled=W.MONITOR_OFF)
@@ -873,13 +929,15 @@ def monitor_only():
 
 def alias():
     url = "wss://relay.damus.io/nostr"
-    body = (W.title("Relay", ent=W.esc(url), json="/v1/relays/wss/relay.damus.io/nostr")
+    body = (W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url), json="/v1/relays/wss/relay.damus.io/nostr")
             + W.lede(f'Alias of {W.relay(S.RELAY)}, tested on {W.day("2026-11-19")}.')
             + W.src(["bb.relay"], json="/v1/relays/wss/relay.damus.io/nostr",
                     sql="SELECT url, alias_of_url\nFROM bb.relay\nWHERE url = 'wss://relay.damus.io/nostr';"))
     return W.Page("relay-alias.html", "/relays/wss/relay.damus.io/nostr", "Relay relay.damus.io/nostr", body, place="Relays",
-                  json="/v1/relays/wss/relay.damus.io/nostr", cli=f"bigbrotr relay show {url}", state="an alias address")
+                  json="/v1/relays/wss/relay.damus.io/nostr", cli=f"bigbrotr relay show {url}", operator=False, public=True,
+                  state="an alias: a registry URL counted under another relay")
 
 
 def pages():
-    return [summary(), checks_view(), sessions_view(), docs_view(), refused(), stale(), not_collected(), dormant(), monitor_only(), alias()]
+    return summary() + [checks_view(), collection_view(), sessions_view(), docs_view(), refused(), stale(), not_collected(), dormant(),
+                        monitor_only(), alias()]

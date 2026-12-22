@@ -872,16 +872,21 @@ dl.facts.sheet li .d, dl.facts.sheet li .q { color: var(--ink); }
 .stack { display: grid; row-gap: var(--s-7); align-content: start; }
 .stack > .block { min-width: 0; }
 /* the lines of the block for the operator of a relay: a label, then its value */
-.oplines { list-style: none; padding: 0; margin: 0; }
-.oplines > li { max-width: var(--measure); padding: var(--s-1) 0; color: var(--ink-2); }
-.oplines > li + li { border-top: var(--hair) solid var(--line); }
+.oplines { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3) var(--s-6); }
+.oplines > li { max-width: var(--measure); color: var(--ink-2); }
+.oplines > li.first { grid-column: 1 / -1; color: var(--ink); }
+@media (max-width: 900px) {
+  .oplines { grid-template-columns: minmax(0, 1fr); row-gap: 0; }
+  .oplines > li { padding: var(--s-1) 0; }
+  .oplines > li + li { border-top: var(--hair) solid var(--line); }
+}
+.stack > .block[class*=" c-"] { grid-column: auto; }
 .oplines code, .oplines .d { color: var(--ink); overflow-wrap: anywhere; white-space: normal; }
 
 /* ---------- the elements of the reader's pages (the web design of 2026-12-22), each built from what exists ---------- */
-/* the answer of a page with one long sentence (the relay page): the measure of two columns of the grid */
-.answer.wide > p { max-width: calc(2 * var(--measure)); font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
-.answer.wide > p .d, .answer.wide > p .q { color: var(--ink); }
-.answer.wide > p:first-child { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink); }
+/* the answer of a relay page: one line of facts, each whole, in the size of the answer lines of an event */
+.answer > .answer-l { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink); }
+.answer > p.say { font-size: var(--text-md); line-height: var(--lh-md); color: var(--ink-2); }
 /* preset links: a row of links above the filters; on a phone one row that scrolls */
 .presets { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-5); margin-top: var(--s-4); font-size: var(--text-md); line-height: var(--lh-md); }
 .presets > a { padding: var(--s-1) 0; white-space: nowrap; }
@@ -959,3 +964,23 @@ form.listform { margin: 0; }
 /* the theme links of the statistics index */
 .themes { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-4); margin-top: var(--s-3); max-width: none; }
 .themes > a { white-space: nowrap; }
+/* a list page: on a phone the filters stand under the list, and one line over the list leads to them */
+.listpage > .block { margin-top: var(--s-6); }
+.ponly { display: none; }
+@media (max-width: 560px) {
+  .ponly { display: block; margin-top: var(--s-3); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
+  .listpage { display: flex; flex-direction: column; }
+  .listpage > .filters { order: 3; margin-top: var(--s-6); padding-top: var(--s-3); border-top: var(--rule) solid var(--rule-ink); }
+}
+.pager .hint-i { color: var(--muted); margin-left: var(--s-2); }
+/* the box to tick of a relay: the first column of the table, the last line of its block in the list form */
+@container (max-width: 1079px) {
+  .tbl.rows.xl.dir td.tickc:first-child { order: 5; flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: var(--s-1); width: auto; }
+  .tbl.rows.xl td .under { display: inline; margin-left: var(--s-2); }
+  .tbl.rows.xl.dir td .flagline { max-width: none; }
+}
+@container (max-width: 1099px) {
+  .tbl.rows.xxl.dir td.tickc:first-child { order: 5; flex: 0 0 100%; min-width: 0; display: flex; align-items: center; gap: var(--s-1); width: auto; }
+  .tbl.rows.xxl.dir td .under { display: inline; margin-left: var(--s-2); }
+}
+@container (max-width: 959px) { .tbl.rows.wide td .under { display: inline; margin-left: var(--s-2); } }

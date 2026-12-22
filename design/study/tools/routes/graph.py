@@ -214,102 +214,65 @@ def reach_census_off_page():
 
 
 # ---------------------------------------------------------------- reach on the relay list
-# one column more than the relay list in the same 1,112 px of block: the software and the NIPs take two lines (a <br>
-# that the list form drops; the dot between them shows only there); "edge 31 ms" stays on one line, as in the relay list
-# the column sorts by availability (web.md:200): its head is the sort link, as "Unexplained" is
-REACH_LIST_COLS = (RS.COLS[:2] + [C(a(RS.SORT_UNEXPLAINED.replace("unexplained_share", "availability"), "Reach<br>30 d"),
-                                    "num", k="reach 30 d")] + RS.COLS[2:-1]
-                   + [C("Software,<br>NIPs declared (tested)", "words", k="software")])
-
-
-def rtt_reach(r, x):
-    """The RTT cell of the relay list with the open median of 30 d. One title holds every fact of the cell: a title
-    inside another hides the outer one."""
-    facts = (["no ok open check in 24 h"] if r["rtt"] is None else []) + (
-        [f"the time to the edge of {r['cdn']}, not to the relay"] if r["cdn"] else []) + (
-        [f"open, median 30 d: {x[6]:,} ms of {x[8]:,} latency values"] if x and measured(x) else [])
-    plain = re.sub(r' title="[^"]*"', "", RS.rtt_cell(r))
-    if r["cdn"]:
-        plain = f'<span class="nowrap">{plain}</span>'
-    return f'<span title="{W.esc("; ".join(facts))}">{plain}</span>' if facts else plain
-
-
-def reach_list_table():
-    rows = []
-    for r in sorted(S.RELAY_ROWS, key=lambda r: (-r["events_30d"], r["url"])):     # sort=events_30d, then URL
-        x = REACH_ROW.get(r["url"])
-        rows.append([W.relay_short(r["url"]), RS.health_cell(r), share(x) if x else W.unknown("not measured"),
-                     rtt_reach(r, x), W.big(r["events_30d"]), RS.soh_cell(r), RS.removals_cell(r), RS.history_cell(r),
-                     RS.check_cell(r), f'{d(W.esc(r["software"]))}<span class="lsep">&nbsp;·</span> <br>{RS.nips(r)}'])
-    return W.table(REACH_LIST_COLS, rows, form="list", size="xxl", dense=True, extra_cls="relays")
+def reach_cell(url):
+    """The cell "Reachable, 30 d" of the directory: the share, and under it the hours that it rests on; the hours with
+    no result are in the title."""
+    x = REACH_ROW.get(url)
+    if not x or not measured(x):
+        return W.unknown("not measured")
+    _, reach, unreach, unk, refused = x[:5]
+    tip = f"{hnum(unk)} h unknown" + (f", {hnum(refused)} h refused" if refused else "")
+    return f'<span title="{tip}">{W.pct(availability(x))}</span>' + RS.under(f"of {hours(reach + unreach)}")
 
 
 def relays_reach_page():
-    query = RS.QUERY
-    src = W.src(["bb.relay", "bb.relay_check_latest", "bb.relay_reach(days)"], json=f"/v1/relays?{query}",
-                sql="SELECT r.url, r.state, r.health, l.ms AS open_ms, x.availability, x.open_ms_p50\nFROM bb.relay AS r\n"
-                    "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
-                    "LEFT JOIN bb.relay_reach(days = 30) AS x ON x.relay_url = r.canonical_url\n"
-                    "WHERE r.state = 'active' AND r.network IN ('clearnet', 'tor') AND r.url = r.canonical_url\n"
-                    "ORDER BY r.url;")
-    body = (RS.head("collected")
-            + RS.filter_rows("collected", current={"state": ["active"], "network": ["clearnet", "tor"],
-                                                   "sort": ["events_30d"]})
-            + RS.counts_line()
-            + W.block("list", f'Collected relays <span class="n">{n(RS.MATCH)}</span>',
-                      RS.match_line(RS.MATCH, f"/v1/relays?{query}&format=csv") + reach_list_table()
-                      + W.pager(f"1–{len(S.RELAY_ROWS)} of {n(RS.MATCH)}{SEP}sorted by seen 30 d, then URL",
-                                f"/relays?{query}&cursor={RS.LAST_CURSOR}")
-                      + RS.heads_note()
-                      + W.cap(f"Reach 30 d: the availability of {a('/stats/relay-reach', 'relay reach')}, from this "
-                              "installation; its title gives the judged and unknown hours. The title of the RTT cell gives "
-                              "the open median of the same 30 days. The column sorts by availability; latency sorts only "
-                              "inside one network filter. No column combines the two. A long host is cut in the middle; "
-                              "its title and its link hold the full address."),
-                      aside="each word from this installation", source=src))
-    return W.Page("relays-reach.html", "/relays", "Relays", body, place="Relays", json=f"/v1/relays?{query}",
-                  cli="bigbrotr relay list --state active --network clearnet,tor --sort events_30d",
-                  state="v0.10: the relay list with reach 30 d")
+    """The directory from v0.10: one column more, "Reachable, 30 d", and the list sorts by it."""
+    query = f"view=directory&{RS.BASE_Q}&sort=reachable_share"
+    order = lambda r: (-(availability(REACH_ROW[r["url"]]) if r["url"] in REACH_ROW else 0), r["url"])   # noqa: E731
+    last = max(S.RELAY_ROWS, key=order)
+    body, json = RS.directory_body(reach={r["url"]: reach_cell(r["url"]) for r in S.RELAY_ROWS}, sort="reachable_share",
+                                   sort_words="reachable, 30 d", query=query, order=order,
+                                   cursor=W.cursor([round(availability(REACH_ROW[last["url"]]), 4), last["url"]], "b07e"),
+                                   views=("bb.relay", "bb.relay_check_latest", "bb.relay_reach(days)"))
+    return W.Page("relays-reach.html", "/relays", "Relays", RS.head(json, f"{json}&format=csv") + body, place="Relays", json=json,
+                  operator=False, public=True, description=RS.DESCRIPTION,
+                  cli="bigbrotr relay list --network clearnet,tor --sort reachable_share",
+                  state="v0.10: the directory with the column Reachable, 30 d, sorted by it")
 
 
 # ---------------------------------------------------------------- reach on the relay page
 def reach_block(url=S.RELAY):
     url_, reach, unreach, unk, refused, checks, open_ms, read_ms, values = REACH_ROW[url]
-    judged = reach + unreach
+    measured_h = reach + unreach
     # the vocabulary of every meter (base.css, the coverage meter of the home page): solid for what was seen, an
-    # outline for "looked, nothing there" (unreachable), the hatch for what was not judged (unknown, refused); the key
-    # is in words, and names the refused hours apart
+    # outline for "looked, nothing there" (unreachable), the hatch for the hours with no result (unknown, refused);
+    # the key is in words, and names the refused hours apart
     parts = [(reach, "ok", "reachable"), (unreach, "none", "unreachable"), (unk, "unknown", "unknown"),
              (refused, "unknown", "refused")]
     label = ", ".join(f"{w} {hnum(v)} h" for v, _, w in parts)
-    meter = W.meter([(v, c, f"{w} {hnum(v)} h") for v, c, w in parts], f"The 720 hours of the window: {label}", "reach")
-    body = (W.figs([("Availability", W.pct(reach / judged), f"of {hours(judged)} judged{SEP}{hours(unk)} unknown"),
-                    ("Open, median", latency(open_ms), f"of {n(values)} latency values"),
-                    ("Read, median", latency(read_ms), f"of {n(values)} latency values")], "Reach in short")
-            + meter
-            + W.say(f"Solid: {hours(reach)} reachable. Outline: {hours(unreach)} unreachable. Hatched, not judged: "
-                    f"{hours(unk)} unknown{SEP}{hours(refused)} refused. The parts add up to the 720 hours of the window. "
-                    f"Two numbers from this installation, never one score. The open and read medians compare only with "
-                    f"other clearnet relays. {n(checks)} census checks in the window; on {W.day('2026-11-21')} the census "
-                    "did not run."))
-    return W.block("reach", "Reach, 30 days", body,
-                   aside=f"clearnet{SEP}{W.day(S.REACH_DAYS[0])} to {W.day(S.REACH_DAYS[1])}", span=6,
+    meter = W.meter([(v, c, f"{w} {hnum(v)} h") for v, c, w in parts], f"The 720 hours of the 30 days: {label}", "reach")
+    body = (meter
+            + W.say(f"Solid: {hours(reach)} reachable. Outline: {hours(unreach)} unreachable. Hatched, no result: "
+                    f"{hours(unk)} unknown{SEP}{hours(refused)} refused. The parts add up to the 720 hours of the 30 days. "
+                    f"Open {latency(open_ms)} and read {latency(read_ms)} are the medians of {n(values)} latency values of "
+                    f"the same days; they compare only with other clearnet relays. {n(checks)} census checks; on "
+                    f"{W.day('2026-11-21')} the census did not run."))
+    return W.block("reach", "Reachable, 30 days", body,
+                   aside=f"{W.day(S.REACH_DAYS[0])} to {W.day(S.REACH_DAYS[1])}",
                    source=W.src(["bb.relay_reach(days)"], json=f"/v1/stats/relay-reach?relay={url}",
-                                sql=f"SELECT reachable_s, unreachable_s, unknown_s, refused_s, availability, checks,\n"
-                                    f"       open_ms_p50, read_ms_p50, latency_values\nFROM bb.relay_reach(days = 30)\n"
+                                sql=f"SELECT reachable_s, unreachable_s, unknown_s, refused_s, reachable_share, checks,\n"
+                                    f"       open_p50_ms, read_p50_ms, latency_values\nFROM bb.relay_reach(days = 30)\n"
                                     f"WHERE relay_url = '{url}';"))
 
 
 def relay_reach_page():
-    body = (RL.header(S.RELAY, RL.damus_facts(), RL.JSON, [RL.LIMITED, "No alert about this relay."])
-            + RL.tabs("summary")
-            + RL.numbers()
-            # the blocks of v0.8 stay (web.md#relay); the half-width blocks come in pairs, so no row has a hole
-            + W.grid(RL.health_block(), reach_block(), RL.nip11_block(span=6), RL.latest_checks(), RL.seen_block(),
-                     RL.soh_block(), RL.removals_block(), AN.relay_idc_block(), AN.relay_dc_block(), AN.relay_sa_block(),
-                     RL.history_block(), RL.delay_block(), RL.sessions_block()))
-    return W.Page("relay-reach.html", RL.BASE, "Relay relay.damus.io", body, place="Relays", json=RL.JSON,
-                  cli="bigbrotr relay show wss://relay.damus.io", state="v0.10: the relay page with Reach, 30 days")
+    """The relay page from v0.10: the answer line and the first figure are the reachable share, the fact sheet has the
+    place among the relays of the network, and the Summary shows the 720 hours of the window."""
+    body = (RL.header(S.RELAY, RL.damus_facts(), RL.JSON, [RL.LIMITED], answer=RL.damus_answer(reach=True))
+            + RL.figures(reach=True) + RL.tabs("summary") + RL.summary_blocks(reach=True, extra=reach_block()))
+    return W.Page("relay-reach.html", RL.BASE, "Relay relay.damus.io", body, place="Relays", json=RL.JSON, operator=False, public=True,
+                  cli="bigbrotr relay show wss://relay.damus.io", state="v0.10: the relay page with Reachable, 30 d",
+                  share_title=f"relay.damus.io · relay · {S.IDENTITY_NAME}", description=RL.DESCRIPTION_REACH)
 
 
 # ---------------------------------------------------------------- zaps

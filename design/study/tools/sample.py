@@ -82,6 +82,8 @@ DRAWN = {
     "/": "index.html",
     "/status": "status.html",
     "/relays": "relays.html",
+    "/relays?view=directory": "relays.html",
+    "/relays?view=collection": "relays-collection.html",
     "/relays?scope=known": "relays-known.html",
     "/relays/wss/relay.damus.io": "relay.html",
     "/relays/wss/relay.damus.io?view=checks": "relay-checks.html",
@@ -182,6 +184,28 @@ RELAY_ROWS = [
 ]
 ROW = {r["url"]: r for r in RELAY_ROWS}
 assert all(sum(r["soh"][2]) == r["soh"][0] for r in RELAY_ROWS)
+# What a relay offers, for the directory view of the list, the fact sheet of the relay page and the compare page.
+# access: the NIP-11 limitation and what the checks saw (open, auth, payment). writes: the write probe as words, or
+# None when the probe did not run for the relay ("not tested"). keeps: (days, "measured" or "declared"), "no limit"
+# (the oldest event asked for was returned) or None (no audit: "not audited"). declared_by: the authors whose stored
+# kind 10002 lists the relay as a write relay. flag: a line under the name, only when true.
+DIRECTORY = {
+    "wss://relay.damus.io": dict(access="open", writes="accepted, kept", keeps=(90, "measured"), declared_by=41_200),
+    "wss://nos.lol": dict(access="open", writes="accepted, kept", keeps="no limit", declared_by=38_410),
+    "wss://relay.primal.net": dict(access="open", writes="accepted, kept", keeps="no limit", declared_by=52_880),
+    "wss://relay.nostr.band": dict(access="open", writes="accepted", keeps=(365, "declared"), declared_by=6_120,
+                                   flag="serves direct-message kinds without AUTH"),
+    "wss://nostr.wine": dict(access="auth, payment", writes=None, keeps="no limit", declared_by=9_120),
+    "wss://relay.snort.social": dict(access="open", writes="accepted, kept", keeps="no limit", declared_by=18_204),
+    "wss://offchain.pub": dict(access="auth", writes="refused", keeps=None, declared_by=2_940),
+    "wss://nostr.mom": dict(access="open", writes="accepted, kept", keeps=(30, "measured"), declared_by=1_870),
+    "wss://relay.nostr.bg": dict(access="open", writes=None, keeps="no limit", declared_by=410),
+    ONION: dict(access="open", writes="accepted, kept", keeps=(365, "declared"), declared_by=212),
+    "wss://nostr.oxtr.dev": dict(access="open", writes="refused", keeps=None, declared_by=1_004),
+}
+assert set(DIRECTORY) == set(ROW)
+for _u, _dir in DIRECTORY.items():
+    assert (_dir["keeps"] is None) == (ROW[_u]["removals"] is None), _u       # a measured horizon needs an audit
 # the relay counts by country and network (GET /v1/relays/counts, scope collected): relays, addresses
 NETWORKS = [("clearnet", 1388, 1009, 58), ("tor", 89, 89, 0), ("i2p", 4, 4, 0), ("loki", 1, 1, 0)]
 assert sum(r for _, r, _, _ in NETWORKS) == COLLECTED and sum(a for _, _, a, _ in NETWORKS) == ADDRESSES
