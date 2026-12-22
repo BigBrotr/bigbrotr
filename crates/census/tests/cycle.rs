@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use clock::{STILL, Virtual};
+use clock::{STILL, Virtual, each_check};
 use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
@@ -398,21 +398,10 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     counts
 }
 
-/// Takes `clock` on to each check of the open round, until the loop waits for the end `end` of the round: its checks
-/// have ended. A round that never opens fails the test at `DEADLINE`.
+/// Waits until the round that ends at `end` is open and its checks have ended (`each_check`). A round that never opens
+/// fails the test at `DEADLINE`.
 async fn open_until(clock: &Manual, end: i64) {
-    let mut asked = clock.deadline();
-    let opened = async {
-        loop {
-            let ahead = |d: &Option<i64>| d.is_some_and(|d| clock.now() < d && d <= end);
-            let at = asked.wait_for(ahead).await.unwrap().unwrap();
-            if at == end {
-                return;
-            }
-            clock.set(at);
-        }
-    };
-    tokio::time::timeout(DEADLINE, opened)
+    tokio::time::timeout(DEADLINE, each_check(clock, end))
         .await
         .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"));
 }

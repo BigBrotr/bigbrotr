@@ -891,10 +891,9 @@ mod tests {
 
     // Property: with no counts, two installations have different pools of 9 of the first 50 lines of the seed list, one
     // URL per host, and one installation has the same pool again; the pools of 200 installations have each of the 50
-    // lines, and none after them; a list whose first 50 lines are on
-    // 8 hosts gives them and the line after them. Source of
-    // truth: docs/spec/census.md#canary ("9 of the first 50 lines of `seeds.txt` (one URL per host), chosen by the
-    // installation value"); the lists written here.
+    // lines, and none after them; a list whose first 50 lines are on 8 hosts gives them and the line after them.
+    // Source of truth: docs/spec/census.md#canary ("9 of the first 50 lines of `seeds.txt` (one URL per host), chosen
+    // by the installation value"); the lists written here.
     #[test]
     fn first_pools() {
         let list = |url: &dyn Fn(usize) -> String| -> Vec<RelayUrl> {

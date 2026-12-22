@@ -16,6 +16,21 @@ use bigbrotr_store::testkit::Manual;
 #[allow(dead_code, reason = "not every binary has a run")]
 pub(crate) const STILL: Installation = Installation::new(22886);
 
+/// Takes `clock` on to each check of the open round of a loop, until the loop waits for the end `end` of the round: its
+/// checks have ended.
+#[allow(dead_code, reason = "not every binary has a loop")]
+pub(crate) async fn each_check(clock: &Manual, end: i64) {
+    let mut asked = clock.deadline();
+    loop {
+        let ahead = |d: &Option<i64>| d.is_some_and(|d| clock.now() < d && d <= end);
+        let at = asked.wait_for(ahead).await.unwrap().unwrap();
+        if at == end {
+            return;
+        }
+        clock.set(at);
+    }
+}
+
 /// The census clock of a round with no loop: it goes on to each check at once.
 #[allow(dead_code, reason = "not every binary has a round with no loop")]
 pub(crate) struct Going<'a>(pub(crate) &'a Manual);

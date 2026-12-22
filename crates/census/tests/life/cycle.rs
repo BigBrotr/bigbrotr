@@ -7,7 +7,7 @@ use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
 use bigbrotr_core::url::canonical;
-use bigbrotr_replay::{At, Config, Handle, Hostile, Over, Rate, Refusal, Server, fixtures};
+use bigbrotr_replay::{At, Config, Handle, Header, Hostile, Over, Rate, Refusal, Server, fixtures};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::writer::RoundRow;
@@ -29,7 +29,8 @@ pub(crate) fn replay(relays: usize, hostile: Vec<Hostile>) -> Config {
     }
 }
 
-fn http(status: u16) -> Hostile {
+/// An upgrade answered with HTTP `status` and no header.
+pub(crate) fn http(status: u16) -> Hostile {
     Hostile::Refuse(Refusal::Upgrade {
         status,
         retry_after_s: None,
@@ -509,6 +510,230 @@ async fn refusing_live_answers() {
     let id: String = event.id.0.iter().map(|b| format!("{b:02x}")).collect();
     net.publish(0, event);
     assert_eq!(w.collect.event(&r).await, id);
+}
+
+// Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
+// the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
+// connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
+// "paused (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
+// with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
+// without `Retry-After`, with no socket to its host, is a failure: `down`, then `dormant` with `down-7d`. Source of
+// truth: docs/spec/census.md#exit-tests (`cycle::refused_never_judges`), #refusals (the table), #life-cycle; the rows
+// read with SQL and the connections that the replay relays counted. The fourth element of a `CLOSED`, a wait in ms:
+// the tests of `net::msg`.
+#[tokio::test]
+async fn refused_never_judges() {
+    const HALF_DAY: i64 = 12 * HOUR;
+    let mut w = World::new().await;
+    w.load_map().await;
+    let net = Server::spawn(replay(6, Vec::new())).await.unwrap();
+    let mut relays = Vec::new();
+    for i in 0..6 {
+        let url = url(&net, i, &format!("refuses{i}.test"));
+        relays.push(w.relay(&url, 0, T0 - MIN).await);
+    }
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let modes = [
+        http(429),
+        http(403),
+        Hostile::Refuse(Refusal::Upgrade {
+            status: 503,
+            retry_after_s: Some(7_200),
+            headers: Vec::new(),
+        }),
+        Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
+        Hostile::Refuse(Refusal::Notice),
+        http(503),
+    ];
+    for (i, mode) in modes.into_iter().enumerate() {
+        net.set_hostile(i, Some(mode)).unwrap();
+    }
+    let (refusing, failing) = (&relays[..5], &relays[5]);
+    // Each pause of a host as a role reads it, with the time of the read.
+    let mut pauses = Vec::new();
+    for k in 2..=101 {
+        w.judge(T0 + k * SLICE_MS).await;
+        for r in refusing {
+            if let Some(until) = w.host(r).await.refused_until {
+                pauses.push((r.id.0, w.clock.now(), until));
+            }
+        }
+    }
+    let first =
+        "SELECT toUnixTimestamp64Milli(min(at)) FROM checks WHERE relay = ? AND status = 'fail'";
+    let mut since = Vec::new();
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+        let at: i64 =
+            w.db.clickhouse()
+                .query(first)
+                .bind(r.id.0)
+                .fetch_one()
+                .await
+                .unwrap();
+        assert_eq!(w.refused_since(r).await, Some(at), "{}", r.url);
+        since.push(at);
+    }
+    assert_eq!(w.health(failing).await, words("active", "down"));
+    assert_eq!(w.refused_since(failing).await, None);
+
+    let step = async |w: &mut World, days: std::ops::RangeInclusive<i64>| {
+        for k in days.start() * 2..=days.end() * 2 {
+            w.judge(T0 + k * HALF_DAY).await;
+        }
+    };
+    let say = async |w: &World, text: &str| {
+        for (r, since) in refusing.iter().zip(&since) {
+            let line = w.refusal_line(r).await.unwrap();
+            let text = text.replace("{since}", &since.to_string());
+            assert!(line.starts_with(&text), "{}: {line}", r.url);
+        }
+    };
+    step(&mut w, 1..=6).await;
+    say(&w, "paused (rate limit)").await;
+    step(&mut w, 7..=8).await;
+    say(&w, "refuses this installation since {since} (").await;
+    // The reconnects of collect are rounds of the relay that is down: the third failed one in a row.
+    let mut rows = Vec::new();
+    for k in 0..3 {
+        rows.extend(w.collect.connect(failing, T0 + 8 * DAY + k * 20_000).await);
+    }
+    w.collect.write(rows, T0 + 8 * DAY + 2 * MIN).await;
+    step(&mut w, 9..=29).await;
+    say(&w, "refuses this installation since {since} (").await;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+    }
+    // The run of a relay with one connection a day is 30 days old at its check of day 31.
+    step(&mut w, 30..=32).await;
+    let reason = async |w: &World, r: &Relay| w.log(r).await.pop().unwrap().4;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("dormant", "unknown"), "{}", r.url);
+        assert_eq!(reason(&w, r).await, "refused-30d");
+    }
+    assert_eq!(w.health(failing).await, words("dormant", "unknown"));
+    assert_eq!(reason(&w, failing).await, "down-7d");
+
+    let upgrades = || -> Vec<usize> { (0..5).map(|i| net.counters(i).upgrades.len()).collect() };
+    let before = upgrades();
+    step(&mut w, 33..=36).await;
+    let daily: Vec<usize> = upgrades().iter().zip(&before).map(|(n, b)| n - b).collect();
+    assert_eq!(daily, [4; 5]);
+    for i in 0..5 {
+        net.set_hostile(i, None).unwrap();
+    }
+    step(&mut w, 37..=38).await;
+    w.stop().await;
+    for r in refusing {
+        assert_eq!(w.health(r).await, words("active", "up"), "{}", r.url);
+        assert_eq!(w.refused_since(r).await, None);
+        for (at, status, _) in opens(&w, r).await {
+            let paused = pauses.iter().any(|(id, read, until)| {
+                *id == r.id.0 && *read < at && *until > crate::world::at(at)
+            });
+            assert!(
+                !paused || status == "skip",
+                "{}: a connection at {at} in a pause",
+                r.url
+            );
+        }
+    }
+    assert!(pauses.len() > 100, "{}", pauses.len());
+}
+
+// Property: after 7 days of HTTP 403 alone the pause of the host is 24 h, written into the rows of all its relays, so a
+// relay gets one connection a day from the census, and collect, which reads these rows, opens none (the drop of its
+// actors: `collect::retry::blocked_403_drops_actor`). The line reads "(HTTP 403; one connection a day)", and with
+// `cf-mitigated` "blocked by the CDN's bot protection". A relay of the same host keeps the live socket of collect, which
+// delivers, stays `up` and has no such line. The first 101 ends the pause and the run of refusals of the host: collect
+// is free to connect, and the next refusal pauses the host for 60 s, not for the wait that the run had reached. Source
+// of truth: docs/spec/census.md#exit-tests (`cycle::blocked_403_daily`), #refusals, docs/spec/collect.md#backoff (rule
+// 7, "no quiet time"); the pause read with SQL and the connections that the replay relays counted.
+#[tokio::test]
+async fn blocked_403_daily() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let paths = vec![
+        (At::Exact("/shut".into()), 0),
+        (At::Exact("/live".into()), 1),
+    ];
+    let net = Server::spawn_with_paths(replay(3, Vec::new()), vec![paths])
+        .await
+        .unwrap();
+    let door = |path: &str| format!("ws://door.test:{}/{path}", net.addr(0).port());
+    let shut = w.relay(&door("shut"), 0, T0 - MIN).await;
+    let live = w.relay(&door("live"), 3, T0 - MIN).await;
+    let cdn = w.relay(&url(&net, 2, "cdn.test"), 0, T0 - MIN).await;
+    let rows = w.collect.connect(&live, T0 + 1_000).await;
+    w.collect.write(rows, T0 + 1_000).await;
+    w.socket(&live, "connected").await;
+    net.set_hostile(0, Some(http(403))).unwrap();
+    let challenge = Refusal::Upgrade {
+        status: 403,
+        retry_after_s: None,
+        headers: vec![(Header::CfMitigated, "challenge".to_owned())],
+    };
+    net.set_hostile(2, Some(Hostile::Refuse(challenge)))
+        .unwrap();
+
+    w.start().await;
+    let mut from = T0;
+    let mut go = async |w: &mut World, to: i64| {
+        w.deliveries(&[&live], from).await;
+        w.judge(to).await;
+        from = to;
+    };
+    for k in 1..=14 {
+        go(&mut w, T0 + k * 12 * HOUR).await;
+    }
+    let week = T0 + 7 * DAY;
+    let upgrades = || [0, 1, 2].map(|i| net.counters(i).upgrades.len());
+    let before = upgrades();
+    // Every 2 hours for 4 days, each time with a check point of `shut` and `cdn`.
+    for k in 1..=48 {
+        go(&mut w, week + k * 2 * HOUR).await;
+        let host = w.host(&live).await;
+        let last = week + (k * 2 * HOUR).div_euclid(DAY) * DAY;
+        // The 403 of the open round gets its pause at its judgement.
+        if (k * 2 * HOUR) % DAY != 0 {
+            assert_eq!(
+                (host.refused_until, host.refused_wait),
+                (Some(at(last + DAY)), Some(86_400)),
+                "{k}"
+            );
+        }
+    }
+    let after = upgrades();
+    assert_eq!([0, 1, 2].map(|i| after[i] - before[i]), [4, 0, 4]);
+    assert_eq!(
+        w.refusal_line(&shut).await.unwrap(),
+        format!("refuses this installation since {T0} (HTTP 403; one connection a day)")
+    );
+    assert_eq!(
+        w.refusal_line(&cdn).await.unwrap(),
+        format!(
+            "blocked by the CDN's bot protection since {T0} (HTTP 403, cf-mitigated challenge; one connection a day)"
+        )
+    );
+    assert_eq!(w.refusal_line(&live).await, None);
+    assert_eq!(w.health(&live).await, words("active", "up"));
+    assert_eq!(w.collect.holds(&live), 1);
+
+    net.set_hostile(0, None).unwrap();
+    go(&mut w, week + 5 * DAY).await;
+    go(&mut w, week + 5 * DAY + SLICE_MS).await;
+    let host = w.host(&live).await;
+    assert_eq!((host.refused_until, host.refused_wait), (None, None));
+    assert_eq!(w.refusal_line(&shut).await, None);
+    assert_eq!(w.health(&shut).await, words("active", "up"));
+    assert_eq!(w.host(&cdn).await.refused_wait, Some(86_400));
+
+    net.set_hostile(0, Some(http(429))).unwrap();
+    go(&mut w, week + 5 * DAY + 30 * MIN).await;
+    assert_eq!(w.host(&shut).await.refused_wait, Some(60));
+    w.stop().await;
+    assert_eq!(w.collect.holds(&live), 1);
 }
 
 // Property: the failed connections of collect to a relay that died are rounds of it by their time, three in a row for

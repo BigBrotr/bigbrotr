@@ -331,8 +331,9 @@ impl Held {
 
 /// Takes the census lock of the database of `store`, which stops every insert of an earlier census
 /// (`Store::census_lock`), then the schema lock in shared mode (`schema`, which waits on `clock` for `migrate`), then
-/// reads the number of its last round, for a run of the installation `of`. `Err(CensusLocked)` when another census holds the lock: the census exits 1, and
-/// it waits for no `migrate`. `Err(Newer)` or `Err(Changed)` on a schema that this binary does not know: exit 2.
+/// reads the number of its last round, for a run of the installation `of`. `Err(CensusLocked)` when another census
+/// holds the lock: the census exits 1, and it waits for no `migrate`. `Err(Newer)` or `Err(Changed)` on a schema that
+/// this binary does not know: exit 2.
 pub async fn start(
     store: &Store,
     clock: &dyn Clock,
