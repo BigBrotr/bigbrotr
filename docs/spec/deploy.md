@@ -8,7 +8,7 @@ Commands: [cli.md](cli.md). Keys: [config.md](config.md). Threat model and its t
 <a id="services"></a>
 ## What runs
 
-Each role is a separate process of the same binary, with its own memory limit. Only collect writes the record. census writes only its own tables; serve reads with a read-only user; maintain runs the periodic jobs and evaluates the alert rules. If a role dies the others continue, and Compose restarts it. The roles talk only through the engines.
+Each role is a separate process of the same binary, with its own memory limit. Only collect writes the live record ([collect.md#role](collect.md#role)). census writes only its own tables; serve reads with a read-only user; maintain runs the periodic jobs and evaluates the alert rules. If a role dies the others continue, and Compose restarts it. The roles talk only through the engines.
 
 | Service | Command | ClickHouse user | Ports (internal network only, unless said) | Starts | From |
 |---|---|---|---|---|---|
