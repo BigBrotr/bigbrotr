@@ -4,12 +4,13 @@
 //! `endpoint` and `relay_status` and replay counters read here, never values read from the census.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "common/clock.rs"]
+mod clock;
+
 use std::collections::HashMap;
-use std::future::Future;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,6 +30,7 @@ use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
+use clock::Virtual;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::accept_hdr;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -62,39 +64,10 @@ fn no_canary() -> Canary<Fixed> {
     Canary::new(&[], &[], Box::new(|| Ok(Fixed::default())))
 }
 
-/// The clock of the table: the time of the census clock plus each wait of the table and of the pass, which ends at
-/// once. So the waits of a pass (the pace, the gap between two starts on a host) pass with no sleep, and the pause of
-/// a refused answer ends when the census clock passes it.
-struct Virtual {
-    census: Manual,
-    waited_ms: AtomicU64,
-}
-
-impl Clock for Virtual {
-    fn now(&self) -> Duration {
-        let ms =
-            u64::try_from(self.census.now() - T0).unwrap() + self.waited_ms.load(Ordering::SeqCst);
-        Duration::from_millis(ms)
-    }
-
-    fn unix_ms(&self) -> i64 {
-        self.census.now() + i64::try_from(self.waited_ms.load(Ordering::SeqCst)).unwrap()
-    }
-
-    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
-        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
-        Box::pin(async {})
-    }
-}
-
 /// The dialer of a census on `db` at the clock `census`, with `hosts` as its resolver, paced at the census gap of the
 /// default key (200 ms, docs/spec/census.md#pace, rule 6).
 async fn dialer(db: &TempDb, census: &Manual, hosts: Fixed) -> Net<Fixed> {
-    let clock: Arc<dyn Clock> = Arc::new(Virtual {
-        census: census.clone(),
-        waited_ms: AtomicU64::new(0),
-    });
+    let clock: Arc<dyn Clock> = Arc::new(Virtual::new(census));
     Net::new(
         Guard::default(),
         hosts,
