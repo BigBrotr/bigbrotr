@@ -81,10 +81,23 @@ fn end(id: u64, started: i64, ended: i64) -> Report {
     )
 }
 
-/// A copy of `e` as the actor admits it (every kind `full`, the full check), with a permit of its bytes.
+/// A copy of `e` as the actor admits it (every kind `full`, the full check), with a permit of 1 byte of a pool of its
+/// own: in the bytes that the stage holds, each copy counts 1.
 fn copy(e: &Event, relay: RelayId, session: u64, method: Method, recv_ms: i64) -> Report {
     let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
     let permit = pool.try_take(PoolKind::Live, 1).unwrap();
+    copy_with(e, relay, session, method, recv_ms, permit)
+}
+
+/// A copy of `e` as the actor admits it (every kind `full`, the full check), with `permit`.
+fn copy_with(
+    e: &Event,
+    relay: RelayId,
+    session: u64,
+    method: Method,
+    recv_ms: i64,
+    permit: Permit,
+) -> Report {
     let r = Received {
         relay,
         session: SessionId(session),
@@ -1350,6 +1363,203 @@ async fn w_waits_for_a_live_copy_in_the_queue() {
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
     assert_eq!(verdicts(&metrics, "new"), 1);
+}
+
+/// The ids of the copies of `pending`, in order.
+fn ids_of(pending: &[Pending]) -> Vec<EventId> {
+    pending.iter().map(|p| p.copy.event().id).collect()
+}
+
+/// The fallback answer of the read in flight of `s`: the keys of it whose event is in `stored`.
+fn answer(s: &Stage, stored: &[&Event]) -> Vec<Found> {
+    s.asked
+        .iter()
+        .filter(|p| stored.iter().any(|e| e.id == p.copy.event().id))
+        .map(|p| Found {
+            key: Key::of(p.copy.event()),
+            ins: 1,
+        })
+        .collect()
+}
+
+// Property: a later copy of an id is no copy that needed a read of the engine when an earlier copy brought the id
+// into the map while it waited. Two relays send two ids: `stored`, whose body the engine holds and the map does not
+// know (a restart), and `new`. The second copy of `stored` comes while the read of the first is in flight; both copies
+// of `new` wait for the next read. The first read finds `stored`: one copy resolved by a read. Its second copy goes to
+// the chain at that answer, by the map, and no read asks it again; in the next read the map answers the second copy of
+// `new` after its first entered it. So 2 of the 3 copies of known ids are resolved in RAM (before #2164 none: the
+// second copy of `stored` was read again and the second copy of `new` counted as resolved by the read). Hostile: the
+// copies of one id from two relays in one batch. Race: a copy that comes while the read of its id is in flight. Source
+// of truth: docs/spec/cli.md#status ("copies resolved in RAM": the share of copies of known ids that the map answered
+// without a read of the engine), docs/spec/collect.md#dedupe-map ("A found id is a known copy"; "A not-found id is a
+// new body"), the keys of the reads and the copies that this test sends.
+#[tokio::test]
+async fn later_copies_need_no_read() {
+    let (items, mut chain) = mpsc::channel(64);
+    let (tally, metrics) = (stages::Tally::default(), AdmitMetrics::default());
+    let admission = Admission {
+        tally: tally.clone(),
+        metrics: metrics.clone(),
+        ..bare()
+    };
+    let mut s = Stage::new(items, HashMap::new(), admission);
+    let (a, b) = (RelayId(1), RelayId(2));
+    let events = synthetic(2);
+    let (stored, new) = (&events[0], &events[1]);
+    for (n, relay) in [(1, a), (2, b)] {
+        assert!(
+            s.report(open(n, relay, Method::Req, "{}", 1_000))
+                .await
+                .is_ok()
+        );
+    }
+    assert!(
+        s.report(copy(stored, a, 1, Method::Req, 1_100))
+            .await
+            .is_ok()
+    );
+    assert!(s.next_read().is_some());
+    for (e, n, relay) in [(stored, 2, b), (new, 1, a), (new, 2, b)] {
+        assert!(
+            s.report(copy(e, relay, n, Method::Req, 1_200))
+                .await
+                .is_ok()
+        );
+    }
+    assert_eq!(ids_of(&s.asked), [stored.id]);
+    assert_eq!(ids_of(&s.queue), [stored.id, new.id, new.id]);
+
+    let found = answer(&s, &[stored]);
+    assert!(s.answered(found).await.is_ok());
+    assert_eq!(
+        ids_of(&s.queue),
+        [new.id, new.id],
+        "the map knows `stored` now"
+    );
+    assert!(s.next_read().is_some());
+    assert_eq!(ids_of(&s.asked), [new.id, new.id]);
+    let found = answer(&s, &[stored]);
+    assert!(s.answered(found).await.is_ok());
+
+    let c = tally.collect(now_ms(), &stages::Reading::default());
+    assert_eq!(c.ingest.dedupe_hit_ratio, 2.0 / 3.0);
+    assert_eq!(
+        (verdicts(&metrics, "known"), verdicts(&metrics, "new")),
+        (3, 1)
+    );
+    let mut copies = 0;
+    while let Ok(item) = chain.try_recv() {
+        copies += usize::from(matches!(item, Item::Copy(..)));
+    }
+    assert_eq!(copies, 4);
+}
+
+// Property: the sole-source share of a relay counts each copy that another relay gives of its new bodies through the
+// stage, also a copy that the filter of its session did not ask for and an id of a NIP-77 need list whose body is
+// known. Relay A makes 2 bodies new by live; B sends the first outside the kinds of its live session, and the NIP-77
+// session of C names the second in its need list: A is then alone on none of them. Each step changes A's share by one
+// body, so a path that does not count gives it 0.5 or 1.0 at the end. Hostile: the copies that the stage drops or
+// does not fetch. Source of truth: docs/spec/flow.md#sole-source ("no other relay gave a copy since", of any result),
+// the sample of every id with a floor of 1 and the copies that this test sends.
+#[tokio::test]
+async fn sole_source_counts_dropped_and_needed_copies() {
+    let (items, _chain) = mpsc::channel(64);
+    let shares = Shares::new(super::super::flow::Sample { every: 1, floor: 1 });
+    let admission = Admission {
+        shares: shares.clone(),
+        ..bare()
+    };
+    let mut s = Stage::new(items, HashMap::new(), admission);
+    let (a, b, c) = (RelayId(1), RelayId(2), RelayId(3));
+    let events = synthetic(2);
+    let (dropped, needed) = (&events[0], &events[1]);
+    let other_kind = dropped.kind.0 + 1;
+    let now = now_ms();
+    for (n, relay, method, filter) in [
+        (1, a, Method::Live, "{}".to_owned()),
+        (2, b, Method::Live, format!(r#"{{"kinds":[{other_kind}]}}"#)),
+        (3, c, Method::Neg, "{}".to_owned()),
+    ] {
+        assert!(s.report(open(n, relay, method, &filter, now)).await.is_ok());
+    }
+    for e in [dropped, needed] {
+        assert!(s.report(copy(e, a, 1, Method::Live, now)).await.is_ok());
+    }
+    assert!(s.next_read().is_some());
+    assert!(s.answered(Vec::new()).await.is_ok());
+    let share = |s: &Shares| s.of(now_ms()).unwrap().get(&a).copied().unwrap_or(0.0);
+    assert_eq!(share(&shares), 1.0, "A alone on both bodies");
+
+    assert!(
+        s.report(copy(dropped, b, 2, Method::Live, now))
+            .await
+            .is_ok()
+    );
+    assert_eq!(verdicts(&s.metrics, OUT_OF_FILTER), 1);
+    assert_eq!(share(&shares), 0.5, "the copy out of B's filter");
+
+    let need = Report::Need {
+        session: SessionId(3),
+        ids: vec![needed.id],
+    };
+    assert!(s.report(need).await.is_ok());
+    assert_eq!(share(&shares), 0.0, "the need list of C");
+}
+
+// Property: the permit of a copy holds the bytes that the actor took for it until its item leaves the chain: while the
+// copy waits for its fallback answer, and while its item waits for its epoch, the live pool counts its bytes, and the
+// item carries the permit that the actor took, whole. A copy of a known id goes to the chain at once, a new one after
+// its answer. Restricted: a pool that counts each byte. Source of truth: docs/spec/flow.md#permits (the permit of a
+// copy goes to the chain with it and holds its bytes until its epoch is acknowledged), the bytes that this test takes.
+#[tokio::test]
+async fn permit_goes_whole_to_the_chain() {
+    let (items, mut chain) = mpsc::channel(64);
+    let admission = bare();
+    let map = Arc::clone(&admission.map);
+    let mut s = Stage::new(items, HashMap::new(), admission);
+    let events = synthetic(2);
+    let (known_id, new) = (&events[0], &events[1]);
+    known(&map, std::slice::from_ref(known_id));
+    let a = RelayId(1);
+    assert!(
+        s.report(open(1, a, Method::Live, "{}", 1_000))
+            .await
+            .is_ok()
+    );
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    let bytes = |e: &Event| u64::try_from(e.to_json().len()).unwrap();
+    for e in [known_id, new] {
+        let permit = pool.try_take(PoolKind::Live, bytes(e)).unwrap();
+        assert!(
+            s.report(copy_with(e, a, 1, Method::Live, 1_100, permit))
+                .await
+                .is_ok()
+        );
+    }
+    // The next item of the chain that holds a copy, with the bytes of its permit.
+    let next_copy = |chain: &mut mpsc::Receiver<Item>| loop {
+        if let Item::Copy(c, _, permit) = chain.try_recv().unwrap() {
+            return (c.event().id, permit);
+        }
+    };
+    let total = bytes(known_id) + bytes(new);
+    assert_eq!(
+        pool.in_use(PoolKind::Live),
+        total,
+        "one item waits, one copy waits for its answer"
+    );
+    let (id, permit) = next_copy(&mut chain);
+    assert_eq!((id, permit.bytes()), (known_id.id, bytes(known_id)));
+    drop(permit);
+    assert_eq!(pool.in_use(PoolKind::Live), bytes(new));
+
+    assert!(s.next_read().is_some());
+    assert!(s.answered(Vec::new()).await.is_ok());
+    assert_eq!(pool.in_use(PoolKind::Live), bytes(new), "its item waits");
+    let (id, permit) = next_copy(&mut chain);
+    assert_eq!((id, permit.bytes()), (new.id, bytes(new)));
+    drop(permit);
+    assert_eq!(pool.in_use(PoolKind::Live), 0);
 }
 
 // Property: a copy that the actor admitted outside the window or the kinds of its session's filter leaves no

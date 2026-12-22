@@ -567,9 +567,10 @@ struct Pending {
 /// How the stage reached the verdict of a copy that it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum By {
-    /// The map, with no read: a known id, or one that the map learned while its copy waited.
+    /// The map, with no read of its own: a known id, or one that an earlier copy entered while this copy waited, also
+    /// in the read of the same batch.
     Map,
-    /// The fallback read of its batch.
+    /// The fallback read of its batch found its body.
     Read,
     /// A live copy that found the queue full: no read.
     Unchecked,
@@ -1095,36 +1096,51 @@ impl Stage {
         Some((self.read)(keys))
     }
 
-    /// The answer of the read in flight: a key that `events` holds is a known copy; any other enters the map as new,
-    /// so of two copies of one id in the batch only the first brings the body. Then waiting copies take the room.
+    /// The answer of the read in flight: a key that `events` holds is a known copy that needed the read; any other
+    /// enters the map as new, so of two copies of one id in the batch only the first brings the body and the map answers
+    /// the second. Then the copies in the queue and those that wait for room take no read when the map knows their id
+    /// now: the later copies of a new id are no copies of a known id that needed the engine
+    /// (docs/spec/cli.md#status, "copies resolved in RAM"; #2164: they made the ratio read 0.905 to 0.953).
     async fn answered(&mut self, found: Vec<Found>) -> Result<(), Closed> {
         let found: HashSet<Key> = found.into_iter().map(|f| f.key).collect();
         let now = self.clock.now_ms();
         for p in std::mem::take(&mut self.asked) {
             self.done(p.copy.session());
             self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
-            let seen = if found.contains(&Key::of(p.copy.event())) {
-                write_map(&self.map).stray(&p.copy, now)
+            if found.contains(&Key::of(p.copy.event())) {
+                let seen = write_map(&self.map).stray(&p.copy, now);
+                self.send_copy(p, seen, true, By::Read).await?;
             } else {
-                self.enter(&p)
-            };
-            self.send_copy(p, seen, true, By::Read).await?;
+                let seen = self.enter(&p);
+                self.send_copy(p, seen, true, By::Map).await?;
+            }
+        }
+        for p in std::mem::take(&mut self.queue) {
+            if let Some(p) = self.known_now(p).await? {
+                self.queue.push(p);
+            }
         }
         while self.queue.len() < self.queue_max
             && let Some(p) = self.waiting.pop_front()
         {
-            // The map may know the id now: then the copy needs no read.
-            let seen = read_map(&self.map).lookup(&p.copy.event().id);
-            if let Seen::Known { .. } = seen {
-                self.done(p.copy.session());
-                self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
-                self.write(p, By::Map).await?;
-            } else {
+            if let Some(p) = self.known_now(p).await? {
                 self.queue.push(p);
             }
         }
         self.gauge();
         self.release().await
+    }
+
+    /// A copy that waits for a read: when the map knows its id now, it needs no read and goes to the chain; else it
+    /// comes back.
+    async fn known_now(&mut self, p: Pending) -> Result<Option<Pending>, Closed> {
+        let Seen::Known { .. } = read_map(&self.map).lookup(&p.copy.event().id) else {
+            return Ok(Some(p));
+        };
+        self.done(p.copy.session());
+        self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
+        self.write(p, By::Map).await?;
+        Ok(None)
     }
 
     /// A copy whose verdict is known or new by the map: it enters the map (a known id holds by the hold of this copy
