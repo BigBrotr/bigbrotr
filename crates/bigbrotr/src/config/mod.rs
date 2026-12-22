@@ -47,8 +47,6 @@ const MESSAGE_MARGIN: u64 = KIB;
 const DISK_PERCENT: std::ops::RangeInclusive<u8> = 10..=50;
 /// `bandwidth = "5MB/s"`.
 const BANDWIDTH: u64 = 5_000_000;
-/// What relays see of this installation before `[identity]` (v0.5): the `User-Agent` of docs/spec/config.md#constants.
-const OPERATORS_PAGE: &str = concat!(site!(), "/operators");
 
 /// `relays`: every relay that the registry holds, or a list (docs/spec/config.md#which-relays).
 #[derive(Debug)]
@@ -340,10 +338,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
 
 /// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity]`.
 pub(crate) fn relays_see() -> String {
-    format!(
-        "bigbrotr/{} (+{OPERATORS_PAGE}), no operator contact",
-        env!("CARGO_PKG_VERSION")
-    )
+    format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
 }
 
 struct File {

@@ -24,7 +24,7 @@ pub(crate) use eval::{Evaluation, Previous, evaluate};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
-    site!(),
+    bigbrotr_net::site!(),
     "/docs/",
     env!("CARGO_PKG_VERSION_MAJOR"),
     ".",
