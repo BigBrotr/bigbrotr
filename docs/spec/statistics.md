@@ -87,6 +87,7 @@ CREATE TABLE bigbrotr.day_new (
   kind UInt16, pubkey FixedString(32), created_at UInt64, id FixedString(32),
   content_len UInt32, level Enum8('meta' = 10, 'lean' = 20, 'full' = 30),
   tags Array(Array(String)),   -- only for kinds 0, 3, 5, 62, 10000-19999, 30000-39999; else []
+  exp UInt64,                  -- the first expiration tag (NIP-40), of every kind; 0: none, no number, 0, or above UInt64; read from v0.5
   fi UInt16,                   -- the first insert day of the event
   arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
@@ -133,12 +134,13 @@ ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t ->
 -- New in d1..d2: the first body row of the key has ins = fi. Checked on the body store, never on sightings
 INSERT INTO bigbrotr.day_new
 SELECT e.kind, e.pubkey, e.created_at, e.id, e.content_len, e.lvl,
-       if(e.kind IN (0, 3, 5, 62) OR e.kind BETWEEN 10000 AND 19999 OR e.kind BETWEEN 30000 AND 39999, e.tg, []), e.fi,
+       if(e.kind IN (0, 3, 5, 62) OR e.kind BETWEEN 10000 AND 19999 OR e.kind BETWEEN 30000 AND 39999, e.tg, []), e.exp, e.fi,
        if(de.x = 0, toDateTime64(toDate(e.fi) + 1, 3, 'UTC'), de.fs),
        has({removed_ev}, mon(e.created_at)),
        if(e.lvl = 'meta', [], arrayConcat(e.fc, e.cf))        -- from v0.8 ([] before)
 FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len, max(events.level) AS lvl,
              argMax(events.tags, events.level) AS tg,        -- the tags of every kind, read once
+             toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tg)[2]) AS exp,
              {facets} AS fc,                                 -- #day-tags, over tg
              argMax(if({content} AND events.level = 'full', {content_facets}, []), events.level) AS cf,   -- #day-tags; {content}: a Bool
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
@@ -409,7 +411,7 @@ Four sets, by release. Every table reads only the record, so a set follows what 
 
 Why `relay_reach` is in the second set: it needs only the census, and the reachable time is the first thing that a person who chooses a relay asks. Why `follows`, `relay_list`, `write_relay_span`, `author_relay` and `relay_declared` are in the first set: the v0.4 author document and its outbox check read them ([api.md#res-author](api.md#res-author)), and they cost little: `author_relay` 2.97 s per day, `follows` and `relay_list` 26 s per `current` step (measured). `delay_first` and `relay_lag` stay in the second set, so `stats delay` and the lag part of `stats relay` are v0.5.
 
-The sections below give each table in the order of the job.
+The sections below give each table in the order of the job. Every statistics table but `relay_reach` names one codec for all its columns, `ZSTD(3)`, in the setting `default_compression_codec` ([data.md#codec-rule](data.md#codec-rule)); the sizes below were measured on DDL that named none.
 
 Release: per row
 
@@ -425,7 +427,8 @@ CREATE TABLE bigbrotr.kind_day (
   bytes UInt64,           -- sum of content_len
   readded UInt64          -- events of a removed month that arrived again; never in n or bytes
 ) ENGINE = ReplacingMergeTree ORDER BY (day, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.kind_day
 SELECT toDate(toDateTime(least(created_at, 4294967295))) AS day, kind, fi,
@@ -446,7 +449,8 @@ CREATE TABLE bigbrotr.relay_day (
   n     UInt64,           -- new (event, relay) pairs
   readded UInt64          -- pairs of a removed month that arrived again; never in n
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_day
 SELECT relay, toDate(toDateTime(least(created_at, 4294967295))) AS day, mi,
@@ -465,7 +469,8 @@ Release: v0.4
 CREATE TABLE bigbrotr.relay_kind_month (
   relay UInt32, month UInt32, kind UInt16, ins UInt16, n UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_kind_month
 SELECT relay, toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, mi, count()
@@ -487,7 +492,8 @@ CREATE TABLE bigbrotr.relay_span (
   first_seen SimpleAggregateFunction(min, Nullable(DateTime64(3))),  -- first local sighting on this relay
   last_seen  SimpleAggregateFunction(max, Nullable(DateTime64(3)))   -- latest first local sighting on this relay
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_span
 SELECT relay, min(created_at), max(created_at), min(fo), max(fo)
@@ -508,7 +514,8 @@ CREATE TABLE bigbrotr.replication (
   ins   UInt16,
   delta Int64             -- signed: the sum over ins is the histogram
 ) ENGINE = ReplacingMergeTree ORDER BY (month, kind, k, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.replication
 SELECT month, kind, k, x, sum(delta) FROM (
@@ -538,7 +545,8 @@ CREATE TABLE bigbrotr.author_kind (
   last_ca   SimpleAggregateFunction(max, UInt64),
   first_ins SimpleAggregateFunction(min, UInt16)
 ) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.author_kind      -- a sum: written once (#sum-once)
 SELECT pubkey, kind, count(), min(created_at), max(created_at), min(fi)
@@ -594,7 +602,8 @@ CREATE TABLE bigbrotr.coverage_span (        -- the merged covering windows of o
   failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))),  -- asked windows that did not cover, by final status
   as_of  UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, access, method)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.coverage_month (
   relay     UInt32,                          -- canonical
@@ -608,7 +617,8 @@ CREATE TABLE bigbrotr.coverage_month (
   statuses  Map(LowCardinality(String), UInt32),  -- sessions that asked the month, by final status
   as_of     UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The step of day *d*: the relays (mapped to canonical) of the sessions whose final row has `toDate(ended) = d`; for each of them, read all its closed `req` and `neg` sessions (the `sessions` key starts with `relay`), merge their written windows into spans by the rules of [data.md#sessions](data.md#sessions) (two windows join only when their skipped kinds are equal), put the asked window (the `since` and `until` of the filter) of each session that covered less than it asked into `failed` with its status, and write one `coverage_span` row per (relay, access, method) and the `coverage_month` rows of every month that a session asked, covered or not, with `as_of = d`. So a relay that refused the window 2024 with `refused_age` has a `failed` entry and `coverage_month` rows for 2024 with `covered_s = 0`: presence answers `unknown` with the reason `refused` there, never `not_asked` ([data.md#presence](data.md#presence)). Live sessions never cover: presence needs `req` or `neg`. A removed window (`prune_log`) is cut out of the spans of `coverage_span` only, so it reads `unknown` with the reason `removed`, not covered. `coverage_month.covered_s` keeps the seconds that the sessions covered, so a kept count of a removed month keeps its denominator ([#rules](#rules), rule 10).
@@ -721,7 +731,8 @@ Release: v0.4 (first set), v0.5 (second set)
 CREATE TABLE bigbrotr.author_day (       -- exact set of active authors per day (no kind 1059 event)
   day Date, pk8 FixedString(8)
 ) ENGINE = ReplacingMergeTree ORDER BY (day, pk8)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.author_day
 SELECT DISTINCT toDate(toDateTime(least(created_at, 4294967295))) AS day,
@@ -734,7 +745,8 @@ CREATE TABLE bigbrotr.active_authors (   -- exact counts per period, recomputed 
   n      UInt64,
   as_of  UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (period, start)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.active_authors
 SELECT 'month', toStartOfMonth(day) AS start, uniqExact(pk8), {d2}
@@ -761,7 +773,8 @@ CREATE TABLE bigbrotr.current (
   w        SimpleAggregateFunction(max, Tuple(UInt64, FixedString(32))),  -- (created_at, bitNot(id))
   versions SimpleAggregateFunction(sum, UInt64)
 ) ENGINE = AggregatingMergeTree ORDER BY (kind, pubkey, d)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.current          -- a sum: written once (#sum-once)
 SELECT kind, pubkey,
@@ -791,7 +804,8 @@ CREATE TABLE bigbrotr.deletion (
                                              --    canonical, sorted, space-separated
   del_ca SimpleAggregateFunction(max, UInt64)
 ) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.deletion
 SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', max(created_at)
@@ -826,7 +840,8 @@ Release: v0.4
 ```sql
 CREATE TABLE bigbrotr.follows (dst FixedString(32), src FixedString(32))
 ENGINE = MergeTree ORDER BY (dst, src)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- after each current step: build a fresh copy, then swap it in, so a read never sees an empty table
 DROP TABLE IF EXISTS bigbrotr.follows_next SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0;  -- data.md#drop-limits
@@ -857,7 +872,8 @@ CREATE TABLE bigbrotr.relay_list (
   url    String,                         -- canonical form by the URL rules
   marker LowCardinality(String)          -- '', 'read', 'write'
 ) ENGINE = MergeTree ORDER BY (pubkey, url)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- input of the step: the r tags of the current kind 10002 winners
 SELECT e.pubkey, t[2] AS url, if(length(t) >= 3, t[3], '') AS marker
@@ -887,7 +903,8 @@ CREATE TABLE bigbrotr.write_relay_span (
   list       FixedString(32), -- id of the version
   tags_known UInt8            -- 0: the version is stored at meta, so its relays are not known
 ) ENGINE = MergeTree ORDER BY (pubkey, url, t_from)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- input of the step: every competing kind 10002 version, with the created_at of the next one
 WITH v AS (
@@ -947,7 +964,8 @@ CREATE TABLE bigbrotr.author_relay (
   pk8 FixedString(8), relay UInt32, ins UInt16,
   n   UInt64                             -- new (event, relay) pairs of this author
 ) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.author_relay
 SELECT toFixedString(substring(pubkey, 1, 8), 8) AS pk8, relay, mi, count()
@@ -974,7 +992,8 @@ CREATE TABLE bigbrotr.relay_declared (
   authors_seen UInt64,      -- authors with an event seen on this relay (author_relay)
   declared_authors UInt64   -- of them, the authors whose current kind 10002 lists the relay
 ) ENGINE = MergeTree ORDER BY relay
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- after each relay_list step: build relay_declared_next, then swap it in, as follows
 INSERT INTO bigbrotr.relay_declared_next
@@ -1002,7 +1021,8 @@ CREATE TABLE bigbrotr.delay_first (
   late  Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3),
   ins   UInt16, n UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (month, kind, b, late, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.delay_first
 WITH e AS (
@@ -1051,7 +1071,8 @@ CREATE TABLE bigbrotr.relay_lag (
   b     Int8,             -- 0: lag < 1 ms; i: 2^(i-1) <= lag < 2^i ms, lag = first live arrival on this relay − first live arrival anywhere
   ins   UInt16, n UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, b, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_lag
 WITH w AS (    -- declared write relays, canonical
@@ -1158,7 +1179,8 @@ CREATE TABLE bigbrotr.relay_removal_month (
   back     UInt64,          -- back transitions
   audited  UInt64           -- ids that one audit pass of this day compared in this window
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, w_month, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The step of day *d* writes, per canonical relay and `created_at` window month: the `gone` rows of the transitions whose `at` is on day *d*, each counted under its cause ([#removal-causes](#removal-causes)); the `n` of the `retention` rows of day *d* under `retention` (window month: that of `t_from`); the `back` rows of day *d*; and `audited`, the sum of `compared` over the `ok` audit sessions (`neg`, `compared > 0`) of the relay that ended on day *d* with a written window in that month: the ids of one pass over the window.
@@ -1195,7 +1217,8 @@ CREATE TABLE bigbrotr.overlap (
   n  UInt64,              -- events held by both (r1 = r2: events of the relay)
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 -- each pair is stored in both directions, so a read by one relay hits the key;
 -- one row r1 = r2 per relay of the stored set holds its events of the month
 ```
@@ -1280,7 +1303,8 @@ CREATE TABLE bigbrotr.seen_only_here (
   n        UInt64,                                  -- events of the month seen on this relay and on no other collected relay
   as_of    UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (relay, month, declared)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- one slice of month M (monthly job): the events with exactly one canonical relay, all sources
 SELECT relay, {M} AS month, declared, count() AS n, {d} AS as_of FROM (
@@ -1330,7 +1354,8 @@ CREATE TABLE bigbrotr.replication_month (
   n     UInt64,           -- events
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind, count_by, k)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `replication`, which counts "relays seen holding at any time" ([#replication](#replication)). Per event of month M:
@@ -1374,7 +1399,8 @@ CREATE TABLE bigbrotr.seen_day (
   content_bytes UInt64,     -- their content bytes (sum of content_len)
   events_on_relays UInt64   -- (event, relay) pairs first known on the day
 ) ENGINE = ReplacingMergeTree ORDER BY (ins, month)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.seen_day
 SELECT ins, month, sum(events), sum(content_bytes), sum(events_on_relays) FROM (
@@ -1431,7 +1457,8 @@ CREATE TABLE bigbrotr.facet_month (
   ins    UInt16,
   events UInt64                    -- new events of the kind with this value
 ) ENGINE = ReplacingMergeTree ORDER BY (facet, month, kind, value, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- v0.4: three facets that need no tag. {f} and {v} per facet:
 --   size:  toString(if(content_len = 0, 0, toUInt8(floor(log2(content_len))) + 1))
@@ -1474,7 +1501,8 @@ CREATE TABLE bigbrotr.author_volume_month (
   top     Array(UInt64),           -- b = 0: the events of the 1,000 authors with the most events of the group, largest first
   as_of   UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, scope, kind, label, b)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.author_month_work (   -- working table of the month step: events per author and kind of one month
   pubkey FixedString(32), kind UInt16, n UInt64
@@ -1533,7 +1561,8 @@ CREATE TABLE bigbrotr.author_cohort (
   authors UInt64,
   as_of   UInt16
 ) ENGINE = MergeTree ORDER BY (class, month, key)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- one chunk c of C: the active months of each author, from author_day
 INSERT INTO bigbrotr.author_cohort_next
@@ -1582,7 +1611,8 @@ CREATE TABLE bigbrotr.author_dist (
   authors UInt64,           -- the keys with this value: authors, but in the row gift_wrap_keys; edges in the rows of mutual
   as_of   UInt16
 ) ENGINE = MergeTree ORDER BY (metric, b)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- one chunk of keys, in the order of the author_kind key
 INSERT INTO bigbrotr.author_dist_next
@@ -1650,7 +1680,8 @@ CREATE TABLE bigbrotr.holder_month (
   on_one_relay UInt64,             -- of them, events on exactly one relay (0 in the rank rows)
   as_of    UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, dim, key)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- one slice [{a}, {b}] of month M (monthly job): each event once, by a property of the set of relays seen holding it
 -- g: five arrays of equal length, which the statement reads itself from the rank rows of the run and from relays:
@@ -1729,7 +1760,8 @@ CREATE TABLE bigbrotr.relay_list_stats (
   read_authors  UInt64,     -- class relay: authors that declare it for reading (no marker, or read); else 0
   as_of   UInt16
 ) ENGINE = MergeTree ORDER BY (class, key)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 What the current relay lists declare, over all authors. Rebuilt after each `relay_list` step from `relay_list`, `current` and the registry, with the swap of `follows`.
@@ -1759,7 +1791,8 @@ CREATE TABLE bigbrotr.relay_first (
   arrived_first UInt64,     -- events whose first local live arrival came from this relay
   arrived_live  UInt64      -- events that the relay delivered live on the insert day of their first pair: the denominator
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, declared, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_first
 WITH e AS (        -- one row per event first seen on a relay on day x and each relay with a live arrival of it that day
@@ -1795,7 +1828,8 @@ CREATE TABLE bigbrotr.restricted_served (
   ins    UInt16,
   events UInt64             -- events of the kind that the relay gave this installation with no AUTH
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.restricted_served
 SELECT relay, mon_date(created_at) AS month, kind, la, count()
@@ -1823,7 +1857,8 @@ CREATE TABLE bigbrotr.gone_month (
   relays   UInt32,          -- relays with audited above 0 in this window month; never summed over rows
   as_of    UInt16
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, w_month)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- after the relay_removal_month step: the audit months that the days d1..d2 wrote
 INSERT INTO bigbrotr.gone_month
@@ -1857,7 +1892,8 @@ CREATE TABLE bigbrotr.relay_census_day (
   addresses     UInt32,     -- distinct addresses of the relays of the row outside the CDN ranges
   addresses_cdn UInt32      -- distinct addresses of the relays of the row inside them
 ) ENGINE = ReplacingMergeTree ORDER BY (day, scope, dim, value)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The relays as a population, per ended UTC day: how many relays have each value of each fact. `maintain` writes it with `relay_health_day`, for each day whose last census round has finished ([#reach-cut](#reach-cut)), from the row of each relay in `relay_health_day` and from its latest census check of each type in the 7 days up to the end of the day (start value). A re-run reads the same rows and writes the same rows; a rebuild runs the step for every day. A read names its scope: the row `all` of scope `known` is "relays known", the relays of the registry at the end of the day, and the row `all` of scope `answered` is "relays answered", the headline `relays_answered`; a share of a dim is taken inside one scope.
@@ -1943,7 +1979,8 @@ CREATE TABLE bigbrotr.arrival_spread (
   ins   UInt16,           -- the insert day of the step
   n     UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (month, kind, kb, b, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- the step of insert day d: the events whose first local live arrival is on day d - 8, so their horizon has ended
 INSERT INTO bigbrotr.arrival_spread
@@ -1989,7 +2026,8 @@ CREATE TABLE bigbrotr.id_checks (
   ins   UInt16,
   served UInt64, not_served UInt64, not_checkable UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, claim, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.id_checks
 SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon,
@@ -2027,7 +2065,8 @@ CREATE TABLE bigbrotr.deletion_compliance (
   removed         UInt64,  -- unknown = told - still_served - still_announced - removed
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The month step (target month `{m}`, day `{d}`), shown for `e` targets; `a` and `v` targets enter `targets` the same way:
@@ -2105,7 +2144,8 @@ CREATE TABLE bigbrotr.no_holder_left (
   none_left   UInt64,      -- on every holder, audited, the copy is gone with the cause unexplained
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- one slice of month M (monthly job)
 INSERT INTO bigbrotr.no_holder_left
@@ -2176,7 +2216,8 @@ CREATE TABLE bigbrotr.selective_absence (
   audited  UInt64,         -- expected events inside an ok audit of R: the denominator of removed
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.selective_absence_author (
   month UInt32, relay UInt32, author FixedString(32), kind UInt16,
@@ -2185,7 +2226,8 @@ CREATE TABLE bigbrotr.selective_absence_author (
   refused_or_never UInt64, removed UInt64, audited UInt64,
   as_of UInt16
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, author, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The month step fills the working table `absence_pairs` (one row per expected or excluded (event, relay) with its class `present`, `refused_or_never`, `removed` or `out`; made new at the start of each run, [#working-new](#working-new)), slice by slice, then writes both tables from it once, after the last slice, so `days` counts each day of the month once:
@@ -2322,7 +2364,8 @@ CREATE TABLE bigbrotr.facet_day (
   events UInt64,                   -- new events with this value whose created_at is on the day; in the row '': uses
   keys   UInt64                    -- keys that signed them, among the events first stored on this insert day; 0 in the row ''
 ) ENGINE = ReplacingMergeTree ORDER BY (facet, day, value, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.facet_day
 WITH c AS (
@@ -2424,7 +2467,8 @@ CREATE TABLE bigbrotr.follow_span (
   ins        UInt16,           -- insert day of the version: the day this installation first stored it
   tags_known UInt8             -- 0: the version is stored at meta, so its follows are not known
 ) ENGINE = MergeTree ORDER BY (target, author, t_from)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- after each current step, into follow_span_next, then EXCHANGE TABLES as for follows
 INSERT INTO bigbrotr.follow_span_next
@@ -2492,7 +2536,8 @@ Release: v0.10
 ```sql
 CREATE TABLE bigbrotr.mutes (dst FixedString(32), src FixedString(32))
 ENGINE = MergeTree ORDER BY (dst, src)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 Rebuilt after each `current` step with the SQL and the swap of `follows`, with kind 10000 in place of kind 3: the public `p` tags of each current kind 10000 winner (NIP-51). The private part of a mute list is encrypted in `content` and is never read. It serves "muted by N" beside the rank. Mutes are not edges of the ranking. Questions: q-22. Needs: `lean` or `full` for kind 10000. Size not measured.
@@ -2515,7 +2560,8 @@ CREATE TABLE bigbrotr.author_counts (
   reports_recd   UInt64,   -- kind 1984 of another author with a p tag that names the key
   reports_sent   UInt64    -- kind 1984 of the key
 ) ENGINE = ReplacingMergeTree ORDER BY (pubkey, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 INSERT INTO bigbrotr.author_counts
 WITH n AS (SELECT kind, pubkey, created_at, level, fi, facets FROM bigbrotr.day_new WHERE readded = 0),
@@ -2604,7 +2650,8 @@ CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kep
   max_score    Float64,                          -- s_max
   service_key  FixedString(32)                   -- NIP-85 service key of this view; zeros: publication is off
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in full
   run            UInt32,
@@ -2621,7 +2668,8 @@ CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in
   reports_recd   UInt64,
   reports_sent   UInt64
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.
@@ -2702,7 +2750,8 @@ CREATE TABLE bigbrotr.zap_invoice (               -- the first receipt of each i
   first     SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))),   -- (created_at, id)
   first_ins SimpleAggregateFunction(min, UInt16)
 ) ENGINE = AggregatingMergeTree ORDER BY h
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.zap_month (
   month       UInt32,                             -- YYYYMM of created_at of the receipt
@@ -2720,7 +2769,8 @@ CREATE TABLE bigbrotr.zap_month (
   recv_n      UInt64,                             -- receipts of the class receiver_signed
   recv_msat   UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (month, target_type, target, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.zap_signer_month (
   month    UInt32,
@@ -2728,7 +2778,8 @@ CREATE TABLE bigbrotr.zap_signer_month (
   ins      UInt16,
   receipts UInt64                                 -- receipts of the class counts
 ) ENGINE = ReplacingMergeTree ORDER BY (month, signer, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 ```
 
 The step of day *d* reads the kind 9735 rows of `day_new` (from v0.10 `day_new.tags` holds kind 9735 too, so the table joins the level-raise rule of [#level-raise](#level-raise) for kind 9735), adds their invoices to `zap_invoice` (idempotent: `min`), and counts a receipt as the first of its invoice when the invoice's `first_ins` is *d* and its `(created_at, id)` is the smallest of that invoice among the receipts of day *d*. A re-run writes the same rows. The view `bb.zap_month` gives beside each sum the median of the concatenated `amounts` (nearest rank) and the counts of the other classes. Questions: q-84. Needs: `lean` or `full` for kind 9735. Tests: `zap_amount_vectors` (the vectors below, in ClickHouse), `zap_month_equals_direct` (a fixture with one invoice in two receipts, a request whose `p` differs, a request whose `amount` differs, a receipt with no `P`, a receipt of `lntb`, a self-zap, a receipt signed by the receiver, and an invoice of 2,000,000 sats).

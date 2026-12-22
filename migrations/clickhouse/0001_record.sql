@@ -390,7 +390,8 @@ SETTINGS storage_policy = 'derived';
 
 -- The statistics tables (docs/spec/statistics.md#v03). maintain is their only writer. A step fills <table>_next, made
 -- AS the table, and puts its rows in place with one statement, so a table that a day step attaches to has no partition
--- key (docs/spec/statistics.md#in-place).
+-- key (docs/spec/statistics.md#in-place). Each names one codec for all its columns in a setting
+-- (docs/spec/data.md#codec-rule).
 
 -- The three working tables of the day pass, made new at the start of each day (docs/spec/statistics.md#day-job): no
 -- fsync, because a crash runs the day again.
@@ -434,7 +435,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
-  exp         UInt64                                       COMMENT 'Expiration time of the event, Unix seconds; 0: none.',
+  exp         UInt64                                       COMMENT 'The first expiration tag (NIP-40), Unix seconds, for every kind; 0: none, no number, or above UInt64.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
@@ -451,7 +452,8 @@ CREATE TABLE IF NOT EXISTS kind_day (
   bytes   UInt64 COMMENT 'Sum of content_len of the new events.',
   readded UInt64 COMMENT 'Events of a removed month that arrived again; never in n or bytes.'
 ) ENGINE = ReplacingMergeTree ORDER BY (day, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_day (
   relay   UInt32 COMMENT 'Canonical relay.',
@@ -460,7 +462,8 @@ CREATE TABLE IF NOT EXISTS relay_day (
   n       UInt64 COMMENT 'New (event, relay) pairs.',
   readded UInt64 COMMENT 'Pairs of a removed month that arrived again; never in n.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_kind_month (
   relay UInt32 COMMENT 'Canonical relay.',
@@ -469,7 +472,8 @@ CREATE TABLE IF NOT EXISTS relay_kind_month (
   ins   UInt16 COMMENT 'Insert day.',
   n     UInt64 COMMENT 'New (event, relay) pairs.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_span (
   relay      UInt32 COMMENT 'Canonical relay.',
@@ -478,7 +482,8 @@ CREATE TABLE IF NOT EXISTS relay_span (
   first_seen SimpleAggregateFunction(min, Nullable(DateTime64(3))) COMMENT 'First local sighting on this relay; NULL: only imported rows.',
   last_seen  SimpleAggregateFunction(max, Nullable(DateTime64(3))) COMMENT 'Latest first local sighting on this relay; NULL: only imported rows.'
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS replication (
   month UInt32 COMMENT 'Month of created_at, YYYYMM.',
@@ -487,7 +492,8 @@ CREATE TABLE IF NOT EXISTS replication (
   ins   UInt16 COMMENT 'Insert day of the change.',
   delta Int64  COMMENT 'Signed change of the events on exactly k relays: the sum over ins is the histogram.'
 ) ENGINE = ReplacingMergeTree ORDER BY (month, kind, k, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
 CREATE TABLE IF NOT EXISTS author_kind (
@@ -498,7 +504,8 @@ CREATE TABLE IF NOT EXISTS author_kind (
   last_ca   SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at.',
   first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'Insert day on which this installation first stored such an event.'
 ) ENGINE = AggregatingMergeTree ORDER BY (pubkey, kind)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- The merged covering windows of one relay, access and method (docs/spec/statistics.md#coverage)
 CREATE TABLE IF NOT EXISTS coverage_span (
@@ -510,7 +517,8 @@ CREATE TABLE IF NOT EXISTS coverage_span (
   failed Array(Tuple(t_from UInt64, t_to UInt64, status LowCardinality(String))) COMMENT 'Asked windows that did not cover, by final status.',
   as_of  UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, access, method)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS coverage_month (
   relay     UInt32 COMMENT 'Canonical relay.',
@@ -524,14 +532,16 @@ CREATE TABLE IF NOT EXISTS coverage_month (
   statuses  Map(LowCardinality(String), UInt32) COMMENT 'Sessions that asked the month, by final status.',
   as_of     UInt16 COMMENT 'Insert day of the row; the latest replaces the others.'
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (relay, month, access, method)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- The exact set of active authors per day: no kind 1059 event makes an author active
 CREATE TABLE IF NOT EXISTS author_day (
   day Date           COMMENT 'Day of created_at, UTC.',
   pk8 FixedString(8) COMMENT 'First 8 bytes of the author.'
 ) ENGINE = ReplacingMergeTree ORDER BY (day, pk8)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS active_authors (
   period Enum8('day' = 1, 'week' = 2, 'month' = 3) COMMENT 'Length of the period.',
@@ -539,7 +549,8 @@ CREATE TABLE IF NOT EXISTS active_authors (
   n      UInt64 COMMENT 'Authors active in the period, exact.',
   as_of  UInt16 COMMENT 'Insert day of the count; the latest replaces the others.'
 ) ENGINE = ReplacingMergeTree(as_of) ORDER BY (period, start)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- The winning version of each replaceable and addressable event (docs/spec/data.md#current-state). versions is a sum:
 -- a day is put in place once, as for author_kind
@@ -550,7 +561,8 @@ CREATE TABLE IF NOT EXISTS current (
   w        SimpleAggregateFunction(max, Tuple(UInt64, FixedString(32))) COMMENT 'The winner: (created_at, bitNot(id)), so at equal created_at the lowest id wins.',
   versions SimpleAggregateFunction(sum, UInt64) COMMENT 'Versions that competed.'
 ) ENGINE = AggregatingMergeTree ORDER BY (kind, pubkey, d)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS deletion (
   tk     Enum8('e' = 1, 'a' = 2, 'v' = 3) COMMENT 'What the target is: e an event id, a a coordinate, v the author (vanish, kind 62).',
@@ -559,7 +571,8 @@ CREATE TABLE IF NOT EXISTS deletion (
   scope  String          COMMENT 'v: empty for ALL_RELAYS, none with no relay tag, else the canonical relay tags, sorted, separated by a space.',
   del_ca SimpleAggregateFunction(max, UInt64) COMMENT 'Largest created_at of such a request.'
 ) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- follows, relay_list, write_relay_span and relay_declared are built whole after their input changes and swapped in.
 
@@ -567,14 +580,16 @@ CREATE TABLE IF NOT EXISTS follows (
   dst FixedString(32) COMMENT 'The followed key: a valid p tag of the current kind 3 of src.',
   src FixedString(32) COMMENT 'The author of the kind 3.'
 ) ENGINE = MergeTree ORDER BY (dst, src)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_list (
   pubkey FixedString(32)        COMMENT 'The author of the current kind 10002.',
   url    String                 COMMENT 'The listed relay, canonical by the URL rules, as relays.url.',
   marker LowCardinality(String) COMMENT 'read, write, or empty for both.'
 ) ENGINE = MergeTree ORDER BY (pubkey, url)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS write_relay_span (
   pubkey     FixedString(32) COMMENT 'The author of the kind 10002 version.',
@@ -584,7 +599,8 @@ CREATE TABLE IF NOT EXISTS write_relay_span (
   list       FixedString(32) COMMENT 'Id of the version.',
   tags_known UInt8           COMMENT '0: the version is stored at meta, so its relays are not known.'
 ) ENGINE = MergeTree ORDER BY (pubkey, url, t_from)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS author_relay (
   pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
@@ -592,7 +608,8 @@ CREATE TABLE IF NOT EXISTS author_relay (
   ins   UInt16         COMMENT 'Insert day.',
   n     UInt64         COMMENT 'New (event, relay) pairs of this author, no kind 1059 event.'
 ) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_declared (
   relay            UInt32 COMMENT 'Canonical relay.',
@@ -601,7 +618,8 @@ CREATE TABLE IF NOT EXISTS relay_declared (
   authors_seen     UInt64 COMMENT 'Authors with an event seen on this relay.',
   declared_authors UInt64 COMMENT 'Of them, the authors whose current kind 10002 lists the relay.'
 ) ENGINE = MergeTree ORDER BY relay
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- The monthly tables: the partition is the created_at month, so a run replaces one month whole.
 
@@ -612,7 +630,8 @@ CREATE TABLE IF NOT EXISTS overlap (
   n     UInt64 COMMENT 'Events seen on both; r1 = r2: events of the relay.',
   as_of UInt16 COMMENT 'Insert day of the run.'
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (r1, month, r2)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS seen_only_here (
   relay    UInt32 COMMENT 'Canonical relay.',
@@ -621,7 +640,8 @@ CREATE TABLE IF NOT EXISTS seen_only_here (
   n        UInt64 COMMENT 'Events of the month seen on this relay and on no other collected relay.',
   as_of    UInt16 COMMENT 'Insert day of the run.'
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (relay, month, declared)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS replication_month (
   month    UInt32 COMMENT 'Month of created_at, YYYYMM.',
@@ -631,7 +651,8 @@ CREATE TABLE IF NOT EXISTS replication_month (
   n        UInt64 COMMENT 'Events on exactly k of them.',
   as_of    UInt16 COMMENT 'Insert day of the run.'
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind, count_by, k)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
 
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 

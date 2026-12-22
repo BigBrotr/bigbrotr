@@ -34,46 +34,49 @@ pub(crate) const STATISTICS: [&str; 20] = [
 /// The working tables of the day pass, which a crash makes new (docs/spec/statistics.md#day-job).
 const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
 
-/// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory` and
-/// `non_replicated_deduplication_window`, as `system.tables` shows them; empty when the table does not name one.
-async fn settings(db: &TempDb) -> BTreeMap<String, [String; 4]> {
-    let rows: Vec<(String, String, String, String, String)> = db
+/// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
+/// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
+/// the table does not name one.
+async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
+    let rows: Vec<(String, String, String, String, String, String)> = db
         .clickhouse()
         .query(
             "SELECT name, storage_policy, extract(engine_full, 'fsync_after_insert = (\\\\d+)'), \
                     extract(engine_full, 'fsync_part_directory = (\\\\d+)'), \
-                    extract(engine_full, 'non_replicated_deduplication_window = (\\\\d+)') \
+                    extract(engine_full, 'non_replicated_deduplication_window = (\\\\d+)'), \
+                    extract(engine_full, 'default_compression_codec = .([^,]+).(,|$)') \
              FROM system.tables WHERE database = currentDatabase()",
         )
         .fetch_all()
         .await
         .unwrap();
     rows.into_iter()
-        .map(|(name, policy, insert, directory, window)| {
-            (name, [policy, insert, directory, window])
+        .map(|(name, policy, insert, directory, window, codec)| {
+            (name, [policy, insert, directory, window, codec])
         })
         .collect()
 }
 
 // Property: every statistics table, imports and by_arrival write each part synced with its directory, and only
-// retention keeps insert tokens; a working table is not synced. The default of the engine for the window is 0, so a
-// table that names none drops no repeated insert. Source of truth: docs/spec/statistics.md#sum-once ("no insert
-// token"), the DDL of docs/spec/statistics.md#day-job, docs/spec/data.md#transitions, #small-record and #locators, and
-// the policies of docs/spec/data.md#engines.
+// retention keeps insert tokens; a working table is not synced; every statistics table names its codec. The default of
+// the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
+// docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
+// docs/spec/data.md#transitions, #small-record and #locators, and the policies and the codec rule of
+// docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
 async fn stats_tables_sync() {
     let db = TempDb::new().await;
     let read = settings(&db).await;
     let of = |table: &str| read.get(table).unwrap().each_ref().map(String::as_str);
     for table in STATISTICS {
-        assert_eq!(of(table), ["derived", "1", "1", ""], "{table}");
+        assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
     }
     for table in WORKING {
-        assert_eq!(of(table), ["derived", "", "", ""], "{table}");
+        assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
-    assert_eq!(of("by_arrival"), ["derived", "1", "1", ""]);
-    assert_eq!(of("imports"), ["record", "1", "1", ""]);
-    assert_eq!(of("retention"), ["record", "1", "1", "10000"]);
+    assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
+    assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
+    assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
     let default: String = db
         .clickhouse()
         .query(

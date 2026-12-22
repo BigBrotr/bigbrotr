@@ -49,7 +49,7 @@ Release: v0.1
 | Canonical relay | The relay that an address counts as: itself, or the relay it is an alias of. Applied at read time from the relay map ([#canonical](#canonical)); never written into a sighting. |
 | `day(created_at)` | `toDate(toDateTime(least(created_at, 4294967295)))`. |
 | Times of arrival | `DateTime64(3)`, UTC, milliseconds. |
-| Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A derived table may use the default. |
+| Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A statistics table names one codec for all its columns, `relay_reach` one per column; another derived table may use the default. |
 | Storage policies | `record` (fsync, the redundant pool in production) and `derived` (rebuilt tables; fsync per table, [#engines](#engines)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
 
 Release: v0.1
@@ -1494,7 +1494,9 @@ Relay ids at import are given in descending order of sightings, so the busy rela
 | `relays`, `hosts`, `relay_state_log`, `relay_canon`, `config_log`, `prune_log`, `imports`, `docs`, `certs`, `ip_info` | small: one row per relay, host, change, action or import, at most a few MB in total (estimate); a codec saves nothing that counts |
 | `rounds`, `checks`, `alias_tests` | not measured yet: the soak on staging measures their bytes per day and gates nothing; a result that changes a codec is a plan pull request, like any change of a settled item ([#freeze](#freeze)) |
 
-A derived table may leave a column without a codec (the default): it is rebuilt from the record, and its codecs never freeze ([#freeze](#freeze)). A derived table that grows with the record names its codecs, as the locators and `relay_reach` do.
+A derived table may leave a column without a codec (the default): it is rebuilt from the record, and its codecs never freeze ([#freeze](#freeze)). A derived table that grows with the record names its codecs, as the locators and `relay_reach` do. Every other statistics table names one codec for all its columns with the table setting `default_compression_codec = 'ZSTD(3)'`, and `<table>_next`, made `AS` the table, takes it too. The working tables of the day pass keep the default: they hold one day.
+
+Measured on ClickHouse 26.8.59.11, one part per table, on every author of bucket 00 whose key starts with a byte below 26 (967,407 events, 21,763,714 pairs, insert days given by a hash of the id): the twelve large tables `author_day`, `author_kind`, `author_relay`, `current`, `deletion`, `follows`, `kind_day`, `relay_day`, `relay_kind_month`, `relay_list`, `replication` and `write_relay_span` took 55.9 MB with `ZSTD(3)`, 61.8 MB with `ZSTD(1)` and 90.8 MB with the default `LZ4`; `author_relay`, the largest, 1.23 B a row against 2.37 B. `Delta` or `T64` before `ZSTD(3)` on every number took 58.4 and 56.5 MB, so no column needs a codec of its own.
 
 Release: v0.1; the codecs of `events` and `sightings` are settled at the tag `0.10.0`; frozen at v1.0
 
