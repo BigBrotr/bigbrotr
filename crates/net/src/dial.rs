@@ -4,7 +4,8 @@
 //! and upgrades to a WebSocket that must answer `101`: a redirect is never followed. It reports what the `open` rows
 //! of both roles store (docs/spec/census.md#check-result): the time of each phase, the TCP outcome of each family,
 //! and the kept headers of an answer other than `101`. `reach` is the part that the NIP-11 GET of `fetch` shares: the
-//! guarded connection up to TLS.
+//! guarded connection up to TLS. A Tor relay is reached through the proxy of the guard (`crate::socks`), with no
+//! lookup.
 
 use std::fmt;
 use std::future::Future;
@@ -33,9 +34,12 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite};
 
 use crate::addr::{Kind, SocketSlot, Table};
 use crate::limit::{self, Limit};
+use crate::socks;
 
 /// The open timeout on clearnet: lookup, TCP, TLS and the upgrade together.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// The open timeout of a Tor relay: the connection to the proxy, its `CONNECT`, TLS and the upgrade together.
+pub const TOR_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// RFC 8305, Connection Attempt Delay: the first IPv4 attempt starts this long after the first IPv6 attempt.
 pub const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// `SO_RCVBUF` of a relay socket (docs/spec/flow.md#path, step 1).
@@ -57,6 +61,8 @@ pub struct Guard {
     tls: Result<Arc<ClientConfig>, DialError>,
     /// The `User-Agent` of every upgrade and every HTTP request (docs/spec/collect.md#user-agent).
     agent: HeaderValue,
+    /// The way to Tor relays; `None`: they are not dialled.
+    tor: Option<socks::Proxy>,
 }
 
 impl Default for Guard {
@@ -83,6 +89,22 @@ impl Guard {
             engines: Vec::new(),
             tls: WEBPKI.clone(),
             agent: HeaderValue::from_static(crate::USER_AGENT),
+            tor: None,
+        }
+    }
+
+    /// Also dials Tor relays, through `proxy`: the guard of an installation whose `networks` hold `tor`.
+    pub fn with_tor(mut self, proxy: socks::Proxy) -> Self {
+        self.tor = Some(proxy);
+        self
+    }
+
+    /// Whether this guard dials the relays of `network`; a dial of another gives `DialError::NotApplicable`.
+    pub fn dials(&self, network: Network) -> bool {
+        match network {
+            Network::Clearnet => true,
+            Network::Tor => self.tor.is_some(),
+            Network::I2p | Network::Loki => false,
         }
     }
 
@@ -137,13 +159,12 @@ impl Guard {
     }
 
     /// Steps 1 to 3: one lookup of the host (an IP literal in the URL is the answer), then every answer checked.
-    /// The addresses returned are the only ones the connection may use.
+    /// The addresses returned are the only ones the connection may use. An overlay name has none: no lookup.
     pub async fn resolve(
         &self,
         url: &RelayUrl,
         resolver: &impl Resolve,
     ) -> Result<Vec<SocketAddr>, DialError> {
-        // Before v0.5 (Tor) collect and census connect to clearnet only; an overlay name is never resolved.
         if url.network() != Network::Clearnet {
             return Err(DialError::NotApplicable);
         }
@@ -220,8 +241,11 @@ pub enum Why {
 /// Why a dial failed. `Display` gives the reason of docs/spec/collect.md#dial-guard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialError {
-    /// An overlay name (`.onion`, `.i2p`, `.loki`): not dialled before v0.5.
+    /// An overlay name (`.onion`, `.i2p`, `.loki`) of a network that the guard does not dial, or that has no address.
     NotApplicable,
+    /// The proxy of the network took no connection, or gave no SOCKS5 answer about the relay: a local fault, never
+    /// relay evidence.
+    ProxyUnreachable,
     Dns(Dns),
     /// An answer is in the address table or is an engine endpoint: no connection was made.
     Blocked {
@@ -254,6 +278,8 @@ impl fmt::Display for DialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DialError::NotApplicable => f.write_str("not-applicable"),
+            // Tor is the one network that has a proxy.
+            DialError::ProxyUnreachable => f.write_str("tor: proxy not reachable"),
             DialError::Dns(Dns::NoName) => f.write_str("dns: NXDOMAIN"),
             DialError::Dns(Dns::NoAnswer) => f.write_str("dns: no address"),
             DialError::Dns(Dns::Failed) => f.write_str("dns: no answer"),
@@ -286,7 +312,10 @@ impl DialError {
             DialError::Blocked { .. } => CheckReason::BlockedAddress,
             DialError::PortClosed => CheckReason::PortClosed,
             DialError::Unreachable => CheckReason::Unreachable,
-            DialError::Monitor | DialError::Revisit | DialError::Paused(_) => CheckReason::Monitor,
+            DialError::Monitor
+            | DialError::ProxyUnreachable
+            | DialError::Revisit
+            | DialError::Paused(_) => CheckReason::Monitor,
             DialError::Timeout => CheckReason::Timeout,
             DialError::Tls(_) => CheckReason::Tls,
             DialError::Http(_) => CheckReason::Http,
@@ -302,7 +331,8 @@ pub type Ws = WebSocketStream<Limit<MaybeTlsStream<TcpStream>>>;
 #[derive(Debug)]
 pub struct Socket {
     pub ws: Ws,
-    pub peer: SocketAddr,
+    /// `None` behind a proxy: the address of the relay is not known.
+    pub peer: Option<SocketAddr>,
     /// The socket's place on `peer` in the per-address table: it returns when the socket drops.
     _slot: SocketSlot,
 }
@@ -461,6 +491,16 @@ impl Phases {
             ms: Some(total.unwrap_or(before_upgrade)),
         }
     }
+
+    /// TCP failed: from its start to its end.
+    fn lost(started: Instant, ended: Instant) -> Self {
+        let tcp_ms = Some(millis(ended - started));
+        Phases {
+            tcp_ms,
+            ms: tcp_ms,
+            ..Phases::default()
+        }
+    }
 }
 
 fn millis(d: Duration) -> u32 {
@@ -504,7 +544,7 @@ impl Kept {
 pub struct Dialed {
     pub socket: Socket,
     /// The family of `socket.peer`.
-    pub family: Family,
+    pub family: Option<Family>,
     pub phases: Phases,
     pub families: Families,
     /// The wall clock of the table, in Unix milliseconds, when `Table::admit` counted the connection: the dial waits
@@ -524,7 +564,8 @@ pub struct Failed {
     /// Empty when the dial failed before TCP.
     pub families: Families,
     /// The checked address of the TCP connection that the dial made before it failed (TLS, an answer other than
-    /// `101`, a protocol error): the address and family of the row. `None` when no TCP connection was made.
+    /// `101`, a protocol error): the address and family of the row. `None` when no TCP connection was made, and
+    /// behind a proxy.
     pub peer: Option<SocketAddr>,
     /// As `Dialed::at_ms`; `None` when the dial failed before the table counted it (the lookup, a blocked address,
     /// the pause of the host, no live place).
@@ -556,7 +597,7 @@ impl core::error::Error for Failed {}
 /// engine endpoints, a `HostResolver` and the one `Table` of the process.
 ///
 /// `reach` gives the connection: the lookup, the room in the budget (not part of the open timeout), TCP to a checked
-/// address and, for `wss`, TLS. The upgrade runs on it, timed apart.
+/// address (or the `CONNECT` of the proxy) and, for `wss`, TLS. The upgrade runs on it, timed apart.
 /// `message_max`: the largest WebSocket message and frame of the socket (docs/spec/flow.md#path, step 2).
 pub async fn dial(
     url: &RelayUrl,
@@ -566,18 +607,25 @@ pub async fn dial(
     kind: Kind,
     message_max: usize,
 ) -> Result<Dialed, Box<Failed>> {
+    let timeout = match url.network() {
+        Network::Tor => TOR_OPEN_TIMEOUT,
+        _ => OPEN_TIMEOUT,
+    };
     let Reached {
         stream,
-        peer,
-        started,
-        connected,
-        families,
-        mut places,
-        dns_ms,
         tls_end,
-        deadline,
-        at_ms,
-    } = reach(url, guard, resolver, table, kind, OPEN_TIMEOUT).await?;
+        wire:
+            Wire {
+                peer,
+                started,
+                connected,
+                families,
+                mut places,
+                dns_ms,
+                deadline,
+                at_ms,
+            },
+    } = reach(url, guard, resolver, table, kind, timeout).await?;
     let reserve = (kind == Kind::Live).then_some(limit::RESERVE);
     let upgraded = tokio::time::timeout_at(
         deadline,
@@ -598,7 +646,7 @@ pub async fn dial(
         (Err(mut failed), _) => {
             failed.phases = phases;
             failed.families = families;
-            failed.peer = Some(peer);
+            failed.peer = peer;
             failed.at_ms = Some(at_ms);
             return Err(failed);
         }
@@ -611,7 +659,7 @@ pub async fn dial(
             peer,
             _slot: slot,
         },
-        family: Family::of(peer),
+        family: peer.map(Family::of),
         phases,
         families,
         at_ms,
@@ -622,27 +670,30 @@ pub async fn dial(
 /// or the GET of `fetch` goes over it.
 pub(crate) struct Reached {
     pub(crate) stream: MaybeTlsStream<TcpStream>,
-    /// The checked address of the attempt that won, when it started and when it connected.
-    pub(crate) peer: SocketAddr,
+    tls_end: Option<Instant>,
+    pub(crate) wire: Wire,
+}
+
+/// What a connection of `reach` had before TLS.
+pub(crate) struct Wire {
+    /// The checked address of the attempt that won, when it started and when it connected; through a proxy, no
+    /// address, and the start of the connection to the proxy and its answer to `CONNECT`.
+    pub(crate) peer: Option<SocketAddr>,
     started: Instant,
     connected: Instant,
     families: Families,
     /// The socket places of the race: the winner's holds the connection's place on its address until it drops.
-    pub(crate) places: Vec<(SocketAddr, SocketSlot)>,
+    /// Through a proxy, one place with no address.
+    pub(crate) places: Vec<(Option<SocketAddr>, SocketSlot)>,
     dns_ms: Option<u32>,
-    tls_end: Option<Instant>,
     /// The end of `timeout` after the lookup, the waits for room not counted.
     pub(crate) deadline: Instant,
     /// The wall clock of the table when `Table::admit` counted the connection (`Dialed::at_ms`).
     at_ms: i64,
 }
 
-/// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: one lookup of the host,
-/// every answer checked (`Guard::resolve`); then `Table::admit` waits for the hourly counts of the relay and the host
-/// with nothing held, and for the host's refusal pause on a live socket (any other ends there: `DialError::Paused`),
-/// then takes a socket place on the addresses of the race and counts the connection in one step (no live place:
-/// `DialError::Revisit`); then one open on each address. The waits for room are not part of `timeout`. TCP fails only
-/// when every family it tried failed; then TLS (`wss`, with the roots of the guard) runs on the attempt that won.
+/// Steps 1 to 7 of docs/spec/collect.md#dial-guard for one connection, within `timeout`: TCP by `direct`, or through
+/// the proxy of the network by `proxied`; then TLS (`wss`, with the roots of the guard).
 pub(crate) async fn reach(
     url: &RelayUrl,
     guard: &Guard,
@@ -651,14 +702,62 @@ pub(crate) async fn reach(
     kind: Kind,
     timeout: Duration,
 ) -> Result<Reached, Box<Failed>> {
+    let (tcp, wire) = match (url.network(), &guard.tor) {
+        (Network::Clearnet, _) => direct(url, guard, resolver, table, kind, timeout).await?,
+        (Network::Tor, Some(proxy)) => proxied(url, proxy, table, kind, timeout).await?,
+        _ => return Err(Failed::new(DialError::NotApplicable, Phases::default())),
+    };
+    if !url.tls() {
+        return Ok(Reached {
+            stream: MaybeTlsStream::Plain(tcp),
+            tls_end: None,
+            wire,
+        });
+    }
+    let shaken = tokio::time::timeout_at(wire.deadline, tls(url, guard, tcp))
+        .await
+        .unwrap_or(Err(DialError::Timeout));
+    let tls_end = Some(Instant::now());
+    match shaken {
+        Ok(stream) => Ok(Reached {
+            stream: MaybeTlsStream::Rustls(stream),
+            tls_end,
+            wire,
+        }),
+        Err(reason) => {
+            let phases =
+                Phases::after_tcp(wire.dns_ms, wire.started, wire.connected, tls_end, None);
+            let mut failed = Failed::new(reason, phases);
+            failed.families = wire.families;
+            failed.peer = wire.peer;
+            failed.at_ms = Some(wire.at_ms);
+            Err(failed)
+        }
+    }
+}
+
+/// The TCP connection of `reach` to a clearnet relay: one lookup of the host, every answer checked
+/// (`Guard::resolve`); then `Table::admit` waits for the hourly counts of the relay and the host with nothing held, and
+/// for the host's refusal pause on a live socket (any other ends there: `DialError::Paused`), then takes a socket
+/// place on the addresses of the race and counts the connection in one step (no live place: `DialError::Revisit`);
+/// then one open on each address. The waits for room are not part of `timeout`. It fails only when every family it
+/// tried failed.
+async fn direct(
+    url: &RelayUrl,
+    guard: &Guard,
+    resolver: &impl Resolve,
+    table: &Table,
+    kind: Kind,
+    timeout: Duration,
+) -> Result<(TcpStream, Wire), Box<Failed>> {
     let start = Instant::now();
     let resolved = tokio::time::timeout(timeout, guard.resolve(url, resolver))
         .await
         .unwrap_or(Err(DialError::Timeout));
     let lookup = start.elapsed();
-    // `Guard::resolve` looks up a clearnet host name only: an IP literal is its own answer, an overlay name fails.
+    // An IP literal is its own answer.
     let dns = Phases {
-        dns_ms: (url.ip().is_none() && url.network() == Network::Clearnet).then(|| millis(lookup)),
+        dns_ms: url.ip().is_none().then(|| millis(lookup)),
         ..Phases::default()
     };
     let addrs = resolved.map_err(|reason| Failed::new(reason, dns))?;
@@ -678,60 +777,75 @@ pub(crate) async fn reach(
     }
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
-    let Won {
-        stream: tcp,
-        peer,
-        started,
-        connected,
-        families,
-    } = match connect(&checked, deadline).await {
-        Ok(won) => won,
+    match connect(&checked, deadline).await {
+        Ok(won) => Ok((
+            won.stream,
+            Wire {
+                peer: Some(won.peer),
+                started: won.started,
+                connected: won.connected,
+                families: won.families,
+                places: places
+                    .into_iter()
+                    .map(|(addr, slot)| (Some(addr), slot))
+                    .collect(),
+                dns_ms: dns.dns_ms,
+                deadline,
+                at_ms,
+            },
+        )),
         Err(lost) => {
-            let tcp_ms = Some(millis(lost.ended - lost.started));
-            let mut failed = Failed::new(
-                lost.outcomes.reason(),
-                Phases {
-                    tcp_ms,
-                    ms: tcp_ms,
-                    ..dns
-                },
-            );
+            let phases = Phases {
+                dns_ms: dns.dns_ms,
+                ..Phases::lost(lost.started, lost.ended)
+            };
+            let mut failed = Failed::new(lost.outcomes.reason(), phases);
             failed.families.now = lost.outcomes;
             failed.at_ms = Some(at_ms);
-            return Err(failed);
+            Err(failed)
         }
-    };
-    let (stream, tls_end) = if url.tls() {
-        let shaken = tokio::time::timeout_at(deadline, tls(url, guard, tcp))
-            .await
-            .unwrap_or(Err(DialError::Timeout));
-        let tls_end = Instant::now();
-        match shaken {
-            Ok(stream) => (MaybeTlsStream::Rustls(stream), Some(tls_end)),
-            Err(reason) => {
-                let phases = Phases::after_tcp(dns.dns_ms, started, connected, Some(tls_end), None);
-                let mut failed = Failed::new(reason, phases);
-                failed.families = families;
-                failed.peer = Some(peer);
-                failed.at_ms = Some(at_ms);
-                return Err(failed);
-            }
+    }
+}
+
+/// The TCP connection of `reach` to an overlay relay through `proxy`: no lookup of its name. The counts and the pause
+/// of the host hold as in `direct` (`Table::admit_proxied`), and one open takes its turn in the pace of the process.
+async fn proxied(
+    url: &RelayUrl,
+    proxy: &socks::Proxy,
+    table: &Table,
+    kind: Kind,
+    timeout: Duration,
+) -> Result<(TcpStream, Wire), Box<Failed>> {
+    let slot = table
+        .admit_proxied(url, kind)
+        .await
+        .map_err(|pause| Failed::new(DialError::Paused(pause), Phases::default()))?;
+    let at_ms = table.unix_ms();
+    table.open_proxied().await;
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let asked = socks::connect(proxy, url.host(), url.port(), deadline).await;
+    let connected = Instant::now();
+    match asked {
+        Ok(tcp) => Ok((
+            tcp,
+            Wire {
+                peer: None,
+                started,
+                connected,
+                families: Families::default(),
+                places: vec![(None, slot)],
+                dns_ms: None,
+                deadline,
+                at_ms,
+            },
+        )),
+        Err(reason) => {
+            let mut failed = Failed::new(reason, Phases::lost(started, connected));
+            failed.at_ms = Some(at_ms);
+            Err(failed)
         }
-    } else {
-        (MaybeTlsStream::Plain(tcp), None)
-    };
-    Ok(Reached {
-        stream,
-        peer,
-        started,
-        connected,
-        families,
-        places,
-        dns_ms: dns.dns_ms,
-        tls_end,
-        deadline,
-        at_ms,
-    })
+    }
 }
 
 /// The TCP attempt that won the race.
@@ -806,7 +920,7 @@ async fn connect(addrs: &[SocketAddr], deadline: Instant) -> Result<Won, Lost> {
     }
 }
 
-async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
+pub(crate) async fn tcp(addr: SocketAddr) -> io::Result<TcpStream> {
     let socket =
         socket2::Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     // Before connect: the window scale that the SYN offers follows the receive buffer.
