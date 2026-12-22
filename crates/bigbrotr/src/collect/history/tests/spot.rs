@@ -670,7 +670,7 @@ async fn known_set_of_wide_window() {
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT DISTINCT created_at, id, relay, src, kind')",
+                 AND startsWith(query, 'SELECT created_at, id, relay, src, kind')",
                 db.name()
             ),
             32,
