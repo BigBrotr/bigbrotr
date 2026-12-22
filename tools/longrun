@@ -58,7 +58,8 @@ line, so a dead runner loses nothing. Its states: ok (exit 0, 2 or 3, a mutant t
 timeout (the 12 h ended an entry of 2 or more mutants after its baseline and a mutant ended: its halves, the shards K and
 K + N of 2N, are queued in its place before its result line); failed (the rest; the issue "longrun/mutants failed"
 names it). Each entry posts one comment (cut at line ends over 65,536 characters) with its state, counts and MISSED and
-TIMEOUT lines on the open Close issue of the earliest stage and on --issue N; an entry whose comment fails is failed.
+TIMEOUT lines on the open Close issue (the first in stage order: the plan has one, of v1.0) and on --issue N; an entry
+whose comment fails is failed.
 A queue line "<time> mutants" has no entry: the code before the entries queued the job by its cadence. The runner
 removes such a line with no result line before it takes a job, and "status" names it.
 A job of a study (STUDY: job -> issue): once its result line is written, the labels needs-time and blocked leave the
@@ -615,7 +616,7 @@ def gh_ok(gh, *args):
     return subprocess.run([gh, *args], capture_output=True, text=True).returncode == 0
 
 def close_issue(gh):
-    """The open Close issue of the earliest stage, else None."""
+    """The first open Close issue in stage order, else None."""
     found = subprocess.run([gh, "issue", "list", "--state", "open", "--search", "Close in:title", "--json", "number,title,milestone"],
                            capture_output=True, text=True).stdout
     closes = [i for i in json.loads(found or "[]") if i["title"].startswith("Close ")]

@@ -14,7 +14,7 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::{Admitted, Reject};
-use bigbrotr_core::{EventId, KindPolicy, Level, Method, SessionId, Window};
+use bigbrotr_core::{Access, EventId, KindPolicy, Level, Method, SessionId, Window};
 use tokio::sync::oneshot;
 
 use super::sync::{Piece, Reconciled};
@@ -270,6 +270,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     fn measure(&self, method: Method) -> Running {
         let at = self.ctx.shared.clock.unix_ms();
         self.ctx
-            .running(SessionId(0), method, Filter::default(), at)
+            .running(SessionId(0), Access::Anon, method, Filter::default(), at)
     }
 }
