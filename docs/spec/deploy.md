@@ -524,7 +524,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 | `bigbrotr.toml` and your lines of `.env` | copied | with each backup |
 | Locators (`id_index`, `tags`, `by_time`, `by_author`) | not copied; rebuilt from the record after a restore (`id_index` 10.4 s, `tags` 80.7 s on the whole test corpus, measured) | — |
 | The migration ledgers ([data.md#migrations](data.md#migrations)) | copied: the ClickHouse ledger `bigbrotr.schema_migrations` as a piece like a record table, the PostgreSQL ledger `schema_migrations` in the PostgreSQL copy like every PostgreSQL table; so the restored tables and their ledger come from one backup, and `migrate` after a restore sees the backup's own migrations and fingerprints | daily |
-| The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `author_month_work`, `absence_pairs`, `follows_next`) | not copied: a working table is made new, truncated or rebuilt at the start of each run ([statistics.md#working-new](statistics.md#working-new)) | — |
+| The working tables (`prune_keys`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `author_month_work`, `holder_groups`, `absence_pairs`, `follows_next`) | not copied: a working table is made new, truncated or rebuilt at the start of each run ([statistics.md#working-new](statistics.md#working-new)) | — |
 | `relay_latest`, `relay_health_day`, `derived_state` | not copied; written again by their writers after a restore: census writes `relay_latest` after each round, maintain writes `relay_health_day` for each ended day and `derived_state` after each job ([data.md#tables](data.md#tables)) | — |
 | Secrets and keys | never in a backup | — |
 

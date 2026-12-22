@@ -166,7 +166,7 @@ Run on a fixture (ClickHouse 26.8.59.11; 60,000 events, 83,741 sighting rows, 11
 
 A failure before that statement leaves the table as it was, and the step runs again from the drop. A `<table>_next` kept from before a migration would not match the table: an attach from it is refused (code 122), and an exchange swaps the old columns in with no error (measured). An attach from an empty `<table>_next` changes nothing. A table that a day step attaches to has no partition key: on a table with one the engine refuses `ATTACH PARTITION tuple()` (code 248, "Wrong number of fields in the partition expression", measured), and the day would never go in place. Measured on ClickHouse 26.8.59.11: 3,000 reads during 300 partition replaces saw each time one whole version, and 3,000 reads during 300 attaches of a source of 3 parts never saw a part of it.
 
-<a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each day, a rebuild before each month, a monthly run at its start: `day_pairs`, `day_events`, `day_new`, `day_tags`, `author_month_work` and `absence_pairs`.
+<a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each day, a rebuild before each month, a monthly run at its start: `day_pairs`, `day_events`, `day_new`, `day_tags`, `author_month_work`, `holder_groups` and `absence_pairs`.
 
 Measured, median of 14 normal days, without slices: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The working tables hold 68 MB (measured on the first design; in this definition `day_new` alone held 1.07 GiB for one test corpus day, 301 MiB of it ids, and 1.24 GiB with `facets`: measured, own engine). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The test corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the test corpus months reads 2.4 times the rows (estimate). The pass in slices is not measured at size. One statement for a whole day does not fit a job: the fill of `day_new` for one test corpus day failed with code 241 at a limit of 1.83 GB after 3.6 M rows, and ran in 33.7 to 54.7 s with the limit lifted (measured, own engine, 7 threads).
 
@@ -353,7 +353,7 @@ The rule:
 
 `config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". For `current` it takes the time of the `relay_day` rebuild, 389 s on the test corpus as one pass (measured), because the rebuild of `current` reads `sightings` too; the sliced form is not measured, and the line says so.
 
-Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`), v0.5 (the wait for `refetch`), v0.10 (`author_counts`, the zap tables)
+Release: v0.3 (the mark and the `config check` text), v0.4 (`current`, `deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
 
 <a id="monthly"></a>
 ## Monthly jobs
@@ -1653,19 +1653,25 @@ CREATE TABLE bigbrotr.holder_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- one slice [{a}, {b}] of month M (monthly job): each event once, by a property of the set of relays seen holding it
--- {ids}, {places}, {hosts}, {nets}: four arrays of equal length from the rank rows of the run and from relays:
--- the canonical relays with an event of M, the place of each, its host id and its network number; {m}: the first day of M
+-- g: five arrays of equal length, which the statement reads itself from the rank rows of the run and from relays:
+-- the canonical relays with an event of M, the place of each, its host id, the number and the name of its network;
+-- {m}: the first day of M
 INSERT INTO bigbrotr.holder_month_next
+WITH (SELECT (groupArray(k.relay), groupArray(k.position), groupArray(r.host),
+              groupArray(toUInt8(r.network)), groupArray(toString(r.network)))
+      FROM (SELECT toUInt32(key) AS relay, position FROM bigbrotr.holder_month_next
+            WHERE month = {m} AND dim = 'rank') AS k
+      INNER JOIN (SELECT id, host, network FROM bigbrotr.relays FINAL) AS r ON r.id = k.relay) AS g
 SELECT {m}, d.1 AS dim, d.2 AS key, d.3 AS position, count(), countIf(kind = 1), countIf(k = 1), {d}
 FROM (
   SELECT any(kind) AS kind, count() AS k,
          [('cover', toString(argMin(c, p)), min(p)),
           ('no_other_host', if(min(h) = max(h), toString(min(h)), ''), 0),
-          ('no_other_network', if(min(n) = max(n), toString(min(n)), ''), 0)] AS ds
+          ('no_other_network', if(min(n) = max(n), transform(min(n), g.4, g.5, ''), ''), 0)] AS ds
   FROM (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                any(kind) AS kind,
-               transform(c, {ids}, {places}, toUInt32(4294967295)) AS p,
-               transform(c, {ids}, {hosts}, toUInt32(0)) AS h, transform(c, {ids}, {nets}, toUInt32(0)) AS n
+               transform(c, g.1, g.2, toUInt32(4294967295)) AS p,
+               transform(c, g.1, g.3, toUInt32(0)) AS h, transform(c, g.1, g.4, toUInt8(0)) AS n
         FROM bigbrotr.sightings
         WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
@@ -1682,6 +1688,15 @@ INSERT INTO bigbrotr.holder_month_next
 SELECT {m}, 'rank', toString(relay), toUInt32(row_number() OVER (ORDER BY events DESC, relay)), events, 0, 0, {d}
 FROM (SELECT relay, sum(n) AS events FROM bigbrotr.relay_day FINAL
       WHERE toStartOfMonth(day) = {m} AND ins <= {d} GROUP BY relay HAVING events > 0);
+
+-- from v0.5, a working table, not read by any surface: the group of each relay with a rank row in each census dim
+CREATE TABLE bigbrotr.holder_groups (
+  dim   LowCardinality(String), -- no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software
+  relay UInt32,
+  grp   UInt32,                 -- the number of the group in the dim, from 1: what a slice compares
+  name  String                  -- the group: the key of its holder_month rows
+) ENGINE = MergeTree ORDER BY (dim, relay)
+SETTINGS storage_policy = 'derived';
 ```
 
 For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim, so the slices add up.
@@ -1691,11 +1706,13 @@ For each event of a month, one fact about the set of relays that were seen holdi
 - `no_other_host`, `no_other_network`: the events whose every holder has one host name, or is in one network. `on_one_relay` tells the events on one relay from the events on several relays of the group. The key is the host id of `relays.host`, or the name of the network.
 - From v0.5 the census gives more groups, each from the latest census row of the relay at the run: `no_other_address` (the address of the latest answered `open` check), `no_other_asn` and `no_other_country` (`ip_info` of that address), `no_other_operator` (the `pubkey` of the latest NIP-11 document, `docs.facts`) and `no_other_software` (its `software`). An address in the CDN ranges is the group `cdn:<provider>` in the first three: thousands of hosts share such an address ([collect.md#limits](collect.md#limits)). A relay with no value of a dim is a group of its own there, with the key `relay:<id>`. The groups are those of the run, not of the time of the event: a relay that moved to another host or network counts in its new group, and the row says so with its `as_of`. An operator key and a software name are what the relay states.
 
+<a id="holder-groups"></a>**The relays of a run are rows, never parameters** ([#rejected](#rejected)). The slice statement reads the place of each relay from the rank rows of the run and its host and network from `relays`, as arrays in one scalar subquery. A group that is a text has two arrays: its number, which the fixed-size states compare, and its name, which becomes the key. From v0.5 a run writes the group of each relay with a rank row in each census dim, with a number per group, into the working table `holder_groups`: once, after the rank rows, into a table made new ([#working-new](#working-new)). The slices read it as they read the network, so every slice of a run counts with the same groups while the census writes.
+
 The names say what this installation saw: "seen on no other host", never "would be lost". The limits of "seen only here" hold for every `no_other_*` row ([#seen-only-here](#seen-only-here)). The restricted kinds are left out of every dim but `rank`.
 
 Built by the monthly job from the slices of `seen_only_here` ([#monthly](#monthly)), for the months 2020-01 to 2039-12: the two overflow values of `mon` have no row, as in `author_volume_month` ([#author-volume-month](#author-volume-month)). Both `GROUP BY` follow the order of the `sightings` key, and every state has a fixed size (a count, a minimum, a maximum), so the memory of a slice does not follow its rows. `bb.holder_month` sums the slices and adds the kind-less coverage of M; `bb.relay_cover` gives the `cover` rows with the relay, the events of the relay and the cumulative share. The table keeps only its latest state per month.
 
-Questions: q-112 (`cover`), q-114 (`no_other_*`), q-104, q-115 (the share of the largest relays, from the `rank` rows). Needs: provenance `all`; the census of v0.5 for its dims. Measured, month 2026-03 of the whole test corpus (210,230,949 address sightings; own engine, 4 threads, a memory limit of 0.80 GB, one slice, address rows with no relay map): 26.3 s, a peak of 584 MiB, 9.40 GiB read; 1,510 rows, 35 KiB.
+Questions: q-112 (`cover`), q-114 (`no_other_*`), q-104, q-115 (the share of the largest relays, from the `rank` rows). Needs: provenance `all`; the census of v0.5 for its dims. Measured, month 2026-03 of the whole test corpus (210,230,949 address sightings; own engine, 4 threads, a memory limit of 0.80 GB, one slice, address rows with no relay map, the arrays sent with the statement): 26.3 s, a peak of 584 MiB, 9.40 GiB read; 1,510 rows, 35 KiB. Run with the arrays read by the statement, on a fixture of 3,009 events and 40 relays (ClickHouse 26.8.59.11): the rows of a direct query, in one slice and in two; 56 MiB with 30,037 relays with a rank row. Not measured: this form on a whole month.
 
 Release: v0.4 (`rank`, `cover`, `no_other_host`, `no_other_network`); v0.5 (the census dims)
 
@@ -1765,7 +1782,7 @@ SETTINGS join_use_nulls = 1;
 
 The statistic is named "first live arrival at this host came from R". Of the events that R delivered on a live socket on the day they were first seen (`arrived_live`), `arrived_first` counts those whose first local live arrival, in milliseconds, came from R; at equal milliseconds the lower relay id takes it, as in `day_events`. It is not "R is the fastest relay": the time holds the network distance from this host to each relay, and only relays with a live socket enter ([collect.md#relays](collect.md#relays)). The split by `declared` answers "does an event arrive first on a relay that its author declares".
 
-The step reads `day_events` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#holder-month](#holder-month)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
+The step reads `day_events` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#seen-only-here](#seen-only-here)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
 
 Release: v0.5
 
@@ -2801,6 +2818,7 @@ Release: v0.4
 | A tag working table with one row per event and value | 32.5 M rows and 1.31 GiB for one test corpus day, 969 MiB of it event ids (measured, own engine); `day_tags` per key and day holds 13.0 M rows in about 110 MiB |
 | `author_volume_month` in chunks of the pubkey, each read from `events` | A range of the second key column does not cut the read: 8.8 to 15.5 s a chunk for 8 chunks, against 3.2 s for the month in the order of the key (measured, own engine) |
 | A distinct count or a join per event in `holder_month` | `uniqExact` states: code 241 at 0.80 GB after 13 M rows; a join with the relay attributes: code 241 after 17 s; fixed-size states in key order: 584 MiB for 210 M rows (measured, own engine) |
+| The relays of a month of `holder_month` as query parameters | The engine refuses a parameter value above 128 KiB (`http_max_field_value_size`), about 18,000 relay ids: the arrays of 30,037 relays were refused ("Field value too long"); the statement that reads its arrays ran on them (measured, ClickHouse 26.8.59.11) |
 | A pass over `content` for one statistic | The content of one test corpus day is 2.75 GiB against 0.74 GiB of tags (measured, own engine); the pass reads the content of six kinds once, for two facets ([#day-tags](#day-tags)) |
 | Merging alias sightings into the target relay at write or import time | A wrong alias decision could never be undone, and a late decision never reached the statistics; the relay map at read time costs nothing measurable ([data.md#canonical](data.md#canonical)) |
 
