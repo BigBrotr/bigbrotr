@@ -4,8 +4,8 @@
 //! (`collect::role`).
 
 /// Why this build does not apply the row `key` that `config check` prints, whatever its value; `None` when it does
-/// what the row says.
-pub(super) fn not_applied(key: &str) -> Option<&'static str> {
-    (key == "census.canary")
-        .then_some("the census of this build runs no canary probe and stores each round ok (#1759)")
+/// what the row says. No key of `RELEASE` waits for its issue now: one that the file gets before a role applies it has
+/// its line here.
+pub(super) fn not_applied(_key: &str) -> Option<&'static str> {
+    None
 }

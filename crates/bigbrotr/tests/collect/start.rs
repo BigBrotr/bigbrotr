@@ -19,6 +19,7 @@ use bigbrotr_store::migrations::{
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
 
 use super::common::role::{
@@ -27,7 +28,7 @@ use super::common::role::{
 };
 use super::{
     assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since, invariants,
-    live_only, live_pos, pairs, recovery_since, relay_ids, w_ms,
+    live_only, live_only_ticking, live_pos, lock_free, pairs, recovery_since, relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -1162,18 +1163,57 @@ fn walk_reqs(net: &bigbrotr_replay::Handle) -> Vec<bigbrotr_replay::Filter> {
         .collect()
 }
 
+/// The port of a listener in front of relay 0 of `net`. It passes every byte, until the relay has request `page` of a
+/// walk: from then on the role gets no byte of the relay, so that page never ends. The count is of the relay, not of a
+/// poll of the test, so the walk goes no page further and never waits for the requests a minute of its host.
+async fn held_at(net: &Arc<bigbrotr_replay::Handle>, page: usize) -> u16 {
+    let front = tokio::net::TcpListener::bind((super::common::role::RELAYS_AT, 0))
+        .await
+        .unwrap();
+    let port = front.local_addr().unwrap().port();
+    let net = Arc::clone(net);
+    tokio::spawn(async move {
+        while let Ok((role, _)) = front.accept().await {
+            let net = Arc::clone(&net);
+            tokio::spawn(async move {
+                let relay = tokio::net::TcpStream::connect(net.addr(0)).await?;
+                let (mut from_role, mut to_role) = role.into_split();
+                let (mut from_relay, mut to_relay) = relay.into_split();
+                let answers = async {
+                    let mut bytes = vec![0; 65_536];
+                    loop {
+                        let n = from_relay.read(&mut bytes).await?;
+                        if walk_reqs(&net).len() >= page {
+                            std::future::pending::<()>().await;
+                        }
+                        if n == 0 {
+                            return Ok(());
+                        }
+                        to_role.write_all(&bytes[..n]).await?;
+                    }
+                };
+                tokio::select! {
+                    asked = tokio::io::copy(&mut from_role, &mut to_relay) => asked.map(drop),
+                    answered = answers => answered,
+                }
+            });
+        }
+    });
+    port
+}
+
 // Property: SIGTERM during a `REQ` walk and a NIP-77 session exits 0 within 30 s and leaves no `open` session; the
 // `req` row covers exactly the stretch walked and checked, the `neg` row covers nothing, and the `wanted` rows of the
 // NIP-77 session stay; every final row ends at or before W. Relay A, paged, holds 1,000 events of one per second and
-// cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; after 3 pages the test makes it answer
-// without `EOSE` (`Hostile::NoEose`), and the walk waits on its page when SIGTERM comes. Its first spot check would
-// come after 100 pages, more than 5 minutes at the 18 requests a minute of its host, so the stretch walked and checked
-// is empty and the row covers nothing; the stretch of a passed check is the rule of the actor (net `tests/session.rs`).
-// Relay B, NIP-77, announces 20,000 events of its own that it never serves (`Hostile::AdvertisePopular`): its session
-// waits on the `wanted` ids that it asks by id. Hostile: A stops answering mid-walk, B never serves. Oracles: the
-// request log of each replay relay; `sessions FINAL`, `wanted` and `batch`, read with SQL of this test; the rule of
-// docs/spec/collect.md#sessions ("Partial coverage, one rule": a check after each 100 pages sets the bottom of the
-// checked stretch to the `until` of the next page + 1) and #start-stop-crash ("Clean stop").
+// cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; the listener in front of it (`held_at`)
+// passes no answer from the fourth page on, and the walk waits on that page when SIGTERM comes. Its first spot check
+// would come after 100 pages, so the stretch walked and checked is empty and the row covers nothing; the stretch of a
+// passed check is the rule of the actor (net `tests/session.rs`). Relay B, NIP-77, announces 20,000 events of its own
+// that it never serves (`Hostile::AdvertisePopular`): its session waits on the `wanted` ids that it asks by id.
+// Hostile: A stops answering mid-walk, B never serves. Oracles: the request log of each replay relay; `sessions FINAL`,
+// `wanted` and `batch`, read with SQL of this test; the rule of docs/spec/collect.md#sessions ("Partial coverage, one
+// rule": a check after each 100 pages sets the bottom of the checked stretch to the `until` of the next page + 1) and
+// #start-stop-crash ("Clean stop").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sigterm_closes_history_at_w() {
     let db = TempDb::new().await;
@@ -1184,6 +1224,7 @@ async fn sigterm_closes_history_at_w() {
         bigbrotr_replay::Class::Paged,
     )
     .await;
+    let a = Arc::new(a);
     let b = one_relay(
         synthetic_at(20_000, now_s - 30_000),
         Hostile::AdvertisePopular,
@@ -1191,7 +1232,7 @@ async fn sigterm_closes_history_at_w() {
     )
     .await;
     let list = [
-        format!("ws://r0.replay.test:{}", a.addr(0).port()),
+        format!("ws://r0.replay.test:{}", held_at(&a, 4).await),
         format!("ws://r1.replay.test:{}", b.addr(0).port()),
     ];
     // Classes as a probe of now writes them: the role does not probe, and history starts at its first step.
@@ -1233,14 +1274,8 @@ async fn sigterm_closes_history_at_w() {
                 .collect::<BTreeSet<_>>()
         }
     };
-    wait_until("3 pages of A's walk", &c, || async {
-        walk_reqs(&a).len() >= 3
-    })
-    .await;
-    a.set_hostile(0, Some(Hostile::NoEose)).unwrap();
-    let switched = walk_reqs(&a).len();
-    wait_until("a page of A answered without EOSE", &c, || async {
-        walk_reqs(&a).len() > switched
+    wait_until("the fourth page of A's walk is asked", &c, || async {
+        walk_reqs(&a).len() == 4
     })
     .await;
     wait_until("B's session waits on its wanted ids", &c, || async {
@@ -1287,10 +1322,10 @@ async fn sigterm_closes_history_at_w() {
     for r in &rows {
         assert!(r.5 <= w, "{r:?} ends after W {w}");
     }
-    // A: one session, which the stop cut: its top is the `until` of its first page + 1 (rule 1 of #req-walk), and with
-    // fewer than 101 requests no spot check passed, so its checked stretch is empty.
+    // A: one session, which the stop cut on its fourth page: its top is the `until` of its first page + 1 (rule 1 of
+    // #req-walk), and with fewer than 101 requests no spot check passed, so its checked stretch is empty.
     let reqs = walk_reqs(&a);
-    assert!(reqs.len() <= 100, "{} requests", reqs.len());
+    assert_eq!(reqs.len(), 4, "the walk went past its fourth page");
     let top = reqs[0].until.unwrap() + 1;
     let row: Vec<_> = rows.iter().filter(|r| r.0 == ids[0]).collect();
     assert_eq!(row.len(), 1, "{rows:?}");
@@ -1472,7 +1507,7 @@ async fn past_w_or_open(db: &TempDb, w_ms: i64) -> u64 {
 async fn announcement_pauses_and_resumes() {
     let db = TempDb::new().await;
     let net = replay(2, Vec::new(), Rate::off()).await;
-    let c = live_only(&db, &urls(&net));
+    let c = live_only_ticking(&db, &urls(&net));
     live_open(&db, &c, 2).await;
     let ids = relay_ids(&db, &net).await;
     let live = ago(3, 100);
@@ -1499,6 +1534,7 @@ async fn announcement_pauses_and_resumes() {
     );
     assert_eq!(record(&db).await, written, "nothing written while paused");
 
+    lock_free(&db, &c).await;
     let held = give_up(run, &clock).await;
     assert!(
         held.contains("bigbrotr census") && !held.contains("bigbrotr collect"),
@@ -1622,6 +1658,8 @@ async fn announcement_races() {
     let net = replay(2, Vec::new(), Rate::off()).await;
     let census = stuck(&db).await;
 
+    // On the tick of 10 s: the announcement is gone before this process frees the collect lock, so only its wait of one
+    // tick keeps its next take behind the end of the old backend.
     let a = live_only(&db, &urls(&net));
     live_open(&db, &a, 2).await;
     let (run, clock) = migrate_ahead(&db);
@@ -1639,7 +1677,7 @@ async fn announcement_races() {
     assert_eq!(past_w_or_open(&db, w).await, 0);
     a.kill();
     let written = record(&db).await;
-    let b = live_only(&db, &urls(&net));
+    let b = live_only_ticking(&db, &urls(&net));
     logged(&b, "a migration is announced", 1).await;
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(1), "a third collect; log:\n{log}");
@@ -1691,7 +1729,7 @@ async fn announcement_during_gap_keeps_its_start() {
         net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
     }
     let census = stuck(&db).await;
-    let c = live_only(&db, &urls(&net));
+    let c = live_only_ticking(&db, &urls(&net));
     wait_until("every recovery is open", &c, || async {
         count(
             &db,
@@ -1709,6 +1747,7 @@ async fn announcement_during_gap_keeps_its_start() {
     assert_eq!(live_pos(&db, &ids).await, [Some(w1), Some(w1)]);
     let paused = ago(4, 20);
     publish(&net, &paused);
+    lock_free(&db, &c).await;
     give_up(run, &clock).await;
     wait_until(
         "each relay asked again and gave the events of the pause",

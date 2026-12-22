@@ -66,6 +66,24 @@ fn live_only(db: &TempDb, urls: &[String]) -> Collect {
     Collect::spawn(&env(db, urls), &[], std::process::Stdio::null())
 }
 
+/// `live_only` with a governor tick of 2 s, not 10 s (`BB_TEST_TICK`, docs/spec/code.md#replay), for a test that waits for
+/// a pause. The wait of a paused role before its first read is as short, so a test in which this process resumes ends
+/// the pause only after `lock_free`, or by a prune, which goes on only once it read the lock free.
+fn live_only_ticking(db: &TempDb, urls: &[String]) -> Collect {
+    let mut env = env(db, urls);
+    env.push(("BB_TEST_TICK", "2".to_owned()));
+    Collect::spawn(&env, &[], std::process::Stdio::null())
+}
+
+/// Waits until no session holds the collect lock: the connection of the lock closed with the writer of `c`, and its
+/// backend ends a moment later. A take before that end is `CollectLocked` (exit 1).
+async fn lock_free(db: &TempDb, c: &Collect) {
+    wait_until("no session holds the collect lock", c, || async {
+        lock_holder(db).await.is_none()
+    })
+    .await;
+}
+
 /// W: the highest `w` of the `batch` rows of collect, in Unix milliseconds; 0 before any. Not the `w` of the newest
 /// row: an epoch sealed before the first watermark of a process has `w` 0 and confirms no live row
 /// (docs/spec/collect.md#live, "a W of 0 writes nothing").

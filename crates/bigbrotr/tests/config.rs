@@ -165,13 +165,21 @@ fn check_and_collect_agree() {
             );
         }
     }
-    // At each limit, and with no list: both pass; collect goes on to the engines.
+    // At each limit, with no list, and with the keys of what collect and the census do beside the list: both pass;
+    // collect goes on to the engines.
     let passed = [
         (
             "at-limits",
             format!("{relays}max_event_size = \"512KiB\"\n[resources]\nmemory = \"6GB\"\n"),
         ),
         ("memory-only", "[resources]\nmemory = \"7GB\"\n".to_owned()),
+        (
+            "canary-and-pace",
+            format!(
+                "{relays}[resources]\nmemory = \"6GB\"\nconnections = 40\nnew_connections_per_second = 40\n\
+                 [census]\ncanary = [\"wss://canary.example\"]\n"
+            ),
+        ),
         (
             "discovered",
             "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n".to_owned(),
@@ -188,27 +196,6 @@ fn check_and_collect_agree() {
             "{name}: {problem}"
         );
     }
-
-    // A value that the check marks not applied in this build (the canary of the census, #1759) passes both.
-    let unapplied = named(
-        "agree-canary",
-        &format!(
-            "{relays}[resources]\nmemory = \"6GB\"\n[census]\ncanary = [\"wss://canary.example\"]\n"
-        ),
-    );
-    let (out, doc) = check(&unapplied, &[]);
-    assert_eq!(out.status.code(), Some(0), "{doc}");
-    let values = doc["values"].as_array().unwrap();
-    let marked = values
-        .iter()
-        .any(|v| v["key"] == "census.canary" && v["not_applied"].is_string());
-    assert!(marked, "{doc}");
-    let (code, problem) = collect_verdict(&unapplied);
-    assert_eq!(
-        (code, &problem["type"]),
-        (Some(2), &"/docs/problems#engine-url".into()),
-        "{problem}"
-    );
 
     // Changed after its check: collect judges the file it reads at its start.
     let changed = named("agree-at-limits", &passed[0].1);
