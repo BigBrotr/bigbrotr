@@ -168,7 +168,7 @@ follow() {
 # What the fast gate reads: the tree of the files as they are (untracked ones too, not the ignored) and origin/dev.
 state() {
   index=$(mktemp)
-  cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+  cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || rm -f "$index"
   GIT_INDEX_FILE=$index git add -A && tree=$(GIT_INDEX_FILE=$index git write-tree) || tree=unknown-$$
   rm -f "$index"
   echo "$tree $(git rev-parse --verify --quiet refs/remotes/origin/dev || echo none)"

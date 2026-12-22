@@ -13,10 +13,11 @@ one: merge it in), or a PR number and a reason. Nothing else.
 
 `AGENTS.md` is in your context. Do its worker loop, under its hard rules.
 Before a push: `tools/gate fast` and the test binaries that cover your change:
-`cargo nextest run --workspace --locked --test <name>` (unit tests:
-`-p <crate> --lib`), never a whole crate or a plain `cargo test`: the hosted
-check `pr-tests` runs every test of the crates the diff touches; a red one
-comes back as a fix. Wait for a command in the foreground, never by `sleep`.
+`cargo nextest run --workspace --locked --test-threads "$RUST_TEST_THREADS"
+--test <name>` (unit tests: `--lib` or `--bin bigbrotr`), never a whole crate or
+a plain `cargo test`: the hosted check `pr-tests` runs every test of the crates
+the diff touches; a red one comes back as a fix. Wait for a command in the
+foreground, never by `sleep`.
 
 **Issues.**
 

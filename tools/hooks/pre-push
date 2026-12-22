@@ -1,5 +1,6 @@
 #!/bin/sh
-# Versioned git hook: the fast gate before every push of a branch, and no push to main but tools/promote.
+# Versioned git hook: the fast gate before a push of a branch, but on files that passed it, and no push to main but
+# tools/promote.
 # Enable it once per clone (worktrees share the setting):
 #   git config core.hooksPath tools/hooks
 # It checks the working tree, not the pushed commit. A push that skips it loses
@@ -20,9 +21,11 @@ while read -r _ _ ref _; do
   esac
 done
 [ "$other" = yes ] || exit 0
-# The fast gate writes the state that it passed (tools/gate, passed): the same files on the same origin/dev need no second run.
+# The fast gate writes the state that it passed (tools/gate, state): the same files on the same origin/dev need no
+# second run. An empty state is no state: an older tools/gate of a worktree prints none.
 top=$(git rev-parse --show-toplevel)
-if [ "$(cat "$(git rev-parse --git-dir)/gate-fast-passed" 2>/dev/null)" = "$("$top/tools/gate" state)" ]; then
+state=$("$top/tools/gate" state 2>/dev/null) || state=
+if [ -n "$state" ] && [ "$(cat "$(git rev-parse --git-dir)/gate-fast-passed" 2>/dev/null)" = "$state" ]; then
   echo "pre-push: tools/gate fast passed on these files already"; exit 0
 fi
 exec "$top/tools/gate" fast
