@@ -1454,4 +1454,4 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which view answers my question?',
    'ms: this list',
    'SELECT view, parameters, answers, cost FROM bb.help'))
-COMMENT 'The first query of a reader: one row per view of bb, with the question that it answers, what a read costs, and a query that runs.';
+COMMENT 'The first query of a reader: one row per view of this database, with the question that it answers, what a read costs, and a query that runs.';

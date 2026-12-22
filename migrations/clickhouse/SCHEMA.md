@@ -159,7 +159,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 
 Scan view.
 
-The first query of a reader: one row per view of bb, with the question that it answers, what a read costs, and a query that runs.
+The first query of a reader: one row per view of this database, with the question that it answers, what a read costs, and a query that runs.
 
 Answers: Which view answers my question?
 
