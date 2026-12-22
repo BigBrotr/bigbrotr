@@ -27,6 +27,7 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{DEC, NOV, clean, entry, files, insert, manifest, plan, start, target};
+use super::cases::Cases;
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
 
@@ -357,69 +358,6 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
         .unwrap()
 }
 
-// Property (test `backup::verify_marks_chain_bad`): one byte changed in a data file of a piece passes RESTORE and
-// count(), and fails the proof at its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all`
-// exits 3 while every other partition passes. The next `backup run` writes a new base for that partition and clears
-// the mark; the next step proves the new piece first, and passes. Nothing is deleted at the target. Source of truth:
-// the byte flipped here, the manifests, and backup_proof.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn verify_marks_chain_bad() {
-    let db = TempDb::new().await;
-    let collect = db.store().collect_lock().await.unwrap();
-    let target = target(&db).await;
-    seed(&db).await;
-    let t0 = start();
-    let first = run(db.store(), &target, plan(t0)).await.unwrap();
-    let m1 = manifest(&target, &first.id).await;
-    let bad = entry(&m1, "events", "202412").clone();
-    let file = data_file(&target, &bad.piece).await;
-    damage(&target, &file, |b| {
-        let at = b.len() / 2;
-        b[at] ^= 0xFF;
-    })
-    .await;
-    let before = files(&target).await.len();
-
-    let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
-    let p = of(&doc, "events", "202412");
-    assert!(!p.ok && p.restored == Some(bad.rows), "{p:?}");
-    assert!(
-        p.detail.as_deref().unwrap().starts_with("checksum: "),
-        "{p:?}"
-    );
-    assert_eq!(
-        doc.partitions.iter().filter(|p| !p.ok).count(),
-        1,
-        "{doc:?}"
-    );
-    assert!(!doc.ok);
-    assert_eq!(OpsReport::Backup(Report::Verify(doc)).exit_code(), 3);
-    assert_eq!(
-        proof(&db, "events", "202412").await,
-        Some(("fail".to_owned(), bad.piece.clone(), true))
-    );
-    assert_eq!(
-        files(&target).await.len(),
-        before,
-        "nothing is deleted at the target"
-    );
-
-    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
-    let events = second.tables.iter().find(|t| t.table == "events").unwrap();
-    assert_eq!(events.bases, ["202412"]);
-    let new = entry(&manifest(&target, &second.id).await, "events", "202412").clone();
-    assert!(new.chain.is_empty() && new.piece != bad.piece, "{new:?}");
-    assert!(!proof(&db, "events", "202412").await.unwrap().2);
-    let doc = done(&db, &collect, &target, None, Scope::Next).await;
-    let p = &doc.partitions[0];
-    assert_eq!(
-        (p.table.as_str(), p.partition.as_str(), p.piece.as_str()),
-        ("events", "202412", new.piece.as_str())
-    );
-    assert!(p.ok && doc.ok, "{doc:?}");
-    clean(&target).await;
-}
-
 // Property (hostile): each damage of a chain that a target can show fails the proof of its partition with the step
 // it fails at, and only that one: a truncated data file and a missing data file fail the RESTORE; an increment whose
 // base lost its `.backup` fails the RESTORE (BACKUP_NOT_FOUND); a PostgreSQL file whose bytes differ from the
@@ -717,7 +655,11 @@ async fn role_user_cannot_verify() {
 // piece that the newest backup names is a problem `backup.verify` whose fix is `backup run`, exit 3; once the next
 // backup starts a new base for it the problem is gone and `last_failure_at` stays. A target that cannot be read is a
 // problem `backup`, and the rest of the document still comes. Each document validates against the committed schema.
-// Source of truth: the manifests at the target, the byte flipped here, and crates/store/schemas/doctor-1.json.
+// The failed proof is that of one byte changed in a data file of a piece, which passes RESTORE and count() and fails at
+// its checksum: `result = 'fail'` with `chain_bad`, and `backup verify <id> --all` exits 3 while every other partition
+// passes. The next `backup run` writes a new base for that partition and clears the mark; the next step proves the new
+// piece first, and passes. Nothing is deleted at the target. Source of truth: the manifests at the target, the byte
+// flipped here, `backup_proof`, and crates/store/schemas/doctor-1.json.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_reports_the_cycle() {
     use bigbrotr_store::ops::doctor::{Args, DoctorDoc, Severity, run_with};
@@ -729,6 +671,7 @@ async fn doctor_reports_the_cycle() {
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
     let m1 = manifest(&target, &first.id).await;
     let n = u64::try_from(m1.tables.len()).unwrap();
+    let mut t = Cases::default();
     let schema: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(format!(
             "{}/schemas/doctor-1.json",
@@ -763,6 +706,7 @@ async fn doctor_reports_the_cycle() {
         }
     };
 
+    t.case("doctor before any proof");
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 0, "{doc:?}");
@@ -780,15 +724,31 @@ async fn doctor_reports_the_cycle() {
         (0, n, None)
     );
 
-    let piece = entry(&m1, "events", "202412").piece.clone();
-    let file = data_file(&target, &piece).await;
+    t.case("the proof of a piece with one byte changed");
+    let bad = entry(&m1, "events", "202412").clone();
+    let file = data_file(&target, &bad.piece).await;
     damage(&target, &file, |b| {
         let at = b.len() / 2;
         b[at] ^= 0xFF;
     })
     .await;
-    let all = done(&db, &collect, &target, None, Scope::All).await;
-    assert!(!all.ok);
+    let before = files(&target).await.len();
+    let all = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
+    let p = of(&all, "events", "202412");
+    t.ok(!p.ok && p.restored == Some(bad.rows), format!("{p:?}"));
+    let detail = p.detail.as_deref().unwrap_or_default();
+    t.ok(detail.starts_with("checksum: "), format!("{p:?}"));
+    t.eq(all.partitions.iter().filter(|p| !p.ok).count(), 1);
+    t.ok(!all.ok, "the proof of the backup passed");
+    t.eq(OpsReport::Backup(Report::Verify(all)).exit_code(), 3);
+    t.eq(
+        proof(&db, "events", "202412").await,
+        Some(("fail".to_owned(), bad.piece.clone(), true)),
+    );
+    let after = files(&target).await.len();
+    t.ok(after == before, "a file is deleted at the target");
+
+    t.case("doctor after the failed proof");
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 3, "{doc:?}");
@@ -803,7 +763,19 @@ async fn doctor_reports_the_cycle() {
     assert!(f.detail.contains("events/202412 (checksum: "), "{f:?}");
     assert!(f.fix[0].starts_with("bigbrotr backup run"), "{f:?}");
 
-    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    t.case("the next backup");
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let events = second.tables.iter().find(|t| t.table == "events").unwrap();
+    t.eq(events.bases.as_slice(), ["202412"]);
+    let new = entry(&manifest(&target, &second.id).await, "events", "202412").clone();
+    t.ok(
+        new.chain.is_empty() && new.piece != bad.piece,
+        format!("{new:?}"),
+    );
+    let mark = proof(&db, "events", "202412").await.unwrap().2;
+    t.ok(!mark, "the mark stays");
+
+    t.case("doctor after the next backup");
     let (code, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
     assert_eq!(code, 0, "{doc:?}");
     assert!(
@@ -812,6 +784,16 @@ async fn doctor_reports_the_cycle() {
     );
     assert!(doc.backup.unwrap().verify.last_failure_at.is_some());
 
+    t.case("the next proof");
+    let doc = done(&db, &collect, &target, None, Scope::Next).await;
+    let p = &doc.partitions[0];
+    t.eq(
+        (p.table.as_str(), p.partition.as_str(), p.piece.as_str()),
+        ("events", "202412", new.piece.as_str()),
+    );
+    t.ok(p.ok && doc.ok, format!("{doc:?}"));
+
+    t.case("a target that cannot be read");
     let unreadable = Target::parse("s3://bb/x?endpoint=http://127.0.0.1:1", || {
         Err(bigbrotr_store::Error::BackupFailed {
             detail: "the credentials file cannot be read".to_owned(),
@@ -828,6 +810,7 @@ async fn doctor_reports_the_cycle() {
     );
     assert!(doc.invariants.is_some());
     clean(&target).await;
+    t.end();
 }
 
 // Property: an id or a tag that names no backup is not found: exit 4, an error that names it and the command that lists

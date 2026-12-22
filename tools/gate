@@ -19,7 +19,7 @@
 #                                    line of the reporter issue (ci.yml, job report); no verdict reads it.
 #   tools/gate budget [log]          the test time of a gate log (default .git/gate-tests.log): the test seconds, the
 #                                    tests over the budget of one test, the 10 slowest tests.
-#   tools/gate self-test             the slot locks, the signal traps, the removal of stale checkouts, the split, the
+#   tools/gate self-test             the slot locks, the signal traps, the self-tests at once, the removal of stale checkouts, the split, the
 #                                    test runner and its file, the test count, the flaky tests, the failed tests and
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
@@ -40,7 +40,7 @@
 # own, the tests of every binary at once. nextest runs no doc test: cargo test --doc runs them after it.
 # A flaky test: a test that fails runs once more (--retries 1). Red twice: the gate is red, as with no retry. Red, then
 # green: the test is flaky; the gate stays green and never hides it: the lines "flaky: <test>" before the last line,
-# "K flaky" in the last line, and on hosted CI one issue "flaky: <test>" per test (ci.yml, job report). A gate whose
+# "K flaky" in the last line, and on hosted CI one issue "flaky: <test>" per test (ci.yml, job tests). A gate whose
 # log does not name each flaky test that nextest counted is red (units flaky).
 # The merge train gates on hosted CI (checks and the shares of tests, tools/merge-train); a full gate on this host
 # gates a train only with the owner's tools/merge-train --local; no train does it by itself (tools/merge-train, step 2).
@@ -204,9 +204,7 @@ fast() {
 # starts it itself when it is not up, and nextest runs each test in a process of its own: two "docker compose up" of
 # a service that is not there both create its container, and all but one fail with "Conflict. The container name is
 # already in use" (measured with 8 at once, Docker Compose 5.8.1: 7 of 8 failed, in each of 3 rounds). With the
-# service up, 8 at once all end 0 (measured on 2026-12-20). So the backup tests need no test group: until 2026-12-20
-# the group s3-start ran them one at a time, 2147 s of the 2371 s of a full gate on a busy host, and in a hosted
-# share 345 to 484 s, where the whole ops test binary took 129 s under cargo test.
+# service up, 8 at once all end 0. So the backup tests need no test group.
 ENGINES="clickhouse postgres s3"
 start_engines() {
   up_log=$(mktemp)
@@ -260,11 +258,8 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 51112959930 (2026-12-22). With the weights before it the shares took 106, 218, 274 and
-# 467 s: units grew (collect, the unit tests of bigbrotr) and deploy fell from 482 to 208 test seconds.
-# Take the weights from a hosted run: those of 2026-12-17 came from a busy local host and put chain at 659 s against
-# 74 s hosted, so share 4 took 484 s and share 1 145 s. Until 2026-12-20 a weight was the seconds of the test binary
-# under cargo test, and went stale as a binary grew (deploy: weight 13, 103 to 177 s).
+# slowest test. Here: the run 51112959930. Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
+# hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s.
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
@@ -569,8 +564,6 @@ passed() {
 # these: one retry of a test that failed, and a test that passes it is flaky and named (docs/spec/code.md#flaky),
 # no test left out by a default filter, the profile, the tests at a time, the lines that name each test and each
 # flaky test.
-# The shares ran under cargo test until 2026-12-20: with no test groups, so the tests of one binary that change the
-# state of the whole server ran beside each other, and with no retry, so a flaky test was a red run with no name.
 # The time of one test (docs/spec/code.md#test-budget). BUDGET: the seconds that one test may take on a hosted runner;
 # a test over it is counted and named (units budget), never red for it. HARD: BUDGET x PERIODS seconds, the hard limit
 # on hosted CI: nextest names a test SLOW at each BUDGET seconds and stops it at HARD ("TMT", "1 timed out" in the
@@ -626,9 +619,8 @@ full() {
 # JSON. After fast every unit of it is fresh, so cargo compiles nothing and names each target: 0.3 s for the 92
 # test targets on the development host, 0.1 s on a hosted runner (2026-12-20). Each "compiler-artifact" message of a
 # target that cargo compiles as a test ("profile": {"test": true}) is one test target.
-# Until 2026-12-20 the list came from cargo test --no-run: fresh after the tests of full, but in checks, whose
-# cache holds clippy artefacts and no test build, a cold build of every test binary only for the list: 193 to 248 s
-# of a job of 256 to 437 s (hosted runs of 2026-12-19 and 2026-12-20); with the new list the job took 155 s.
+# Not from cargo test --no-run: in checks, whose cache holds clippy artefacts and no test build, that is a cold build
+# of every test binary only for the list, 193 to 248 s.
 covered() {
   built=$(mktemp)
   cargo clippy --workspace --tests --locked --message-format=json -- -D warnings > "$built"
@@ -660,17 +652,31 @@ share() {
   return "$red"
 }
 
-# The checks of full after the tests: those that need no engine.
+# The checks of full after the tests: those that need no engine. The tools change with no owner step at stakes normal:
+# their self-tests are part of the gate. The self-tests run SELF_TESTS at a time: most of their time is waits, so on a
+# hosted runner they take 23 s, the time of the longest one, against 79 s one after another.
+SELF_TESTS=6
 rest() {
   python3 tools/profile --check --offline
-  # The tools change with no owner step at stakes normal: their self-tests are part of the gate.
-  for t in profile next status merge-train promote publish-issues tick signs longrun; do
-    if [ -f "tools/$t" ]; then python3 "tools/$t" --self-test > /dev/null; fi
-  done
-  sh tools/gate self-test > /dev/null
-  python3 .claude/hooks/protect-tests.py --self-test > /dev/null
-  PYTHONDONTWRITEBYTECODE=1 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null  # the oracle's id and signature vectors
-  sh gates/wait-healthy self-test > /dev/null  # a harness waits through the pause of a gate (#1307)
+  {
+    for t in profile next status merge-train promote publish-issues tick signs longrun; do
+      if [ -f "tools/$t" ]; then echo "python3 tools/$t --self-test"; fi
+    done
+    echo "sh tools/gate self-test"
+    echo "python3 .claude/hooks/protect-tests.py --self-test"
+    echo "python3 tests/acceptance/oracle/oracle.py self-test"  # the oracle's id and signature vectors
+    echo "sh gates/wait-healthy self-test"  # a harness waits through the pause of a gate (#1307)
+  } | at_once
+}
+
+# Runs each line of stdin as a command, SELF_TESTS at a time. All of them run, also after a red one. The output of a
+# green command is dropped; a red one is named, with all it printed, and the result is red.
+at_once() {
+  PYTHONDONTWRITEBYTECODE=1 xargs -P "$SELF_TESTS" -I '{}' sh -c '
+    out=$(mktemp); red=0
+    $1 > "$out" 2>&1 < /dev/null || red=$?
+    [ "$red" = 0 ] || { echo "tools/gate: red ($red): $1"; cat "$out"; } >&2
+    rm -f "$out"; [ "$red" = 0 ]' sh '{}'
 }
 
 usage() { sed -n '2,20p' "$0"; exit 2; }
@@ -743,6 +749,12 @@ self_test() {
   sed -n '/^covered() {/,/^}/p' "$self" | grep -q '^  units covered ' || fail "7. covered does not run units covered"
   sed -n '/^fast() {/,/^}/p' "$self" | grep -q '^  cargo clippy --workspace --all-targets --locked -- -D warnings$' \
     || fail "7. fast does not run the clippy that covered runs again on the test targets"
+  # The self-tests at once: a red one is named with its output, the others run all the same, a green one is silent.
+  printf '#!/bin/sh\necho "out of $1"; : > "%s/ran-$1"; exit "$2"\n' "$ws" > "$ws/one"
+  if said=$(printf '%s\n' "sh $ws/one a 0" "sh $ws/one b 3" "sh $ws/one c 0" | at_once 2>&1); then fail "17. a red self-test passed"; fi
+  [ "$said" = "tools/gate: red (3): sh $ws/one b 3
+out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-tests at once said: $said"
+  said=$(echo "sh $ws/one a 0" | at_once 2>&1) && [ -z "$said" ] || fail "17. a green self-test said: $said"
   grep -q '^      checks) fast; units config; covered; rest ;;' "$self" || fail "7. checks does not run the nextest file check and covered"
   # A target that opts out of cargo test: full skips it, a selector would run it, so the units refuse it.
   for opt in 'doctest = false' 'test = false'; do
@@ -884,7 +896,7 @@ self_test() {
     done
   done
   rm -f "$f"
-  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the log on stdout only on hosted CI with the exit status kept"
+  echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept"
 }
 
 mode=${1:-}

@@ -16,7 +16,6 @@ use crate::date::Date;
 
 /// A fixed reading time, so no case reads the clock.
 pub(crate) const NOW: i64 = 1_810_112_043_000;
-const MB: u64 = 1_000_000;
 
 /// The limits of the shipped example file, with a two-line seed list.
 pub(crate) fn derived() -> Derived {
@@ -68,7 +67,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
 pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
-        "store": { "record_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64 }
+        "store": { "record_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
+                   "disk_free_min_bytes": 10_000_000_000u64 }
     });
     if let Some(c) = collect {
         stages["collect"] = c;
@@ -459,14 +459,70 @@ fn limits_and_chain() {
     assert_eq!(chain_p95(&[]), None);
     assert_eq!(v.doc.disk.used_bytes, 412_004_118_000);
     assert_eq!(v.limits.cold_quota, d.collect.cold_total);
-    assert_eq!(
-        (v.limits.refuse, v.limits.history_stop),
+}
+
+/// `g` as a governor with `disk_free_min = "auto"` writes it on the record of the first column of the table of
+/// docs/spec/flow.md#disk: the largest partition 150 GB, so 180 GB.
+pub(crate) fn auto_180(mut g: Governor) -> Governor {
+    g.stages["store"]["disk_free_min_bytes"] = json!(180_000_000_000u64);
+    g.stages["store"]["largest_partition"] =
+        json!({ "table": "events", "partition": "202705", "bytes": 150_000_000_000u64 });
+    g
+}
+
+// Property: with `"auto"` in the file (the shipped example file) and a largest record partition of 150 GB, `status`
+// shows the thresholds of the governor in the document, in `--why disk` and in `--why credit`, never the 10 GB floor
+// of the file. The row counts whoever wrote it and however old it is: a fresh row, the row of a collect stopped a day
+// ago, and the row of a prune between two ticks of collect, with no `largest_partition` and no part of collect. The
+// rows go through PostgreSQL. Source of truth: the table of docs/spec/flow.md#disk, read from the file, and
+// docs/spec/flow.md#status (the thresholds come from the row, also from a stale one).
+#[tokio::test]
+async fn thresholds_of_the_governor_row() {
+    let db = TempDb::new().await;
+    let d = derived();
+    let [refuse, collection, history, alert] =
+        config::tests::disk_column(1).map(|gb| (gb * 1e9) as u64);
+    let day = 86_400_000;
+    let mut prune = auto_180(governor(NOW - 1_000, None));
+    prune.stages["store"]
+        .as_object_mut()
+        .unwrap()
+        .remove("largest_partition");
+    for (name, g) in [
+        ("fresh", auto_180(governor(NOW, Some(part(NOW))))),
         (
-            free_bytes(d.disk.refuse, 3_600_000_000_000),
-            free_bytes(d.disk.history_stop, 3_600_000_000_000)
-        )
-    );
-    assert_eq!(free_bytes(Free::BasisPoints(1500), 1_000 * MB), 150 * MB);
+            "stale",
+            auto_180(governor(NOW - day, Some(part(NOW - day)))),
+        ),
+        ("prune", prune),
+    ] {
+        row::upsert(db.postgres(), &g).await.unwrap();
+        let v = view(&db.postgres_url(), &d, NOW).await.ok().unwrap();
+        let disk = v.doc.disk;
+        assert_eq!(
+            (
+                disk.refuse_bytes,
+                disk.collection_stop_bytes,
+                disk.history_stop_bytes
+            ),
+            (refuse, collection, history),
+            "{name}"
+        );
+        let why = text::status(&v, Variant::Disk, &PIPE);
+        for (label, at) in [
+            ("alert", alert),
+            ("history", history),
+            ("collection", collection),
+            ("refuse", refuse),
+        ] {
+            assert!(why.contains(&format!("{label}\t{at}\t")), "{name}: {why}");
+        }
+        let credit = text::status(&v, Variant::Credit, &PIPE);
+        assert!(
+            credit.contains("(history stops below 300.00 GB)"),
+            "{name}: {credit}"
+        );
+    }
 }
 
 // Property: the chain row names the last acknowledged epoch of collect by the time of its seal, as a time of day in
@@ -574,20 +630,48 @@ fn not_read_lines() {
     );
 }
 
-// Property: a `governor` row whose `store` part lacks `record_bytes` or `volume_bytes` is refused, never read as 0
-// bytes; the governor writes both with each row. Source of truth: docs/spec/api.md#res-status and
-// crates/store/src/governor.rs (the row it writes).
+// Property: a `governor` row whose `store` part lacks `record_bytes`, `volume_bytes` or `disk_free_min_bytes` is refused,
+// never read as 0 bytes nor as the value of the file; the governor writes the three with each row. A value that is no
+// whole number of bytes is no value. A `disk_free_min_bytes` of 0 is one (a file with "0GB", or a prune on an engine
+// with no refusal and no row before it): no free space is below a guard; the largest value overflows no threshold.
+// Source of truth: docs/spec/api.md#res-status and crates/store/src/governor.rs (the row it writes).
 #[test]
 fn store_part_without_sizes() {
     let d = derived();
-    for key in ["record_bytes", "volume_bytes"] {
+    for key in ["record_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let mut g = governor(NOW, Some(part(NOW)));
         g.stages["store"].as_object_mut().unwrap().remove(key);
         assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store(key)));
+        for odd in [
+            json!("180000000000"),
+            json!(-1),
+            json!(1.5),
+            json!(1e30),
+            Value::Null,
+            json!({}),
+        ] {
+            let mut g = governor(NOW, Some(part(NOW)));
+            g.stages["store"][key] = odd.clone();
+            assert_eq!(
+                build(&rows(g), &d, NOW),
+                Err(Unread::Store(key)),
+                "{key} {odd}"
+            );
+        }
     }
-    let mut g = governor(NOW, Some(part(NOW)));
-    g.stages["store"]["record_bytes"] = json!("412");
-    assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));
+    for (value, refuse, history) in [(0, 0, 0), (u64::MAX, u64::MAX, u64::MAX)] {
+        let mut g = governor(NOW, Some(part(NOW)));
+        g.stages["store"]["disk_free_min_bytes"] = json!(value);
+        let v = build(&rows(g), &d, NOW).unwrap();
+        let disk = v.doc.disk;
+        assert_eq!(
+            (disk.refuse_bytes, disk.history_stop_bytes),
+            (refuse, history)
+        );
+        let why = text::status(&v, Variant::Disk, &PIPE);
+        let past = why.lines().filter(|l| l.ends_with("\twarning:")).count();
+        assert_eq!(past, if value == 0 { 0 } else { 4 }, "{why}");
+    }
     let mut g = governor(NOW, None);
     g.stages.as_object_mut().unwrap().remove("store");
     assert_eq!(build(&rows(g), &d, NOW), Err(Unread::Store("record_bytes")));

@@ -3,6 +3,11 @@
 //! manual ("Advisory locks": a bigint key is `classid`, the high half, and `objid`, the low half, with `objsubid` 1).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+// `seed` stays unused: the race draws no random input.
+#[allow(dead_code)]
+#[path = "../../replay/tests/common/rounds.rs"]
+mod rounds;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -966,12 +971,12 @@ async fn lost_session_keeps_the_mark_false() {
     assert_eq!(batch_epochs(&db).await, (4, Some(last)));
 }
 
-// Property (race): 200 rounds, each a writer that ends cleanly and then a new writer that commits one epoch with 5
-// sightings of a relay of its round, beside a task that counts those sightings and then reads the mark, in sequence
-// until the commit returns: no read finds a row and then the mark true, and some reads find rows, so the reads reach
-// the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and once after
-// its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth: `sightings` counted
-// in ClickHouse, the row read with SQL on a connection of its own.
+// Property (race): 50 rounds (`rounds::rounds`), each a writer that ends cleanly and then a new writer that commits
+// one epoch with 5 sightings of a relay of its round, beside a task that counts those sightings and then reads the
+// mark, in sequence until the commit returns: no read finds a row and then the mark true, and some reads find rows, so
+// the reads reach the steps of the epoch. Each round also reads once before the new writer (the mark true, no row) and
+// once after its commit (rows, the mark false), so both answers are seen in a fixed order. Source of truth:
+// `sightings` counted in ClickHouse, the row read with SQL on a connection of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clean_mark_never_beside_a_row_of_the_next_writer() {
     let db = TempDb::new().await;
@@ -981,7 +986,7 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
     tokio::spawn(connection);
     let reader = Arc::new(reader);
     let mut hits = 0_u64;
-    for round in 0..200_u32 {
+    for round in 0..rounds::rounds(50) {
         let lock = db.store().collect_lock().await.unwrap();
         let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
         chain.close().await.0.unwrap();

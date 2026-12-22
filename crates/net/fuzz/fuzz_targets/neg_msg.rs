@@ -84,6 +84,7 @@ fuzz_target!(|data: &[u8]| {
         },
         local,
         4_096,
+        SET_MAX,
     ).expect("a window with a second");
     let ClientMsg::NegOpen { payload, .. } = client.open(None) else {
         panic!("open is not NEG-OPEN")

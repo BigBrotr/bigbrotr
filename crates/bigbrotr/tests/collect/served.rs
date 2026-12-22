@@ -11,7 +11,7 @@ use tokio::net::TcpStream;
 
 use super::common::role::recent;
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
-use super::live_only;
+use super::{live_only, live_only_ticking, lock_free};
 
 /// One GET of `/metrics`: the samples by their name with labels, or `None` when the port does not answer. A whole
 /// answer only: the body has the bytes of its `Content-Length` and ends with `# EOF`.
@@ -160,7 +160,7 @@ async fn role_counts_in_served_metrics() {
 async fn live_lag_through_a_held_epoch_and_a_pause() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let c = live_only(&db, &urls(&net));
+    let c = live_only_ticking(&db, &urls(&net));
     let addr = listening(&c).await;
     let sample = |name: &'static str| async move { scrape(addr).await.unwrap()[name] };
     live_open(&db, &c, 1).await;
@@ -188,6 +188,7 @@ async fn live_lag_through_a_held_epoch_and_a_pause() {
     })
     .await;
     assert_eq!(sample(ADMITTED_NEW).await, 1.0);
+    lock_free(&db, &c).await;
 
     db.postgres()
         .execute("SELECT pg_advisory_unlock(hashtext('prune_pause'))", &[])
