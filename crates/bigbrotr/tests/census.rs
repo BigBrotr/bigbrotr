@@ -198,6 +198,15 @@ async fn listening(role: &Role) -> SocketAddr {
     json["addr"].as_str().unwrap().parse().unwrap()
 }
 
+/// Waits until the role has read its seed list and starts its run.
+async fn started(role: &Role) {
+    until("the census starts", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        role.count("census starts") > 0
+    })
+    .await;
+}
+
 /// One GET of `path`: the status and the body.
 async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
     let mut s = TcpStream::connect(addr).await.unwrap();
@@ -217,14 +226,15 @@ mod cycle {
 
     // Property: one census per database. A second `bigbrotr census` on the database of a running one exits 1 with
     // exactly one line on stderr and nothing on stdout, while the first keeps running and keeps the lock; the first
-    // exits 1 when the session of its lock is terminated in the middle of its round. Source of truth:
+    // exits 1 when the session of its lock is terminated while it runs. Source of truth:
     // docs/spec/census.md#life-cycle ("exits with code 1 if the lock is taken"), issue #1741 ("one stderr line");
     // the holder pid in `pg_locks` and `pg_terminate_backend` of it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn second_census_exits_1() {
         let db = TempDb::new().await;
         let first = census(&db);
-        listening(&first).await;
+        // The seed list is entered on the session of the lock: a session that ends then is an error of that write.
+        started(&first).await;
         let pid = holder(&db).await.expect("the first census holds the lock");
 
         let second = bigbrotr(&["census"], &env(&db));
@@ -1068,11 +1078,7 @@ async fn role_paced_and_seeded() {
     assert_eq!((candidates().await, upgrades()), (0, 0));
 
     let role = Role::role("census", &with_key(5), &[], Stdio::null());
-    until("the census starts", || async {
-        assert!(!role.ended(), "the census ended:\n{}", role.log());
-        role.count("census starts") > 0
-    })
-    .await;
+    started(&role).await;
     let log = role.log();
     let start: serde_json::Value =
         serde_json::from_str(log.lines().find(|l| l.contains("census starts")).unwrap()).unwrap();
