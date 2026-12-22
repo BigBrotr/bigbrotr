@@ -551,7 +551,9 @@ fn no_trail_finds_each_planted_case() {
             Some((down, rule, what)) => {
                 let want = format!("{path}:{}: rule {rule}: ", lines.start + down);
                 t.ok(
-                    of_case.len() == 1 && of_case[0].starts_with(&want) && of_case[0].contains(what),
+                    of_case.len() == 1
+                        && of_case[0].starts_with(&want)
+                        && of_case[0].contains(what),
                     format!("want one finding {want}…{what}…, got {of_case:?}"),
                 );
             }

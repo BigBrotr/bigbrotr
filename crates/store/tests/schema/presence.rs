@@ -302,30 +302,36 @@ async fn reader_with_its_profile(db: &TempDb) {
     assert_eq!(got, (reader, 2, 4, "reads_operator".to_owned()));
 }
 
-/// A relay of its own, with no sighting and no alias: its canonical relay is itself.
-async fn relay(db: &TempDb, id: u32, url: &str) {
+/// Relays of their own, `(id, url)`, with no sighting and no alias: each is its own canonical relay.
+async fn write_relays(db: &TempDb, relays: &[(u32, String)]) {
+    let rows: Vec<String> = relays
+        .iter()
+        .map(|(id, url)| {
+            format!(
+                "({id}, '{url}', 'clearnet', {id}, fromUnixTimestamp64Milli({S0} - 30 * 86400000), 'listed')"
+            )
+        })
+        .collect();
     db.clickhouse()
         .query_raw(&format!(
-            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
-             ({id}, '{url}', 'clearnet', {id}, fromUnixTimestamp64Milli({S0} - 30 * 86400000), 'listed')"
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES {}",
+            rows.join(", ")
         ))
         .execute()
         .await
         .unwrap();
 }
 
-/// A `neg` or `req` session over the written window WINDOW, asked as `[t_from, t_to - 1]`: the row at open, then
-/// the final row with its `missing` and `unserved`, which wins the merge by `ended`. Written twice, as an epoch
-/// replayed after a crash writes it, and not merged: the view merges them with FINAL.
-async fn session_rows(
-    db: &TempDb,
+/// The rows of a `neg` or `req` session over the written window WINDOW, asked as `[t_from, t_to - 1]`: the row at open,
+/// then the final row with its `missing` and `unserved`, which wins the merge by `ended`.
+fn session_rows(
     id: u64,
     relay: u32,
     method: &str,
     ended_h: i64,
     missing: u64,
     unserved: &[String],
-) {
+) -> String {
     let (t_from, t_to) = WINDOW;
     let filter = format!(r#"{{"since":{t_from},"until":{}}}"#, t_to - 1);
     let list: Vec<String> = unserved.iter().map(|u| format!("unhex('{u}')")).collect();
@@ -335,11 +341,20 @@ async fn session_rows(
              fromUnixTimestamp64Milli({ended}), {missing}, [{list}], '{status}')"
         )
     };
-    let sql = format!(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, \
-         status) VALUES {}, {}",
+    format!(
+        "{}, {}",
         row(0, 0, "", "open"),
         row(S0 + ended_h * HOUR, missing, &list.join(", "), "ok")
+    )
+}
+
+/// Writes the `session_rows` twice, as an epoch replayed after a crash writes them, and not merged: the view merges
+/// them with FINAL.
+async fn write_sessions(db: &TempDb, rows: &[String]) {
+    let sql = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, \
+         status) VALUES {}",
+        rows.join(", ")
     );
     let ch = db
         .clickhouse()
@@ -384,16 +399,18 @@ async fn judge(
 ) -> BTreeMap<(&'static str, i64), Vec<Answer>> {
     let mut reads = BTreeMap::new();
     for c in cases {
-        t.case(format!("{}: {} at {}", c.name, &c.id[..16], c.at));
+        let (relay, hours) = (&c.want.0, (c.at - S0) / HOUR);
+        t.case(format!(
+            "{}: {} on {relay} at {hours} h",
+            c.name,
+            &c.id[..18]
+        ));
         let key = (c.id, c.at);
         if let Entry::Vacant(read) = reads.entry(key) {
             read.insert(presence_of(db, c.id, c.at).await);
-            t.eq(
-                presence(db, &c.want.0, c.id, c.at).await,
-                [c.want.clone()],
-            );
+            t.eq(presence(db, relay, c.id, c.at).await, [c.want.clone()]);
         }
-        let got: Vec<&Answer> = reads[&key].iter().filter(|r| r.0 == c.want.0).collect();
+        let got: Vec<&Answer> = reads[&key].iter().filter(|r| r.0 == *relay).collect();
         t.eq(got, [&c.want]);
     }
     reads
@@ -409,8 +426,8 @@ const SERVED: i64 = S0 + 100 * HOUR;
 /// truth: the rule of docs/spec/data.md#presence ("E not one of its unserved ids") and the rows written here.
 async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
     let url = "wss://u.example";
-    relay(db, 20, url).await;
-    session_rows(db, 90, 20, "neg", 6, 1, &[E1.to_owned()]).await;
+    write_relays(db, &[(20, url.to_owned())]).await;
+    write_sessions(db, &[session_rows(90, 20, "neg", 6, 1, &[E1.to_owned()])]).await;
     // a later req walk of u returns E1
     db.clickhouse()
         .query_raw(&format!(
@@ -440,11 +457,18 @@ async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
 async fn unserved_above_100(db: &TempDb) -> Vec<Case> {
     let mut listed = other_ids(99);
     listed.push(E1.to_owned());
-    let mut cases = Vec::new();
+    let (mut relays, mut rows, mut cases) = (Vec::new(), Vec::new(), Vec::new());
     for (id, missing) in [(21, 150), (22, 101), (23, 100)] {
         let url = format!("wss://v{missing}.example");
-        relay(db, id, &url).await;
-        session_rows(db, u64::from(id) + 70, id, "neg", 6, missing, &listed).await;
+        relays.push((id, url.clone()));
+        rows.push(session_rows(
+            u64::from(id) + 70,
+            id,
+            "neg",
+            6,
+            missing,
+            &listed,
+        ));
         let proof = session(u64::from(id) + 70, "neg", WINDOW.0, WINDOW.1, "ok", 6);
         for e in [E1, E2, E7, E8] {
             let want = if missing > 100 || e == E1 {
@@ -456,8 +480,10 @@ async fn unserved_above_100(db: &TempDb) -> Vec<Case> {
         }
     }
     let url = "wss://r.example";
-    relay(db, 24, url).await;
-    session_rows(db, 94, 24, "req", 6, 5, &[]).await;
+    relays.push((24, url.to_owned()));
+    rows.push(session_rows(94, 24, "req", 6, 5, &[]));
+    write_relays(db, &relays).await;
+    write_sessions(db, &rows).await;
     let proof = session(94, "req", WINDOW.0, WINDOW.1, "ok", 6);
     let want = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
     cases.push(case("missing of a req session", E1, AT, want));
@@ -470,9 +496,12 @@ async fn unserved_above_100(db: &TempDb) -> Vec<Case> {
 /// proves absence at its end") and the rows written here.
 async fn unserved_later_session(db: &TempDb) -> Vec<Case> {
     let url = "wss://w.example";
-    relay(db, 25, url).await;
-    session_rows(db, 95, 25, "neg", 6, 1, &[E1.to_owned()]).await;
-    session_rows(db, 96, 25, "neg", 8, 0, &[]).await;
+    write_relays(db, &[(25, url.to_owned())]).await;
+    let rows = [
+        session_rows(95, 25, "neg", 6, 1, &[E1.to_owned()]),
+        session_rows(96, 25, "neg", 8, 0, &[]),
+    ];
+    write_sessions(db, &rows).await;
     let first = session(95, "neg", WINDOW.0, WINDOW.1, "ok", 6);
     let later = session(96, "neg", WINDOW.0, WINDOW.1, "ok", 8);
     vec![
@@ -515,21 +544,16 @@ async fn kind_runs(db: &TempDb) -> Vec<Case> {
         (r#""kept":[]"#, false),
     ];
     let (t_from, t_to) = WINDOW;
-    let mut cases = Vec::new();
+    let (mut relays, mut rows, mut cases) = (Vec::new(), Vec::new(), Vec::new());
     for (n, (note, proves)) in (30..).zip(notes) {
         let url = format!("wss://n{n}.example");
-        relay(db, n, &url).await;
-        let filter = format!(r#"{{"since":{t_from},"until":{},{note}}}"#, t_to - 1);
-        db.clickhouse()
-            .query_raw(&format!(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-                 VALUES ({n}, {n}, 'anon', 'req', '{filter}', {t_from}, {t_to}, fromUnixTimestamp64Milli({S0}), \
-                 fromUnixTimestamp64Milli({}), 'ok')",
-                S0 + 6 * HOUR
-            ))
-            .execute()
-            .await
-            .unwrap();
+        relays.push((n, url.clone()));
+        rows.push(format!(
+            "({n}, {n}, 'anon', 'req', '{{\"since\":{t_from},\"until\":{},{note}}}', {t_from}, {t_to}, \
+             fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({}), 'ok')",
+            t_to - 1,
+            S0 + 6 * HOUR
+        ));
         let proof = session(u64::from(n), "req", t_from, t_to, "ok", 6);
         let want = if proves {
             answer(&url, "absent", "", Some(S0 + 6 * HOUR), &proof)
@@ -538,6 +562,16 @@ async fn kind_runs(db: &TempDb) -> Vec<Case> {
         };
         cases.push(case(note, E1, AT, want));
     }
+    write_relays(db, &relays).await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES {}",
+            rows.join(", ")
+        ))
+        .execute()
+        .await
+        .unwrap();
     cases
 }
 
@@ -565,7 +599,7 @@ async fn beside_a_prune(db: &TempDb, state: &str) -> Vec<Case> {
         removed("wss://c.example"),
     ]
     .into_iter()
-    .map(|want| case(format!("prune {state}, {}", want.0), E1, AT, want))
+    .map(|want| case(format!("prune {state}"), E1, AT, want))
     .collect()
 }
 
