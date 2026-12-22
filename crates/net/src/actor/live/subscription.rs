@@ -272,7 +272,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             kinds: self.ctx.kinds.asked(),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
             until: Some(until),
-            limit: None,
+            limit: Some(self.ctx.page.load(Ordering::Relaxed)),
         };
         if let Some(old) = c.gap.take() {
             self.end(c, old, Status::Interrupted, now_ms).await;

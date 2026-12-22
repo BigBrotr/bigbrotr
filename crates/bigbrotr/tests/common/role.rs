@@ -123,9 +123,14 @@ impl Collect {
     }
 
     /// Sends SIGTERM and waits for the exit, at most `CLEAN_STOP`.
-    pub(crate) async fn term(mut self) -> (ExitStatus, String) {
+    pub(crate) async fn term(self) -> (ExitStatus, String) {
+        self.signal("TERM").await
+    }
+
+    /// Sends the signal `name` (`TERM`, `INT`) and waits for the exit, at most `CLEAN_STOP`.
+    pub(crate) async fn signal(mut self, name: &str) -> (ExitStatus, String) {
         let sent = Command::new("kill")
-            .args(["-TERM", &self.pid().to_string()])
+            .args([&format!("-{name}"), &self.pid().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -141,7 +146,7 @@ impl Collect {
             }
             assert!(
                 first.elapsed() < CLEAN_STOP,
-                "no exit {CLEAN_STOP:?} after SIGTERM; log:\n{}",
+                "no exit {CLEAN_STOP:?} after SIG{name}; log:\n{}",
                 self.log()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
