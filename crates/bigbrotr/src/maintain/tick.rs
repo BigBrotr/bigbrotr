@@ -1,7 +1,8 @@
 //! The 10 s tick of maintain (docs/spec/code.md#roles): the schema lock and a `migrate` that announces itself, the
-//! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the alert rules and where they
-//! go (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), and the status row
-//! of maintain. Each step that fails is logged and tried again at the next tick: one failed read never stops the
+//! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
+//! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
+//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), and the status row of
+//! maintain. Each step that fails is logged and tried again at the next tick: one failed read never stops the
 //! others. The clock is the caller's, so a test drives the tick over any span of time.
 
 use std::collections::BTreeSet;
@@ -81,6 +82,23 @@ impl Maintain<'_> {
                 Err(e) => {
                     tracing::warn!(error = %e, "the repair check did not run; the next tick runs it")
                 }
+            }
+        }
+        match self.store.free_stopped_writers(now).await {
+            Ok(writers) => {
+                for (writer, freed) in writers {
+                    match freed {
+                        Ok(numbers) => {
+                            tracing::info!(%writer, numbers, "open epoch numbers of a stopped writer released");
+                        }
+                        Err(e) => {
+                            tracing::warn!(%writer, error = %e, "the open epoch numbers of a writer were not released; the next tick tries again");
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
             }
         }
         let evaluation = match self.evaluate(now).await {

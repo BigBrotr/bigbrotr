@@ -800,8 +800,8 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
 }
 
 // alerts::a_migrate_holds_the_alerts. Property: while a `migrate` is announced, a tick of maintain and its clean stop
-// write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job` and the repair checkpoint stay as they
-// were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
+// write the `role_status` row and nothing else (`alert_state`, `disk_day`, `job`, the epoch number of a stopped import
+// and the repair checkpoint stay as they were, also on a new UTC day, at the first sight of a backup target and after a start of the host, and the record
 // tables keep their engine refusal), and send no post and no heartbeat: not for `DiskLow` that ends, not for
 // `RepeatedBodies` that starts, not for the paused collect whose row gets old. After it, maintain ticks before collect,
 // on the old row: it posts nothing yet. With the first tick of collect each change that still holds is posted once and
@@ -826,6 +826,7 @@ async fn migrate_under(replaced: bool) {
         let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
                    UNION ALL SELECT 'disk_day ' || t::text FROM disk_day t \
                    UNION ALL SELECT 'job ' || t::text FROM job t \
+                   UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t \
                    UNION ALL SELECT 'marked_day ' || t::text FROM marked_day t ORDER BY 1";
         let rows = pg.query(sql, &[]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect()
@@ -855,6 +856,8 @@ async fn migrate_under(replaced: bool) {
     assert_eq!(firing(&db).await, ["DiskLow"]);
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     answered(&mut m).await;
+    let stopped = "INSERT INTO open_epoch VALUES (11, 'import:1')";
+    pg.batch_execute(stopped).await.unwrap();
     let before = written().await;
     assert_eq!((of(&before, "disk_day"), of(&before, "job")), (1, 0));
     let beaten = m.courier.heartbeat_row();
@@ -928,6 +931,7 @@ async fn migrate_under(replaced: bool) {
     let rows = written().await;
     assert_eq!(of(&rows, "disk_day"), 2);
     assert!(of(&rows, "job") > 0);
+    assert_eq!(of(&rows, "open_epoch"), 0);
     let r = stored_row(&db, "DiskLow").await;
     assert_eq!(
         (r.since, r.resolved_at),
@@ -1208,5 +1212,167 @@ async fn seen_on_no_other_ends() {
         let r = tick(&mut m, Some(0.61), 30, true).await;
         assert_eq!(r.0, state, "after the block of {url:?}");
     }
+    unlock(m).await;
+}
+
+/// The lines of the log that this thread wrote since the last call, at `info` and above; the first call sets the
+/// subscriber of the process. A test here runs on one thread, so they are the lines of its ticks.
+fn log_lines() -> Vec<String> {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::sync::Once;
+
+    thread_local!(static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) });
+    struct ThreadLog;
+    impl Write for ThreadLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            LOG.with_borrow_mut(|log| log.write(bytes))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(|| ThreadLog);
+        tracing::subscriber::set_global_default(subscriber.finish()).unwrap();
+    });
+    let log = String::from_utf8(LOG.take()).unwrap();
+    log.lines().map(str::to_owned).collect()
+}
+
+/// The `open_epoch` rows by number, and the token of the collect fence.
+async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
+    let pg = db.postgres();
+    let open = pg
+        .query("SELECT epoch, writer FROM open_epoch ORDER BY epoch", &[])
+        .await
+        .unwrap();
+    let token = pg
+        .query_one("SELECT token::text FROM collect_fence", &[])
+        .await
+        .unwrap();
+    let open = open.iter().map(|r| (r.get(0), r.get(1))).collect();
+    (open, token.get(0))
+}
+
+// maintain::tick_frees_stopped_imports. Property: with open rows of two stopped imports (one twice, one whose job is
+// done) and of one that runs, one tick deletes the rows of the stopped ones, logs one line for each of them, and leaves
+// the row of the running one; the next tick logs none. Source of truth: the rows planted here, `open_epoch` by SQL, the
+// lines of the log.
+#[tokio::test]
+async fn tick_frees_stopped_imports() {
+    let db = TempDb::new().await;
+    let running = db.store().import(3.try_into().unwrap()).await.unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:1'), (12, 'import:3'), (13, 'import:2'), (14, 'import:1'); \
+             INSERT INTO job (name, state) VALUES ('import:1', 'running'), ('import:2', 'done')",
+        )
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let released = || -> Vec<String> {
+        let mut lines = log_lines();
+        lines.retain(|l| l.contains("released"));
+        lines
+    };
+    released();
+    m.tick(at(NOW)).await;
+    let (open, _) = open_and_token(&db).await;
+    assert_eq!(open, [(12, "import:3".to_owned())]);
+    let lines = released();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].ends_with("writer=import:1 numbers=2"), "{lines:?}");
+    assert!(lines[1].ends_with("writer=import:2 numbers=1"), "{lines:?}");
+    m.tick(at(NOW + 10_000)).await;
+    assert_eq!(released(), Vec::<String>::new());
+    assert_eq!(open_and_token(&db).await.0, open);
+    running.finish().await.unwrap();
+    unlock(m).await;
+}
+
+/// The key of the collect lock, "bbcollec" (docs/spec/data.md#postgresql).
+const COLLECT: &str = "x'6262636f6c6c6563'::bigint";
+
+/// Whether another session can take the collect lock now.
+async fn collect_is_free(db: &TempDb) -> bool {
+    db.postgres().query_one(
+        &format!(
+            "SELECT CASE WHEN pg_try_advisory_lock({COLLECT}) THEN pg_advisory_unlock({COLLECT}) ELSE false END"
+        ),
+        &[],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+// maintain::tick_frees_a_dead_collect. Property: an open row of `collect` stays, and the fence token with it, while a
+// session holds the collect lock, or while the heartbeat of collect is at most 10 min old. With the lock free and a
+// heartbeat 11 min old, in a `governor` row that is new, one tick deletes the row and replaces the token, and the writer
+// that had lost its session ends with `collect-fenced` at its next take of the lock. A database with no `governor` row
+// has no heartbeat, so its row goes too. Source of truth: the heartbeats and the row written here, `open_epoch` and
+// `collect_fence` by SQL, docs/spec/flow.md#epoch-number, rule 3.
+#[tokio::test]
+async fn tick_frees_a_dead_collect() {
+    const MINUTE: i64 = 60_000;
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut writer = db.store().collect_writer(lock).await.unwrap();
+    let open = "INSERT INTO open_epoch VALUES (21, 'collect')";
+    db.postgres().batch_execute(open).await.unwrap();
+    let held = open_and_token(&db).await;
+    assert_eq!(held.0, [(21, "collect".to_owned())]);
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let mut now = NOW;
+    let mut tick = async |heartbeat_age: i64| {
+        now += 10_000;
+        row::upsert(db.postgres(), &collect(now, now - heartbeat_age))
+            .await
+            .unwrap();
+        m.tick(at(now)).await;
+        open_and_token(&db).await
+    };
+    assert_eq!(tick(11 * MINUTE).await, held);
+
+    db.postgres()
+        .batch_execute(&format!(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND ((classid::bigint << 32) | objid::bigint) = {COLLECT}"
+        ))
+        .await
+        .unwrap();
+    while !collect_is_free(&db).await {}
+    assert_eq!(tick(MINUTE).await, held);
+    assert_eq!(tick(10 * MINUTE).await, held);
+    let (none, token) = tick(11 * MINUTE).await;
+    assert_eq!(none, []);
+    assert_ne!(token, held.1);
+
+    let mut epoch = testkit::epoch(21);
+    testkit::seal(&mut epoch, NOW, NOW);
+    // The first request can still go to the connection that ended.
+    let ended = match writer.commit(&epoch).await {
+        Err(bigbrotr_store::Error::Postgres { .. }) => writer.commit(&epoch).await,
+        answer => answer,
+    };
+    let ended = ended.unwrap_err();
+    assert_eq!(
+        crate::store_problem(&ended).kind,
+        "/docs/problems#collect-fenced"
+    );
+
+    db.postgres()
+        .batch_execute(&format!("DELETE FROM governor; {open}"))
+        .await
+        .unwrap();
+    m.tick(at(now + 10_000)).await;
+    let (none, last) = open_and_token(&db).await;
+    assert_eq!(none, []);
+    assert_ne!(last, token);
     unlock(m).await;
 }

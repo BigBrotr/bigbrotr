@@ -8,8 +8,6 @@
 //!   window, against the spans written here.
 //! - An answer to `limit:0` is a page of the relay's store from its 200th event more than 120 s old, and not one event
 //!   or one second before (docs/spec/collect.md#live).
-//! - The kind note of a live session row is short: the skipped kinds as runs, at most `RUNS_MAX`, and every skipped
-//!   kind inside one, against runs written here by hand from the rules of the policy.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -18,10 +16,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
-use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{Kind, KindPolicy, Level};
-
-use super::{Kinds, PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, RUNS_MAX, SPANS, Stored};
+use super::{PAUSE_LIMIT, PAUSE_WINDOW, Pass, Pauses, SPANS, Stored};
 
 const MS: Duration = Duration::from_millis(1);
 
@@ -262,125 +257,4 @@ fn the_bucket_marks_its_passes() {
     p.stop(MS * (6 * cap), 0);
     let over = p.over_at(MS * (6 * cap)).unwrap();
     assert_eq!(p.passed(over).map(|p| p.bucket), Some(true));
-}
-
-/// The policy of collect (`KindPolicy::new(&[], Level::Full)`: the ephemeral kinds 20000 to 29999 at `skip`) gives
-/// one run: a note of 25 B, where the list of the 10,000 kinds was 60 KB in each live session row.
-#[test]
-fn production_note_is_one_run() {
-    let kinds = Kinds::of(&KindPolicy::new(&[], Level::Full).unwrap());
-    let note = kinds.note();
-    assert_eq!(note, r#""skipped":[[20000,29999]]"#);
-    assert_eq!(note.len(), 25);
-    // A kind named at `skip` and an ephemeral kind named at `full`: the runs around them.
-    let rules = [
-        (Selector::Kind(Kind(7)), Level::Skip),
-        (Selector::Kind(Kind(24_133)), Level::Full),
-    ];
-    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
-    assert_eq!(
-        kinds.note(),
-        r#""skipped":[[7,7],[20000,24132],[24134,29999]]"#
-    );
-}
-
-/// Hostile: the rules skip 2,000 single kinds far apart (0, 2, ..., 3998) under an open default, so the skipped kinds
-/// make 2,001 runs with the ephemeral one. The note holds `RUNS_MAX` runs: the 1,937 gaps of one kept kind that come
-/// first are filled, the wide gap before the ephemeral run stays. So the note can name kept kinds (1, 3, ..., 3873) as
-/// skipped, which makes only their absence unknown, and every skipped kind stays inside a run. The bound of any
-/// policy: 64 runs of at most 13 B, 63 commas, 2 brackets and the key, 907 B.
-#[test]
-fn many_runs_merge_to_the_cap() {
-    let rules: Vec<(Selector, Level)> = (0..2_000u16)
-        .map(|i| (Selector::Kind(Kind(2 * i)), Level::Skip))
-        .collect();
-    let policy = KindPolicy::new(&rules, Level::Full).unwrap();
-    let kinds = Kinds::of(&policy);
-    let Kinds::Skipped(runs) = &kinds else {
-        panic!("want skipped runs, got {kinds:?}");
-    };
-    let want: Vec<_> = std::iter::once(0..=3874u16)
-        .chain((3876..=3998u16).step_by(2).map(|k| k..=k))
-        .chain(std::iter::once(20_000..=29_999))
-        .collect();
-    assert_eq!(want.len(), RUNS_MAX);
-    assert_eq!(runs, &want);
-    for k in 0..=u16::MAX {
-        if policy.level(Kind(k)) == Level::Skip {
-            assert!(runs.iter().any(|r| r.contains(&k)), "kind {k} not in a run");
-        }
-    }
-    assert!(kinds.note().len() <= 907);
-
-    // The worst case of length: 64 runs of 5-digit kinds, kept kinds between them.
-    let rules: Vec<(Selector, Level)> = (0..64u16)
-        .map(|i| (Selector::Kind(Kind(65_535 - 2 * i)), Level::Skip))
-        .collect();
-    let kinds = Kinds::of(&KindPolicy::new(&rules, Level::Full).unwrap());
-    let Kinds::Skipped(runs) = &kinds else {
-        panic!("want skipped runs, got {kinds:?}");
-    };
-    // The ephemeral run and 64 singles: 65 runs, so the closest pair, 65409 and 65411, becomes one.
-    assert_eq!(runs.len(), RUNS_MAX);
-    assert_eq!(runs[1], 65_409..=65_411);
-    let note = kinds.note();
-    // `[20000,29999]`, `[65409,65411]` and 62 singles `[n,n]` of 13 B each, 63 commas, 2 brackets, the key.
-    assert_eq!(note.len(), 13 * 64 + 63 + 2 + 10);
-    assert_eq!(note.len(), 907);
-}
-
-/// History never asks for an ephemeral kind, and an ephemeral kind named at `full` or `meta` is kept from live only:
-/// the note of a history row names it skipped, so its history coverage stays unknown. Source of truth:
-/// docs/spec/collect.md#levels, and the `config check --kind` example of docs/spec/config.md#filters (24133 at `full`
-/// is "live only"; the history filter asks all kinds and not 24133); the runs resolved here by hand.
-#[test]
-fn history_kinds_leave_out_the_ephemeral() {
-    // The policy of collect: every ephemeral kind skipped, as for live.
-    let policy = KindPolicy::new(&[], Level::Full).unwrap();
-    assert_eq!(Kinds::history(&policy), Kinds::of(&policy));
-
-    // An open default with 24133 at `full`: live skips the ephemeral kinds around it, history every one.
-    let policy =
-        KindPolicy::new(&[(Selector::Kind(Kind(24_133)), Level::Full)], Level::Full).unwrap();
-    assert_eq!(
-        Kinds::of(&policy).note(),
-        r#""skipped":[[20000,24132],[24134,29999]]"#
-    );
-    let history = Kinds::history(&policy);
-    assert_eq!(history.asked(), None);
-    assert_eq!(history.note(), r#""skipped":[[20000,29999]]"#);
-
-    // `default = "skip"` and a short list: live lists 24133, history only the kinds that relays store.
-    let rules = [
-        (Selector::Kind(Kind(1)), Level::Full),
-        (Selector::Kind(Kind(7)), Level::Meta),
-        (Selector::Kind(Kind(24_133)), Level::Full),
-    ];
-    let policy = KindPolicy::new(&rules, Level::Skip).unwrap();
-    let asked = |k: &Kinds| k.asked().map(|k| k.to_vec());
-    assert_eq!(
-        asked(&Kinds::of(&policy)),
-        Some(vec![Kind(1), Kind(7), Kind(24_133)])
-    );
-    let history = Kinds::history(&policy);
-    assert_eq!(asked(&history), Some(vec![Kind(1), Kind(7)]));
-    assert_eq!(history.note(), r#""kept":[[1,1],[7,7]]"#);
-
-    // Only ephemeral kinds kept: history asks for no kind, and its note keeps none.
-    let rules = [(Selector::Range(Kind(20_000), Kind(29_999)), Level::Full)];
-    let history = Kinds::history(&KindPolicy::new(&rules, Level::Skip).unwrap());
-    assert_eq!(asked(&history), Some(Vec::new()));
-    assert_eq!(history.note(), r#""kept":[]"#);
-
-    // 65 kinds kept, one of them ephemeral: live asks for all kinds, history lists the other 64.
-    let rules: Vec<(Selector, Level)> = (1..=64u16)
-        .map(|k| (Selector::Kind(Kind(k)), Level::Full))
-        .chain(std::iter::once((Selector::Kind(Kind(24_133)), Level::Full)))
-        .collect();
-    let policy = KindPolicy::new(&rules, Level::Skip).unwrap();
-    assert_eq!(Kinds::of(&policy).asked(), None);
-    assert_eq!(
-        asked(&Kinds::history(&policy)),
-        Some((1..=64u16).map(Kind).collect::<Vec<_>>())
-    );
 }

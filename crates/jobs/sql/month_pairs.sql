@@ -1,0 +1,10 @@
+-- The (event, relay) pairs per month of created_at, as partition value, with an insert day up to {d}, and those up to
+-- the last run of the month: the insert day at its place in {runs}, 0 for a month that {months} lacks
+-- (docs/spec/statistics.md#monthly-hold). A pair of a removed month that came again counts: the month got it.
+SELECT multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day)) AS m,
+       sum(n + readded) AS pairs,
+       sumIf(n + readded, ins <= {runs:Array(UInt16)}[indexOf({months:Array(UInt32)}, m)]) AS at_run
+FROM relay_day FINAL
+WHERE ins <= {d:UInt16}
+GROUP BY m
+ORDER BY m
