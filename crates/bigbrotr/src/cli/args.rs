@@ -419,6 +419,29 @@ fn parse_version(text: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    // Property: a day and a month start at their first second and end at their last; a duration and an instant are one
+    // second at both ends. Source of truth: docs/spec/api.md#time-values, and `date -u -d <time> +%s` of GNU coreutils:
+    // 2026-11-01T00:00:00Z is 1793491200, 2026-11-30T00:00:00Z 1795996800, 2026-11-30T23:59:59Z 1796083199.
+    #[test]
+    fn time_bounds() {
+        let bounds = |t: Time| {
+            (
+                t.first_second(1_796_083_199_999),
+                t.last_second(1_796_083_199_999),
+            )
+        };
+        let month = Date::parse_month("2026-11").map(Time::Month);
+        assert_eq!(month.map(bounds), Some((1_793_491_200, 1_796_083_199)));
+        let day = Date::parse_day("2026-11-30").map(Time::Day);
+        assert_eq!(day.map(bounds), Some((1_795_996_800, 1_796_083_199)));
+        let back = bounds(Time::Back { hours: 24 });
+        assert_eq!(back, (1_795_996_799, 1_795_996_799));
+        let instant = Time::Instant {
+            ms: 1_795_874_591_250,
+        };
+        assert_eq!(bounds(instant), (1_795_874_591, 1_795_874_591));
+    }
+
     // Property: each time form of the grammar parses to its value, and every other text is refused. Source of truth:
     // docs/spec/cli.md#grammar, #event (`--at`) and docs/spec/api.md#time-values (`--arrived-since`); the instant
     // 2027-05-14T09:41:12.104Z is 1810287672104 ms, from `date -u -d 2027-05-14T09:41:12Z +%s` = 1810287672 of GNU
