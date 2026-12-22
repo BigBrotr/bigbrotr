@@ -251,7 +251,7 @@ events    ███████▁▁▁▁▁▁▁▁▁  71,204,118 / 167,425
 {"ts":"2027-05-13T04:12:10Z","level":"info","msg":"progress","phase":"events","done":71204118,"total":167425709,"rate_per_s":3912}
 ```
 
-Error messages have one form: what (one sentence, with the exact object), why (the numbers), ways forward (whole commands to copy, the most likely first), the final state ("Nothing was changed.", "nothing was deleted"). An engine that does not answer is named with its address, without a password, and the cause in words; an engine that answers and refuses a statement (a limit, a missing grant) is another problem, `store-refused`, with the text of the engine and no hint to look at the container ([Errors under stress](#errors)). In JSON each error is a `bigbrotr.problem/1` document whose `type` is stable (`store-unavailable`), the same field and values as an API error ([api.md#errors](api.md#errors)).
+Error messages have one form: what (one sentence, with the exact object), why (the numbers), ways forward (whole commands to copy, the most likely first), the final state ("Nothing was changed.", "nothing was deleted"). An engine that does not answer is named with its address, without a password, and the cause in words; an engine that answers and refuses a statement (a limit, a missing grant) is another problem, with no hint to look at the container ([Errors under stress](#errors) gives its type). In JSON each error is a `bigbrotr.problem/1` document whose `type` is stable (`store-unavailable`), the same field and values as an API error ([api.md#errors](api.md#errors)).
 
 Release: v0.1
 
@@ -1805,7 +1805,16 @@ $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305
  "fix":["docker compose ps clickhouse","docker compose logs clickhouse --tail 50","bigbrotr doctor"]}
 ```
 
-An engine that answers and refuses a statement is another problem. A limit of the reader profile, a memory limit or a missing grant is not "ClickHouse does not answer": the type is `store-refused`, the text is the engine's, and no way forward looks at the container:
+An engine that answers and refuses a statement is another problem than "ClickHouse does not answer", and no way forward looks at the container. Its type says what helps:
+
+- **`query-too-broad`, 422, exit 2:** a read of the query core over the rows, the time or the memory of one query. The same read fails again, and a narrower one fits ([api.md#budget](api.md#budget)).
+- **`store-refused`, 503, exit 1:** a read of the core over the memory that all the queries of its user or of the server share, and a statement of a command that does not read through the core (`doctor`) over any limit. The text is the engine's, and the same statement can pass later.
+- **`store-privilege`, 403, exit 2:** a missing grant. The way forward is `bigbrotr migrate`.
+- **`sql-failed`, 422, exit 1:** the statement of `bigbrotr sql`, for each of these causes ([SQL](#sql)).
+
+The type `store-refused` comes with #2435; until then these cases are `store-unavailable`, with the same status and exit code. `event` and `relay` read through the core from #702 on; until then a limit of one query is for them what it is for `doctor`.
+
+A statement of `doctor` over the memory that other reads share:
 
 ```
 $ bigbrotr doctor
@@ -1821,7 +1830,7 @@ $ echo $?
 1
 ```
 
-Tests: `errors::engine_down_names_address_and_cause` (a closed port: the address without its password, `connection refused`, three tries in 6 s of an injected clock, the three ways forward), `errors::engine_refusal_is_store_refused` (a statement over a memory limit of 1 MiB: type `store-refused`, the code of the engine, exit 1, no `docker compose ps` line).
+Tests: `errors::engine_down_names_address_and_cause` (a closed port: the address without its password, `connection refused`, three tries in 6 s of an injected clock, the three ways forward), `errors::engine_refusal_is_store_refused` (a statement of `doctor` over a memory limit of 1 MiB: type `store-refused`, the code of the engine, exit 1, no `docker compose ps` line).
 
 Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the live sessions at the instant reading stopped, so coverage never claims the gap; when ClickHouse answers, each relay asks its gap as `req` from that instant minus 120 s, or from the start of an older gap that no recovery answered ([collect.md#live](collect.md#live)). No acknowledged epoch is lost.
 

@@ -629,8 +629,8 @@ async fn doors_have_the_budget() {
 // Property: a read that a limit of its ClickHouse user stops, by rows, by time or by the memory of one query, is
 // `422 query-too-broad`, exit 2. The scan names the limits of SQL, has no `budget`, and asks for a later `since`; a
 // door with a budget, a lookup or a page of events, gives its budget. Over the memory of all the queries of the user
-// together the read is no broader than before: `503 store-unavailable`, exit 1. Source of truth: docs/spec/api.md#budget
-// and #errors; the limits are settings of this reader, set here.
+// together the read is no broader than before: 503, exit 1, with the type `store-unavailable` until #2435. Source of
+// truth: docs/spec/api.md#budget and docs/spec/cli.md#errors; the limits are settings of this reader, set here.
 #[tokio::test]
 async fn read_over_a_limit_of_its_user() {
     let db = database().await;
