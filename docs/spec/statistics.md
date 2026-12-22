@@ -359,7 +359,6 @@ Four tables need the whole set of relays of each event of a month, so one job bu
 
 - It runs for month M on the first closed day after M ends.
 - <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
-- The two overflow partitions of `mon` (0: every `created_at` before 2020-01-01; 1: every one from 2040-01-01, [data.md#conventions](data.md#conventions)) are two months of the job, each taken as ended. In a table that holds the month as a `Date` their rows have the `mon_date` values `1970-01-01` and `2040-01-01`.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
 - It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)). Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
@@ -742,7 +741,7 @@ WHERE toStartOfMonth(day) IN (SELECT DISTINCT toStartOfMonth(toDate(toDateTime(l
 GROUP BY start;                          -- the same for 'day' (start = day) and 'week' (start = toMonday(day))
 ```
 
-An author is active on day D when it has a stored event with `created_at` on D that is not a kind 1059 gift wrap: every key in `author_day` is an author ([README.md#vocabulary](README.md#vocabulary)), and no gift-wrap key is. Why: NIP-59 signs each wrap with a fresh random key, and one NIP-17 message makes two or more wraps. On the test corpus the monthly active keys of April 2026 are 2,141,660 with the kind 1059 events and 302,262 authors without them (measured with DuckDB), so a count with the wraps is 7.1 times the authors. The active-authors document carries `gift_wrap_keys`, the keys whose every stored event is kind 1059, from `author_kind` ([#author-kind](#author-kind)).
+An author is active on day D when it has a stored event with `created_at` on D that is not a kind 1059 gift wrap: every key in `author_day` is an author ([README.md#vocabulary](README.md#vocabulary)), and no gift-wrap key is. Why: NIP-59 signs each wrap with a fresh random key, and one NIP-17 message makes two or more wraps. On the test corpus the monthly active keys of April 2026 are 2,141,660 with the kind 1059 events and 302,262 authors without them (measured with DuckDB), so a count with the wraps is 7.1 times the authors. The active-authors document carries `gift_wrap_keys`, the keys whose every stored event is kind 1059: it reads the count from `author_dist` ([#author-dist](#author-dist)), which is computed at each month end, so the count is as of the last month end and not of the cut of the answer.
 
 Questions: q-74, q-75 (retention cohorts: entry by the first `created_at` of the author from `author_kind`, activity from `author_day`, one axis). Needs: any level, any provenance. Measured `author_day`: 274 MB, 8 B per row, with the kind 1059 rows (measured on the earlier definition); without them 25,751,235 rows of (day, key) in place of 34,327,850 (measured with DuckDB on the test corpus), about 206 MB (estimate at 8 B per row); 0.47 s per day; DAU of a month 5 ms (direct 88 ms); MAU over all months 0.60 s (direct 1.07 s) (times measured on the earlier definition). `pk8` collisions at 16.1 M authors: about 7.0 × 10⁻⁶ pairs (estimate). `active_authors` exists because MAU computed with `uniqExact` at read time slowed the writer at 32 clients (measured); a read of `active_authors` is one row. Neither table keeps `ins`, so active authors at an earlier cut cannot be computed again (a late event adds an author to an old day for ever): a request with `as_of` gets `422 invalid-filter`, and a SQL recipe gives the number at a cut from the record ([api.md#cut](api.md#cut)).
 
@@ -1461,7 +1460,7 @@ Release: v0.4 (`size`, `hour`, `level`); v0.8 (the tag and content facets)
 
 ```sql
 CREATE TABLE bigbrotr.author_volume_month (
-  month   Date,                    -- mon_date of the month
+  month   Date,                    -- the first day of the month; the two overflow values of mon have no row
   scope   Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4),
   kind    UInt16,                  -- scope kind: the kind; else 0
   label   LowCardinality(String),  -- scope family or nip: its name in the kind registry (data.md#kind-registry); else ''
@@ -1490,7 +1489,7 @@ SETTINGS optimize_aggregation_in_order = 1;
 
 -- step 2: one row per group and bucket, in the order of the working table
 -- {kinds}, {nips}, {families}: three arrays of equal length, the rows of bigbrotr.kinds (data.md#kind-registry)
--- {m}: the mon_date of M
+-- {m}: the first day of M
 INSERT INTO bigbrotr.author_volume_month_next
 WITH a AS (SELECT groupArray((kind, n)) AS ks, sum(n) AS total,
                   sumMap([transform(kind, {kinds}, {nips}, '')], [n]) AS ns,
@@ -1512,7 +1511,7 @@ SETTINGS optimize_aggregation_in_order = 1;
 
 People, not volume: how many authors signed an event of a kind, of a NIP, of a family or of any kind in a month, how the events are spread over them, and how many authors did nothing else. An author is counted once per group, so the row of a family or a NIP is the union of its kinds and not their sum. Kind 1059 is left out, so every key is an author ([README.md#vocabulary](README.md#vocabulary)); the gift wraps of a month are in `kind_day`. The family and the NIP of a kind come from the kind registry ([data.md#kind-registry](data.md#kind-registry)).
 
-Built by the monthly job ([#monthly](#monthly)), with its partition replace. It cannot be cut by `created_at`: a slice would cut the events of one author. So step 1 reads the month once in the order of the `events` key, where the events of one author and kind lie together, and holds one group at a time; a month above K events is read in ranges of `kind`, the first column of the key ([#slices](#slices)). Step 2 reads the working table in its order, one author at a time, and keeps per group only its counts and its 1,000 largest values. The working table is truncated at the start and at the end of a run, with the drop settings of [data.md#drop-limits](data.md#drop-limits). <a id="author-volume-rerun"></a>The re-run rule of this table reads events, not pairs: a month runs again when its last run is at least 30 days old and `kind_day` shows at least 1% more events of the month since then, so the table is kept also with provenance `off`. A release that moves a kind to another family or NIP runs again the months in which `kind_day` has events of that kind, whatever their last run.
+Built by the monthly job ([#monthly](#monthly)), with its partition replace, for the months 2020-01 to 2039-12. The two overflow values of `mon` have no row: a bucket that spans years is not a month ([data.md#conventions](data.md#conventions)), and a number named "per month" for it would claim more than was observed. The authors of events with such a `created_at` stay counted where a day is the grain (`author_day`, `kind_day`). It cannot be cut by `created_at`: a slice would cut the events of one author. So step 1 reads the month once in the order of the `events` key, where the events of one author and kind lie together, and holds one group at a time; a month above K events is read in ranges of `kind`, the first column of the key ([#slices](#slices)). Step 2 reads the working table in its order, one author at a time, and keeps per group only its counts and its 1,000 largest values. The working table is truncated at the start and at the end of a run, with the drop settings of [data.md#drop-limits](data.md#drop-limits). <a id="author-volume-rerun"></a>The re-run rule of this table reads events, not pairs: a month runs again when its last run is at least 30 days old and `kind_day` shows at least 1% more events of the month since then, so the table is kept also with provenance `off`. A release that moves a kind to another family or NIP runs again the months in which `kind_day` has events of that kind, whatever their last run.
 
 The view gives `top10`, `top100` and `top1000` as the sums of the first 10, 100 and 1,000 values of `top`, and each bucket as its two bounds, `events_min` and `events_max`. The reads: the share of the most active authors is `top10 / events` and so on (q-80, with its time dimension); "authors that wrote a note" is the row of kind 1 with `b = 0`; "authors that only reacted" is `in_no_other` of the family of the reactions; the authors with one event of a kind are the row `b = 1`.
 
@@ -1625,7 +1624,7 @@ The distributions over the authors of the record: one row per metric and value, 
 | `mutual` | `1`: the edges of `follows` that have their reverse edge; `0`: the others | v0.10 |
 | `muted_by`, `reports_recd` | as `followers`, over the keys of `mutes` and of `author_counts` | v0.10 |
 
-The row `events` 1 is "authors with one stored event", which a total of authors is read with: 12.3 M of the 16.1 M authors of the test corpus (measured, [#author-kind](#author-kind)). The table reads `author_kind` and `author_relay`, which hold the months still in the record: after a `prune` or `keep` it covers those months only, as the entity tables of [#rebuild](#rebuild) step 5, and its view says "since <oldest kept month>".
+The row `gift_wrap_keys` is the count that the active-authors document carries ([#author-day](#author-day)). The row `events` 1 is "authors with one stored event", which a total of authors is read with: 12.3 M of the 16.1 M authors of the test corpus (measured, [#author-kind](#author-kind)). The table reads `author_kind` and `author_relay`, which hold the months still in the record: after a `prune` or `keep` it covers those months only, as the entity tables of [#rebuild](#rebuild) step 5, and its view says "since <oldest kept month>".
 
 A whole table in 256 chunks by the first byte of the key, as `follows` ([#follows](#follows)): each statement reads its range in the order of the input key, and the view sums the chunks. It runs at each month end ([#monthly-whole](#monthly-whole)) and keeps only its latest state. The graph metrics of v0.10 read `follows`, `mutes`, `current` and `author_counts` the same way; `mutual` counts each pair of keys once in a `GROUP BY` of the two keys in byte order, which goes to disk above the limit of a job ([#limits](#limits)). The table holds counts of keys, never a key.
 
@@ -1638,7 +1637,7 @@ Release: v0.4 (the metrics of `author_kind` and `author_relay`); v0.10 (the grap
 
 ```sql
 CREATE TABLE bigbrotr.holder_month (
-  month    Date,                   -- mon_date of the month
+  month    Date,                   -- the first day of the month; the two overflow values of mon have no row
   dim      LowCardinality(String), -- rank, cover, no_other_host, no_other_network (v0.4); the census dims (v0.5)
   key      String,                 -- rank, cover: the relay id; no_other_*: the value of the group
   position UInt32,                 -- rank, cover: the place of the relay by its events of the month, 1 = the most; else 0
@@ -1652,7 +1651,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'der
 
 -- one slice [{a}, {b}] of month M (monthly job): each event once, by a property of the set of relays seen holding it
 -- {ids}, {places}, {hosts}, {nets}: four arrays of equal length from the rank rows of the run and from relays:
--- the canonical relays with an event of M, the place of each, its host id and its network number; {m}: the mon_date of M
+-- the canonical relays with an event of M, the place of each, its host id and its network number; {m}: the first day of M
 INSERT INTO bigbrotr.holder_month_next
 SELECT {m}, d.1 AS dim, d.2 AS key, d.3 AS position, count(), countIf(kind = 1), countIf(k = 1), {d}
 FROM (
@@ -1679,7 +1678,7 @@ SETTINGS optimize_aggregation_in_order = 1;
 INSERT INTO bigbrotr.holder_month_next
 SELECT {m}, 'rank', toString(relay), toUInt32(row_number() OVER (ORDER BY events DESC, relay)), events, 0, 0, {d}
 FROM (SELECT relay, sum(n) AS events FROM bigbrotr.relay_day FINAL
-      WHERE mon_date(day) = {m} AND ins <= {d} GROUP BY relay HAVING events > 0);
+      WHERE toStartOfMonth(day) = {m} AND ins <= {d} GROUP BY relay HAVING events > 0);
 ```
 
 For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim, so the slices add up.
@@ -1691,7 +1690,7 @@ For each event of a month, one fact about the set of relays that were seen holdi
 
 The names say what this installation saw: "seen on no other host", never "would be lost". The limits of "seen only here" hold for every `no_other_*` row ([#seen-only-here](#seen-only-here)). The restricted kinds are left out of every dim but `rank`.
 
-Built by the monthly job from the slices of `seen_only_here` ([#monthly](#monthly)). Both `GROUP BY` follow the order of the `sightings` key, and every state has a fixed size (a count, a minimum, a maximum), so the memory of a slice does not follow its rows. `bb.holder_month` sums the slices and adds the kind-less coverage of M; `bb.relay_cover` gives the `cover` rows with the relay, the events of the relay and the cumulative share. The table keeps only its latest state per month.
+Built by the monthly job from the slices of `seen_only_here` ([#monthly](#monthly)), for the months 2020-01 to 2039-12: the two overflow values of `mon` have no row, as in `author_volume_month` ([#author-volume-month](#author-volume-month)). Both `GROUP BY` follow the order of the `sightings` key, and every state has a fixed size (a count, a minimum, a maximum), so the memory of a slice does not follow its rows. `bb.holder_month` sums the slices and adds the kind-less coverage of M; `bb.relay_cover` gives the `cover` rows with the relay, the events of the relay and the cumulative share. The table keeps only its latest state per month.
 
 Questions: q-112 (`cover`), q-114 (`no_other_*`), q-104, q-115 (the share of the largest relays, from the `rank` rows). Needs: provenance `all`; the census of v0.5 for its dims. Measured, month 2026-03 of the whole test corpus (210,230,949 address sightings; own engine, 4 threads, a memory limit of 0.80 GB, one slice, address rows with no relay map): 26.3 s, a peak of 584 MiB, 9.40 GiB read; 1,510 rows, 35 KiB.
 
@@ -2918,7 +2917,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-71 | Overlap, Jaccard, containment, distinct content groups | `overlap` | v0.4 |
 | q-72 | Relays that also hold the events of R | `overlap` (containment of R in each relay); outside the top 1,000, the direct pair count for R (about 1 s) | v0.4 |
 | q-73 | Events per day by kind and class | `kind_day` (20 ms for 90 days) | v0.4 |
-| q-74 | Active authors per day, week, month; gift-wrap keys apart | `active_authors`, `author_day`; `author_kind` for the gift-wrap keys (`author_dist` holds their count at each month end) | v0.4 |
+| q-74 | Active authors per day, week, month; gift-wrap keys apart | `active_authors`, `author_day`; the gift-wrap keys from `author_dist`, as of the last month end | v0.4 |
 | q-75 | New authors by their first `created_at`, retention cohorts; new to this installation | `author_cohort` (`flow` `new`, `cohort`: q-111); new to this installation per insert month: `author_dist` (`first_ins`); SQL only for another cut: `author_kind` + `author_day` | v0.4 |
 | q-76 | New and unknown kinds per month | direct on `kind_day` (first month of each kind 16 ms) | v0.4 |
 | q-77 | Client usage | events that carry a `client` tag, by value: `facet_month`, `facet_day` (q-124) | v0.8 |
