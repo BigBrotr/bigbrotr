@@ -210,7 +210,7 @@ Release: v0.1 (0 to 3), v0.3 (4)
 
 By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 
-<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it:
+<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the progress lines of `#rebuild`, the stage table of `flow.md#status`) takes the shape in the pull request that changes its renderer:
 
 1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A long value is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
 2. **A mark has two places, and no other.** First on its line, after the label, when it is the state or the result of the whole line (`✓ engines …`, `collect   ● running`, `✗ cursors beyond acknowledged: …`). Last on its line, when it flags one value of that line: `!` and `✗` for a value past its threshold (`backup    s3 · last ok 31 h ago !`), `✓` for one fact that the line proves (`release   0.4.0 → 0.5.0 · the next release ✓`). A mark never stands in the middle of a line: a line with two facts to mark is two lines.
@@ -643,7 +643,7 @@ alerts    BackupLate since 2027-05-11 09:52 UTC · fix: bigbrotr backup run · b
 notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
 ```
 
-Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (`status_of_cli_md of `core/tests/doc.rs``).
+Built today: `v03-app-status-first-screen` replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
 
 ```
 $ ./bigbrotr status --json
@@ -1458,7 +1458,7 @@ Release: v0.5
 
 The installation uses up to three keys on the network ([security.md#secrets](security.md#secrets)): the `identity_key`, its one name (it answers NIP-42 when `[collect] auth = "on"`, and signs NIP-66 when publishing is on, both from v0.5); the `probe_key`, made only when the write probe is turned on; and the `nip85_key` (v0.10), a secret from which the NIP-85 service key of each view is derived, made only by `key new nip85` when NIP-85 publication is turned on ([nip85.md#service-key](nip85.md#service-key)). `init` writes the `identity_key` at v0.3, so the name exists, with its off-host copy, before any role uses it. Both are stable, never per session. Neither is the operator's personal key.
 
-Built today: `v03-app-ops-texts` replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples`).
+Built today: `v03-app-ops-texts` replaces the text below, which a gate test reads (`key::tests::texts_follow_the_spec_examples` and `key::tests::question_names_the_old_key`).
 
 ```
 $ ./bigbrotr key show                     # v0.3 and v0.4

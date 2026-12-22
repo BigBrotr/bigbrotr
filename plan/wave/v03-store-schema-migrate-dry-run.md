@@ -2,7 +2,7 @@ Title: migrate --dry-run replaces migrate --plan
 Type: Task
 Labels: critical
 Milestone: v0.3
-Lane: store-schema, app
+Lane: store-schema, app, deploy
 
 **Goal.** "Print the plan and apply nothing" has one flag name in every command: `--dry-run`.
 

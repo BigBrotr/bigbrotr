@@ -17,4 +17,4 @@ Depends on: #558
 - [ ] `metrics::build_and_verdict`: a scrape of collect has `bb_build_info{version="…",commit="…"} 1`; with a firing `BackupLate`, a scrape of maintain has `bb_verdict{state="warn"} 1` and `bb_verdict{state="ok"} 0`
 - [ ] `metrics::last_backup_time`: after a backup job that ended at T, `bb_jobs_backup_last_success_timestamp_seconds` is T in Unix seconds
 - [ ] `health::installation_follows_the_verdict` (real engines, injected clock): `ok` and `warn` exit 0 with no output; a collect row 31 s old exits 1 with `RoleDown` on stderr; PostgreSQL stopped exits 1
-- [ ] `texts::no_crate_prefix_in_a_metric`: no string of `crates/*/src`, `docs/spec` and `deploy/` holds `bb_bigbrotr_` or `bb_core_`
+- [ ] `metrics::no_crate_prefix`: no registry of `crates/*/src` has the prefix `bb_bigbrotr` or `bb_core` (`sub_registry_with_prefix`), no row of `docs/spec/flow.md#metrics` and no rule of the generated rules file has such a name, and the line `Built today:` of `flow.md#metrics` is gone
