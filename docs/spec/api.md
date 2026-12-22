@@ -1344,8 +1344,11 @@ Release: v0.3.
 Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password. Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
 ```sql
--- migrations/clickhouse/NNNN_reader.sql (v0.3). The password comes from the secret ch_reader at migrate time.
-CREATE SETTINGS PROFILE bb_reader SETTINGS
+-- migrations/clickhouse/0001_record.sql: the reader of v0.3. Each statement gives its object the definition of the
+-- file on a server that has another one (data.md#global-objects). The password comes from the secret ch_reader at
+-- migrate time.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader;
+ALTER SETTINGS PROFILE bb_reader SETTINGS
     readonly = 2,                              -- SELECT; SET only inside these constraints
     max_execution_time = 600 MIN 1 MAX 3600,   -- a session may raise it, up to one hour; 0 (no limit) is refused
     max_memory_usage = 4000000000 CONST,
@@ -1354,14 +1357,13 @@ CREATE SETTINGS PROFILE bb_reader SETTINGS
     use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,
     workload = 'reads_operator' CONST;
-CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY '…' SETTINGS PROFILE bb_reader;
+CREATE USER IF NOT EXISTS reader IDENTIFIED WITH sha256_password BY '…';
 ALTER USER reader IDENTIFIED WITH sha256_password BY '…';   -- a reader that was there keeps no other password
 GRANT SELECT ON bigbrotr.* TO reader;
 GRANT SELECT ON bb.* TO reader;
 GRANT dictGet ON bigbrotr.canon TO reader;   -- the relay map that every read applies (data.md#canonical)
 
--- migrations/clickhouse/NNNN_reader_modes.sql (v0.3, after NNNN_reader): a profile of its own, because
--- NNNN_reader sets the whole of bb_reader at each run (#overflow)
+-- the overflow modes, in a profile of their own (#overflow)
 CREATE SETTINGS PROFILE IF NOT EXISTS bb_reader_modes;
 ALTER SETTINGS PROFILE bb_reader_modes SETTINGS
     read_overflow_mode = 'throw' CONST,        -- every *_overflow_mode of 26.8: a limit fails the query (#overflow)
@@ -1379,15 +1381,16 @@ ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
 
 -- the CPU share of every read: writes first, reads take at most half the cores,
 -- and inside the reads the operator comes before anonymous requests
-CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
-CREATE WORKLOAD all;
-CREATE WORKLOAD writes IN all SETTINGS priority = 0;
-CREATE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 14;   -- half the CPU slots (start value)
-CREATE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
-CREATE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = 7;  -- half of reads (start value)
+CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
+CREATE OR REPLACE WORKLOAD all;
+CREATE OR REPLACE WORKLOAD writes IN all SETTINGS priority = 0;
+CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = 14;   -- half the CPU slots (start value)
+CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
+CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS priority = 1, max_concurrent_threads = 7;  -- half of reads (start value)
 
--- migrations/clickhouse/NNNN_reader_public.sql (v0.6). The password comes from the secret ch_reader_public.
-CREATE SETTINGS PROFILE bb_public SETTINGS
+-- the anonymous reader of v0.6, in the same file. The password comes from the secret ch_reader_public.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_public;
+ALTER SETTINGS PROFILE bb_public SETTINGS
     readonly = 1,                              -- SELECT only; no query may change a setting
     max_rows_to_read = 20000000 CONST,         -- the anonymous budget of the Budget section (start values)
     max_execution_time = 5 CONST,
@@ -1409,7 +1412,8 @@ CREATE SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows (#search)
     use_skip_indexes_if_final = 1 CONST,
     workload = 'reads_public' CONST;
-CREATE USER reader_public IDENTIFIED WITH sha256_password BY '…' SETTINGS PROFILE bb_public;
+CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY '…';
+ALTER USER reader_public SETTINGS PROFILE 'bb_public';
 GRANT SELECT ON bigbrotr.* TO reader_public;
 GRANT SELECT ON bb.* TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every read applies (data.md#canonical)
