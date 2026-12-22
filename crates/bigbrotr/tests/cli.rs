@@ -755,9 +755,10 @@ fn reads_its_arguments(args: &[&str]) {
 }
 
 /// Property: each v0.3 row of the command tree in lanes app and deploy parses with every flag it names; a flag or a
-/// value of a later stage and a flag without the one it needs exit 2; `schema json event` prints the schema of `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked
-/// v0.3 with their flags and the release of each value, docs/spec/cli.md#grammar (time arguments and references),
-/// docs/spec/api.md#conventions (`limit` at most 500).
+/// value of a later stage and a flag without the one it needs exit 2; `schema json event` prints the schema of
+/// `bigbrotr.event/1`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.3 with their flags and the
+/// release of each value, docs/spec/cli.md#grammar (time arguments and references), docs/spec/api.md#conventions
+/// (`limit` at most 500).
 #[test]
 fn v03_tree() {
     let url = "wss://relay.example.com";
@@ -906,8 +907,9 @@ fn v03_tree() {
 }
 
 /// One run of a command with no engine URL that refuses its arguments: exit 2 with a problem of type `kind`, which is
-/// never `engine-url`, so the refusal comes before an engine is asked for. Gives the text on stderr.
-fn refuses(args: &[&str], kind: &str) -> String {
+/// never `engine-url`, so the refusal comes before an engine is asked for. `errors` holds the one parameter `field`,
+/// and only a problem of type `invalid-filter` has that key (docs/spec/api.md#errors). Gives the text on stderr.
+fn refused(args: &[&str], kind: &str, field: Option<&str>) -> String {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
@@ -918,7 +920,26 @@ fn refuses(args: &[&str], kind: &str) -> String {
         format!("/docs/problems#{kind}"),
         "{args:?}: {doc}"
     );
+    let fields = doc.get("errors").map(|errors| {
+        let errors = errors.as_array().unwrap();
+        assert!(errors.iter().all(|e| e["reason"] != ""), "{args:?}: {doc}");
+        errors
+            .iter()
+            .map(|e| e["field"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(fields, field.map(|f| vec![f]), "{args:?}: {doc}");
     stderr
+}
+
+/// `refused` for every type but `invalid-filter`.
+fn refuses(args: &[&str], kind: &str) -> String {
+    refused(args, kind, None)
+}
+
+/// `refused` with the type `invalid-filter`: `field` is the name of the refused parameter.
+fn refuses_field(args: &[&str], field: &str) -> String {
+    refused(args, "invalid-filter", Some(field))
 }
 
 /// The names under "Commands:" of a `--help`.
@@ -959,6 +980,7 @@ fn v04_tree() {
         "coverage",
         "coverage --by month --since 2026-11 --until 2026-12-31 --limit 500 --cursor abc",
         "coverage --by relay --relay wss://Relay.Example.com/ --month 2026-11",
+        "coverage --since 9999-06-01 --until 9999-12-31",
         "coverage --network clearnet,tor --state active,blocked --method neg --status ok,refused_auth",
         "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
          --as-of 2026-12-09 --limit 3 --cursor abc",
@@ -988,6 +1010,7 @@ fn v04_tree() {
         "--sort arrived_ms --arrived-since now",
         "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
         "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
+        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
         "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
         "--count",
     ] {
@@ -1056,24 +1079,25 @@ fn v04_tree() {
         "stats events --since 2026-11-02 --until 2026-11-01",
         "stats relay wss://relay.example.com --since 2026-12-01 --until 2026-11",
     ] {
-        refuses(
-            &line.split_whitespace().collect::<Vec<_>>(),
-            "invalid-filter",
-        );
+        refuses_field(&line.split_whitespace().collect::<Vec<_>>(), "since");
     }
-    refuses(
-        &[
+    for (since, until) in [
+        ("24h", "30d"),
+        ("2026-11-28T14:03:12Z", "2026-11-28T14:03:11Z"),
+        ("2026-11-28T14:03:11.900Z", "2026-11-28T14:03:11.100Z"),
+    ] {
+        let walk = [
             "query",
             FILTER,
             "--sort",
             "arrived_ms",
             "--arrived-since",
-            "24h",
+            since,
             "--arrived-until",
-            "30d",
-        ],
-        "invalid-filter",
-    );
+            until,
+        ];
+        refuses_field(&walk, "arrived_since");
+    }
     for line in [
         "coverage --relay https://relay.example.com",
         "stats relay https://relay.example.com",
@@ -1140,10 +1164,7 @@ fn stats_flags() {
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);
-        let text = refuses(
-            &[&args[..], &["--as-of", "2026-12-09"]].concat(),
-            "invalid-filter",
-        );
+        let text = refuses_field(&[&args[..], &["--as-of", "2026-12-09"]].concat(), "as_of");
         assert!(
             text.contains("not kept per insert day") && text.contains(instead),
             "{line}: {text}"

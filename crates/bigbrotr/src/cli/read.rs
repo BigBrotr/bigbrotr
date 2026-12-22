@@ -7,7 +7,7 @@ use bigbrotr_core::session::Status;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
-use super::args::{Network, Page, State, Time, parse_arrived, parse_until};
+use super::args::{Network, Page, State, Time, parse_arrived, parse_arrived_until, parse_until};
 use crate::date::Date;
 
 /// `author <hex|npub|nprofile>`.
@@ -99,7 +99,7 @@ pub(crate) struct QueryArgs {
     #[arg(long, value_name = "T", value_parser = parse_arrived_since)]
     pub(crate) arrived_since: Option<ArrivedSince>,
     /// End the walk by arrival here: the same forms but now
-    #[arg(long, value_name = "T", value_parser = parse_arrived)]
+    #[arg(long, value_name = "T", value_parser = parse_arrived_until)]
     pub(crate) arrived_until: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,

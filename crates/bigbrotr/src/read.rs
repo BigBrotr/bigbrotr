@@ -3,7 +3,7 @@
 //! this build does not answer them yet.
 
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::Question;
+use bigbrotr_core::doc::{ProblemField, Question};
 use bigbrotr_core::nip19::{Input, decode};
 
 use crate::cli::read::{
@@ -33,7 +33,11 @@ pub(crate) fn query(args: &QueryArgs) -> Result<u8, Failure> {
         ));
     }
     if let Some(ArrivedSince::At(since)) = args.arrived_since {
-        starts_before_end(Some(since), args.arrived_until, "--arrived-")?;
+        starts_before_end(
+            Some(since),
+            args.arrived_until,
+            ["arrived_since", "arrived_until"],
+        )?;
     }
     Err(Failure::unbuilt("query"))
 }
@@ -86,32 +90,51 @@ fn author_reference(text: &str) -> Result<PubKey, Failure> {
 }
 
 fn in_order(range: &Range) -> Result<(), Failure> {
-    starts_before_end(range.since, range.until, "--")
+    starts_before_end(range.since, range.until, ["since", "until"])
 }
 
-/// Refuses `since` after `until` (docs/spec/api.md#time-values); `prefix` is what the two flags start with.
+/// Refuses `since` after `until` (docs/spec/api.md#time-values); `names` are the two parameters.
 fn starts_before_end(
     since: Option<Time>,
     until: Option<Time>,
-    prefix: &str,
+    names: [&str; 2],
 ) -> Result<(), Failure> {
     let (Some(since), Some(until)) = (since, until) else {
         return Ok(());
     };
     let now = now_ms();
-    if since.first_second(now) <= until.last_second(now) {
+    if since.first_ms(now) <= until.last_ms(now) {
         return Ok(());
     }
-    Err(Failure::new(
+    let [start, end] = names.map(|name| format!("--{}", name.replace('_', "-")));
+    Err(invalid_filter(
+        (names[0], format!("after {}", names[1])),
+        400,
+        format!("{start} is after {end}"),
+        "a range starts at or before its end".into(),
+        format!("give a {start} that is not after {end}"),
+    ))
+}
+
+/// The problem of a refused parameter, as the query core gives it (docs/spec/api.md#errors): `field` is its name and
+/// the reason.
+fn invalid_filter(
+    (field, reason): (&str, String),
+    status: u16,
+    title: String,
+    detail: String,
+    fix: String,
+) -> Failure {
+    let mut failure = Failure::new(
         Class::Usage,
         "invalid-filter",
-        format!("{prefix}since is after {prefix}until"),
-        400,
-        "a range starts at or before its end".into(),
-        vec![format!(
-            "give a {prefix}since that is not after {prefix}until"
-        )],
-    ))
+        title,
+        status,
+        detail,
+        vec![fix],
+    );
+    failure.problem.errors = vec![ProblemField::new(field, reason)];
+    failure
 }
 
 /// Refuses `--as-of` for a question that keeps only its last state (docs/spec/api.md#cut, "Where it is not").
@@ -133,12 +156,11 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
             format!("bigbrotr {command} --count-by seen_at_any_time --as-of {day}"),
         ),
     };
-    Err(Failure::new(
-        Class::Usage,
-        "invalid-filter",
-        format!("--as-of: this answer of {command} is not kept per insert day"),
+    Err(invalid_filter(
+        ("as_of", "not kept per insert day".into()),
         422,
+        format!("--as-of: this answer of {command} is not kept per insert day"),
         format!("its table keeps only its last state; {instead}"),
-        vec![fix],
+        fix,
     ))
 }

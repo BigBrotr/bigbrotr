@@ -284,21 +284,21 @@ pub(crate) enum Time {
 }
 
 impl Time {
-    /// The first second of a start: a day or a month from midnight UTC, a duration back from `now_ms`.
-    pub(crate) fn first_second(self, now_ms: i64) -> i64 {
+    /// The first millisecond of a start: a day or a month from midnight UTC, a duration back from `now_ms`.
+    pub(crate) fn first_ms(self, now_ms: i64) -> i64 {
         match self {
-            Time::Day(day) | Time::Month(day) => day.days() * 86_400,
-            Time::Instant { ms } => ms.div_euclid(1000),
-            Time::Back { hours } => (now_ms - i64::from(hours) * 3_600_000).div_euclid(1000),
+            Time::Day(day) | Time::Month(day) => day.days() * 86_400_000,
+            Time::Instant { ms } => ms,
+            Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
         }
     }
 
-    /// The last second of an end, which the range includes: the end of the day, or of the month.
-    pub(crate) fn last_second(self, now_ms: i64) -> i64 {
+    /// The last millisecond of an end, which the range includes: the end of the day, or of the month.
+    pub(crate) fn last_ms(self, now_ms: i64) -> i64 {
         match self {
-            Time::Day(day) => day.next_day().days() * 86_400 - 1,
-            Time::Month(month) => month.next_month().days() * 86_400 - 1,
-            Time::Instant { .. } | Time::Back { .. } => self.first_second(now_ms),
+            Time::Day(day) => (day.days() + 1) * 86_400_000 - 1,
+            Time::Month(month) => month.next_month().days() * 86_400_000 - 1,
+            Time::Instant { .. } | Time::Back { .. } => self.first_ms(now_ms),
         }
     }
 }
@@ -323,8 +323,17 @@ pub(crate) fn parse_at(text: &str) -> Result<Time, String> {
     })
 }
 
-/// `--arrived-since` and `--arrived-until`: every form of docs/spec/api.md#time-values but `now`. An integer is
-/// seconds; one after the year 3000 is a value in milliseconds.
+/// `--arrived-until`: the forms of `parse_arrived`. An end given to the second includes its last millisecond
+/// (docs/spec/api.md#time-values).
+pub(crate) fn parse_arrived_until(text: &str) -> Result<Time, String> {
+    parse_arrived(text).map(|time| match time {
+        Time::Instant { ms } if !text.contains('.') => Time::Instant { ms: ms + 999 },
+        time => time,
+    })
+}
+
+/// `--arrived-since`: every form of docs/spec/api.md#time-values but `now`. An integer is seconds; one after the year
+/// 3000 is a value in milliseconds.
 pub(crate) fn parse_arrived(text: &str) -> Result<Time, String> {
     const YEAR_3001: i64 = 32_535_216_000;
     if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
@@ -419,27 +428,35 @@ fn parse_version(text: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    // Property: a day and a month start at their first second and end at their last; a duration and an instant are one
-    // second at both ends. Source of truth: docs/spec/api.md#time-values, and `date -u -d <time> +%s` of GNU coreutils:
-    // 2026-11-01T00:00:00Z is 1793491200, 2026-11-30T00:00:00Z 1795996800, 2026-11-30T23:59:59Z 1796083199.
+    // Property: a day and a month start at their first millisecond and end at their last, on the last day of the
+    // calendar too; a duration and an instant are one millisecond at both ends. Source of truth:
+    // docs/spec/api.md#time-values, and `date -u -d <time> +%s` of GNU coreutils: 2026-11-01T00:00:00Z is 1793491200,
+    // 2026-11-30T00:00:00Z 1795996800, 2026-11-30T23:59:59Z 1796083199, 9999-12-31T23:59:59Z 253402300799.
     #[test]
     fn time_bounds() {
-        let bounds = |t: Time| {
-            (
-                t.first_second(1_796_083_199_999),
-                t.last_second(1_796_083_199_999),
-            )
-        };
+        let bounds = |t: Time| (t.first_ms(1_796_083_199_999), t.last_ms(1_796_083_199_999));
         let month = Date::parse_month("2026-11").map(Time::Month);
-        assert_eq!(month.map(bounds), Some((1_793_491_200, 1_796_083_199)));
+        assert_eq!(
+            month.map(bounds),
+            Some((1_793_491_200_000, 1_796_083_199_999))
+        );
         let day = Date::parse_day("2026-11-30").map(Time::Day);
-        assert_eq!(day.map(bounds), Some((1_795_996_800, 1_796_083_199)));
+        assert_eq!(
+            day.map(bounds),
+            Some((1_795_996_800_000, 1_796_083_199_999))
+        );
+        for last in [
+            Date::parse_day("9999-12-31").map(Time::Day),
+            Date::parse_month("9999-12").map(Time::Month),
+        ] {
+            assert_eq!(last.map(|t| t.last_ms(0)), Some(253_402_300_799_999));
+        }
         let back = bounds(Time::Back { hours: 24 });
-        assert_eq!(back, (1_795_996_799, 1_795_996_799));
+        assert_eq!(back, (1_795_996_799_999, 1_795_996_799_999));
         let instant = Time::Instant {
             ms: 1_795_874_591_250,
         };
-        assert_eq!(bounds(instant), (1_795_874_591, 1_795_874_591));
+        assert_eq!(bounds(instant), (1_795_874_591_250, 1_795_874_591_250));
     }
 
     // Property: each time form of the grammar parses to its value, and every other text is refused. Source of truth:
@@ -508,6 +525,13 @@ mod tests {
             ("2026-11-28T14:03:11.250Z", 1_795_874_591_250),
         ] {
             assert_eq!(parse_arrived(text), Ok(Time::Instant { ms }));
+        }
+        for (text, ms) in [
+            ("1795874591", 1_795_874_591_999),
+            ("2026-11-28T14:03:11Z", 1_795_874_591_999),
+            ("2026-11-28T14:03:11.000Z", 1_795_874_591_000),
+        ] {
+            assert_eq!(parse_arrived_until(text), Ok(Time::Instant { ms }));
         }
         assert!(parse_arrived("2026-11-28T14:03:11.2501Z").is_err());
         assert_eq!(parse_arrived("24h"), Ok(Time::Back { hours: 24 }));

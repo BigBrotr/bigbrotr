@@ -193,7 +193,7 @@ pub(crate) async fn shown(
     let limit = args.page.limit.map_or(PAGE, usize::from);
     let cursor = args.page.cursor.as_deref();
     // No check is older than 1970.
-    let second = |s: i64| u64::try_from(s).unwrap_or(0);
+    let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
     let shown = if args.sessions {
         lookup::sessions(store, url, &SessionFilter::default(), limit, cursor)
             .await
@@ -204,8 +204,8 @@ pub(crate) async fn shown(
                 CheckType::Open => d::CheckType::Open,
                 CheckType::Read => d::CheckType::Read,
             }),
-            since: args.since.map(|t| second(t.first_second(now_ms))),
-            until: args.until.map(|t| second(t.last_second(now_ms))),
+            since: args.since.map(|t| second(t.first_ms(now_ms))),
+            until: args.until.map(|t| second(t.last_ms(now_ms))),
         };
         lookup::checks(store, url, &filter, limit, cursor)
             .await
