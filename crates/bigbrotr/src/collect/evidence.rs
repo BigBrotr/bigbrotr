@@ -8,35 +8,191 @@
 //! the reasons, the kept headers and the text rules are one path. collect records only the family that won, never
 //! the TCP outcome of each family (`tcp_v4`, `tcp_v6`). The `read` row of a connection has the `at` of its `open` row,
 //! as the census writes its own two rows of one connection.
+//!
+//! A `live` row for each relay and 5-min UTC bucket in which a socket of its actor delivered (`Report::Delivered`,
+//! docs/spec/collect.md#backoff): `at` the first message, `last_at` the last, `events` the `EVENT` messages. The live
+//! part reports a bucket at its end, the history part at its next message or at the end of its work item, and each
+//! part again after a new socket or work item: the reports of one relay and bucket add up into one row. The row goes
+//! out at the first tick of the stage after its bucket ends on the clock of the actors, so a census round reads it one
+//! epoch after the bucket, and at the end of the stage (a clean stop, a pause) for each bucket that has not gone out.
+//! A report that comes after the row of its bucket went out adds nothing: never two rows for one relay and bucket,
+//! also across a plain restart (`Evidence::after_restart`). Such a report is a live report behind that tick, and,
+//! until the history part of net reports its bucket at the bucket end (#2219), the report of a history socket that
+//! waits past the end of the bucket (for credit, a request slot): its `at`, `last_at` and `events` are in no row.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
-use bigbrotr_net::actor::{Dial, FirstAnswer};
-use bigbrotr_net::addr::{Kind, Table};
+use bigbrotr_core::relay_state::Writer;
+use bigbrotr_net::actor::{Delivered, Dial, FirstAnswer};
+use bigbrotr_net::addr::{Clock, Kind, Table};
+use bigbrotr_store::Store;
+use bigbrotr_store::census_reads;
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
 /// `collect-v1`: the check definition of collect's connections (docs/spec/census.md#check-result).
 pub(super) const METHOD: u8 = 128;
 
-/// What the admission stage keeps to write the rows: the CDN ranges of the dial table, and the live connections that
-/// wait for the first answer to their first live `REQ`.
+/// The span of the bucket of a `live` row.
+const BUCKET_MS: i64 = 300_000;
+/// The buckets of the last day before the newest row of a relay that `Buckets` knows to have a row. A report of an
+/// older bucket adds nothing: a history part that reports a day late has no row of its own to give.
+const DAY_BUCKETS: i64 = 288;
+
+/// What the admission stage keeps to write the rows: the CDN ranges of the dial table, the live connections that
+/// wait for the first answer to their first live `REQ`, and the buckets of each relay whose `live` row waits.
 pub(super) struct Evidence {
     table: Table,
+    /// The clock of the actors: the times of the deliveries, and the end of each bucket.
+    clock: Arc<dyn Clock>,
     /// The `at` of the `open` row of the live connection of each relay whose first live `REQ` has no answer yet. A
     /// later `REQ` on the same connection (the 24 h renewal, a subscription again after `CLOSED`) is no new connection:
     /// its answer gives no row.
     waits: HashMap<RelayId, i64>,
+    buckets: HashMap<RelayId, Buckets>,
+}
+
+/// The `live` rows of one relay: the buckets whose row waits, and the buckets whose row went out.
+#[derive(Default)]
+struct Buckets {
+    /// The deliveries of each bucket with no row yet, by the start of the bucket, with the host of the relay.
+    open: BTreeMap<i64, (Delivered, u32)>,
+    /// The start of the newest bucket whose row went out, and bit `i` of the mask: the bucket `i` buckets before it has
+    /// its row too.
+    written: Option<(i64, [u64; 5])>,
+}
+
+impl Buckets {
+    /// The bucket that starts at `bucket_ms` has its row, or is too old to get one.
+    fn closed(&self, bucket_ms: i64) -> bool {
+        let Some((top, mask)) = self.written else {
+            return false;
+        };
+        let back = (top - bucket_ms).div_euclid(BUCKET_MS);
+        match back {
+            ..0 => false,
+            0..DAY_BUCKETS => {
+                let i = usize::try_from(back).unwrap_or(0);
+                mask[i / 64] & (1 << (i % 64)) != 0
+            }
+            _ => true,
+        }
+    }
+
+    /// The row of the bucket that starts at `bucket_ms` went out.
+    fn wrote(&mut self, bucket_ms: i64) {
+        let (top, mut mask) = self.written.unwrap_or((bucket_ms, [0; 5]));
+        let (top, back) = if bucket_ms > top {
+            let shift = (bucket_ms - top).div_euclid(BUCKET_MS);
+            mask = shifted(mask, shift);
+            (bucket_ms, 0)
+        } else {
+            (top, (top - bucket_ms).div_euclid(BUCKET_MS))
+        };
+        if let Ok(i) = usize::try_from(back)
+            && back < DAY_BUCKETS
+        {
+            mask[i / 64] |= 1 << (i % 64);
+        }
+        self.written = Some((top, mask));
+    }
+}
+
+/// `mask` with each bit `by` places further back; the bits past the last place go.
+fn shifted(mask: [u64; 5], by: i64) -> [u64; 5] {
+    let Ok(by) = usize::try_from(by) else {
+        return mask;
+    };
+    let mut out = [0; 5];
+    for i in 0..320 {
+        let to = i + by;
+        if mask[i / 64] & (1 << (i % 64)) != 0 && to < 320 {
+            out[to / 64] |= 1 << (to % 64);
+        }
+    }
+    out
 }
 
 impl Evidence {
-    pub(super) fn new(table: Table) -> Evidence {
+    pub(super) fn new(table: Table, clock: Arc<dyn Clock>) -> Evidence {
         Evidence {
             table,
+            clock,
             waits: HashMap::new(),
+            buckets: HashMap::new(),
         }
+    }
+
+    /// The `live` rows of collect in the record for the bucket in progress and the one before it count as written: a
+    /// plain restart inside a bucket gives it no second row, and the deliveries of the new process in that bucket add
+    /// nothing. A failed read leaves them unknown: the bucket may get a second row, which the census reads as one.
+    pub(super) async fn after_restart(&mut self, store: &Store) {
+        let now_ms = self.clock.unix_ms();
+        let from_ms = now_ms - now_ms.rem_euclid(BUCKET_MS) - BUCKET_MS;
+        let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        let rows = match store.census_rows(at(from_ms), at(now_ms + BUCKET_MS)).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "the live rows of the last buckets not read; a restart may add a second row");
+                return;
+            }
+        };
+        for r in rows {
+            if let (Writer::Collect, census_reads::Check::Live { .. }) = (r.writer, r.check) {
+                let b = self.buckets.entry(r.relay).or_default();
+                b.wrote(r.at_ms - r.at_ms.rem_euclid(BUCKET_MS));
+            }
+        }
+    }
+
+    /// What a socket part of the actor of `relay`, on host `host`, received in one bucket: it adds up with the other
+    /// reports of the bucket until its row goes out (`due`). A bucket whose row went out takes nothing more.
+    pub(super) fn delivered(&mut self, d: &Delivered, host: u32) {
+        let b = self.buckets.entry(d.relay).or_default();
+        if b.closed(d.bucket_ms) {
+            return;
+        }
+        b.open
+            .entry(d.bucket_ms)
+            .and_modify(|(sum, _)| {
+                sum.first_ms = sum.first_ms.min(d.first_ms);
+                sum.last_ms = sum.last_ms.max(d.last_ms);
+                sum.events = sum.events.saturating_add(d.events);
+                sum.messages = sum.messages.saturating_add(d.messages);
+            })
+            .or_insert((*d, host));
+    }
+
+    /// The `live` rows of the buckets that ended, on the clock of the actors.
+    pub(super) fn due(&mut self) -> Vec<CheckRow> {
+        let now_ms = self.clock.unix_ms();
+        self.rows(|bucket_ms| bucket_ms + BUCKET_MS <= now_ms)
+    }
+
+    /// The `live` row of every bucket that has not gone out: at the end of the stage, once every actor has ended and
+    /// reported the bucket in progress.
+    pub(super) fn rest(&mut self) -> Vec<CheckRow> {
+        self.rows(|_| true)
+    }
+
+    /// The rows of the open buckets that `out` takes, oldest first for each relay.
+    fn rows(&mut self, out: impl Fn(i64) -> bool) -> Vec<CheckRow> {
+        let mut rows = Vec::new();
+        for b in self.buckets.values_mut() {
+            let gone: Vec<i64> = b.open.keys().copied().take_while(|&k| out(k)).collect();
+            for bucket_ms in gone {
+                if let Some((d, host)) = b.open.remove(&bucket_ms) {
+                    rows.push(live_row(&d, host));
+                    b.wrote(bucket_ms);
+                }
+            }
+        }
+        rows.sort_by_key(|r| (r.relay, r.at_ms));
+        rows
     }
 
     /// The `open` row of `d`, of a relay on host `host`. A live dial that opened its socket waits for its `read` row;
@@ -96,6 +252,22 @@ pub(super) fn open_row(d: &Dial, host: u32, cdn: Option<&str>) -> CheckRow {
         at_ms: d.at_ms,
     });
     row.method = METHOD;
+    row
+}
+
+/// The `live` row of the deliveries `d` of one relay and bucket, on host `host`: `ok`, `at` the first message,
+/// `last_at` the last, `events` the `EVENT` messages (docs/spec/census.md#check-result), every other column empty.
+fn live_row(d: &Delivered, host: u32) -> CheckRow {
+    let mut row = CheckRow::new(
+        CheckKind::Live,
+        host,
+        d.relay.0,
+        d.first_ms,
+        CheckStatus::Ok,
+    );
+    row.method = METHOD;
+    row.last_at_ms = Some(d.last_ms);
+    row.events = Some(u32::try_from(d.events).unwrap_or(u32::MAX));
     row
 }
 
@@ -180,11 +352,12 @@ mod tests {
     // worked here by hand.
     #[test]
     fn rows_of_dials_and_answers() {
+        let clock: Arc<dyn Clock> = Arc::new(bigbrotr_net::addr::TokioClock::default());
         let table = Table::new(
-            std::sync::Arc::new(bigbrotr_net::addr::TokioClock::default()),
+            Arc::clone(&clock),
             &bigbrotr_net::metrics::NetMetrics::default(),
         );
-        let mut e = Evidence::new(table);
+        let mut e = Evidence::new(table, clock);
         let r = e.dial(&dial(Kind::Live, Ok(opened([203, 0, 113, 9]))), 5);
         assert_eq!(
             (r.kind, r.host, r.relay, r.at_ms, r.method, r.round),
@@ -266,6 +439,135 @@ mod tests {
             e.dial(&dial(Kind::Other, v6), 5).family,
             Some(RowFamily::V6)
         );
+    }
+
+    /// A clock whose Unix time the test sets.
+    struct Set(std::sync::atomic::AtomicI64);
+
+    impl Clock for Set {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+
+        fn unix_ms(&self) -> i64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn sleep(
+            &self,
+            _: std::time::Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    /// What one socket part reported of `relay` in the bucket of `first_ms`.
+    fn delivered(relay: u32, first_ms: i64, last_ms: i64, events: u64) -> Delivered {
+        Delivered {
+            relay: RelayId(relay),
+            bucket_ms: first_ms - first_ms.rem_euclid(BUCKET_MS),
+            first_ms,
+            last_ms,
+            events,
+            messages: events + 1,
+        }
+    }
+
+    /// `(relay, at, last_at, events)` of each row, which must each be a `live` row of collect on host 5.
+    fn live(rows: &[CheckRow]) -> Vec<(u32, i64, i64, u32)> {
+        rows.iter()
+            .map(|r| {
+                assert_eq!(
+                    (r.kind, r.method, r.round, r.host, r.status),
+                    (CheckKind::Live, METHOD, 0, 5, CheckStatus::Ok)
+                );
+                (r.relay, r.at_ms, r.last_at_ms.unwrap(), r.events.unwrap())
+            })
+            .collect()
+    }
+
+    // evidence::live_buckets_add_up. Property: the reports of one relay and bucket, of the live part and of the history
+    // part, in any order, give one `live` row with the first `at`, the last `last_at` and the sum of `events`; the row
+    // goes out when its bucket ends, not a millisecond before, or at `rest`; a report after the row of its bucket went
+    // out gives no second row, also a day later; a late report of a bucket with no row gives its row; relays do not
+    // mix. Source of truth: docs/spec/collect.md#backoff (one `live` row per relay and 5-min bucket, `at` the first,
+    // `last_at` the last, `events` the `EVENT` count), docs/spec/census.md#check-result; the buckets worked here by
+    // hand.
+    #[test]
+    fn live_buckets_add_up() {
+        // A bucket start: 2026-12-15T00:00:00Z.
+        const B: i64 = 1_797_292_800_000;
+        let clock = Arc::new(Set(std::sync::atomic::AtomicI64::new(B)));
+        let table = Table::new(
+            Arc::new(bigbrotr_net::addr::TokioClock::default()),
+            &bigbrotr_net::metrics::NetMetrics::default(),
+        );
+        let actors: Arc<dyn Clock> = clock.clone();
+        let mut e = Evidence::new(table, actors);
+        let at = |ms: i64| clock.0.store(ms, std::sync::atomic::Ordering::SeqCst);
+        // Bucket 0 of relay 7: history first, then live; relay 8 only live, in bucket 1.
+        e.delivered(&delivered(7, B + 40_000, B + 90_000, 3), 5);
+        e.delivered(&delivered(7, B + 1_000, B + 299_999, 10), 5);
+        e.delivered(&delivered(8, B + BUCKET_MS + 5, B + BUCKET_MS + 6, 0), 5);
+        at(B + BUCKET_MS - 1);
+        assert_eq!(live(&e.due()), vec![]);
+        at(B + BUCKET_MS);
+        assert_eq!(live(&e.due()), vec![(7, B + 1_000, B + 299_999, 13)]);
+        // Late reports of bucket 0: none gives a second row.
+        e.delivered(&delivered(7, B + 500, B + 600, 1), 5);
+        at(B + 3 * BUCKET_MS);
+        assert_eq!(
+            live(&e.due()),
+            vec![(8, B + BUCKET_MS + 5, B + BUCKET_MS + 6, 0)]
+        );
+        // Relay 7 delivers again in bucket 5; a history report of bucket 2, which has no row, comes after.
+        e.delivered(
+            &delivered(7, B + 5 * BUCKET_MS, B + 5 * BUCKET_MS + 9, 2),
+            5,
+        );
+        at(B + 7 * BUCKET_MS);
+        assert_eq!(
+            live(&e.due()),
+            vec![(7, B + 5 * BUCKET_MS, B + 5 * BUCKET_MS + 9, 2)]
+        );
+        e.delivered(
+            &delivered(7, B + 2 * BUCKET_MS + 3, B + 2 * BUCKET_MS + 4, 0),
+            5,
+        );
+        e.delivered(
+            &delivered(7, B + 5 * BUCKET_MS + 20, B + 5 * BUCKET_MS + 30, 9),
+            5,
+        );
+        assert_eq!(
+            live(&e.due()),
+            vec![(7, B + 2 * BUCKET_MS + 3, B + 2 * BUCKET_MS + 4, 0)]
+        );
+        // A day of rows later, bucket 0 and bucket 5 still have theirs.
+        let day = DAY_BUCKETS * BUCKET_MS;
+        e.delivered(&delivered(7, B + day, B + day + 1, 0), 5);
+        at(B + day + BUCKET_MS);
+        assert_eq!(live(&e.due()), vec![(7, B + day, B + day + 1, 0)]);
+        e.delivered(&delivered(7, B + 7, B + 8, 1), 5);
+        e.delivered(
+            &delivered(7, B + 5 * BUCKET_MS, B + 5 * BUCKET_MS + 1, 1),
+            5,
+        );
+        // The bucket in progress goes out at `rest`, and only once.
+        e.delivered(
+            &delivered(7, B + day + BUCKET_MS + 1, B + day + BUCKET_MS + 2, 4),
+            5,
+        );
+        assert_eq!(live(&e.due()), vec![]);
+        assert_eq!(
+            live(&e.rest()),
+            vec![(7, B + day + BUCKET_MS + 1, B + day + BUCKET_MS + 2, 4)]
+        );
+        assert_eq!(live(&e.rest()), vec![]);
+        e.delivered(
+            &delivered(7, B + day + BUCKET_MS + 3, B + day + BUCKET_MS + 4, 4),
+            5,
+        );
+        assert_eq!(live(&e.rest()), vec![]);
     }
 
     // Property: each first answer gives the `read` row that docs/spec/collect.md#backoff names: `ok` on `EOSE` or an
