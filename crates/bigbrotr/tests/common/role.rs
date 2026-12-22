@@ -125,13 +125,22 @@ impl Collect {
     /// Sends SIGTERM and waits for the exit. `start::sigterm_closes_history_at_w` alone judges the bound of a clean stop,
     /// `CLEAN_STOP`: a slow engine delays the last epoch, and a test of something else does not fail for it.
     pub(crate) async fn term(self) -> (ExitStatus, String) {
-        self.term_within(DEADLINE).await
+        self.signal("TERM").await
+    }
+
+    /// Sends the signal `name` (`TERM`, `INT`) and waits for the exit, as `term` does.
+    pub(crate) async fn signal(self, name: &str) -> (ExitStatus, String) {
+        self.signal_within(name, DEADLINE).await
     }
 
     /// Sends SIGTERM and waits for the exit, at most `bound`.
-    pub(crate) async fn term_within(mut self, bound: Duration) -> (ExitStatus, String) {
+    pub(crate) async fn term_within(self, bound: Duration) -> (ExitStatus, String) {
+        self.signal_within("TERM", bound).await
+    }
+
+    async fn signal_within(mut self, name: &str, bound: Duration) -> (ExitStatus, String) {
         let sent = Command::new("kill")
-            .args(["-TERM", &self.pid().to_string()])
+            .args([&format!("-{name}"), &self.pid().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
@@ -147,7 +156,7 @@ impl Collect {
             }
             assert!(
                 first.elapsed() < bound,
-                "no exit {bound:?} after SIGTERM; log:\n{}",
+                "no exit {bound:?} after SIG{name}; log:\n{}",
                 self.log()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
