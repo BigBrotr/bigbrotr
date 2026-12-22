@@ -231,6 +231,7 @@ mod live {
         let want = Filter {
             since: Some(since),
             until: Some(until),
+            limit: Some(500),
             ..Filter::default()
         };
         assert_eq!(c.reqs[1].filters, [want]);
@@ -317,6 +318,7 @@ mod live {
         let want = Filter {
             since: Some(unix_s(first.ended_ms) - 120),
             until: Some(unix_s(asked_ms)),
+            limit: Some(500),
             ..Filter::default()
         };
         assert_eq!(c.reqs[2].filters, [want]);
