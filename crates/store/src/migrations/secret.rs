@@ -87,9 +87,10 @@ impl fmt::Display for Refused {
     }
 }
 
-/// The secret file `path` under the file rules. The type is checked on the path before the open, so a FIFO or a device
-/// there is never opened; the open file must be the file checked, so a file swapped in between is refused before a
-/// byte is read; the owner and the mode are checked on the open file, and the read stops one byte past the limit.
+/// The secret file `path` under the file rules. They hold on the path before the open, so a FIFO or a device there is
+/// never opened and a file that this uid may not open is refused by its owner or its mode; and on the open file, which
+/// must be the file checked, so a file swapped in between is refused before a byte is read. The read stops one byte
+/// past the limit.
 pub fn read_secret(path: &Path) -> Result<Secret, Refused> {
     let uid = euid()?;
     let checked = std::fs::metadata(path).map_err(io)?;
@@ -98,7 +99,26 @@ pub fn read_secret(path: &Path) -> Result<Secret, Refused> {
 
 /// `read_secret` once `checked`, the facts of the path, is read.
 fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Refused> {
-    let kind = checked.file_type();
+    rules(checked, uid)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .map_err(io)?;
+    let opened = file.metadata().map_err(io)?;
+    if (opened.dev(), opened.ino()) != (checked.dev(), checked.ino()) {
+        return Err(Refused::Replaced);
+    }
+    rules(&opened, uid)?;
+    Ok(Secret {
+        bytes: most(file)?,
+        metadata: opened,
+    })
+}
+
+/// The type, the owner and the mode of one file, for the process of `uid`.
+fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
+    let kind = meta.file_type();
     if !kind.is_file() {
         return Err(Refused::NotRegular(if kind.is_fifo() {
             "a FIFO"
@@ -112,29 +132,17 @@ fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Ref
             "no file"
         }));
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NONBLOCK)
-        .open(path)
-        .map_err(io)?;
-    let opened = file.metadata().map_err(io)?;
-    if (opened.dev(), opened.ino()) != (checked.dev(), checked.ino()) {
-        return Err(Refused::Replaced);
-    }
-    if opened.uid() != uid {
+    if meta.uid() != uid {
         return Err(Refused::Owner {
-            owner: opened.uid(),
+            owner: meta.uid(),
             uid,
         });
     }
-    let mode = opened.mode() & 0o7777;
+    let mode = meta.mode() & 0o7777;
     if mode != 0o400 && mode != 0o600 {
         return Err(Refused::Mode(mode));
     }
-    Ok(Secret {
-        bytes: most(file)?,
-        metadata: opened,
-    })
+    Ok(())
 }
 
 /// The bytes of `file`, at most `MOST_BYTES`: one byte past the limit tells a larger file, also one that grows while
@@ -296,10 +304,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property (restricted): a file in a folder that the uid may not enter, and a file of the uid that it may not open
-    // (mode 0000), are refused with the error of the system, which names no byte. The uid that the rules compare is the
-    // owner of a file this process creates. Source of truth: the permissions of the folder and the file set here, and
-    // the owner that the kernel gives a new file. Not as root, which may enter any folder.
+    // Property (restricted): a file in a folder that the uid may not enter is refused with the error of the system,
+    // which names no byte; a file that the uid may not open (mode 0000) is refused by the rule it breaks: its mode, or
+    // its owner when another uid runs the process. The uid that the rules compare is the owner of a file this process
+    // creates. Source of truth: the permissions of the folder and the file set here, and the owner that the kernel
+    // gives a new file. Not as root, which may enter any folder.
     #[test]
     fn unreadable_is_refused() {
         let dir = folder("closed");
@@ -307,11 +316,10 @@ mod tests {
         assert_eq!(euid().unwrap(), std::fs::metadata(&created).unwrap().uid());
         let closed = file(&dir, "closed", MARKER, 0o000);
         let why = refused(&closed);
-        assert!(
-            matches!(&why, Refused::Unreadable(e) if e.kind() == ErrorKind::PermissionDenied),
-            "{why:?}"
-        );
-        assert_eq!(why.to_string(), "Permission denied (os error 13)");
+        assert!(matches!(why, Refused::Mode(0)), "{why:?}");
+        let meta = std::fs::metadata(&closed).unwrap();
+        let why = read_checked(&closed, &meta, meta.uid() + 1).unwrap_err();
+        assert!(matches!(why, Refused::Owner { .. }), "{why:?}");
         std::fs::set_permissions(&dir, Permissions::from_mode(0o000)).unwrap();
         let inside = refused(&created);
         std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
@@ -320,6 +328,7 @@ mod tests {
             matches!(&inside, Refused::Unreadable(e) if e.kind() == ErrorKind::PermissionDenied),
             "{inside:?}"
         );
+        assert_eq!(inside.to_string(), "Permission denied (os error 13)");
     }
 
     // Property (restricted): a file of another uid is refused with both uids named. Source of truth:
