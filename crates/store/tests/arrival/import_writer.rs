@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -139,13 +140,13 @@ async fn job(db: &TempDb) -> (String, bool, Option<String>) {
     (row.get(0), row.get(1), row.get(2))
 }
 
-/// An insert that runs for 3 s with an import id of `run`, as the server goes on with the last insert of a killed
-/// import.
-async fn slow_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
+/// An insert with an import id of `run` that runs, as the server goes on with the last insert of a killed import. It
+/// ends when the test drops the sender of its `hold_inserts` on `hosts`.
+async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
     let id = format!("import:{}:{run}:0:{}", db.name(), token(db).await);
     let insert = db
         .clickhouse()
-        .query("INSERT INTO hosts (id) SELECT number + 1 FROM numbers(3) WHERE sleepEachRow(1) = 0")
+        .query("INSERT INTO hosts (id) SELECT 1")
         .with_setting("query_id", id.as_str());
     let task = tokio::spawn(async move { insert.execute().await.unwrap() });
     until_running(db, &id, &task).await;
@@ -414,12 +415,25 @@ async fn ids() {
     drop(run);
     let pg = session(&db).await;
     while !lock_is_free(&pg).await {}
-    let other = slow_insert(&db, 77).await;
+    let release = hold_inserts(&db, "hosts", "1").await;
+    let other = last_insert(&db, 77).await;
     assert!(db.store().import_stopped(RUN).await.unwrap());
-    other.await.unwrap();
-    let last = slow_insert(&db, 7).await;
+    let last = last_insert(&db, 7).await;
     assert!(!db.store().import_stopped(RUN).await.unwrap());
-    let next = import(&db, db.store()).await;
+    // The inserts stay held until the run has read twice which inserts run: a run that reads them again waits for them.
+    let reads = "SELECT query_id FROM system.query_log WHERE current_database = ? AND type = 'QueryStart' \
+                 AND startsWith(query, 'SELECT count() FROM system.processes WHERE startsWith(query_id, ')";
+    let before = db.query_log::<String>(reads, 0).await.len();
+    let mut next = pin!(import(&db, db.store()));
+    let waits =
+        async { while db.query_log::<String>(reads, before + 2).await.len() < before + 2 {} };
+    tokio::select! {
+        _ = &mut next => panic!("the run went on beside its insert"),
+        () = waits => {}
+    }
+    assert!(!lock_is_free(&pg).await);
+    drop(release);
+    let next = next.await;
     assert_eq!(next.checkpoint(), &progress(json!({"a": 1, "b": 2})));
     let id = format!("import:{}:7:0:{token}", db.name());
     assert_eq!(
@@ -428,6 +442,7 @@ async fn ids() {
         "the run went on beside its insert"
     );
     last.await.unwrap();
+    other.await.unwrap();
     next.finish().await.unwrap();
     assert!(db.store().import_stopped(RUN).await.unwrap());
 }
@@ -803,11 +818,13 @@ async fn stopped_run_frees_its_numbers() {
         .batch_execute(&format!("SELECT pg_advisory_lock({})", job_key(7)))
         .await
         .unwrap();
-    let last = slow_insert(&db, 9).await;
+    let release = hold_inserts(&db, "hosts", "1").await;
+    let last = last_insert(&db, 9).await;
     let of = |run| BodyWriter::Import(NonZeroU16::new(run).unwrap());
     assert_eq!(free(now).await, [(of(8), 1)]);
     let held = [(11, "import:7"), (12, "import:7"), (14, "import:9")];
     assert_eq!(open_rows(&db).await, held.map(|(n, w)| (n, w.to_owned())));
+    drop(release);
     last.await.unwrap();
     let id = format!("import:{}:9:0:{}", db.name(), token(&db).await);
     while running(&db, &id).await > 0 {}
