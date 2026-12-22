@@ -64,7 +64,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
 
--- compared (v0.5) and missing_known (v0.3) are additive columns of later files.
 CREATE TABLE IF NOT EXISTS sessions (
   id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
   relay   UInt32 CODEC(LZ4),
@@ -172,9 +171,8 @@ CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32)   -- a simpl
 PRIMARY KEY relay
 SOURCE(CLICKHOUSE(USER 'canon_loader'
                   QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM bigbrotr.relay_canon GROUP BY relay'))
+-- LIFETIME(0): the dictionary never reloads by itself.
 LAYOUT(HASHED()) LIFETIME(0);
-
-               -- never reloads by itself
 
 CREATE TABLE IF NOT EXISTS samples (
   relay      UInt32          CODEC(ZSTD(3)),   -- the address asked, as sessions.relay

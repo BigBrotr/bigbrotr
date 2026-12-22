@@ -265,7 +265,7 @@ fn compare_maps(
 /// the same way. Compared: the engine with its arguments, the sorting key, the primary key, the partition expression,
 /// the settings (index granularity, fsync, storage policy, merges), the data skipping indexes, and per column the type
 /// (with the enum values), the default and the codec; a dictionary by its whole definition. A column of `md` with a
-/// `DEFAULT` that the migrated table lacks is an additive column of a later file.
+/// `DEFAULT` that the migrated table lacks is an additive column of a later stage, not built yet.
 async fn differences(db: &TempDb, md: &str) -> Vec<String> {
     let migrated = tables(db.clickhouse(), db.name()).await;
     let migrated_dictionaries = dictionaries(db.clickhouse(), db.name()).await;

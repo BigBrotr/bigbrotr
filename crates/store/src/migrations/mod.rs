@@ -336,6 +336,8 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<
     for (engine, rows) in &ledgers {
         check_fingerprints(files, *engine, rows)?;
     }
+    let (open, tables) = clickhouse_open(store).await?;
+    check_half_built(files, &ledgers[0].1, &open, tables)?;
     for (engine, rows) in &ledgers {
         let known = files.last(*engine);
         if let Some(r) = rows.iter().find(|r| r.version > known) {
@@ -362,6 +364,70 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On) -> Result<Pending<
         last: [last(&ledgers[0].1), last(&ledgers[1].1)],
         clickhouse: ledgers[0].1.iter().map(|r| r.version).collect(),
     })
+}
+
+/// The mark of the ClickHouse file that `migrate` applies now: the comment of the ledger table. ClickHouse has no
+/// transaction, so the fingerprint of a file is written before its first statement and taken away after its ledger
+/// row: a database that a file left half built is known, and by which content of the file
+/// (docs/spec/data.md#migrations, "Run again").
+fn mark(m: &Migration) -> String {
+    format!("applying {} {}", m.full_name(), m.sha256())
+}
+
+/// Writes `mark` as the comment of the ledger table; the empty text takes the mark away. The text is a file name of
+/// this binary and hex digits, so it goes into the statement as it is.
+async fn set_mark(ch: &clickhouse::Client, mark: &str) -> Result<(), Error> {
+    ch.query_raw(&format!(
+        "ALTER TABLE schema_migrations MODIFY COMMENT '{mark}'"
+    ))
+    .execute()
+    .await
+    .map_err(ch_error("write the mark of the ClickHouse file"))
+}
+
+/// The mark of the ClickHouse ledger, empty with none, and the number of the other tables of the database.
+async fn clickhouse_open(store: &Store) -> Result<(String, u64), Error> {
+    store
+        .clickhouse()
+        .query(
+            "SELECT anyIf(comment, name = 'schema_migrations'), countIf(name != 'schema_migrations') \
+             FROM system.tables WHERE database = currentDatabase()",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the mark of the ledger"))
+}
+
+/// Refuses a ClickHouse database that another content of a file left half built: a mark with a fingerprint that no
+/// file of this binary has, or tables with no ledger row and no mark. The same file goes on: its statements are safe
+/// to run again. A mark whose file has its ledger row is of a run that ended before it took the mark away.
+fn check_half_built(files: Files<'_>, rows: &[Row], open: &str, tables: u64) -> Result<(), Error> {
+    let refused = |name: Option<&str>| {
+        let file = name.map_or_else(
+            || {
+                files
+                    .clickhouse
+                    .first()
+                    .map_or_else(String::new, Migration::file)
+            },
+            |n| format!("{n}.sql"),
+        );
+        Err(Error::Changed {
+            engine: Engine::ClickHouse,
+            file,
+        })
+    };
+    if open.is_empty() {
+        return if rows.is_empty() && tables > 0 {
+            refused(None)
+        } else {
+            Ok(())
+        };
+    }
+    if files.clickhouse.iter().any(|m| mark(m) == open) {
+        return Ok(());
+    }
+    refused(open.split(' ').nth(1))
 }
 
 fn steps(todo: &[(Engine, &Migration)]) -> Vec<Step> {
@@ -518,9 +584,11 @@ impl Target {
 /// to fixed values, `ALTER USER ... IDENTIFIED` to the password of the engine URL, `ALTER USER ... SETTINGS PROFILE`
 /// to the whole list, `GRANT`, `REVOKE`; docs/spec/data.md#global-objects), so the next
 /// `migrate` runs the file again whole and writes its row (docs/spec/data.md#migrations; the test
-/// `migrate::stopped_file_finishes`).
+/// `migrate::stopped_file_finishes`). Only the same file goes on: its mark, written before the first statement, holds
+/// its fingerprint, and `pending` refuses a database that another content left half built (`check_half_built`).
 async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Result<(), Error> {
     let ch = store.clickhouse();
+    set_mark(ch, &mark(m)).await?;
     // A heavy file: its schema part only; the rewrite waits for `--confirm` (`Migration::parts`).
     for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
         ch.query_raw(&target.statement(statement))
@@ -546,7 +614,8 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     .map_err(ch_error(format!(
         "ledger row of migrations/clickhouse/{}",
         m.file()
-    )))
+    )))?;
+    set_mark(ch, "").await
 }
 
 /// One transaction: the file and its ledger row commit together or not at all.

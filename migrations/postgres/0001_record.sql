@@ -8,7 +8,7 @@
 -- (docs/spec/data.md#migrations, "Search path only"). No role and no grant: the one role bigbrotr, which the image
 -- makes, owns every object (docs/spec/code.md#isolation).
 
-CREATE TABLE host (                      -- one row per host name; relay.host references it from the first migration
+CREATE TABLE host (                      -- one row per host name; relay.host references it
   id      integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name    text NOT NULL UNIQUE,          -- lower case, IDN in punycode
   network text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki'))
@@ -61,7 +61,7 @@ CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:ev
   checkpoint jsonb
 );
 
-CREATE SEQUENCE session_id;
+CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 
 CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   id       bytea,

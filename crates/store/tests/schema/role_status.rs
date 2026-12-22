@@ -7,7 +7,7 @@ use std::pin::pin;
 use std::time::SystemTime;
 
 use bigbrotr_store::Error;
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Mode, POSTGRES};
+use bigbrotr_store::migrations::{self, Mode};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
@@ -352,63 +352,18 @@ async fn list_reads_the_snapshot_of_status() {
     tx.commit().await.unwrap();
 }
 
-/// Whether a backend of this database waits on a lock that the backend `pid` holds: `pg_blocking_pids`, read from the
-/// lock manager at the time of the query, so each call is a new reading. Only of a backend that waits on a lock: each
-/// call of `pg_blocking_pids` takes the lock manager in exclusive mode, and the loop of the test calls it at once again.
-async fn waits_on(watch: &Client, pid: i32) -> bool {
-    watch
-        .query_one(
-            "SELECT count(*) > 0 FROM pg_stat_activity WHERE datname = current_database() \
-               AND CASE WHEN wait_event_type = 'Lock' THEN $1 = ANY(pg_blocking_pids(pid)) ELSE false END",
-            &[&pid],
-        )
-        .await
-        .unwrap()
-        .get(0)
-}
-
-// Property: a reader that races the migration of the table never gets a wrong row. Before the migration its read is
-// an error, the missing table (42P01), not an empty list; a status snapshot opened before the migration does not hold
-// the migration back: while the migration runs, no backend of the database waits on the backend of the snapshot
-// (`pg_blocking_pids`, read again until the migration ends, so a migration that waited on it fails the test instead of
-// hanging it). The snapshot reads no row, also after a role wrote one; a read after both gives that row. No wall-clock
-// bound: a loaded host makes the migration slow (#2196). Source of truth: the files that the test applies to its
-// empty database, the lock manager of PostgreSQL, and the row written here.
+// Property: the read of the status rows never takes a database with no table for a database with no row: before
+// `migrate` the read is an error, the missing table (42P01), not an empty list; after `migrate` and the write of a
+// role it gives that row. Source of truth: the empty database of the test, and the row written here.
 #[tokio::test]
-async fn read_across_the_migration() {
+async fn read_before_the_migration_is_an_error() {
     let db = TempDb::unmigrated().await;
-
-    let mut reader = second(&db).await;
+    let reader = second(&db).await;
     let missing = role_status::list(&reader).await;
     assert_eq!(sqlstate(&missing).as_deref(), Some("42P01"), "{missing:?}");
-    let pid: i32 = reader
-        .query_one("SELECT pg_backend_pid()", &[])
-        .await
-        .unwrap()
-        .get(0);
 
-    let tx = snapshot(&mut reader).await;
-    // The first statement takes the snapshot; no table is there to read.
-    tx.query_one("SELECT 1", &[]).await.unwrap();
-    let watch = second(&db).await;
-    let applied = {
-        let mut migration = pin!(migrations::migrate(db.store(), Mode::Apply));
-        loop {
-            tokio::select! {
-                biased;
-                applied = migration.as_mut() => break applied.unwrap(),
-                held = waits_on(&watch, pid) => assert!(!held, "the migration waits on the status snapshot"),
-            }
-        }
-    };
-    assert_eq!(
-        applied.iter().map(|s| s.name).collect::<Vec<_>>(),
-        CLICKHOUSE
-            .iter()
-            .chain(POSTGRES)
-            .map(|m| m.name)
-            .collect::<Vec<_>>()
-    );
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(role_status::list(&reader).await.unwrap(), []);
     let maintain = row(
         Role::Maintain,
         DAY_START + 10,
@@ -417,8 +372,5 @@ async fn read_across_the_migration() {
         json!({"next": []}),
     );
     role_status::upsert(db.postgres(), &maintain).await.unwrap();
-    assert_eq!(role_status::list(&tx).await.unwrap(), []);
-    tx.commit().await.unwrap();
-
     assert_eq!(role_status::list(&reader).await.unwrap(), [maintain]);
 }

@@ -2986,9 +2986,7 @@ fn schemas_hold_the_read_keys() {
         .as_object_mut()
         .unwrap()
         .remove("rows");
-    // The name is put together here: a document name with a number above 1 in a file is a finding of schema::no_trail.
-    manifest["$defs"]["ManifestFormat"]["enum"] =
-        serde_json::json!([format!("bigbrotr.backup/{}", 2)]);
+    manifest["$defs"]["ManifestFormat"]["enum"] = serde_json::json!(["bigbrotr.backup/2"]);
     assert_eq!(
         unread(&planted),
         [

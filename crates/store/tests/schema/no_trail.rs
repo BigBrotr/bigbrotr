@@ -1,21 +1,22 @@
 //! `schema::no_trail`: nothing built on the way leaves a trail (docs/spec/README.md#no-trail). The test reads its
-//! marks and its words from that section, and the files of the repository as they are.
+//! marks, its words and the files that may allow dead code from that section, and the files of the repository as they
+//! are. The table part of check 4 (no table that nothing reads) is not here before the tag `0.10.0` (#2246): in the
+//! build phase a table is built before the code that reads it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use bigbrotr_store::migrations::statements;
 use regex::Regex;
 
-/// The folders and the file that the check reads, from the root of the repository.
-const ROOTS: [&str; 9] = [
+/// The folders and the file that the checks read, from the root of the repository: the paths of the product. A test
+/// file, a study of `gates/` and a tool hold relay paths and test inputs that are no mark of the product.
+const ROOTS: [&str; 6] = [
     "crates",
     "migrations",
     "config",
     "deploy",
-    "tests",
-    "gates",
-    "tools",
-    "docs",
+    "docs/spec",
     "compose.yaml",
 ];
 
@@ -55,6 +56,39 @@ fn files(root: &Path) -> Vec<(String, String)> {
         walk(root, &root.join(r), &mut out);
     }
     out
+}
+
+/// Whether `path` is `crates/<crate>/<folder>/…`.
+fn in_crate(path: &str, folder: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next() == Some("crates") && parts.next().is_some() && parts.next() == Some(folder)
+}
+
+/// The paths where a name belongs to the product: check 3 reads the words there.
+fn product_name(path: &str) -> bool {
+    in_crate(path, "schemas")
+        || path == "compose.yaml"
+        || ["migrations/", "config/", "deploy/"]
+            .iter()
+            .any(|p| path.starts_with(p))
+}
+
+/// The paths where a version mark is a mark of the product: check 2 reads them. Not the test folders of a crate.
+fn product(path: &str) -> bool {
+    product_name(path)
+        || in_crate(path, "src")
+        || path.starts_with("crates/jobs/sql/")
+        || path.starts_with("docs/spec/")
+}
+
+/// The paths where the product defines or documents its own HTTP routes: check 2 reads the API path prefix only
+/// there. Elsewhere a path `/v2` is a path of a relay.
+fn routes(path: &str) -> bool {
+    ["crates/query/src/", "crates/serve/", "deploy/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+        || path == "docs/spec/api.md"
+        || path == "docs/spec/web.md"
 }
 
 /// One row of the table of version marks: its name and its patterns.
@@ -127,20 +161,6 @@ fn marks(spec: &str) -> Vec<Mark> {
         .collect()
 }
 
-/// The paths where a name belongs to the product: the words are read there only. Over every file the list found only
-/// honest names: a local `old_events`, the ClickHouse setting `old_parts_lifetime`, the word "compatible".
-fn product_name(path: &str) -> bool {
-    let schemas = {
-        let mut parts = path.split('/');
-        parts.next() == Some("crates") && parts.next().is_some() && parts.next() == Some("schemas")
-    };
-    schemas
-        || path == "compose.yaml"
-        || ["migrations/", "config/", "deploy/"]
-            .iter()
-            .any(|p| path.starts_with(p))
-}
-
 /// The words of the line `Words:`, each as its pattern: a word that ends in `-` at the start of a word, a word that
 /// starts with `_` at the end of an identifier, any other word at the start of an identifier; case ignored.
 fn words(spec: &str) -> Vec<(String, Regex)> {
@@ -163,8 +183,48 @@ fn words(spec: &str) -> Vec<(String, Regex)> {
         .collect()
 }
 
-/// Every finding of the checks on `files`, as `<file>:<line>: rule <n>: <what>`. The table check of rule 4 is not
-/// here before the tag `0.10.0` (#2246): in the build phase a table is built before the code that reads it.
+/// The files of the line `Dead code:` that may allow or expect the lint `dead_code`: its paths under a `src` folder.
+fn may_allow_dead_code(spec: &str) -> Vec<String> {
+    let line = section(spec)
+        .into_iter()
+        .find(|l| l.starts_with("Dead code:"))
+        .unwrap_or_else(|| panic!("{SPEC} has no line Dead code:"));
+    spans(line)
+        .into_iter()
+        .filter(|p| in_crate(p, "src"))
+        .collect()
+}
+
+/// The first two words of the code of `statement`, in upper case, and the offset of the first: the comments before
+/// and inside the statement are no code. A statement of `statements` starts with its comment lines.
+fn head(statement: &str) -> (Vec<String>, usize) {
+    let (mut words, mut first) = (Vec::new(), 0);
+    let mut rest = statement;
+    while words.len() < 2 {
+        let trimmed = rest.trim_start();
+        let at = statement.len() - trimmed.len();
+        if let Some(after) = trimmed.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, r)| r);
+        } else if let Some(after) = trimmed.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, r)| r);
+        } else if trimmed.is_empty() {
+            break;
+        } else {
+            let end = trimmed
+                .find(|c: char| c.is_whitespace() || c == '-' || c == '/' || c == '(')
+                .unwrap_or(trimmed.len())
+                .max(1);
+            if words.is_empty() {
+                first = at;
+            }
+            words.push(trimmed[..end].to_uppercase());
+            rest = &trimmed[end..];
+        }
+    }
+    (words, first)
+}
+
+/// Every finding of the checks on `files`, as `<file>:<line>: rule <n>: <what>`.
 fn findings(files: &[(String, String)]) -> Vec<String> {
     let spec = &files
         .iter()
@@ -173,8 +233,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .1;
     let mut out = Vec::new();
 
-    // 1. One migration file per engine, and nothing in it for an earlier state.
-    let earlier = Regex::new(r"(?i)^\s*(ALTER TABLE|DROP|RENAME)\b").unwrap();
+    // 1. One migration file per engine, and no statement in it for an earlier state.
     for engine in ["clickhouse", "postgres"] {
         let dir = format!("migrations/{engine}/");
         let found: BTreeSet<&str> = files
@@ -200,34 +259,47 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .iter()
         .filter(|(p, _)| p.ends_with("/0001_record.sql"))
     {
-        for (i, line) in text.lines().enumerate() {
-            if let Some(m) = earlier.find(line) {
-                out.push(format!(
-                    "{path}:{}: rule 1: {} is a statement for an earlier state of the schema",
-                    i + 1,
-                    m.as_str().trim()
-                ));
-            }
+        for statement in statements(text) {
+            let (words, first) = head(statement);
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let earlier = match words.as_slice() {
+                ["ALTER", "TABLE"] => "ALTER TABLE",
+                ["DROP", ..] => "DROP",
+                ["RENAME", ..] => "RENAME",
+                _ => continue,
+            };
+            // `statement` is a part of `text`: its place there gives the line.
+            let at = statement.as_ptr() as usize - text.as_ptr() as usize + first;
+            let line = text[..at].matches('\n').count() + 1;
+            out.push(format!(
+                "{path}:{line}: rule 1: {earlier} is a statement for an earlier state of the schema"
+            ));
         }
     }
 
-    // 2. No version mark above 1, and each mark is somewhere. 3. No word of the list.
+    // 2. No version mark above 1 in the paths of the product, and each mark is somewhere. 3. No word of the list in
+    // a name of the product.
     let marks = marks(spec);
     assert!(!marks.is_empty(), "{SPEC}: no mark in the table");
     let mut seen = vec![false; marks.len()];
     let words = words(spec);
     assert!(!words.is_empty(), "{SPEC}: no word in the line Words:");
-    for (path, text) in files {
-        for (i, line) in text.lines().enumerate() {
+    for (path, text) in files.iter().filter(|(p, _)| product(p)) {
+        // The name of a committed schema file is a mark too.
+        let name = in_crate(path, "schemas").then_some(path.as_str());
+        for (i, line) in name.into_iter().chain(text.lines()).enumerate() {
+            let number = i + usize::from(name.is_none());
             for (k, mark) in marks.iter().enumerate() {
+                if mark.name == "API path prefix" && !routes(path) {
+                    continue;
+                }
                 for p in &mark.patterns {
                     for c in p.captures_iter(line) {
                         seen[k] = true;
-                        let number = c.get(1).map_or("", |m| m.as_str());
-                        if number.parse::<u64>().map_or(true, |n| n > 1) {
+                        let version = c.get(1).map_or("", |m| m.as_str());
+                        if version.parse::<u64>().map_or(true, |n| n > 1) {
                             out.push(format!(
-                                "{path}:{}: rule 2: the mark {} is {number}, above 1",
-                                i + 1,
+                                "{path}:{number}: rule 2: the mark {} is {version}, above 1",
                                 mark.name
                             ));
                         }
@@ -240,9 +312,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             for (word, p) in &words {
                 if let Some(m) = p.find(line) {
                     out.push(format!(
-                        "{path}:{}: rule 3: the word {word} ({})",
-                        i + 1,
-                        &line[m.start()..line.len().min(m.end() + 12)]
+                        "{path}:{number}: rule 3: the word {word} ({})",
+                        &line[m.start()..]
                     ));
                 }
             }
@@ -257,16 +328,31 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
     }
 
-    // 4. No field that nothing reads: no dead code is allowed, so the lint of the gate finds one.
-    let source = |p: &str| {
-        let mut parts = p.split('/');
-        parts.next() == Some("crates") && parts.next().is_some() && parts.next() == Some("src")
-    };
-    for (path, text) in files.iter().filter(|(p, _)| source(p)) {
-        for (i, line) in text.lines().enumerate() {
-            if line.contains("allow(dead_code)") || line.contains("expect(dead_code)") {
-                out.push(format!("{path}:{}: rule 4: dead code is allowed", i + 1));
+    // 4. No allowed dead code but in the files of the line `Dead code:`, so the lint of the gate finds a field or a
+    // function that nothing reads. The attribute in each form: alone, after other lints, with a reason, over lines.
+    let dead =
+        Regex::new(r"\b(?:allow|expect)\s*\(\s*(?:[A-Za-z_:]+\s*,\s*)*(dead_code)\b").unwrap();
+    let may = may_allow_dead_code(spec);
+    let mut used = vec![false; may.len()];
+    for (path, text) in files.iter().filter(|(p, _)| in_crate(p, "src")) {
+        for c in dead.captures_iter(text) {
+            match may.iter().position(|m| m == path) {
+                Some(k) => used[k] = true,
+                None => {
+                    let at = c.get(1).map_or(0, |m| m.start());
+                    out.push(format!(
+                        "{path}:{}: rule 4: dead code is allowed",
+                        text[..at].matches('\n').count() + 1
+                    ));
+                }
             }
+        }
+    }
+    for (path, used) in may.iter().zip(used) {
+        if !used {
+            out.push(format!(
+                "{SPEC}:0: rule 4: {path} allows no dead code, so it leaves the line Dead code:"
+            ));
         }
     }
     out
@@ -277,9 +363,10 @@ fn root() -> &'static Path {
 }
 
 // Property: the repository holds no trail of the way to the release: one schema file per engine with no statement
-// for an earlier state, no version mark above 1, no word of the list in a name of the product, and no allowed dead
-// code. Source of truth: the section no-trail of docs/spec/README.md, which the test reads: its table of marks, its
-// line of words and its rules.
+// for an earlier state, no version mark above 1 in the paths of the product, no word of the list in a name of the
+// product, and no allowed dead code but in the files that the section names. Source of truth: the section no-trail
+// of docs/spec/README.md, which the test reads: its table of marks, its line of words, its line of files that may
+// allow dead code, and its rules.
 #[test]
 fn no_trail() {
     let found = findings(&files(root()));
@@ -291,9 +378,13 @@ fn no_trail() {
     );
 }
 
-// Property: each rule finds its case and names the file, the line and the rule. Hostile: a second migration file, an
-// ALTER TABLE in the schema file, a document name with the number 2, a word of the list in a configuration key, an
-// allowed dead field, each planted in a copy of the files in memory. Source of truth: the planted line of each case.
+// Property: each rule finds its case and names the file, the line and the rule, and a relay path or a test input
+// that is no mark of the product is no finding. Hostile: a second migration file; in the schema file an ALTER TABLE
+// with two blanks, one cut by a line end, one after another statement on its line, and one after a comment; a
+// document name with the number 2 in a source file and in the name of a schema file; an API prefix with the number
+// 2 in the API specification; a word of the list in a configuration key; the lint dead_code allowed with a reason,
+// expected over several lines, and allowed for a whole module after another lint; each planted in a copy of the
+// files in memory. Source of truth: the planted line of each case.
 #[test]
 fn no_trail_finds_each_planted_case() {
     let clean = files(root());
@@ -314,40 +405,109 @@ fn no_trail_finds_each_planted_case() {
             .collect();
         (new, lines)
     };
-    // The mark, the word and the attribute are put together here, so that this file holds none of them.
+    // The marks and the word are put together here, so that this file holds none of them.
+    let schema = "migrations/clickhouse/0001_record.sql";
     let version = format!("// bigbrotr.status/{}\n", 2);
+    let prefix = format!("`GET /v{}/events`\n", 2);
     let word = ["leg", "acy"].concat();
     let named = format!("{word}_reader = 1\n");
-    let dead = ["#[allow(dead", "_code)]\n"].concat();
+    let alter = "ALTER TABLE";
+    let lint = ["dead", "_code"].concat();
+    let with_reason = format!("#[allow({lint}, reason = \"planted\")]\n");
+    let over_lines = format!(
+        "#[cfg_attr(\n    not(test),\n    expect(\n        {lint},\n        reason = \"planted\"\n    )\n)]\n"
+    );
+    let whole_module = format!("#![allow(unused, {lint})]\n");
+    // (file, planted text, the line of the finding counted from the first planted line, rule, a word of the finding)
     let cases = [
         (
             "migrations/postgres/0002_planted.sql",
             "-- online\n",
+            0,
             1,
             "a second migration file",
         ),
         (
-            "migrations/clickhouse/0001_record.sql",
-            "ALTER TABLE events ADD COLUMN planted UInt8;\n",
+            schema,
+            "ALTER  TABLE events ADD COLUMN planted UInt8;\n",
+            0,
             1,
-            "ALTER TABLE",
+            alter,
         ),
+        (
+            schema,
+            "alter\ntable events ADD COLUMN planted UInt8;\n",
+            0,
+            1,
+            alter,
+        ),
+        (
+            schema,
+            "SELECT 1; ALTER TABLE events ADD COLUMN planted UInt8;\n",
+            0,
+            1,
+            alter,
+        ),
+        (schema, "-- a comment\nDROP TABLE events;\n", 1, 1, "DROP"),
         (
             "crates/store/src/planted.rs",
             version.as_str(),
+            0,
             2,
             "document name",
         ),
-        ("config/planted.toml", named.as_str(), 3, word.as_str()),
-        ("crates/store/src/planted.rs", dead.as_str(), 4, "dead code"),
+        ("docs/spec/api.md", prefix.as_str(), 0, 2, "API path prefix"),
+        ("config/planted.toml", named.as_str(), 0, 3, word.as_str()),
+        (
+            "crates/store/src/planted.rs",
+            with_reason.as_str(),
+            0,
+            4,
+            "dead code",
+        ),
+        (
+            "crates/store/src/planted.rs",
+            over_lines.as_str(),
+            3,
+            4,
+            "dead code",
+        ),
+        (
+            "crates/store/src/planted.rs",
+            whole_module.as_str(),
+            0,
+            4,
+            "dead code",
+        ),
     ];
-    for (path, added, rule, what) in cases {
+    for (path, added, down, rule, what) in cases {
         let (new, lines) = with(path, added);
-        let line = lines + 1 - added.lines().count();
+        let line = lines + 1 - added.lines().count() + down;
         let want = format!("{path}:{line}: rule {rule}: ");
         assert!(
             new.len() == 1 && new[0].starts_with(&want) && new[0].contains(what),
             "planted {added:?} in {path}: want one finding {want}…{what}…, got {new:?}"
+        );
+    }
+    // The name of a schema file is read as its line 0.
+    let (new, _) = with(&format!("crates/store/schemas/planted-{}.json", 2), "{}\n");
+    assert!(
+        new.len() == 1 && new[0].contains(":0: rule 2: the mark committed schema file"),
+        "a schema file with the number 2 in its name: {new:?}"
+    );
+    // No mark of the product: a relay path in a source file and in the census specification, and every mark in a
+    // test file.
+    for (path, added) in [
+        ("crates/census/src/planted.rs", prefix.as_str()),
+        ("docs/spec/census.md", prefix.as_str()),
+        ("crates/store/tests/planted.rs", version.as_str()),
+        ("crates/store/tests/planted.rs", named.as_str()),
+        ("crates/store/tests/planted.rs", with_reason.as_str()),
+    ] {
+        let (new, _) = with(path, added);
+        assert!(
+            new.is_empty(),
+            "planted {added:?} in {path}: no finding, got {new:?}"
         );
     }
 }

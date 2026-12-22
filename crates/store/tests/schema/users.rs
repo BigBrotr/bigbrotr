@@ -971,13 +971,23 @@ async fn user_step_repairs_after_a_power_loss() {
 }
 
 /// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
-/// each settings profile one other setting, each workload another weight under its parent, and each user that `state`
-/// shows with a profile list the list `default`.
+/// each settings profile one other setting, each resource the master thread alone, each workload another weight
+/// under its parent, and each user that `state` shows with a profile list the list `default`.
 async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
     let mut sqls = Vec::new();
     for profile in made_by_sql(ch, "settings_profiles").await {
         sqls.push(format!(
             "ALTER SETTINGS PROFILE `{profile}` SETTINGS max_result_rows = 1"
+        ));
+    }
+    let resources: Vec<String> = ch
+        .query("SELECT name FROM system.resources ORDER BY name")
+        .fetch_all()
+        .await
+        .unwrap();
+    for resource in resources {
+        sqls.push(format!(
+            "CREATE OR REPLACE RESOURCE `{resource}` (MASTER THREAD)"
         ));
     }
     let workloads: Vec<(String, String)> = ch
@@ -1015,8 +1025,8 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
 // after `migrate`, by both ways that run the statements of the file: the user step of a start with nothing pending,
 // and a new database on that server, as each test database on the shared engines
 // (docs/spec/data.md#global-objects). So an edit of the file reaches a server that an earlier content of it made.
-// Hostile: each settings profile set to one other setting, each workload replaced with another weight, the profile
-// list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
+// Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
+// definition, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
 // grants that the file gave the new server, as the admin user read them before the change. On a server of its own:
 // the shared one has every test on these objects.
 #[tokio::test]
@@ -1038,6 +1048,7 @@ async fn earlier_objects_take_the_file() {
     let file = access_state(&ch).await;
     for kind in [
         "CREATE SETTINGS PROFILE ",
+        "CREATE RESOURCE ",
         "CREATE WORKLOAD ",
         " SETTINGS PROFILE ",
     ] {
@@ -1053,7 +1064,12 @@ async fn earlier_objects_take_the_file() {
     let same: Vec<&String> = changed
         .iter()
         .zip(&file)
-        .filter(|(c, f)| c == f && (f.contains(" PROFILE ") || f.starts_with("CREATE WORKLOAD ")))
+        .filter(|(c, f)| {
+            c == f
+                && (f.contains(" PROFILE ")
+                    || f.starts_with("CREATE RESOURCE ")
+                    || f.starts_with("CREATE WORKLOAD "))
+        })
         .map(|(c, _)| c)
         .collect();
     assert!(same.is_empty(), "not changed: {same:?}");

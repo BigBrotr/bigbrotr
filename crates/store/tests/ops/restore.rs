@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
 use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{Facts, Hooks, Marks, OpsCmd, OpsReport, doctor};
@@ -240,6 +242,129 @@ async fn pg_rows(db: &TempDb) -> Vec<(String, i64)> {
         out.push((t, n));
     }
     out
+}
+
+/// The tables of both engines of a pair, and the schemas of its PostgreSQL database beside `public`.
+async fn objects(db: &TempDb) -> (u64, i64, i64) {
+    let ch: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.tables WHERE database = currentDatabase()")
+        .fetch_one()
+        .await
+        .unwrap();
+    let pg = db
+        .postgres()
+        .query_one(
+            "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname = 'public'), \
+             (SELECT count(*) FROM pg_namespace WHERE nspname !~ '^pg_' \
+              AND nspname NOT IN ('information_schema', 'public'))",
+            &[],
+        )
+        .await
+        .unwrap();
+    (ch, pg.get(0), pg.get(1))
+}
+
+// Property (docs/spec/data.md#earlier-database, "A backup"): `restore` and `backup verify` take a backup only when
+// its schema files are those of this binary. The manifest of a backup holds the fingerprints of both ledgers. A
+// manifest with another fingerprint of the PostgreSQL file, and one with no fingerprint (a build before the key),
+// are refused with exit 2 and a message that names the build of the backup and that no other build can restore it,
+// before anything is written: the empty pair B has no table in either engine, and the proof on A leaves no scratch
+// schema and no proof row. Hostile: the pieces and the files of the backup are whole, and with its real manifest the
+// same backup restores, so only the fingerprint decides. Source of truth: the ledgers of A, the manifest at the
+// target, edited here, and the catalogs of both engines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_of_other_schema_files_is_refused() {
+    let a = seeded().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let path = format!("backups/{}/BACKUP.json", backup.id);
+    let real = target.get(&path).await.unwrap().unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&real).unwrap();
+    let clickhouse: Vec<String> = a
+        .clickhouse()
+        .query("SELECT CAST(sha256 AS String) FROM schema_migrations ORDER BY version")
+        .fetch_all()
+        .await
+        .unwrap();
+    let postgres: Vec<String> = a
+        .postgres()
+        .query(
+            "SELECT sha256::text FROM schema_migrations ORDER BY version",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        written["schema_files"],
+        serde_json::json!({"clickhouse": clickhouse, "postgres": postgres})
+    );
+
+    let proofs = async || -> i64 {
+        a.postgres()
+            .query_one("SELECT count(*) FROM backup_proof", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let (proofs_before, a_before) = (proofs().await, objects(&a).await);
+    let refused = |e: &Error| {
+        e.exit_code() == 2
+            && matches!(e, Error::BackupRefused { reason, fix }
+                if reason.contains("other schema files")
+                    && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
+                    && fix.contains("no other build can"))
+    };
+    for case in ["another fingerprint", "no fingerprint"] {
+        let mut m = written.clone();
+        if case == "another fingerprint" {
+            m["schema_files"]["postgres"][0] = serde_json::json!("0".repeat(64));
+        } else {
+            m.as_object_mut().unwrap().remove("schema_files");
+        }
+        target
+            .put(&path, serde_json::to_vec(&m).unwrap())
+            .await
+            .unwrap();
+
+        let b = TempDb::unmigrated().await;
+        let (secrets, out) = (
+            Folder::new(&format!("{}_secrets", b.name())),
+            Folder::new(&format!("{}_out", b.name())),
+        );
+        let toml = out.0.join("bigbrotr.toml.restored");
+        let e = restore::run(
+            b.store(),
+            &target,
+            &plan_of(&backup.id, &secrets, &[], &toml),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused(&e), "{case}: restore: {e}");
+        assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
+        assert!(!toml.exists(), "{case}: restore wrote the configuration");
+
+        let v = Verify {
+            disk_free_min: DiskFreeMin::Bytes(1),
+            lock_wait: Duration::from_secs(5),
+            sample: SAMPLE,
+        };
+        let e = verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(refused(&e), "{case}: backup verify: {e}");
+        assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
+        assert_eq!(proofs().await, proofs_before, "{case}");
+    }
+
+    target.put(&path, real).await.unwrap();
+    let restored = on_a_new_host(&target, &backup.id).await;
+    assert!(restored.ok, "{restored:?}");
+    clean(&target).await;
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record

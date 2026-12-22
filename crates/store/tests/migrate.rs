@@ -10,7 +10,9 @@ use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
     POSTGRES, SCHEMA_WAIT, SchemaLock, Target, migrate, statements,
 };
-use bigbrotr_store::ops::backup::manifest::{Cut, Manifest, ManifestFormat, SchemaVersions};
+use bigbrotr_store::ops::backup::manifest::{
+    Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
+};
 use bigbrotr_store::ops::backup::target::Target as BackupTarget;
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -300,7 +302,8 @@ const CASES_AT_ONCE: usize = 4;
 
 // Property: a ClickHouse file that stopped after any of its statements, before its ledger row, is finished by the
 // next migrate: it succeeds, the ledger has one row per file, and the schema equals that of a migrate that never
-// stopped. The files before the stopped one are applied with their ledger rows, as a real run leaves them.
+// stopped, and the mark of the file is gone. The files before the stopped one are applied with their ledger rows,
+// and the stopped one has its mark, as a real run leaves them.
 // Source of truth: the files of migrations/, hashed here, the ledger DDL of docs/spec/data.md#migrations, and a
 // pair migrated in one run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] // a worker per case: Drop of a TempDb blocks its thread
@@ -353,11 +356,7 @@ async fn stopped_at(
             .param("password", db.clickhouse_password())
             .execute()
     };
-    run("CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
-         sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
-         SETTINGS fsync_after_insert = 1, fsync_part_directory = 1")
-        .await
-        .unwrap();
+    run(LEDGER).await.unwrap();
     for (before, row) in CLICKHOUSE[..j].iter().zip(ledger.iter()) {
         for s in statements(before.sql) {
             run(s).await.unwrap();
@@ -371,6 +370,9 @@ async fn stopped_at(
             .await
             .unwrap();
     }
+    // The mark that migrate writes before the first statement of a file: its name and its fingerprint.
+    let (version, name, sha256) = &ledger[j];
+    mark(&db, &format!("applying {version:04}_{name} {sha256}")).await;
     for s in &statements(m.sql)[..cut] {
         run(s).await.unwrap();
     }
@@ -381,6 +383,72 @@ async fn stopped_at(
         .unwrap_or_else(|e| panic!("{at}: {e}"));
     assert_eq!(without_time(&ch_ledger(&db).await), *ledger, "{at}");
     assert_eq!(ch_schema(&db).await, *whole, "{at}");
+    assert_eq!(marked(&db).await, "", "{at}: the mark is gone");
+}
+
+/// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
+const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
+     sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+
+/// Writes the mark of a ClickHouse file that is being applied: the comment of the ledger table.
+async fn mark(db: &TempDb, text: &str) {
+    db.clickhouse()
+        .query_raw(&format!(
+            "ALTER TABLE schema_migrations MODIFY COMMENT '{text}'"
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// The mark of the ClickHouse ledger, empty with none.
+async fn marked(db: &TempDb) -> String {
+    db.clickhouse()
+        .query(
+            "SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 'schema_migrations'",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// Property: `migrate` goes on only with a ClickHouse database that its own file left half built. A database with a
+// table and neither a ledger row nor a mark, and a database with the mark of another fingerprint, are refused with
+// exit 2 and the message that names the file and the data folder, by Apply and by Check, and nothing is written: no
+// table and no ledger row in either engine. Hostile: the table is `sessions` with one column, as another content of
+// the file could have made it and as `CREATE TABLE IF NOT EXISTS` would keep it (the failing input of the review of
+// #2272); the mark has the fingerprint of no file. Source of truth: the tables of both engines before and after,
+// and docs/spec/data.md#migrations ("Run again").
+#[tokio::test]
+async fn half_built_by_another_file_is_refused() {
+    for with_mark in [false, true] {
+        let db = TempDb::unmigrated().await;
+        db.clickhouse()
+            .query("CREATE TABLE sessions (id UInt64) ENGINE = MergeTree ORDER BY id")
+            .execute()
+            .await
+            .unwrap();
+        if with_mark {
+            db.clickhouse().query_raw(LEDGER).execute().await.unwrap();
+            mark(&db, &format!("applying 0001_record {}", "0".repeat(64))).await;
+        }
+        let before = tables(&db).await;
+        for mode in [Mode::Apply, Mode::Check] {
+            let e = migrate(db.store(), mode).await.unwrap_err();
+            let msg = e.to_string();
+            assert!(
+                e.exit_code() == 2
+                    && msg.contains("migrations/clickhouse/0001_record.sql")
+                    && msg.contains("BIGBROTR_DATA"),
+                "mark {with_mark}, {mode:?}: {msg}"
+            );
+        }
+        assert_eq!(tables(&db).await, before, "mark {with_mark}");
+        if with_mark {
+            assert!(ch_ledger(&db).await.is_empty());
+        }
+    }
 }
 
 // Property: migrate writes one `collect_fence` row, and neither a second migrate nor the insert of its file run again
@@ -1144,6 +1212,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
             clickhouse: 1,
             postgres: 1,
         },
+        schema_files: SchemaFiles::default(),
         epoch: Cut {
             last_acked: None,
             ins: None,
