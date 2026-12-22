@@ -157,7 +157,7 @@ pub(crate) enum StatsCmd {
         page: Page,
     },
     /// Active authors per day, week and month, the gift-wrap keys apart
-    ActiveAuthors {
+    Authors {
         #[command(flatten)]
         asked: Asked,
         /// The period of a row
@@ -221,7 +221,7 @@ impl StatsCmd {
             StatsCmd::Replication {
                 asked, count_by, ..
             } => (Question::Replication((*count_by).into()), asked),
-            StatsCmd::ActiveAuthors { asked, .. } => (Question::ActiveAuthors, asked),
+            StatsCmd::Authors { asked, .. } => (Question::Authors, asked),
             StatsCmd::Delay { asked, .. } => (Question::Delay, asked),
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),

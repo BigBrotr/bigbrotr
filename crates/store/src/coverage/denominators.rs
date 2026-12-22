@@ -14,7 +14,7 @@ pub struct Denominators {
     /// Those of them that could have held events of the month and whose sessions covered it.
     pub relays_covered: u64,
     /// The share of the covered relays, each weighted by its events of the 3 months before; `None`: they had none.
-    pub weighted_ratio: Option<f64>,
+    pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
 
