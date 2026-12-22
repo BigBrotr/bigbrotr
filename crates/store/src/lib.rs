@@ -887,3 +887,5 @@ mod tests {
         ));
     }
 }
+
+// Scratch line of the proof of the hosted check pr-tests: never merged.

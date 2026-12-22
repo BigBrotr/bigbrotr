@@ -1070,3 +1070,5 @@ At network scale the per-host budget changes nothing: `bandwidth` is the limit. 
 Release: v0.2 (model; f and the bytes per id from the study "NIP-77 share").
 
 Open: f is a range from one hour at one vantage point, and it moves the history traffic by a factor of two; the soak on staging measures it again on every relay of the registry from v0.3.
+
+<!-- Scratch line of the proof of the hosted check pr-tests: never merged. -->
