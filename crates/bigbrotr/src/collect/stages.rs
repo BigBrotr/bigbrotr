@@ -24,7 +24,7 @@ use bigbrotr_core::relay_state::REFUSES_MS;
 use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
-use super::scheduler::plan::partition;
+use super::scheduler::plan::{HISTORY_MONTHS, partition};
 use crate::config::{Since, Unit};
 use crate::date::Date;
 use crate::render::form::{float, ratio, whole};
@@ -39,9 +39,6 @@ const MINUTE_MS: i64 = 60_000;
 const PAUSES_MS: i64 = 600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
-/// Besides the current and the previous month, the writer keeps this many months of history windows hot
-/// (`store::writer::Hot`).
-const HISTORY_HOT: usize = 2;
 
 /// How the admission stage decided a copy that it sent to the chain (docs/spec/collect.md#dedupe-map).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,7 +636,7 @@ fn month(t: u64) -> String {
 }
 
 /// The months whose rows go out in every epoch at `at_ms`, as the writer keeps them (`store::writer::Hot`): the
-/// current and the previous month, and the newest `HISTORY_HOT` other months of the open windows.
+/// current and the previous month, and the newest `HISTORY_MONTHS` other months of the open windows.
 fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
     let now = u64::try_from(at_ms.div_euclid(1000)).unwrap_or(0);
     let first = Date::from_days(at_ms.div_euclid(DAY_MS))
@@ -652,7 +649,7 @@ fn hot_months(windows: &[Window], at_ms: i64) -> u32 {
         .map(|w| partition(w.t_from))
         .filter(|m| *m != current && *m != previous)
         .collect();
-    2 + count(others.len().min(HISTORY_HOT))
+    2 + count(others.len().min(HISTORY_MONTHS))
 }
 
 /// The memory of collect (docs/spec/flow.md#status): `memory.current` and `memory.max` of the cgroup of the process

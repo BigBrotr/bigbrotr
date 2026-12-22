@@ -560,6 +560,7 @@ async fn unserved_id_covers_window() {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            walks_history: true,
         }],
         open: Vec::new(),
         credit: 1,

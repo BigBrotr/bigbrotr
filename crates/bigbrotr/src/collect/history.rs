@@ -26,6 +26,12 @@
 //! meanwhile, so the delete takes no row of a later session, and the stage gives the relay no `neg` sighting for a
 //! body of one of those rows (`admit::Hub::void`).
 //!
+//! With `relays = "discovered"` the plan gets each path relay whose history the reference of its endpoint walks
+//! (`plan::walked_by_reference`, docs/spec/collect.md#one-walk) as one that walks none; the read of the registry at the
+//! start of the step says which, so a new `endpoint` row or a reference that left `active` counts in that step, and an
+//! open session goes on to its end. A list walks every relay: the census tests no endpoint of it again, so a row there
+//! is of an earlier run.
+//!
 //! A relay in its host pause (`net::addr::Table::paused`, docs/spec/collect.md#backoff, rule 1), in the wait of
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session.
 //!
@@ -124,7 +130,8 @@ pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 /// and how often it reads and plans, on which clock.
 #[derive(Clone)]
 pub(super) struct Setup {
-    pub(super) listed: BTreeSet<String>,
+    /// `None`: `"discovered"`, every relay of the registry.
+    pub(super) listed: Option<BTreeSet<String>>,
     pub(super) networks: Vec<Network>,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
@@ -249,6 +256,8 @@ pub(super) struct Runner {
     /// The written windows of the runner's own history ends that the last store read did not hold.
     written: HashMap<RelayId, Vec<Window>>,
     served: BTreeMap<RelayId, u64>,
+    /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
+    walked: HashSet<RelayId>,
     /// Sessions whose wanted ids are done: `drain` writes their final rows.
     ready: Vec<SessionId>,
     sweep: Sweep,
@@ -282,6 +291,7 @@ impl Runner {
             recovered: HashMap::new(),
             written: HashMap::new(),
             served: BTreeMap::new(),
+            walked: HashSet::new(),
             ready: Vec::new(),
             sweep: Sweep::default(),
             now: SystemTime::UNIX_EPOCH,
@@ -367,12 +377,17 @@ impl Runner {
     }
 
     /// Stops the actor of each relay that the registry no longer holds `active`, and starts one for each listed
-    /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays).
+    /// `active` relay of the networks of the file that has none (docs/spec/collect.md#relays). Finds the relays that
+    /// walk no history (`walked`).
     async fn registry(&mut self, at: i64) -> Result<(), bigbrotr_store::Error> {
-        let rows = self.parts.store.relays().await?;
+        let rows = self.parts.store.relay_endpoints().await?;
+        self.walked = match self.setup.listed {
+            Some(_) => HashSet::new(),
+            None => plan::walked_by_reference(&rows),
+        };
         let mut states = Vec::with_capacity(rows.len());
         let mut start = Vec::new();
-        for r in &rows {
+        for pg::RelayEndpoint { relay: r, .. } in &rows {
             let state = match r.state {
                 pg::State::Active => bigbrotr_core::doc::RelayState::Active,
                 pg::State::Dormant => bigbrotr_core::doc::RelayState::Dormant,
@@ -380,7 +395,9 @@ impl Runner {
                 pg::State::Blocked => bigbrotr_core::doc::RelayState::Blocked,
             };
             let url = canonical(&r.url).ok().filter(|u| {
-                self.setup.listed.contains(u.as_str()) && self.setup.networks.contains(&u.network())
+                let listed = self.setup.listed.as_ref();
+                listed.is_none_or(|l| l.contains(u.as_str()))
+                    && self.setup.networks.contains(&u.network())
             });
             // A relay out of the list or of the networks is not collected, whatever its state.
             let state = if url.is_some() {
@@ -687,6 +704,7 @@ impl Runner {
                 probed_at: p.probe.probed_at.map(unix_ms),
                 refused: refused.remove(&relay).unwrap_or_default(),
                 recovered: recovered.remove(&relay).unwrap_or_default(),
+                walks_history: !self.walked.contains(&relay),
             });
         }
         let mut inputs = Inputs {

@@ -236,6 +236,7 @@ mod tests {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            walks_history: true,
         }
     }
 
