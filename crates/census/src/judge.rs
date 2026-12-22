@@ -433,7 +433,7 @@ impl Judge {
     }
 }
 
-/// `r` before its stored rounds are read (`Judge::replay`), from its registry row and the head `h` of its log: the
+/// `r` before its stored rounds are read (`replay`), from its registry row and the head `h` of its log: the
 /// last answered round is the change that made it `active`, or `floor` when that is older.
 fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
     let entry = h.and_then(|h| h.state_change.as_ref());

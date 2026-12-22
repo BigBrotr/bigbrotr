@@ -180,7 +180,8 @@ pub async fn rounds<R: Resolve + Sync>(
             () = &mut stop => return Ok(()),
             closed = closed => closed,
         };
-        // From the write of the changes on, the round is stored: neither a stop nor a failed read cuts them apart.
+        // From the write of the changes on, the round is stored: a stop does not cut the write, nor does a failed read
+        // drop the round.
         let judged = match closed {
             Ok((round, probe, unknown, decision, seen)) => judge
                 .write(&held.lock, decision)
@@ -211,7 +212,7 @@ pub async fn rounds<R: Resolve + Sync>(
             finished_ms: finished,
             canary_ok: probe.passed(),
             unknown,
-            subjects: 0,
+            subjects: round.subjects(),
             families: probe.families(),
             vantage: String::new(),
             vantage_asn: None,
@@ -358,11 +359,12 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// the start of the run (docs/spec/census.md#scope): the rounds check only its relays, and the candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
-/// stored epoch once the passes before have ended. `canary` makes the probe at the end of each round. After the stop the chain commits the last closed round, then the run
-/// ends. `Err(LockLost)` as soon as the session of the lock ends, whatever the run waits for then: an open round or its
-/// checks, a held chain, a read of the registry counts, a validation pass or a pass of step 1, the chain that sends an
-/// epoch again, or a pause. The chain is stopped first, so the run sends no insert after the loss; an insert that the
-/// server took before it still lands (docs/spec/data.md#writer-stopped).
+/// stored epoch once the passes before have ended. `canary` makes the probe at the end of each round. After the stop
+/// the chain commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock
+/// ends, whatever the run waits for then: an open round or its checks, a held chain, a read of the registry counts, a
+/// validation pass or a pass of step 1, the chain that sends an epoch again, or a pause. The chain is stopped first, so
+/// the run sends no insert after the loss; an insert that the server took before it still lands
+/// (docs/spec/data.md#writer-stopped).
 ///
 /// At each tick of `ticks` (`governor::Every` in the role: every 10 s) the run reads the announcement of a `migrate`
 /// on the connection of its schema lock. A live one pauses it (docs/spec/deploy.md#upgrade, step 2): the run stops as

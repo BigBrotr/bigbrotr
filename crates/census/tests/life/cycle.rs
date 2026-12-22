@@ -878,10 +878,11 @@ async fn state_log_outcomes() {
 // run, every relay and every canary relay refuses TCP and its open sockets end: the 8 rounds are stored `unknown` with
 // `canary` `fail`, the census checks of them that failed are `unknown` `monitor`, collect's failed connections of that
 // time (three and more in a row in each round) stay as they were written and count for nothing, and no relay changes
-// state or health, then or in the first round after. `bb_census_canary_ok` is 0 during the outage and 1 after it; each
-// unknown round is said in the log with its counts, and no line has the URL or the host of a relay. Source of truth:
+// state or health, then or in the first round after. Each round stores as `subjects` the distinct relays whose `open`
+// rows it wrote. `bb_census_canary_ok` is 0 during the outage and 1 after it; each unknown round is said in the log
+// with its counts, and no line has the URL or the host of a relay. Source of truth:
 // docs/spec/census.md#exit-tests (`cycle::outage_drill`), #canary (the rounds, the log lines),
-// docs/spec/flow.md#metrics.
+// docs/spec/data.md#census-tables (`subjects`), docs/spec/flow.md#metrics.
 #[tokio::test]
 async fn outage_drill() {
     let lines = Lines::everything();
@@ -983,6 +984,18 @@ async fn outage_drill() {
         of("SELECT count() FROM checks WHERE method >= 128 AND type = 'open' AND status = 'fail'")
             .await;
     assert_eq!(collect, 8 * 24);
+    let subjects: Vec<(u32, u32, u32)> = ch
+        .query(
+            "SELECT round, toUInt32(any(s.subjects)), toUInt32(uniqExact(c.relay)) FROM checks AS c \
+             INNER JOIN (SELECT round, subjects FROM rounds) AS s USING (round) \
+             WHERE c.method < 128 AND c.type = 'open' AND c.status != 'skip' GROUP BY round ORDER BY round",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert!(subjects.iter().all(|s| s.1 == s.2), "{subjects:?}");
+    let of_outage = subjects.iter().filter(|s| outage.contains(&s.0));
+    assert_eq!(of_outage.count(), 8, "{subjects:?}");
 
     let text = lines.text();
     for round in outage {

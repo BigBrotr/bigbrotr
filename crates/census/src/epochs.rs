@@ -33,11 +33,15 @@
 //! - A number is given by `Epochs` alone, never by the caller, and moves on only when its round is sent: no two rounds
 //!   sent have one number, and a round that is not stored leaves its number to the next.
 
+use std::collections::HashSet;
+
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::Health;
+use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
-use bigbrotr_store::writer::{CensusAck, CensusEpoch, CheckRow, Checked, Round, RoundRow};
+use bigbrotr_store::writer::{
+    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Round, RoundRow,
+};
 use tokio::sync::{mpsc, watch};
 
 use crate::Error;
@@ -85,6 +89,7 @@ impl Epochs {
             epochs: self,
             epoch: CensusEpoch::new(),
             checks: Vec::new(),
+            subjects: HashSet::new(),
         })
     }
 }
@@ -96,6 +101,7 @@ pub struct OpenRound<'e> {
     round: Round,
     epoch: CensusEpoch,
     checks: Vec<(RelayId, Checked)>,
+    subjects: HashSet<RelayId>,
 }
 
 impl OpenRound<'_> {
@@ -117,14 +123,26 @@ impl OpenRound<'_> {
         }
         for row in rows {
             let relay = RelayId(row.relay);
+            // A `skip` is a check that did not run (docs/spec/census.md#check-result).
+            let ran = row.kind == CheckKind::Open && row.status != CheckStatus::Skip;
             match self.epoch.push_check(&self.round, row) {
-                Ok(check) => self.checks.push((relay, check)),
+                Ok(check) => {
+                    self.checks.push((relay, check));
+                    if ran {
+                        self.subjects.insert(relay);
+                    }
+                }
                 Err(e) => {
                     tracing::warn!(relay = relay.0, error = %e, "a check of the census is refused: it is not stored");
                 }
             }
         }
         Ok(())
+    }
+
+    /// The relays whose `open` check the epoch took, each once (docs/spec/data.md#census-tables, `subjects`).
+    pub fn subjects(&self) -> u32 {
+        u32::try_from(self.subjects.len()).unwrap_or(u32::MAX)
     }
 
     /// Puts the copies of the state log rows that PostgreSQL marks as not yet copied into the epoch
@@ -148,6 +166,7 @@ impl OpenRound<'_> {
             round,
             mut epoch,
             checks,
+            subjects: _,
         } = self;
         for (relay, check) in checks {
             epoch.push_latest(check, Some(health(relay)));
