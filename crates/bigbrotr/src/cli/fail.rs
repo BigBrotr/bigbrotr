@@ -3,7 +3,7 @@
 
 use std::io::IsTerminal;
 
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::url::{RelayUrl, canonical};
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
@@ -30,41 +30,46 @@ pub(crate) struct Failure {
 impl Failure {
     pub(crate) fn new(
         class: Class,
-        name: &'static str,
+        kind: ProblemType,
         title: String,
-        status: u16,
         detail: String,
         fix: Vec<String>,
     ) -> Failure {
         Failure {
             class,
-            problem: Box::new(ProblemDoc::new(name, title, status, detail, fix)),
+            problem: Box::new(ProblemDoc::new(kind, title, detail, fix)),
         }
     }
 
     pub(crate) fn usage(title: String, detail: String, fix: Vec<String>) -> Failure {
-        Failure::new(Class::Usage, "usage", title, 400, detail, fix)
+        Failure::new(Class::Usage, ProblemType::Usage, title, detail, fix)
     }
 
     /// A file of `-c` that the command cannot run with: a retry without a change of the file fails again.
     pub(crate) fn config(title: String, detail: String, fix: Vec<String>) -> Failure {
-        Failure::new(Class::Usage, "config", title, 400, detail, fix)
+        Failure::new(Class::Usage, ProblemType::Config, title, detail, fix)
     }
 
     /// A fault of this process or its host (a runtime, a resolver, a port): no fix but the logs.
     pub(crate) fn internal(title: String, detail: String) -> Failure {
-        Failure::new(Class::Runtime, "internal", title, 500, detail, Vec::new())
+        Failure::new(
+            Class::Runtime,
+            ProblemType::Internal,
+            title,
+            detail,
+            Vec::new(),
+        )
     }
 
-    /// Something that the command needs does not answer or is not there yet, so a retry later can succeed: `name` is
-    /// the type of docs/spec/api.md#errors (`store-unavailable`, `no-status`, ...).
+    /// Something that the command needs does not answer or is not there yet, so a retry later can succeed: `kind` is
+    /// `StoreUnavailable`, `NoStatus` or another type of status 503.
     pub(crate) fn unavailable(
-        name: &'static str,
+        kind: ProblemType,
         title: String,
         detail: String,
         fix: Vec<String>,
     ) -> Failure {
-        Failure::new(Class::Runtime, name, title, 503, detail, fix)
+        Failure::new(Class::Runtime, kind, title, detail, fix)
     }
 
     /// Prints the problem and gives the exit code of its class.
@@ -76,9 +81,8 @@ impl Failure {
     pub(crate) fn unbuilt(command: &str) -> Failure {
         Failure::new(
             Class::Runtime,
-            "unbuilt",
+            ProblemType::Unbuilt,
             format!("bigbrotr {command} is not in this build"),
-            501,
             format!(
                 "this build reads the arguments of {command} but does not run it yet; nothing was done"
             ),
@@ -104,9 +108,8 @@ impl Failure {
     pub(crate) fn cursor() -> Failure {
         Failure::new(
             Class::Usage,
-            "cursor-filter-mismatch",
+            ProblemType::CursorFilterMismatch,
             "the cursor is not one of this list".into(),
-            400,
             "a cursor holds the filter of its list: give the filters of the page that printed it"
                 .into(),
             vec!["run the command again without --cursor".into()],
@@ -114,8 +117,16 @@ impl Failure {
     }
 
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
-    pub(crate) fn not_found(title: String, detail: String, fix: Vec<String>) -> Failure {
-        Failure::new(Class::NotFound, "not-found", title, 404, detail, fix)
+    pub(crate) fn not_found(
+        what: Sought,
+        title: String,
+        detail: String,
+        fix: Vec<String>,
+    ) -> Failure {
+        Failure {
+            class: Class::NotFound,
+            problem: Box::new(ProblemDoc::not_found(what, title, detail, fix)),
+        }
     }
 
     /// A lookup table is being rebuilt, so "not found" cannot be said: a retry later can answer
@@ -123,9 +134,8 @@ impl Failure {
     pub(crate) fn index_incomplete(detail: String, fix: Vec<String>) -> Failure {
         Failure::new(
             Class::Runtime,
-            "index-incomplete",
+            ProblemType::IndexIncomplete,
             "cannot answer now: the id index is being rebuilt".into(),
-            503,
             detail,
             fix,
         )
@@ -146,9 +156,8 @@ pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
 pub(super) fn bad_url(why: &str, fix: &str) -> Failure {
     Failure::new(
         Class::Usage,
-        "relay-url",
+        ProblemType::RelayUrl,
         "the relay URL is not valid".into(),
-        400,
         format!("URL rules v1: {why}"),
         vec![fix.into()],
     )

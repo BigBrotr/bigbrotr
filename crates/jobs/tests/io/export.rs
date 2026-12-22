@@ -22,9 +22,20 @@ use crate::fixture::{
 };
 use crate::schema;
 
-/// The exit code and the text of a refusal: the reason, then the way on.
+/// The exit code and the text of a refusal: the reason, then the way on. Its problem has the type and the status that
+/// docs/spec/api.md#errors gives to the exit code, and `what` only for the relay that is not there.
 fn refusal(done: Result<(Option<Manifest>, String), Error>) -> (u8, String) {
     let e = done.expect_err("a refusal");
+    let problem = serde_json::to_value(e.problem()).unwrap();
+    let (name, status, what) = match e.exit_code() {
+        2 => ("export-refused", 400, None),
+        4 => ("not-found", 404, Some("relay")),
+        1 => ("export-failed", 503, None),
+        code => panic!("exit {code}: {e}"),
+    };
+    assert_eq!(problem["type"], format!("/docs/problems#{name}"));
+    assert_eq!(problem["status"], status);
+    assert_eq!(problem.get("what").and_then(|w| w.as_str()), what);
     (
         e.exit_code(),
         format!("{e}\n{}", e.fix().unwrap_or_default()),

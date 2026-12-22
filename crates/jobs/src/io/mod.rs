@@ -6,7 +6,7 @@ mod time;
 
 use std::fmt;
 
-use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 
 /// The commands of the lane: `JobsCmd` flattens them, so a command is a variant here alone.
 #[derive(clap::Subcommand, Debug)]
@@ -50,14 +50,18 @@ impl Error {
 
     /// The problem that the command prints (docs/spec/api.md#errors). The binary has its own one for an engine error.
     pub fn problem(&self) -> ProblemDoc {
-        let (name, title, status) = match self {
-            Error::Refused { .. } => ("export-refused", "nothing was exported", 400),
-            Error::NotFound { .. } => ("not-found", "nothing was exported", 404),
-            Error::Failed { .. } => ("export-failed", "the export is not complete", 503),
-            Error::Job(_) => ("internal", "the export is not complete", 500),
-        };
+        let detail = self.to_string();
         let fix = self.fix().map(str::to_owned).into_iter().collect();
-        ProblemDoc::new(name, title.to_owned(), status, self.to_string(), fix)
+        let (kind, title) = match self {
+            Error::Refused { .. } => (ProblemType::ExportRefused, "nothing was exported"),
+            Error::NotFound { .. } => {
+                let title = "nothing was exported".to_owned();
+                return ProblemDoc::not_found(Sought::Relay, title, detail, fix);
+            }
+            Error::Failed { .. } => (ProblemType::ExportFailed, "the export is not complete"),
+            Error::Job(_) => (ProblemType::Internal, "the export is not complete"),
+        };
+        ProblemDoc::new(kind, title.to_owned(), detail, fix)
     }
 
     /// The way on; an engine error has none of its own.

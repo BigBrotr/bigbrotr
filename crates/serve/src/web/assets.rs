@@ -62,7 +62,7 @@ pub(super) async fn file(Path((build, name)): Path<(String, String)>) -> Respons
     let file = FILES.iter().find(|(file, _, _)| *file == name);
     let (Some((_, media, bytes)), true) = (file, BASE.strip_prefix("/static/") == Some(&build))
     else {
-        return Problem::not_found("this build has no such file").into_response();
+        return Problem::no_route("this build has no such file").into_response();
     };
     (
         [
