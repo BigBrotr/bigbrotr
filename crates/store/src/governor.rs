@@ -538,13 +538,11 @@ pub struct Limits {
 pub struct Governor {
     credit: Credit,
     limits: Limits,
-    /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`).
+    /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`),
+    /// and it takes the counts of `wanted` as they are.
     job: bool,
     /// The bound on `wanted`: `WANTED_MAX`, lower only in a test (`with_wanted_max`).
     wanted_max: u64,
-    /// Whether the counts of `wanted` are those of its rows: false until the first read of a process counts the rows,
-    /// as a restore leaves other counts (`wanted::recount`).
-    wanted_counted: bool,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -596,7 +594,6 @@ impl Governor {
             limits,
             job: false,
             wanted_max: WANTED_MAX,
-            wanted_counted: false,
             received,
             month: None,
             chain_times,
@@ -635,7 +632,6 @@ impl Governor {
         );
         Governor {
             job: true,
-            wanted_counted: true,
             ..governor
         }
     }
@@ -696,9 +692,11 @@ impl Governor {
         let chain = chain_ratio(ended, running, at, self.state.epoch);
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
-        let (next, pressed, reason, read) = match read(store, !self.wanted_counted).await {
+        // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
+        // (`wanted::recount`).
+        let recount = !self.job && !based;
+        let (next, pressed, reason, read) = match read(store, recount).await {
             Ok(r) => {
-                self.wanted_counted = true;
                 let s = self.signals(&r, chain, floor);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions);
                 let guards = self.guards(r.volume, sizes.disk_free_min_bytes);

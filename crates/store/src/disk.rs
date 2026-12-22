@@ -111,7 +111,7 @@ pub struct Guards {
 
 /// The thresholds of `disk_free_min` = `value`: × 1, × 4/3, × 5/3 and × 2, resume 1/15 above, in the unit of `value`:
 /// bytes, or a part of the volume (`"15%"` gives 15%, 20%, 25% and 30% and resumes 1 point above a guard). The one
-/// place of the four factors: the governor, `doctor`, `status`, the alert rules and `config check` read them here.
+/// place of the four factors.
 pub fn thresholds(value: u64) -> Guards {
     Guards {
         refuse: value,

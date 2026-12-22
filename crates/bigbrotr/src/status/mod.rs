@@ -140,7 +140,7 @@ pub(crate) enum Unread {
     NoRow,
     /// `stages.collect` does not parse, or holds values that no collect gives.
     Collect(String),
-    /// `stages.store` lacks a size that the governor writes with each row: a crashed or foreign writer.
+    /// `stages.store` lacks a size that the governor writes with each row: an older build, a crashed or foreign writer.
     Store(&'static str),
 }
 
@@ -604,8 +604,8 @@ pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// A part of the governor row that no governor writes: a crashed or foreign writer. `part` as the title names it:
-/// `the store` or `collect`.
+/// A part of the governor row that no governor of this build writes: an older build, a crashed or foreign writer.
+/// `part` as the title names it: `the store` or `collect`.
 fn status_row(part: &str, detail: String) -> Failure {
     Failure::new(
         Class::Runtime,
