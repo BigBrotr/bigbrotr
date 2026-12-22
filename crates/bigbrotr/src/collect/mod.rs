@@ -1598,16 +1598,15 @@ mod tests {
             resolver: Arc::new(Resolver::new().unwrap()),
         };
         // The prune takes `prune_pause` after the start read it free: a start waits while it is held. The fact is the
-        // connection of the schema lock, which the start opens after that read; the poll has no wall-clock bound.
+        // `config_log` row of the start, which only the holder of the collect lock writes; a connection of the schema
+        // lock comes before that read too. The poll has no wall-clock bound.
         let prune = async {
-            let held = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                        AND application_name = 'bigbrotr collect'";
             while db
-                .postgres()
-                .query_one(held, &[])
+                .clickhouse()
+                .query("SELECT count() FROM config_log")
+                .fetch_one::<u64>()
                 .await
                 .unwrap()
-                .get::<_, i64>(0)
                 == 0
             {
                 tokio::time::sleep(Duration::from_millis(20)).await;
