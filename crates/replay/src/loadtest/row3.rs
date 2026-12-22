@@ -15,10 +15,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::Kind;
+use bigbrotr_core::doc::thousands;
 use serde_json::json;
 
 use super::machine::Machine;
-use super::report::{Measure, thousands};
+use super::report::Measure;
 use super::row0::Completeness;
 use super::stack::{BANDWIDTH_BYTES_S, Shape, Stack};
 use super::{

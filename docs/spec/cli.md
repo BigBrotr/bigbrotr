@@ -25,8 +25,8 @@ Terminal output in this file is plain text: it fixes the content of each command
 - Each error says what happened with the numbers, the commands to go on, and the state the system stays in. A way forward is a whole command that a person can copy (`bigbrotr relay block wss://nos.lol --confirm=nos.lol`), never a part of one.
 - A text for people names a page of the documentation site by its full URL with the version (`https://bigbrotr.com/docs/0.3/backup`), never a file of the repository: an operator has an install folder and a browser. The test `texts::no_repository_path` reads every help text and every message of the binary and fails on `docs/spec` and on `.md#`.
 - One name for one thing. A flag has one spelling in every command (`--kinds`, `--since`, `--until`, `--month`, `--dry-run`, `--sort`, `--limit`, `--cursor`, `--all`), an action has one command, and no name has a second, hidden one ([README.md#no-trail](README.md#no-trail)); the suggestion of the parser covers a slip.
-- `--dry-run` prints the plan that the confirmation prints, writes nothing and exits 0. The commands of the tree that take it: `prune`, `restore`, `upgrade`, `migrate`, `relay block`, `relay sync`, and from their stage `export`, `refetch` and discovery. No other command has the flag.
-- A path argument names a file that the `cli` service sees: the install folder and the backup target ([deploy.md#compose-yaml](deploy.md#compose-yaml)). When a path is not found there, the error adds one line: `this command runs in a container that sees only the install folder: copy the file into it, or give it on standard input (-)`. A command that reads one file takes `-` for standard input.
+- `--dry-run` prints the plan that the confirmation prints, writes nothing and exits 0. The commands of the tree that take it: `prune`, `restore`, `upgrade`, `migrate`, `relay block`, `relay sync`, and from their stage `export`, `refetch`, `relay discover`, `rebuild --drop-removed` and `sql`. No other command has the flag.
+- A path argument names a file that the `cli` service sees: the install folder, the backup target, and any folder that the operator mounts into the service ([deploy.md#compose-override](deploy.md#compose-override)). When a path is not found there, the error adds one line: `this command runs in a container that sees only the install folder: copy the file into it, or give it on standard input (-)`. A command that reads one file takes `-` for standard input. `import` and `export` move whole folders, so they check the place of a path too ([import](#import)); `import` takes no `-`: a run that stopped goes on from its checkpoint, so it needs the file.
 - No command writes `bigbrotr.toml`. Only `init` creates it, and `init` never overwrites a file. `restore` writes `bigbrotr.toml.restored` beside it.
 - English only, Simple Technical English.
 
@@ -37,7 +37,7 @@ Release: v0.1
 
 Roles and checks are verbs (`bigbrotr collect`, `bigbrotr status`, `bigbrotr doctor`, `bigbrotr upgrade`). Objects take noun-verb (`bigbrotr relay add`, `bigbrotr backup run`, `bigbrotr key new`). The read commands are nouns, in the singular, with the names of the HTTP resources (`bigbrotr event ID`, `bigbrotr author NPUB`, `bigbrotr stats replication`). The help text comes from the code (clap doc comments), so it cannot differ from the binary; the command reference on the documentation site is generated from it.
 
-Time arguments (`--since`, `--until`, `--month`, `--before`) take a day `YYYY-MM-DD` or a month `YYYY-MM` (UTC; a month means its first day for `--since` and its end for `--until`; both ends of a range are included, and `--month M` equals `--since M --until M`). `--since` also takes `all`, `none` (for `init`), or a duration back from now: a whole number and a unit, `h` (hours) or `d` (days), as in `24h` or `180d`. On the command line the short form is the only duration form; the configuration file uses the long form ([config.md#time-window](config.md#time-window)), and `init` writes `--since 180d` as `since = "180 days"`. `init` writes a month as its first day: `--since 2025-01` becomes `since = "2025-01-01"`.
+Time arguments (`--since`, `--until`, `--month`, `--before`) take a day `YYYY-MM-DD` or a month `YYYY-MM` (UTC; a month means its first day for `--since` and its end for `--until`; both ends of a range are included, and `--month M` equals `--since M --until M`). `--since` also takes `all`, `none` (for `init`), or a duration back from now: a whole number and a unit, `h` (hours) or `d` (days), as in `24h` or `180d`. On the command line the short form is the only duration form; the configuration file uses the long form ([config.md#time-window](config.md#time-window)), and `init` writes `--since 180d` as `since = "180 days"`. `init` writes a month as its first day: `--since 2025-01` becomes `since = "2025-01-01"`. `--since`, `--until`, `--at`, `--arrived-since` and `--arrived-until` of the read commands take a time value (`api.md#time-values`): Unix seconds, a day, a month, an RFC 3339 instant with `Z`, or a span back from now; `now` only for `--arrived-since`. `--since` and `--until` of `stats` and `coverage` take a day or a month; `--month` and `prune --before` take a month only. One parser, `core::time`, reads them for the CLI and for a filter.
 
 Event references (`event`, the `#e` and `#a` values of `query`) take hex, `note1…`, `nevent1…`, `naddr1…` and the coordinate form `kind:pubkey:d`. Author references take hex, `npub1…` and `nprofile1…`. A relay reference (`<relay>` in the command tree: every command that looks a relay up) takes the URL, a bare `host[:port][/path]`, which is read as `wss://`, or the relay number that logs and notifications print (`17`); the first line of the answer prints the canonical URL and the number. `relay add` and `relay normalize` take URLs only: they are the commands that judge a URL.
 
@@ -65,52 +65,54 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders. After it, `docker compose up -d` restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)) | v0.3 |
 | `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check the next release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
 | `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
-| `open` | print the login link of the web interface | v0.6 |
+| `open [--token <name>]` | print the login link of the web interface, for the `ops` token or the named one | v0.6 |
+| `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | make, list and remove the tokens of the web interface and the API ([Roles and short commands](#short-commands)) | v0.6 |
 | `notify test` | send a test alert to `notify_url` and a test request to `heartbeat_url`, and print the answer of each ([deploy.md#monitoring](deploy.md#monitoring)) | v0.3 |
 | `completions <shell>` | print shell completions (bash, zsh, fish) | v0.3 |
 | **Health** | | |
 | `status [<part>] [--watch]` | the verdict and what each role does now; with a part, the detail of that part: `collect` (each stage of the flow), `history` (why history is slow or stopped), `relays`, `relay <relay>`, `census`, `disk`, `backup` ([status](#status)) | v0.2 (`collect`, `history`, `disk`, `relay <relay>`); v0.3 (the first screen, `relays`, `census`, `backup`) |
-| `doctor [--full] [--strict]` | full check: engines, schema, invariants, detached parts, disk, memory, clock, census, backup, keys, alerts ([doctor](#doctor)) | v0.1 |
+| `doctor [--full] [--strict] [--report]` | full check: engines, schema, invariants, detached parts, disk, memory, clock, census, backup, keys, alerts; `--report` prints one document for a bug report ([doctor](#doctor)) | v0.1; `--report` v0.7 |
 | `health [<role>]` | exit 0 when the role is ready: the Compose healthcheck; with no role, exit 0 while the verdict is not `fail`: the one call of a script | v0.1; with no role v0.3 |
+| `meta` | what this installation is and has: its name, its version, its access mode, the span of its record ([api.md#res-meta](api.md#res-meta)) | v0.6 |
 | **Relays** | | |
-| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--sort events_30d\|url\|open_ms_p50\|last_check\|unexplained_share\|availability`, `--limit`, `--cursor`, `--all`, `--candidates`, `--aliases`) | v0.3; `--sort unexplained_share` v0.5; `--sort availability` v0.10 |
-| `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks | v0.3 |
+| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--q`, `--country`, `--sort events_30d\|url\|open_p50_ms\|last_check_ms\|unexplained_share\|reachable_share`, `--limit`, `--cursor`, `--all`, `--candidates`, `--count-by state\|health\|network\|country`, `--format csv`) | v0.3; `--q` and `--format csv` v0.4; `--sort unexplained_share` and `--country` v0.5; `--count-by` v0.6; `--sort reachable_share` v0.10 |
+| `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks, `--nip11` the versions of its NIP-11 document | v0.3; `--nip11` v0.6 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
 | `relay block <relay> [--dry-run]` · `relay unblock <relay>` | stop collecting and checking a relay (past rows stay); unblock makes it `dormant` and re-checks it | v0.3 |
 | `relay normalize <url>…` | print the canonical form of URLs under URL rules v1; writes nothing | v0.3 |
 | `relay sync <relay> --month <YYYY-MM> \| --since D --until D [--dry-run]` | queue one history window of one relay as a `job` row that collect runs; `--dry-run` prints the plan and writes nothing ([collect.md#nip77](collect.md#nip77)) | v0.2 |
 | `relay check <relay> [--store]` | test one relay now: its class (`nip77`, `paged`, `live`, [collect.md#class](collect.md#class)); from v0.5 also every census check, and `--store` writes them as a round ([census.md#checks](census.md#checks)) | v0.2 (the class); v0.5 (the checks, `--store`) |
-| `census discover [--dry-run] [--since D]` | run one discovery pass now | v0.5 |
+| `relay discover [--dry-run] [--since D]` | run one discovery pass now | v0.5 |
 | **Read** (ClickHouse user `reader`) | | |
-| `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` | one event with its provenance and presence ([event](#event)) | v0.3 |
-| `sql [QUERY] [--out FILE]` | run SQL, or open the ClickHouse client, as `reader` ([sql](#sql)) | v0.3 |
+| `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` · from v0.4 `event <ref> --relays [--presence <list>] [--relay <relay>]` | one event with its provenance and presence; `--relays` replaces `--absence` at v0.4 ([event](#event)) | v0.3; `--relays` v0.4 |
+| `sql [QUERY] [--out FILE] [--dry-run]` | run SQL (`--dry-run`: print the estimate and run nothing), or open the ClickHouse client, as `reader` ([sql](#sql)) | v0.3; `--dry-run` v0.4 |
 | `author <hex\|npub\|nprofile>` | an author's summary ([author, coverage, query](#author-coverage-query)) | v0.4 |
 | `coverage [--by relay\|month] [--relay <url>] [--since] [--until] [--month]` | what was collected per relay and month, and what is unknown | v0.4 |
-| `query '<NIP-01 filter>' [--limit] [--cursor] [--sort created_at\|arrived_ms] [--arrived-since] [--arrived-until] [--count]` | run a filter through the query core, as the API does | v0.4 |
-| `stats events\|replication\|active-authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--count-by`, `--as-of`, `--limit`, `--cursor`) | the statistics, by the question ([stats](#stats)) | v0.4; `stats delay` v0.5 |
-| `stats arrival-spread\|id-checks\|deletion-compliance\|no-holder-left\|selective-absence` | the analytics questions ([stats](#stats)) | v0.8 |
+| `query ['<NIP-01 filter>'] [filter flags] [--sort created_at\|arrived_ms] [--limit] [--cursor] [--all] [--count] [--with relays]` | run a filter through the query core, as the API does: one JSON filter as the argument, or the flags of the GET parameters (`--ids`, `--coordinates`, `--authors`, `--kinds`, `--tag <letter>=<value>`, `--since`, `--until`, `--month`, `--relay`, `--arrived-since`, `--arrived-until`), never both; `--with relays` adds the column `relays` | v0.4 |
+| `stats events\|replication\|authors\|delay\|deletions\|overlap` · `stats relay <url>` (`--since`, `--until`, `--month`, `--kinds`, `--period`, `--count-by`, `--as-of`, `--limit`, `--cursor`, `--compare previous\|year`, `--format csv`) · `stats` · `stats summary` | the statistics, by the question; with no question the index of the questions; `summary` the headline numbers over time ([stats](#stats)) | v0.4; `stats delay` v0.5 |
+| `stats arrival-spread\|spot-checks\|deletion-compliance\|no-holder-left\|selective-absence` | the analytics questions ([stats](#stats)) | v0.8 |
 | `stats relay-reach\|zaps` · `rank [<pubkey>] [--from <key>] [--limit] [--cursor]` | relay reach, zap receipt amounts, the ranking, the estimate from one key ([stats](#stats)) | v0.10 |
 | **Data in and out** | | |
-| `import export <dir>` · `import jsonl <file> --source <name>` | import a folder written by `export`, or a JSONL file of signed events ([import](#import)) | v0.4 |
-| `export --out <dir> [--kinds] [--since] [--until] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
+| `import <path> [--source <name>] [--again]` | import a folder written by `export`, or a JSONL file of signed events with `--source` ([import](#import)) | v0.4 |
+| `export --out <dir> [--kinds] [--since] [--until] [--month] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--public] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
 | **Maintenance** | | |
 | `backup run [--tag T]` · `backup list [--from URL]` · `backup verify [<id>] [--all]` | backup to `BIGBROTR_BACKUP_URL`; list the backups at a target; prove one ([backup and restore](#backup)) | v0.3 |
 | `restore <id> [--from URL] [--dry-run]` | restore into empty engines | v0.3 |
 | `prune --before YYYY-MM` | drop whole months of the record ([prune](#prune)) | v0.3 |
 | `prune --import <N>` | remove every row of one import | v0.4 |
-| `prune --provenance` · `--kind` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
-| `refetch --kind N [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
+| `prune --provenance` · `--kinds` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
+| `refetch --kinds <list> [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
-| `rebuild <table> [--drop-removed]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
-| `schema json <command>` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | print the JSON Schema of a `--json` document; the metrics reference ([code.md#metrics](code.md#metrics)); the reference of the `bb.*` views; every key of the configuration; every alert rule; the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema config`, `schema alerts` v0.3; `schema openapi` v0.6 |
+| `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
+| `schema json [<document>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | print the JSON Schema of a `--json` document; the metrics reference ([code.md#metrics](code.md#metrics)); the reference of the `bb.*` views; every key of the configuration; every alert rule; the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema config`, `schema alerts` v0.3; `schema openapi` v0.6 |
 
 Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`. No other option is global. Every command that prints a list takes `--limit`, `--cursor` and `--all`: `--all` prints every row as text and, with `--json`, one page document per line. The help of a command lists its own options first, then the global ones under the heading `Global options`, then one to three examples under `Examples`; the test `help::examples_parse` runs each example through the parser.
 
 The roles and the commands without a section of their own (`config env`, `open`, `notify test`, `completions`, `health`, `reconcile`, `scrub`, `schema`) are in [Roles and short commands](#short-commands). The roles also serve `/healthz`, `/readyz` and `/metrics` ([deploy.md#monitoring](deploy.md#monitoring)).
 
-There is no `seal` command: a month is never closed for correctness, and `maintain` compacts by harm ([data.md#compaction](data.md#compaction)). There is no `alerts` command: `status` lists the alerts firing now with their fix and the alerts that ended in the last 24 hours, and maintain logs one line per change. The detail of a role is a part of `status` (`status collect`, `status census`), and `rebuild` is a command of its own. A role that is started on a terminal first prints `this runs the <role> role until Ctrl-C; in an installation Compose runs it`, so `bigbrotr maintain` typed to see its commands surprises nobody. There are no commands for engines the user runs outside Compose (a later row, [deploy.md#static-binary](deploy.md#static-binary)).
+There is no `seal` command: a month is never closed for correctness, and `maintain` compacts by harm ([data.md#compaction](data.md#compaction)). There is no `alerts` command: `status` lists the alerts firing now with their fix and the alerts that ended in the last 24 hours, and maintain logs one line per change. A role is never a group of commands: the detail of a role is a part of `status` (`status collect`, `status census`), discovery is `relay discover`, and `rebuild` is a command of its own; only `serve snapshot`, a tool of the project, stands under a role. A role that is started on a terminal first prints `this runs the <role> role until Ctrl-C; in an installation Compose runs it`, so `bigbrotr maintain` typed to see its commands surprises nobody. There are no commands for engines the user runs outside Compose (a later row, [deploy.md#static-binary](deploy.md#static-binary)).
 
 ```
 $ ./bigbrotr --help
@@ -125,37 +127,38 @@ Start:
                collect | history | relays | relay | census | disk | backup
   doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
   health       Exit 0 when the installation, or one role, is ready
+  meta         What this installation is and has: version, access, record
 Configure:
   config       check | env
   key          show | new | import
   open         Print the login link of the web interface
+  token        new | list | remove
   notify       test
   completions  Print shell completions (bash, zsh, fish)
 Relays:
   relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+               discover | normalize
 Read (read-only ClickHouse user):
   event        One event with its provenance (hex, note, nevent, naddr)
   author       An author's summary (hex, npub, nprofile)
   query        Run a NIP-01 filter through the query core
   coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
+  stats        events | replication | authors | delay | deletions
+               overlap | relay | arrival-spread | spot-checks
                deletion-compliance | no-holder-left | selective-absence
                relay-reach | zaps
   rank         The newest ranking run, one key in it, or --from a key
   sql          Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export       Write Parquet or JSONL into a folder, with a manifest
-  import       export | jsonl
+  import       Import an export folder, or a JSONL file with --source
 Care:
   backup       run | list | verify
   restore      Restore a backup into empty engines
   upgrade      Show the next release, or move this installation to it
   migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or id
-  refetch      Fetch richer bodies of a kind after a level raise
+  prune        Delete data by month, import, provenance, kinds, mark, author, id
+  refetch      Fetch richer bodies of kinds after a level raise
   rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
   scrub        Compute ids and verify signatures of stored events again
@@ -210,7 +213,7 @@ Release: v0.1 (0 to 3), v0.3 (4)
 | `-q` | only the result (`relay list`: the URLs; `status`: the verdict line; `doctor`: the last line and the problems) | errors only | as the base case |
 | Roles | nothing | JSON log lines; on a terminal, compact text as above | no |
 
-By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
+By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `export`, `restore`, `backup verify --all`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on a line `stop`: `safe: the same command goes on at the next month`, or `do not stop: a restore starts again at zero`. So a lost SSH session is no guess. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 
 <a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the stage table and the relay example of `flow.md#status`, the text of `census.md#reading`) takes the shape in the pull request that changes its renderer:
 
@@ -225,10 +228,10 @@ Marks: thirteen, one meaning each, the same set in the design (`design/study/SPE
 
 | Value | For people | In JSON |
 |---|---|---|
-| Counts | exact with separators in results (167,425,709); rounded in text (about 21 M events) | integers |
+| Counts | exact with separators in results (167,425,709); rounded in text with `k`, `M`, then "billion" (about 21 M events, 1.71 billion events); `G` only with bytes | integers |
 | Sizes | GB = 10^9, GiB = 2^30, as in the configuration file | whole bytes (`_bytes`) |
-| Ratios | percent with one decimal (19.6 %) | 0 to 1 (`_ratio`) |
-| Times | always UTC, always written with "UTC" or "Z" | RFC 3339 with `Z`; `created_at` in seconds; sighting times in whole milliseconds (`_ms`) |
+| Ratios | percent with one decimal (19.6 %) | 0 to 1 (`*_share`): one suffix on every document but `bigbrotr.doctor/1`, settled at v0.1 |
+| Times | always UTC, always written with "UTC" or "Z" | `created_at` and `t_*` in seconds; an instant of this installation in whole milliseconds (`*_ms`); a day or a month as text; no RFC 3339 text in a document but `bigbrotr.doctor/1`, settled at v0.1 |
 | Durations | 2 h 21 min, 41 s, 1.8 s | seconds (`_s`) |
 | Ids | event ids in hex, authors as npub with the hex once in the author header; full ids in the view of one object, shortened (`5d1e40aa…a77c`) only in narrow columns | lowercase hex |
 | Not measured | `—` or a sentence ("7-day figure after 7 days") | `null`, never 0 and never a missing key |
@@ -253,12 +256,13 @@ Release: v0.1
 ## JSON contract
 
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
-- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `status census`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document, with `"format"` first and then `"ok"`. The name says what the document holds and does not follow the words of the command ([api.md#documents](api.md#documents)): `bigbrotr.config.check/1`, `bigbrotr.backups/1`, `bigbrotr.keys/1`; the two documents that keep an older name are in [status](#status), "The document". Its list form is a page as in the API: `{"format", "ok", "items", "next"}`.
+- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `status census`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document, with `"format"` first and then `"ok"`. A document has the name of what it holds ([api.md#documents](api.md#documents)): a thing or a list (`bigbrotr.backups/1`, `bigbrotr.keys/1`, `bigbrotr.tokens/1`); a part of a family (`bigbrotr.status.census/1`); the report of an action (`bigbrotr.backup.run/1`, `bigbrotr.config.check/1`). A rename of a command never renames a document; the two documents that keep an older name are in [status](#status), "The document". A list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
 - Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
-- Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; `null` for "not measured".
+- Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; and the three forms of [api.md#conventions](api.md#conventions), "Unknown is not zero": `null` (no value), an absent key (the schema marks it optional), `0` (a count).
 - A failed command with `--json` prints a `bigbrotr.problem/1` document on stdout, the same object as an API error ([api.md#errors](api.md#errors)), and the text for people on stderr; the exit code stays the one of the table.
-- `bigbrotr schema json <command>` prints the JSON Schema. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
+- `bigbrotr schema json <document>` prints the JSON Schema of a document. The `schemars` crate generates it from the Rust type of the document. The gate generates every schema and checks each example document of this file and of [api.md](api.md) against it, and the release attaches the schemas ([code.md#ci](code.md#ci)).
+- Every document of a public resource has a command that prints it (`meta`, `relay list --count-by`, `relay show --nip11`, `stats` with no question among them), so the comparison of the CLI with the HTTP body covers them all ([api.md#resources](api.md#resources)). From v0.6 the head of a column in the text is the `title` of the field in the schema of the document (`core::doc::label`), never a word of the renderer ([api.md#openapi](api.md#openapi)).
 - **Settled and frozen documents have a committed schema.** The schema of each settled or frozen document is committed, one file per document in the lane that owns its type (for example `crates/store/schemas/doctor-1.json`), and changed only by additions. The gate fails when a generated schema removes a key of the committed one or changes its type or meaning; before v1.0 a plan pull request that updates every consumer may change it. These files and `SCHEMA.md` are the two exceptions to the rule that nothing generated is committed ([code.md#ci](code.md#ci)).
 
 | Change | Version |
@@ -269,7 +273,7 @@ Release: v0.1
 
 `doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.10.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
-Release: v0.1
+Release: v0.1; the column heads from the schema titles v0.6
 
 <a id="init"></a>
 ## init
@@ -602,7 +606,7 @@ try       bigbrotr relay list
 
 | Part | What it prints |
 |---|---|
-| `status collect` | each stage of the flow with what is in flight, the oldest item, the rate and the use, and the bottleneck; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the share of copies that the dedupe map resolved in memory and of repeated bodies, and the memory of each service against its limit ([flow.md#status](flow.md#status)) |
+| `status collect` | each stage of the flow with what is in flight, the oldest item, the rate and the use, and the bottleneck; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the share of received events that the dedupe map answered, and of repeated bodies, and the memory of each service against its limit ([flow.md#status](flow.md#status)) |
 | `status history` | which governor input holds the history credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); the bytes that history received, its rate of the last hour and the host that sets the end |
 | `status relays` | the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason |
 | `status relay <relay>` | what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (example in [flow.md#status](flow.md#status)) |
@@ -713,9 +717,9 @@ left out, as a share of its events that month; "of 1,294 covering" is relays_cov
 relays that covered the month and could have held its events (statistics.md#coverage).
 ```
 
-`CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `RTT P50` is `open_ms_p50`: the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `SEEN ONLY HERE` (`seen_only_here`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `SEEN ONLY HERE` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `SEEN ONLY HERE 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
+`CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `OPEN P50` is `open_p50_ms` (it is not a round trip): the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `ON NO OTHER` (`seen_on_no_other`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `ON NO OTHER` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_ratio` of that month is below `low_coverage_ratio`, the header reads `ON NO OTHER 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
 
-Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--sort events_30d|url|open_ms_p50|last_check`, from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), and from v0.10 `--sort availability` (`reach.availability`, highest first; relays not measured last), `--limit`, `--cursor`. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
+Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--q <text>`, `--country <code>` (v0.5), `--sort events_30d|url|open_p50_ms|last_check_ms` (a value of `--sort` is the name of a field), from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), and from v0.10 `--sort reachable_share` (highest first; relays not measured last), `--limit`, `--cursor`. From v0.4 `--format csv` prints the rows of the page as CSV: its header is the field names (a file for programs), never the titles. From v0.6 `--count-by state|health|network|country` prints the counts of the matching relays by that word (`bigbrotr.relay_counts/1`) in place of the list. The aliases are `--scope known --state alias`: they have no flag of their own, and from v0.4 the last line of the list names that form. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
 
 ```
 $ ./bigbrotr relay list --health down,flaky -q
@@ -725,7 +729,7 @@ $ ./bigbrotr relay list --json | jq -c '{format, n: (.items | length), counts, n
 {"format":"bigbrotr.relays/1","n":100,"counts":{"collected":1482,"known":21604,"paused":9,"refusing":3,"candidates":1184,"aliases":27,"addresses":{"collected":1103,"collected_cdn":58,"known":11870,"known_cdn":476}},"next":"eyJrIjpbMzgyMDQxMTcsIndzczovL3JlbGF5LmV4YW1wbGUuY29tIl0sImYiOiIzYTllNWMxN2QwYjJmODQ2In0"}
 ```
 
-`relay show` gives everything known about one relay. Its header line carries the URL and then the relay number (`relay 17`), the number that logs and notifications print in place of a URL ([security.md#logs](security.md#logs)); the number is also a way to name the relay ([Grammar](#grammar)), so it is printed with no thousands separator. It prints the fields of `bigbrotr.relay/1` and nothing else ([api.md#res-relay](api.md#res-relay), content fixed by [census.md#reading](census.md#reading)). The example is the document of [api.md#res-relay](api.md#res-relay), at v0.5:
+`relay show` gives everything known about one relay. Its header line carries the URL and then the relay number (`relay 17`), the number that logs and notifications print in place of a URL ([security.md#logs](security.md#logs)); the number is also a way to name the relay ([Grammar](#grammar)), so it is printed with no thousands separator. From v0.4 its last line names the two other views of the same relay (`more: bigbrotr stats relay <relay> · bigbrotr status relay <relay>`). It prints the fields of `bigbrotr.relay/1` and nothing else ([api.md#res-relay](api.md#res-relay), content fixed by [census.md#reading](census.md#reading)). From v0.6 `relay show <relay> --nip11` prints the versions of the NIP-11 document of the relay (`bigbrotr.nip11/1`). The example is the document of [api.md#res-relay](api.md#res-relay), at v0.5:
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com
@@ -756,7 +760,7 @@ alerts      none
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
 | live | `live` (`socket`, `sockets`, `session`, `since_ms`) | v0.3 |
-| copies | `copies` (`d1`, `total`, `rejected`) | v0.3 |
+| received | `received` (`last_24h`, `total`, `rejected`, `announced`); the built line reads `copies` | v0.3 |
 | history | `collection.history` | v0.3 |
 | collection | `collection.events_30d`, `collection.seen_only_here` | v0.4 |
 | removals | `collection.removals`, by cause; "not audited" when `audited` is 0 | v0.5 |
@@ -859,14 +863,14 @@ $ echo $?
 
 `relay check` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay check` tests one relay now, and it is the one command that does: at v0.2 it finds the class of the relay, with no `nip-11` line before v0.5; from v0.5 it also runs every census check on the relay and prints it without storing it, and `--store` writes it as a round (example in [census.md#checks](census.md#checks)). `relay sync` takes one window: `--month`, or `--since` with `--until`. `relay add` (its validation), `relay check` and `relay sync` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
 
-Release: v0.2 (`check` with the class, `sync`), v0.3 (a relay by its host or its number, `list`, `show` with `live`, `copies`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `SEEN ONLY HERE`, `relay alias`), v0.5 (the census checks of `check` and `--store`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11)
+Release: v0.2 (`check` with the class, `sync`), v0.3 (a relay by its host or its number, `list`, `show` with `live`, `received`, `alerts`, `--sessions`, `--checks`; `add`, `normalize`, `block`, `unblock`), v0.4 (`SEEN 30D`, `ON NO OTHER`, `relay alias`, `--format csv`), v0.5 (the census checks of `check` and `--store`, every check in `show` and `--checks`, the `removals` line, `--sort unexplained_share`, NIP-11), v0.6 (`--count-by`, `--nip11`)
 
 <a id="census"></a>
 ## census
 
-`status census` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `census discover` (v0.5) runs one discovery pass now; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and the document `bigbrotr.status.census/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
+`status census` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `relay discover` (v0.5) runs one discovery pass of the census now, from the `cli` service; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and the document `bigbrotr.status.census/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
 
-Release: v0.3 (`status census`), v0.5 (`census discover`, the full status)
+Release: v0.3 (`status census`), v0.5 (`relay discover`, the full status)
 
 <a id="event"></a>
 ## event
@@ -904,7 +908,7 @@ cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e"
 
 "Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
-`--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it.
+`--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it. From v0.4 `--relays` gives the page `bigbrotr.event_relays/1` (`api.md#res-event-relays`), one row per collected relay: `--presence <list>` takes the four words (the default is `served,announced`), and `--relay <relay>` gives the one row of that relay, whatever its word. It replaces `--absence`, which is `--relays --presence absent`. In the text the word for a relay that stopped serving the event is `gone` (`presence.gone`, `gone_by_cause`), a mark reads `deletion requested 2026-12-01` (`marks.deletion_requested`), an imported sighting reads `imported (import 3)` from `import_id`, and the name of a replaceable or addressable event is its `coordinate`.
 
 ```
 $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence
@@ -953,7 +957,7 @@ $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf
 {"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"stopped":1,"unknown":252,"stopped_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"not_classifiable":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
+Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references, `--relays` with `--presence` and `--relay`, which replaces `--absence`); v0.5 (`stopped`, `stopped_by_cause`, the retention proof)
 
 <a id="author-coverage-query"></a>
 ## author, coverage, query
@@ -973,7 +977,7 @@ writes to wss://relay.damus.io, wss://nos.lol, wss://relay.primal.net, wss://att
 events    bigbrotr query '{"authors":["52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1"]}'
 ```
 
-`query` takes a NIP-01 filter (JSON) and runs it through the query core with the request budget of the API. It prints the events newest first, with `--limit` and `--cursor`; the cursor is bound to the filter and carries no meaning for the reader, as in the API. `--sort arrived_ms` walks by arrival instead (epoch number, then id), so a script that follows new data with `--cursor` also gets the events with an old `created_at` that history finds; `--arrived-since` and `--arrived-until` start and end that walk at an instant ([api.md#arrival](api.md#arrival)). `--count` prints the exact count of the filter and its basis instead of the events, a `bigbrotr.count/1` document ([api.md#counts](api.md#counts)). `--json` prints a `bigbrotr.events/1` page, the body of `POST /v1/events/query` with the same filter. Over budget it exits 2 with the estimate and the fields to add, as the API's `query-too-broad` error (a retry without a change fails again); an invalid filter exits 2.
+`query` takes a NIP-01 filter (JSON) and runs it through the query core with the request budget of the API. It prints the events newest first, with `--limit` and `--cursor`; the cursor is bound to the filter and carries no meaning for the reader, as in the API. `--sort arrived_ms` walks by arrival instead (epoch number, then id), so a script that follows new data with `--cursor` also gets the events with an old `created_at` that history finds; `--arrived-since` and `--arrived-until` start and end that walk at an instant ([api.md#arrival](api.md#arrival)). `--count` prints the exact count of the filter and its basis instead of the events, a `bigbrotr.count/1` document ([api.md#counts](api.md#counts)). `--json` prints a `bigbrotr.events/1` page, the body of `POST /v1/events/query` with the same filter. Over budget it exits 2 with the estimate and the fields to add, as the API's `query-too-broad` error (a retry without a change fails again); an invalid filter exits 2. The filter is one JSON argument or the flags of the GET parameters, never both (exit 2): `--ids`, `--coordinates`, `--authors`, `--kinds`, `--tag <letter>=<value>` (repeatable), `--since`, `--until`, `--month`, `--relay`, `--sort created_at|arrived_ms`, `--arrived-since`, `--arrived-until`, `--limit`, `--cursor`, `--all`, `--count`. In a JSON filter the keys are `coordinates` and `sort`. The fields of a filter and the values of `--sort` are those of the event list ([api.md#res-events](api.md#res-events)); a value of `--sort` is the name of a field. The text has no column that no field of `bigbrotr.events/1` holds (the count of relays comes with `--with relays`), and a page asked by `--ids` ends with `not found: <n> ids` from `not_found`. With `--with relays` a page has at most 100 rows.
 
 ```
 $ ./bigbrotr query '{"authors":["52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1"]}' --limit 4
@@ -1012,20 +1016,20 @@ Release: v0.4
 |---|---|---|---|
 | `stats events` | how many events, by day or month and kind | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
-| `stats active-authors` | daily, weekly and monthly active authors, gift-wrap keys apart | `/v1/stats/active-authors` | v0.4 |
+| `stats authors` | keys that signed an event, per day, week and month, gift-wrap keys apart | `/v1/stats/authors` | v0.4 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |
 | `stats relay <url>` | the statistics of one relay | `/v1/stats/relays/{relay}` | v0.4; the `arrival_delay` and `removals` parts v0.5 (`null` before); `reach` v0.10 |
 | `stats arrival-spread` | arrival spread across relays, live only, by band of k | `/v1/stats/arrival-spread` | v0.8 |
-| `stats id-checks` | answers to id checks: "announced, not served" and "claimed absent, served by id", two rates | `/v1/stats/id-checks` | v0.8 |
+| `stats spot-checks` | answers to spot checks: "announced, not served" and "claimed absent, served by id", two rates | `/v1/stats/spot-checks` | v0.8 |
 | `stats deletion-compliance` | what relays that received a deletion request did with its targets | `/v1/stats/deletion-compliance` | v0.8 |
 | `stats no-holder-left` | events that no audited holder still has | `/v1/stats/no-holder-left` | v0.8 |
 | `stats selective-absence` | author-selective absence, with its denominators and the other explanations | `/v1/stats/selective-absence` | v0.8 |
-| `stats relay-reach` | availability and latency from this installation, never one score | `/v1/stats/relay-reach` | v0.10 |
+| `stats relay-reach` | reachable time and latency from this installation, never one score | `/v1/stats/relay-reach` | v0.10 |
 | `stats zaps` | receipt amounts (unverified) by receiver, event or stated sender | `/v1/stats/zaps` | v0.10 |
 | `rank [<pubkey>]` | the newest converged ranking run, or one key and the run | `/v1/rank` | v0.10 |
-| `rank --from <key>` | the personalized PageRank from that key over the graph of the newest run, estimated by 1,000,000 walks; the same key and run print the same answer | `/v1/rank?from=` | v0.10 |
+| `rank --from <key>` | the personalized PageRank from that key over the graph of the newest run, estimated by 1,000,000 walks; the same key and run print the same answer (`bigbrotr.rank_estimate/1`) | `/v1/rank?from=` | v0.10 |
 
 The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_month`) fills `stats delay` and the parts of `stats relay` that read it ([api.md#res-stats](api.md#res-stats)).
 
@@ -1050,11 +1054,11 @@ cite      bigbrotr 0.4.0 · replication 2026-11, kinds 1 · cut ins ≤ 2026-12-
 
 The second answer is the document of [api.md#res-stats](api.md#res-stats). Each line is a field: the items, `coverage` (one item per month, per month and kind for `replication`, with "low coverage" when `low_coverage` is true), `complete_to`, and `cite`, printed unchanged. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again.
 
-Flags, with the words of the API parameters: `--since` and `--until` (days or months of `created_at`), `--month` (one month: `--month 2026-11` equals `--since 2026-11 --until 2026-11`), `--kinds`, `--relay <url>`, `--period day|week|month` (where the question has periods), `--count-by` (replication), `--as-of <insert day>`, `--limit N` (items per page, default 100, maximum 500, as in the API), `--cursor`. A flag of a question that does not take it exits 2. `--as-of` gives the answer as it was with that insert day as the last one included, exact for the per-period tables, also after a rebuild ([api.md#cut](api.md#cut)); `stats active-authors`, `stats overlap` and `stats replication --count-by held_at_last_audit|content_groups` keep only their last state, so `--as-of` there exits 2 ("not kept per insert day") and names the SQL recipe that gives the number at a cut from the record, as the API's `422 invalid-filter`. `stats deletions` and `stats relay` take `--as-of`: their parts from per-period tables are exact; with an `--as-of` before the current cut, `targets`, `marked`, `seen_only_here`, `overlap` and (v0.10) `reach` print "not kept per insert day", the word of `missing`, and the `--as-of` of the current cut, the one in their `cite`, gives every part ([api.md#cut](api.md#cut)).
+Flags, with the words of the API parameters: `--since` and `--until` (days or months of `created_at`), `--month` (one month: `--month 2026-11` equals `--since 2026-11 --until 2026-11`), `--kinds`, `--relay <url>`, `--period day|week|month` (where the question has periods), `--count-by` (replication), `--as-of <insert day>`, `--limit N` (items per page, default 100, maximum 500, as in the API), `--cursor`. A flag of a question that does not take it exits 2. `--as-of` gives the answer as it was with that insert day as the last one included, exact for the per-period tables, also after a rebuild ([api.md#cut](api.md#cut)); `stats authors`, `stats overlap` and `stats replication --count-by held_at_last_audit|content_groups` keep only their last state, so `--as-of` there exits 2 and names the SQL recipe that gives the number at a cut from the record. `stats deletions` and `stats relay` take `--as-of`: their parts from per-period tables are exact; with an `--as-of` before the current cut, `targets`, `marked`, `seen_only_here`, `overlap` and (v0.10) `reach` print "not kept per insert day", the word of `missing`, and the `--as-of` of the current cut, the one in their `cite`, gives every part ([api.md#cut](api.md#cut)). Where a cut is not kept, the exit is 2 with the problem `cut-not-kept` ([api.md#errors](api.md#errors)). The `cite` line starts with the source and says "as of insert day" (`Example Observatory (npub1…) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · …`, [api.md#cut](api.md#cut)). `stats` with no question prints the statistics index, `bigbrotr.stats/1`: one line per question with its meaning and its headline value; `stats summary` prints the headline numbers over time (`bigbrotr.stats.summary/1`); `--compare previous|year` adds the value of the other period and the change, printed with both values (`+4.0 % on 2026-10 (56.0 M)`), and is refused on `overlap` and on a question with no period; and `--format csv` prints the rows of the page as CSV ([api.md#res-stats](api.md#res-stats)).
 
 `stats overlap` takes two read parameters, the start values of [statistics.md#overlap](statistics.md#overlap): `--group-containment` (0.99) and `--group-min-shared` (10,000 events). `--relay-a <relay> --relay-b <relay>` (both or neither) ask for one pair, the `relay_a` and `relay_b` of [api.md#res-stats](api.md#res-stats): the stored item of the pair for each month, or "not in the stored set" with SQL recipe 13. A pair of relays of one month joins one group when both of its containments are at least `--group-containment` and it shares at least `--group-min-shared` events. The groups are the connected components of these pairs; the output prints their number as "distinct content groups". A pair contained only one way prints "the events of A are also on B": a small relay whose users' clients also write to a large relay is contained in it with no copy between the two.
 
-The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`; `stats id-checks` also takes `--sort not_served_rate|served_rate|relay`, the `sort` of the API. The month tables of v0.8, `relay-reach` and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: set [rank] seeds, for example your own key" and the config link; `rank --from` needs a converged run and exits 4 with the same line when there is none.
+The read parameters of v0.8 and v0.10 are flags with the same words ([api.md#res-stats](api.md#res-stats)): `--min-answers`, `--author-share`, `--relay-share`, `--days`, `--min-checks`, `--network`; `stats spot-checks` also takes `--sort not_served_share|served_share|relay`, the `sort` of the API. The month tables of v0.8, `relay-reach` and `rank` keep only their last state: `--as-of` there exits 2, as for `stats overlap`. `rank` with no `[rank] seeds` exits 4 with "no ranking: set [rank] seeds, for example your own key" and the config link; `rank --from` needs a converged run and exits 4 with the same line when there is none.
 
 `--json` prints the document of the resource with the same filter. A table that is being rebuilt answers with its last good state and exits 0; the text prints "rebuilding since T; numbers as of D" and the document carries `rebuilding` ([api.md#res-stats](api.md#res-stats)). A table that needs provenance says "not recorded" for periods without it. The states of [web.md#states](web.md#states) hold for every command: the same case prints the same words ("not recorded", "not collected", "not audited", "not measured by this installation", "not kept per insert day"), read from the same source as `/v1/meta` or from the `missing` field of the document. Rows removed by `prune` or `keep` stay counted: statistics count what was observed ([prune](#prune)); a removed import is the exception (`prune --import`). After a rebuild, the answers that read the entity tables (`relay_span`, `author_kind`, `author_relay`: the summary of `stats relay`, for example) cover only the months still in the record and print "since <oldest kept month>", the field `since` ([statistics.md#rebuild](statistics.md#rebuild)).
 
@@ -1063,7 +1067,7 @@ Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`,
 <a id="sql"></a>
 ## sql
 
-`sql` connects as the read-only user `reader` (ClickHouse settings profile `bb_reader`) and prints a table. Without a query it opens the ClickHouse client. Public counts go through the exact `bb.*` views; a plain `count()` on the record tables is wrong while unmerged rows exist. The SQL reference starts with one page, "question → view", with the statistics views first and the scan views marked "slow: always with kind and a time range" ([api.md#sql-views](api.md#sql-views)).
+`sql` connects as the read-only user `reader` (ClickHouse settings profile `bb_reader`) and prints a table. Without a query it opens the ClickHouse client. Public counts go through the exact `bb.*` views; a plain `count()` on the record tables is wrong while unmerged rows exist. The SQL reference starts with one page, "question → view", with the statistics views first and the scan views marked "slow: always with kind and a time range" ([api.md#sql-views](api.md#sql-views)). From v0.4 `sql --dry-run "<query>"` prints the estimate of the query and runs nothing ([api.md#sql-limits](api.md#sql-limits)).
 
 ```
 $ ./bigbrotr sql "SELECT kind, level, count() AS events FROM bb.event
@@ -1080,101 +1084,144 @@ kind  level  events
 
 The first line names W of collect with its date: the text is rendered from the document alone, with no clock, so it cannot leave the date out for today. A number column aligns right. The table shows the first 1,000 rows (a terminal shows a few screens); past them `sql` reads no more, and a last line names the shown rows, the rows of the answer and the forms that give them all (on stderr with `-q`). Off a terminal `sql` prints one JSON object per row (JSONL), the same objects as the items of `--json`. `sql` prints the rows as they come, and JSONL, `--json` and `--out` write them as they come, so its memory does not grow with the rows of the answer.
 
-A query over the `bb_reader` limits fails with the ClickHouse error and exit 1. Every error that ClickHouse gives for the statement (a limit, a write that `reader` has no grant for, a syntax error) exits 1 with the problem `sql-failed` (status 422), whose detail is the engine's text. ClickHouse copies values into its errors, so on a terminal the detail shows its control characters as visible escapes ([security.md#output](security.md#output)). A timeout adds the hint of [api.md#sql-limits](api.md#sql-limits). `sql` exits 2 with the problem `sql-refused` (status 400) when it cannot run as asked: `ch_reader` breaks the file rules of [security.md#secrets](security.md#secrets) or ClickHouse refuses the login of `reader`, the statement chooses the form of its own answer (a `FORMAT` clause, or one of the settings `default_format`, `format`, `output_format` and `framing_output_format`), the statement has no result set to write to `--out`, the folder of `--out` does not exist, or, without a query, no `clickhouse` program is on `PATH`; then the fix is the command that opens the client in the ClickHouse container and asks for the password: `docker compose exec clickhouse clickhouse client --user reader --database bigbrotr --ask-password`. The client opens as `reader` on its native port, with the password in its environment, never in an argument. `sql` finds a statement that chooses the form of its answer before it runs it: it asks ClickHouse, as `reader`, for the canonical text of the statement (`formatQueryOrNull`, a query that reads no table), and a statement whose text has the clause or sets one of the four settings is never sent to run. So the parser of ClickHouse finds the choice, in any spelling and for any format, the one that `sql` asks for included; the same words in a literal, a comment, a name or the value of another setting refuse nothing, and a literal may hold bytes that are not UTF-8. The four settings are the ones of ClickHouse 26.8 that change the form of an answer (measured: of its 84 settings with a text value, set to the name of a format and of a framing, no other one changes it): `output_format` and `format` win over a `FORMAT` clause, `default_format` over the form that `sql` asks for, and `framing_output_format` puts the answer in packets. One of them in the `SETTINGS` clause of a subquery, or with the value `DEFAULT`, changes nothing and is refused too. A `SET` of one is accepted and holds for nothing: each `sql` is one request.
+A query over the `bb_reader` limits fails with the ClickHouse error and exit 1. Every error that ClickHouse gives for the statement (a limit, a write that `reader` has no grant for, a syntax error) exits 1 with the problem `sql-failed` (status 422), whose detail is the engine's text. ClickHouse copies values into its errors, so on a terminal the detail shows its control characters as visible escapes ([security.md#output](security.md#output)). A timeout adds the hint of [api.md#sql-limits](api.md#sql-limits). `sql` exits 2 with the problem `sql-refused` (status 400) when it cannot run as asked: `ch_reader` breaks the file rules of [security.md#secrets](security.md#secrets) or ClickHouse refuses the login of `reader`, the statement chooses the form of its own answer (a `FORMAT` clause, or one of the settings `default_format`, `format`, `output_format` and `framing_output_format`), the statement has no result set to write to `--out`, the folder of `--out` does not exist, or, without a query, no `clickhouse` program is on `PATH`; then the fix is the command that opens the client in the ClickHouse container and asks for the password: `docker compose exec clickhouse clickhouse client --user reader --database bigbrotr --ask-password`. A write of the file of `--out` that fails for another cause, a full disk first, exits 1 with the problem `sql-out-failed` (status 507) and the fix "free space where the file goes, then run it again"; Ctrl-C while `--out` runs exits 130 and says that nothing was written to the file. In both cases the file that was there stays as it was and no new file is left. The client opens as `reader` on its native port, with the password in its environment, never in an argument. `sql` finds a statement that chooses the form of its answer before it runs it: it asks ClickHouse, as `reader`, for the canonical text of the statement (`formatQueryOrNull`, a query that reads no table), and a statement whose text has the clause or sets one of the four settings is never sent to run. So the parser of ClickHouse finds the choice, in any spelling and for any format, the one that `sql` asks for included; the same words in a literal, a comment, a name or the value of another setting refuse nothing, and a literal may hold bytes that are not UTF-8. The four settings are the ones of ClickHouse 26.8 that change the form of an answer (measured: of its 84 settings with a text value, set to the name of a format and of a framing, no other one changes it): `output_format` and `format` win over a `FORMAT` clause, `default_format` over the form that `sql` asks for, and `framing_output_format` puts the answer in packets. One of them in the `SETTINGS` clause of a subquery, or with the value `DEFAULT`, changes nothing and is refused too. A `SET` of one is accepted and holds for nothing: each `sql` is one request.
 
-`--json` prints a `bigbrotr.sql/1` document: `{"format", "ok", "items", "next": null}`, one item per row, its keys the columns in the order of the query. A value keeps every digit and every byte. A number is the number that ClickHouse writes in JSON, with every digit of a UInt128 or a Decimal(38, 9), at the top and inside an Array, a Map or a Tuple; `nan` and `inf` are `null`, as ClickHouse writes them in JSON. A FixedString, such as a binary id of the raw tables, is the hex of its bytes, as the ids of the `bb` views. Any other string that is not UTF-8 is `\x` and the hex of its bytes (`unhex('00ff')` gives `"\\x00ff"`). The JSON is ASCII: every other character is a `\u` escape. `--out x.parquet` or `--out x.csv` writes the rows to a file; the format follows the extension, and CSV text cells are made safe for spreadsheets ([security.md#output](security.md#output)); a number keeps its sign. Every text cell and every column name is in double quotes, and `NULL` is a bare `\N`, as ClickHouse writes CSV; a number and a boolean are bare. So a CSV reader gets each text cell as `sql` wrote it: the empty text and the text `\N` are not `NULL`, and the spaces at the ends of a text stay (ClickHouse and PostgreSQL read an empty bare cell as `NULL`, and ClickHouse cuts the spaces around a bare cell). Parquet is ClickHouse's own output: an `Enum8` reads back as `String` from the file alone, because Parquet keeps the names of an enum and not their numbers. The file is written beside the target and renamed at the end, so a statement that fails leaves no file and the file that was there. With `--out` the text is one line, `wrote 10,000 rows to x.parquet · 1.2 MB`, and `--json` adds `out` (`path`, `rows`, `bytes`) to a document with no items.
+`--json` prints a `bigbrotr.sql/1` document: `{"format", "ok", "items", "next": null}`, one item per row, its keys the columns in the order of the query. A value keeps every digit and every byte. A number is the number that ClickHouse writes in JSON, with every digit of a UInt128 or a Decimal(38, 9), at the top and inside an Array, a Map or a Tuple; `nan` and `inf` are `null`, as ClickHouse writes them in JSON. A FixedString, such as a binary id of the raw tables, is the hex of its bytes, as the ids of the `bb` views. Any other string that is not UTF-8 is `\x` and the hex of its bytes (`unhex('00ff')` gives `"\\x00ff"`), and so is a UTF-8 string that starts with `\x` (the text `\xff` gives `"\\x5c786666"`), so each text gives its bytes back. The answer does not name the type of a value of a `Variant` or of a `Dynamic`: in a `Variant` a string is a FixedString when no other type of the variant writes a string (a `Variant(FixedString(32), UInt64)`), and a FixedString in a `Dynamic`, or beside a `String`, a `Date` or another type written as a string, is a string. The JSON is ASCII: every other character is a `\u` escape. `--out x.parquet` or `--out x.csv` writes the rows to a file; the format follows the extension, and CSV text cells are made safe for spreadsheets ([security.md#output](security.md#output)); a number keeps its sign. Every text cell and every column name is in double quotes, and `NULL` is a bare `\N`, as ClickHouse writes CSV; a number and a boolean are bare. So a CSV reader gets each text cell as `sql` wrote it: the empty text and the text `\N` are not `NULL`, and the spaces at the ends of a text stay (ClickHouse and PostgreSQL read an empty bare cell as `NULL`, and ClickHouse cuts the spaces around a bare cell). Parquet is ClickHouse's own output: an `Enum8` reads back as `String` from the file alone, because Parquet keeps the names of an enum and not their numbers. The file is written beside the target and renamed at the end, so a statement that fails leaves no file and the file that was there. With `--out` the text is one line, `wrote 10,000 rows to x.parquet · 1.2 MB`, and `--json` adds `out` (`path`, `rows`, `bytes`) to a document with no items.
 
 Agents read through the official ClickHouse MCP server with the `reader` user; the documentation shows the setup. It inherits every limit of `bb_reader`.
 
-Release: v0.3
+Release: v0.3; `--dry-run` v0.4
 
 <a id="import"></a>
 ## import
 
-Two forms, always these names. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). Rejected lines go to `rejects/`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams run with fsync off and one final sync, and start only when the governor has credit, so live collection never slows down.
+One command, `import <path>`, and the path says the form: a folder with a `MANIFEST.json` is an export folder; a file is JSONL (plain or `.zst`) and needs `--source <name>`; any other path exits 2 and names both forms. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). Rejected lines go to `rejects/`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams run with fsync off and one final sync, and start only when the governor has credit, so live collection never slows down.
 
-| Form | Source | Sightings | From |
+| Path | Source | Sightings | From |
 |---|---|---|---|
-| `import export <dir>` | a folder written by `export` on another installation | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
-| `import jsonl <file> --source <name>` | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
+| a folder with `MANIFEST.json` | a folder written by `export` on another installation | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
+| a file, with `--source <name>` | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
 
 ```
-/srv/bigbrotr $ ./bigbrotr import export /srv/export-staging
-source    export folder · MANIFEST.json ✓ · written by bigbrotr 0.4.0 (3f9c2ab) · 27 GB
+/srv/bigbrotr $ ./bigbrotr import ./export-staging
+source    export folder · 27 GB · MANIFEST.json ✓
+          written by bigbrotr 0.4.0 (3f9c2ab)
           events 41,220,318 · sightings 402,881,940 · relay URLs 2,310
 import    number 1 · every row gets src = 1 · shown as imported, never as local
 relays    2,310 URLs through the URL rules: 2,071 new here, 239 known here
           2 conflicts: the registry here wins, both listed in the report
-checks    every full event: id computed again, signature verified · failures go to rejects/
-          lean and meta rows: imported as the source states them, counted as not verifiable
-pace      starts only when governor credit is high; live collection is never slowed
-disk      needs about 0.03 TB in ClickHouse (estimate: record 0.02, indexes and statistics 0.01) · free 2.31 TB
+checks    every full event: id computed again, signature verified
+          failures go to rejects/
+          lean and meta rows: imported as the source states them,
+          counted as not verifiable
+pace      starts only when governor credit is high;
+          live collection is never slowed
+disk      needs about 0.03 TB in ClickHouse · free 2.31 TB
+          (estimate: record 0.02, indexes and statistics 0.01)
+stop      safe: the same command goes on and writes only missing rows
 relays    ████████████████  2,310 rows                                 1 s
-events    ███████▁▁▁▁▁▁▁▁▁  17,312,534 / 41,220,318 · 42 % · credit 61 % · live p95 2.2 s
+events    ███████▁▁▁▁▁▁▁▁▁  17,312,534 / 41,220,318 · 42 %
+          credit 61 % · live p95 2.2 s
 ```
 
 ```
-/srv/bigbrotr $ ./bigbrotr import export /srv/export-staging     # again, after it finished
-✓ nothing to do: this folder (manifest blake3 7d1e…09c2) is import 1, finished 2027-05-13 in 2 h 51 min.
-  events 41,220,318 = manifest ✓ · sightings 402,881,940 = manifest ✓ · rejected 0 · not verifiable 1,904,227
-  --again reads it all and writes only missing rows (a replay repeats work, never a row)
+/srv/bigbrotr $ ./bigbrotr import ./export-staging   # again, after it finished
+✓ nothing to do: this folder (manifest sha256 7d1e…09c2) is import 1,
+  finished 2027-05-13 in 2 h 51 min.
+  events 41,220,318 = manifest ✓
+  sightings 402,881,940 = manifest ✓
+  rejected 0 · not verifiable 1,904,227
+  --again reads it all and writes only missing rows
+  (a replay repeats work, never a row)
   to undo it: bigbrotr prune --import 1
 ```
 
 ```
-/srv/bigbrotr $ ./bigbrotr import jsonl ./archive-2024.jsonl.zst --source archive-2024
+/srv/bigbrotr $ ./bigbrotr import ./archive-2024.jsonl.zst --source archive-2024
 source    archive-2024.jsonl.zst · 2.1 GB compressed · one NIP-01 event per line
-import    number 2 · sightings go to import:archive-2024 (network import), method import, src = 2
+import    number 2 · sightings go to import:archive-2024
+          (network import), method import, src = 2
 events    ████████████████  9,882,410 lines read                     14 min 2 s
 ✓ archive-2024 imported
-  new       3,103,208 stored · full 2,211,090 · lean 640,118 · meta 252,000 (per [collect.kinds])
+  new       3,103,208 stored · full 2,211,090 · lean 640,118 · meta 252,000
+            (per [collect.kinds])
   skipped   1,018 of a skip kind: counted, not stored
-  known     6,776,751 already in the record: one import sighting each, bodies untouched
-  invalid   1,433 · id mismatch 1,201 · bad signature 232 → rejects/archive-2024.jsonl
+  known     6,776,751 already in the record: one import sighting each,
+            bodies untouched
+  invalid   1,433 · id mismatch 1,201 · bad signature 232
+            → rejects/archive-2024.jsonl
 $ echo $?
 3
 ```
 
 Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410). A command that cannot finish does not start: the disk check runs before the first row.
 
-`<dir>` and `<file>` are paths inside the install folder: the `cli` container sees only that folder (at `/work`) and the backup target ([deploy.md#compose-yaml](deploy.md#compose-yaml)). An import writes `events`, `sightings` and the registry rows of addresses new here; the other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)).
+**Which path.** In the `cli` service `import` and `export --out` check the place of the path before they read or write anything. They follow its links and take the nearest folder of it that exists. When that folder is on a file system of the container itself (the device of `/`, `/tmp`, `/dev` or `/dev/shm`), the command exits 2: the container ends with the command, and its files go with it. So `/tmp/may`, a disk that is not mounted, and a link of the install folder whose target is outside are refused; `./exports/new` is not. A path inside the install folder with nothing at it is `not found`, exit 2. The service is known by its working folder `/work`: outside it (the static binary, a CI runner) no path is refused for its place.
 
-**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`), `relays` (`new`, `known`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names).
+```
+/srv/bigbrotr $ ./bigbrotr import /mnt/big/archive
+error: /mnt/big/archive is not on a disk that this command sees
+  this command runs in a container that sees only the install folder
+  put the folder there, or open its disk: in compose.override.yaml
+    services: {cli: {volumes: ["/mnt/big:/mnt/big"]}}
+  then:
+    bigbrotr config env
+    bigbrotr import /mnt/big/archive
+$ echo $?
+2
+```
+
+The volume is the folder that holds the path, after its links. `config env` stands in the steps because it adds the file to `COMPOSE_FILE` ([deploy.md#compose-override](deploy.md#compose-override)); a file that is there already needs only its new line. For a path in `/tmp`, `/dev` or directly in `/` the text gives the first way only.
+
+A file whose first line is no JSON object exits 2 with the text that names both forms, with no import number and no file in `rejects/`; an empty file reads 0 events and exits 0. An import writes `events`, `sightings` and the registry rows of addresses new here; the other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)).
+
+**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`), `relays` (`new`, `known`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names).
 
 Release: v0.4
 
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (signed events only, plus `sightings.jsonl`). The manifest (`MANIFEST.json`, counts, BLAKE3 and SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (the same tree: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
-$ ./bigbrotr export --kinds 1,6,7 --since 2027-05-01 --until 2027-06-01 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · created_at 2027-05-01 → 2027-06-01 (UTC) · all authors · all relays
+$ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
+plan      filter kinds 1, 6, 7 · all authors · all relays
+          created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
           tables events, sightings, sessions, relays · format parquet
           cut rows inserted up to insert day 2027-06-20
-          size about 10 M events, 68 M sightings, 3 GB (from part statistics, estimate)
+          size about 10 M events, 68 M sightings, 3 GB
+          (from part statistics, estimate)
+stop      safe: the manifest is written last, so a folder with no
+          manifest is not complete; run the command again
 disk      ./exports has 391 GB free ✓
 events    ████████████████  10,088,104 rows                          1 min 04 s
 sightings ████████████████  67,590,297 rows                          1 min 49 s
 sessions  ████████████████  4,212 rows                               1 s
 relays    ████████████████  100 rows                                 0 s
-manifest  ✓ MANIFEST.json · BLAKE3 and SHA-256 of 31 files
+manifest  ✓ MANIFEST.json · SHA-256 of 31 files
 ✓ ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  config hash 5e1d07c2 recorded: a kind at skip is absent by choice, not by the network
-next time: bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json --out ./exports/notes-2027-06
+  config hash 5e1d07c2 recorded: a kind at skip is absent by choice,
+  not by the network
+next time:
+  bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
+      --out ./exports/notes-2027-06
 ```
 
 ```
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
 filter    every kind · created_at 2026-11-14 → now · sightings on wss://nos.lol
-events    ████████████████  3,412,077 written · 1,208,334 left out (lean, meta, encrypted)    31 s
-✓ ./exports/nos-lol · 0.7 GB · events-*.jsonl.zst + sightings.jsonl.zst + MANIFEST.json
-! left out: rows without content. JSONL holds only events that verify. Parquet keeps them, with the level column.
+events    ████████████████  3,412,077 written                        31 s
+          1,208,334 left out (lean, meta, encrypted)
+✓ ./exports/nos-lol · 0.7 GB
+  events/month=…/part-0000.jsonl.zst
+  sightings/month=…/part-0000.jsonl.zst · MANIFEST.json
+! left out: rows without content. JSONL holds only events that verify.
+  Parquet keeps them, with the level column.
 ```
 
-`--dry-run` stops after the plan. Time is never predicted before the start. Export then `import export` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)).
+`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. `--out` is a folder inside the install folder, or on another disk, by the rule of [import](#import). `--dry-run` stops after the plan. Time is never predicted before the start. Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
 
 Release: v0.4
 
@@ -1243,7 +1290,7 @@ $ ./bigbrotr doctor --json
   "backup": { "target": "s3", "last_ok_at": "2027-05-18T07:10:02Z",
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_at": null } },
   "keys": { "identity": { "npub": "npub1q8u0…k2xd", "used_by": [] } },
-  "notify": { "on": true }, "heartbeat": { "on": true, "last_sent_at": "2027-05-18T07:38:01Z" },
+  "notify": { "on": true }, "heartbeat": { "on": true, "last_sent_ms": 1810625881000 },
   "setup": [],
   "findings": [],
   "summary": { "ok": 19, "warn": 0, "fail": 0 } }
@@ -1283,6 +1330,8 @@ $ echo $?
 
 From v0.3 `doctor` warns when the file is not applied to a running role, or when the generated files are stale ([config.md#reload](config.md#reload)). A warning, never a problem, as for a role that is not running: the record is whole, and what is left is a step of the operator. So `doctor` exits 0, and 3 with `--strict`. The `config` line then starts with `!`. `not applied: <roles>` stands in place of `applied to every role`, and the generated files go to the line under it, so that four roles fit 80 columns: `! config      valid · not applied: collect`, then `generated files stale` or `generated files current`. With stale files alone the line reads `valid · applied to every role · generated files stale`. In the document `config_applied` or `generated_current` is `false`, and `findings` has one warning with the key `config`: its detail has the words of the two `config` lines of `status`, joined by ` · ` (`not applied: collect · generated files stale`), so it names the roles, and its `fix` is the list of `config_fix`, the one way that `status` prints after `fix:`. `doctor/1` has no list of the roles: `bigbrotr.status/1` holds `config_applied` for each ([api.md#res-status](api.md#res-status)). With no role to compare `config_applied` is `null`, and the line says nothing of the roles. Test: `doctor::config_not_applied_is_a_warning`.
 
+`doctor --report` (v0.7) prints one JSON document for a bug report, `bigbrotr.report/1`: the documents of `doctor`, `status`, `config check` and `status census`, with the versions of the binary, of both engines and of the schema. It holds no secret, no URL of an alert or backup target and no relay URL (the relays of the file are a count); its last line on stderr names the one thing it cannot read, the logs: `add the logs: docker compose logs --since 1h --no-color > logs.txt`. The issue form for an operator asks for this file.
+
 `doctor` warns `public mode without a proxy` when `[serve] access = "public"` while `COMPOSE_PROFILES` does not hold `proxy` and `[serve] trusted_proxies` is empty: TLS and the client address then rest on nothing in front of serve ([security.md#public-mode](security.md#public-mode), [deploy.md#public](deploy.md#public)). A warning, not a problem: exit 0 unless `--strict` (v0.6).
 
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
@@ -1299,7 +1348,7 @@ At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at 
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move or a restore ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`), v0.6 (`public mode without a proxy`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
 
 <a id="backup"></a>
 ## backup and restore
@@ -1396,16 +1445,18 @@ Semantics, refusal rules and the `removed` marker: [config.md#prune](config.md#p
 bigbrotr prune --before YYYY-MM                       (v0.3)
 bigbrotr prune --import <N>                           (v0.4)
 bigbrotr prune --provenance --before YYYY-MM          (v0.5)
-bigbrotr prune --kind N [--to lean|meta] [--before YYYY-MM]   (v0.5)
+bigbrotr prune --kinds <list> [--to lean|meta] [--before YYYY-MM]   (v0.5)
 bigbrotr prune --marked --to lean|meta                (v0.5)
 bigbrotr prune --author <hex|npub>                    (v0.5)
 bigbrotr prune --id <ref>                             (v0.5)
-        [--dry-run] [--confirm=<name>]       name: the month, the import number, the kind, "marked", the npub or the id
+        [--dry-run] [--confirm=<name>]
+        name: the month, the import number, the kinds as typed,
+        "marked", the npub or the id
 ```
 
 Three rules hold for every form:
 
-- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--kind N --to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--marked` writes a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); `--import`, `--provenance`, `--kind`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
+- **What frees space, and when.** `--before` drops whole `created_at` months: the space returns at once, at any free space, so it is the form for a full disk. Every other form rewrites partitions: `--kinds <list> --to lean|meta` inserts the poorer copy, then deletes the richer rows, per partition and in that order, so a crash loses nothing; `--marked` writes a row that wins over the old one ([data.md#marked-level](data.md#marked-level)); `--import`, `--provenance`, `--kinds`, `--author` and `--id` are lightweight deletes: deleted rows keep their space until the partition is rewritten. So each prune marks the partitions it touched, and maintain compacts each marked partition with `OPTIMIZE TABLE … PARTITION … FINAL` at its daily heavy hour, under the compaction rules: a pruned partition first, one partition at a time per table, only when free space minus the partition stays above the history guard ([data.md#compaction](data.md#compaction)). The plan line says which case applies and when the space returns.
 - **Pruned periods answer `unknown`, reason `removed`.** Each prune leaves a `removed` marker that the presence rule and the coverage read: a pruned window answers `unknown` with the reason `removed`, never "covered, 0 events" or `absent` ([data.md#presence](data.md#presence)). Sessions and census checks are never pruned.
 - **Statistics keep what was observed.** `prune` and `keep` remove rows from the record and the locators, not from the statistics tables. `prune` prints this; `bigbrotr rebuild <table> --drop-removed` removes them from a table on request ([rebuild](#rebuild)). One exception: an import is not an observation, so `prune --import N` starts a rebuild of every statistics table without the rows of import N, and the cut of later answers no longer lists N ([statistics.md#rules](statistics.md#rules)).
 
@@ -1424,13 +1475,13 @@ plan     drop 49 months 2020-11 → 2024-12 of events, sightings, samples, locat
 check    bigbrotr.toml: since = "2025-01-01" ✓
 Type the month to confirm: 2025-01
 ✓ dropped 49 months · 412 GB free now · marker removed for 2020-11 → 2024-12 (presence there: unknown, removed)
-$ ./bigbrotr prune --kind 4 --to lean
+$ ./bigbrotr prune --kinds 4 --to lean
 plan     kind 4 full → lean · 12,804,117 rows in 61 partitions (2021-11 → 2027-05)
          content removed; id, author, time, tags and signature stay
 frees    about 9.8 GB (estimate), as maintain compacts the 61 partitions at its daily heavy hour: one at a time, only above the history guard
          statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 4 as lean ✓
-Type the kind to confirm: 4
+Type the kinds to confirm: 4
 ✓ rewrote 12,804,117 rows to lean · queued 61 partitions · progress: bigbrotr status
 $ ./bigbrotr prune --marked --to lean
 plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
@@ -1448,7 +1499,7 @@ Type the import number to confirm: 2
 ✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
 ```
 
-A rewrite (`--kind`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+A rewrite (`--kinds`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
@@ -1457,12 +1508,14 @@ Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
 A level raise (for example `"30023" = "full"` after a year of `lean`) applies to new events and imports at once. Rows already stored become richer only by a refetch, because NIP-77 never lists an id the installation already holds, and a live copy of a known id is only a sighting. Until v0.5 there is no refetch, and `config check` says exactly that, with no promised row count ([config.md#change-level](config.md#change-level)).
 
-`bigbrotr refetch --kind N [--since D] [--dry-run]` reads the ids of kind N stored below the level the file now asks for, but not those of the marked events that were lowered ([data.md#marked-level](data.md#marked-level)), asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
+`bigbrotr refetch --kinds <list> [--since D] [--dry-run]` reads the ids of each kind of the list stored below the level the file now asks for, but not those of the marked events that were lowered ([data.md#marked-level](data.md#marked-level)), asks the relays that served them by id (`REQ` with `ids`, 500 per filter) through the `wanted` fetcher and its history credit, and writes each richer row with its stored `ins`. When it ends, the `level_raise` wait of the statistics ends too ([statistics.md#level-raise](statistics.md#level-raise)). It runs in the background in collect; the command starts it, prints the plan and returns; `status` shows the progress.
 
 ```
-$ ./bigbrotr refetch --kind 30023 --since 2024-01
-plan     kind 30023 lean → full · 481,220 rows created since 2024-01 · holders known for 478,903 (99.5 %)
-         about 1.2 GB of bodies (estimate) · history credit, never above bandwidth · live is not slowed
+$ ./bigbrotr refetch --kinds 30023 --since 2024-01
+plan     kind 30023 lean → full · 481,220 rows created since 2024-01
+         holders known for 478,903 (99.5 %)
+         about 1.2 GB of bodies (estimate)
+         history credit, never above bandwidth · live is not slowed
          2,317 rows have no known holder: they stay lean
 ✓ started · progress: bigbrotr status · stop: bigbrotr refetch --cancel
 ```
@@ -1544,7 +1597,7 @@ Release: v0.3 (the command with no argument, with `<version>` and with `--from <
 <a id="rebuild"></a>
 ## rebuild
 
-`bigbrotr rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). It takes `disk_free_min` from the configuration file, as `backup verify` does ([deploy.md#backup](deploy.md#backup)): while no session holds the collect lock, its wait is one governor tick of its own before each month, under the guards of that value ([flow.md#governor](flow.md#governor)). Without it the command is refused with exit 2, after the check of the table name and before any engine is reached: `rebuild needs disk_free_min of [resources], and the configuration file was not read or did not pass its check`. Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
+`bigbrotr rebuild <table>` rebuilds one derived table from the record: a locator (`id_index`, `tags`, `by_time`, `by_author`) or a statistics table ([statistics.md#rebuild](statistics.md#rebuild)). It runs that procedure: a new table `<table>_next` filled one `created_at` month at a time, in slices, by the files of the day job up to the last closed insert day, `EXCHANGE TABLES` with the old one, then the daily job continues. It runs in the foreground with a progress line per month, takes the job lock of that table and then the lock `day_pass` of the day job, for which it waits with one line while a day runs ([statistics.md#rebuild](statistics.md#rebuild)), and waits for the governor between months (rebuilds stop at the history guard, [flow.md#disk](flow.md#disk)). It takes `disk_free_min` from the configuration file, as `backup verify` does ([deploy.md#backup](deploy.md#backup)): while no session holds the collect lock, its wait is one governor tick of its own before each month, under the guards of that value ([flow.md#governor](flow.md#governor)). Without it the command is refused with exit 2, after the check of the table name and before any engine is reached: `rebuild needs disk_free_min of [resources], and the configuration file was not read or did not pass its check`. Until it ends, reads of the table answer "rebuilding" with the age of the last good state. A record table is refused with exit 2. A statistics table keeps the rows of the months whose record rows `prune` or `keep` removed (statistics count what was observed); `--drop-removed` leaves them out, so the table counts only the record as it is. That deletes numbers that cannot be computed again, because the record rows of those months are gone: so `--drop-removed` prints the months and the rows that leave the table and asks for the table name on a terminal, `--confirm=<table>` in a script, and `--dry-run` prints the same plan and changes nothing ([Rules](#rules)). The entity tables (`relay_span`, `author_kind`, `author_relay`) never have removed months to keep: after any rebuild they cover the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). A rebuild of a statistics table with a relay column first reloads the relay map when changes wait, and the reload rebuilds every relay table ([data.md#canonical](data.md#canonical)).
 
 ```
 $ ./bigbrotr rebuild relay_day
@@ -1563,14 +1616,14 @@ id_index · from events, one created_at month at a time
 ✓ id_index rebuilt · 43 months · 2 min 11 s
 ```
 
-A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `--drop-removed` changes nothing for it. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table; `null` for a locator), each month with `took_s`, and `elapsed_s`.
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table; `null` for a locator), each month with `took_s`, and `elapsed_s`.
 
-Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped)
+Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped; the question of `--drop-removed`)
 
 <a id="migrate"></a>
 ## migrate
 
-Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
+Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step and, from v0.4, the mark of a database where collect never ran still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
 ```
 $ ./bigbrotr migrate --dry-run
@@ -1613,18 +1666,22 @@ The roles take no arguments besides the global options. Each one logs JSON lines
 | Command | Output | Exit codes |
 |---|---|---|
 | `config env` | one `✓ wrote <file>` line per file it writes (`deploy/compose.yaml`, each file of `deploy/roles/` that it writes, the two files of `deploy/config/`, `deploy/clickhouse/config.d` and `users.d` with the SHA-256 of `ch_admin`, `deploy/observe/`, `deploy/caddy/`, the marked block of `.env`), one `✓ made <folder>` line per bind folder it created (owned by `BIGBROTR_UID`: the data folders, the `file://` backup folder), the secret files it wrote because they were missing and needed, and "then: `docker compose up -d`", which restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)); it never touches your lines of `.env` or anything outside `deploy/` and the folders it creates, and in `deploy/roles/` it deletes no file ([deploy.md#compose](deploy.md#compose)) | 0; 1 when a file cannot be written (a full disk, a folder with no right to write: the roles and their files stay as they were, [deploy.md#one-run](deploy.md#one-run)); 2 with an invalid file or a `BIGBROTR_BACKUP_URL` that the rules of the target refuse (nothing is written), a missing secret it cannot make (`backup_credentials`), or a bind folder that exists and is not owned by `BIGBROTR_UID` |
-| `open` | `http://127.0.0.1:7070/login?token=…` from the `ops` line of `secrets/serve_tokens`; with the `proxy` profile also `https://<BIGBROTR_DOMAIN>/login?token=…` | 0; 2 when serve is not part of this release or the tokens file is missing |
+| `open [--token <name>]` | the login link of the `ops` token, or of the named one, in two lines: `on this machine:  http://127.0.0.1:7070/login?token=…` and `from another machine, first:  ssh -L 7070:127.0.0.1:7070 <this host>`; with the `proxy` profile also `https://<BIGBROTR_DOMAIN>/login?token=…`. The link holds a secret: it goes to the terminal only, never into a log | 0; 2 when serve is not part of this release or the tokens file is missing; 4 for a token name that is not in the file |
+| `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | `new` adds one line to `secrets/serve_tokens` (`name secret rows-per-minute scope`, [security.md#secrets](security.md#secrets)) with a secret of 24 random bytes (`bbt_` and 48 hex characters) and the scope `read`, or `ops` with `--ops` ([api.md#access](api.md#access)), and prints the secret once with the login link and the header form `Authorization: Bearer …`; a name that exists exits 2, and so does a name that is not 1 to 32 characters of `a-z`, `0-9`, `-` and `_`. `list` prints the name, the quota and the scope of each token, never a secret. `remove` deletes the line after the name is typed (`--confirm=<name>` in a script); the last token with the scope `ops` cannot be removed. serve reads the file again on `SIGHUP` ([api.md#access](api.md#access)), so `new` and `remove` end with the line `then: docker compose kill -s HUP serve`: from then the new token works, and a removed token and its cookies end. `--rows-per-minute` takes `unlimited` (the default) or a number with `M` or `G`. The file keeps mode 0600 and is written in place, in the same file, then fsync: Compose mounts the one file, and after a rename serve would read the old one until its container starts again. `--json` prints `bigbrotr.token.new/1` (the report of an action: it holds the secret) and `bigbrotr.tokens/1` (the list: never a secret) | 0; 2 a name that exists or is refused, or the last `ops` token; 4 a name that is not in the file |
 | `completions <shell>` | the completion script for `bash`, `zsh` or `fish` on stdout, for the command name `bigbrotr`. Its help gives the line that installs it for each shell (`bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr`) | 0; 2 for another shell |
 | `notify test` | sends one post to `notify_url`, the document `bigbrotr.notify/1` with `"type": "test"`, and one request to `heartbeat_url`, and prints one line per target: `notify     ✓ 200 in 0.31 s`, `heartbeat  off: secrets/heartbeat_url is missing`; never a URL. It reads the two secret files of the install folder and changes no alert state ([deploy.md#monitoring](deploy.md#monitoring)). `--json` prints `bigbrotr.notify.test/1` | 0 each target that is on answered 2xx; 1 a target did not; 2 no target is on |
 | `health [<role>]` | nothing when ready; one line with the reason on stderr when not. At v0.1 `health collect` reads the two engines and the newest `batch` row directly; from v0.3 it is the same check as `/readyz` ([deploy.md#monitoring](deploy.md#monitoring)). With no role it judges the installation by the rule of the heartbeat: ready while the verdict is not `fail`; it reads PostgreSQL only, as `status` does. So one line of cron or CI is `bigbrotr health \|\| <tell me>` | 0 ready; 1 not ready or not reachable |
+| `meta` | what this installation is and has, the text of `bigbrotr.meta/1`: name, version, access mode, the periods of the configuration, the span of the record; `--json` is the body of `GET /v1/meta` ([api.md#res-meta](api.md#res-meta)) | 0; 1 the engines are not reachable |
 | `reconcile` | one line per step: cursors rebuilt from sessions (how many moved back), relay rows copied between the engines (a relay row rebuilt in PostgreSQL keeps its id and the host id of its copy), relay, host and session sequences moved above the maximum in ClickHouse and PostgreSQL ([collect.md#start-stop-crash](collect.md#start-stop-crash)); never deletes a row. A copy whose URL or host has another id in PostgreSQL is not copied; the line names its id. collect runs its cursor part by itself at start after an unclean stop. `--json` prints `bigbrotr.reconcile/1` with `cursors` (`checked`, `moved_back`), `relays` (`to_clickhouse`, `to_postgres`, `conflicts`: those ids) and `sequences` (one `name`, `from`, `to` per sequence moved, as the next value) | 0; 1 engine unreachable; 3 a schema older than this binary: nothing runs, and the problem is the one `doctor` gives for it, fix `bigbrotr migrate` (with `--json` a `bigbrotr.problem/1`) |
 | `scrub [--sample N]` | computes the id and checks the signature of every stored `full` event again (of N random events with `--sample`; `lean` rows: the signature on the stored id only; `meta` rows have no signature and are skipped, [config.md#levels](config.md#levels)), one progress bar, then `checked N · bad id N · bad signature N` and the first 100 bad ids. It writes nothing. `--json` prints `bigbrotr.scrub/1` with `checked`, `bad` (the count of bad rows: `bad_id + bad_sig`), `bad_id`, `bad_sig` and `bad_ids` (the first 100). `--sample 0` is a usage error: it would check nothing. | 0 all good; 3 at least one bad row, or a schema older than this binary as for `reconcile`; 2 `--sample 0`; 1 engine unreachable |
-| `schema json <command>` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | the JSON Schema of the `--json` document of a command; the name, type, unit, labels and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); every key of `bigbrotr.toml` with its type, unit, default, first release and the roles that restart for it; every alert rule with its severity, condition, what it says, its fix and its anchor; the OpenAPI document, the bytes that `/openapi.json` serves. The pages of the documentation site for keys, alerts and metrics are these outputs, so they cannot differ from the binary | 0; 2 for an unknown command |
+| `schema json [<document>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | the JSON Schema of a document, named by the document (`schema json stats.authors`, `schema json backups`), and with no argument the list of the names; no second spelling; the name, type, unit, labels and help text of every metric, as Markdown; the reference of the `bb.*` views from their comments (the text of `SCHEMA.md`); every key of `bigbrotr.toml` with its type, unit, default, first release and the roles that restart for it; every alert rule with its severity, condition, what it says, its fix and its anchor (with `--json` the two lists are `bigbrotr.config_keys/1` and `bigbrotr.alert_rules/1`); the OpenAPI document, the bytes that `/openapi.json` serves. The pages of the documentation site for keys, alerts and metrics are these outputs, so they cannot differ from the binary | 0; 2 for an unknown document |
 
-Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`, `notify test`, `health` with no role, `schema config`, `schema alerts`), v0.6 (`open`, `schema openapi`)
+Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`config env`, `completions`, `notify test`, `health` with no role, `schema config`, `schema alerts`), v0.6 (`open`, the `token` commands, `meta`, `schema openapi`)
 
 <a id="errors"></a>
 ## Errors under stress
+
+A problem that carries a wait prints it from `retry_after_s`: `retry in 41 s` (v0.6, [api.md#errors](api.md#errors)).
 
 The disk reaches a threshold. Live collection stops at the collection guard, and that is the alert `CollectionPaused` and the verdict `fail` ([flow.md#alerts](flow.md#alerts)); `status disk` says what stops at which free space and what to do:
 
@@ -1732,4 +1789,4 @@ Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the li
 
 The exact texts of TOML syntax errors come from the `toml` crate, and those of usage errors from `clap`; the examples in this file fix the content of each message, not its wording. The speeds and durations in the import, export, backup and restore examples are examples; the load test (v0.2) and the restore test (v0.3) give the measured values for the documentation.
 
-Release: v0.3
+Release: v0.3; the wait of a problem v0.6

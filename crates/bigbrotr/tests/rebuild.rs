@@ -45,7 +45,7 @@ fn bigbrotr(name: &str, file: &Path, args: &[&str]) -> Output {
 }
 
 /// The command `bigbrotr -c <file> <args>` as the ClickHouse user `user`, which has the password of the admin URL (a
-/// user that a migration made, as the test kit says).
+/// user that a migration or the pair made, as the test kit says).
 fn command(user: &str, name: &str, file: &Path, args: &[&str]) -> Command {
     let ch = std::env::var("BB_TEST_CLICKHOUSE")
         .unwrap_or_else(|_| CLICKHOUSE.to_owned())
@@ -466,7 +466,7 @@ async fn restricted_user_changes_nothing() {
     let before = state(&db).await;
     row::upsert(db.postgres(), &go_ahead()).await.unwrap();
     let out = command(
-        "census",
+        &db.user("census"),
         db.name(),
         &config(&db, None),
         &["rebuild", "id_index", "--json"],

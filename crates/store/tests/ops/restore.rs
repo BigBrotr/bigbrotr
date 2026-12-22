@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::migrations::{Mode, migrate};
+use bigbrotr_store::migrations::{
+    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
+};
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, Scope, Verify};
@@ -206,6 +208,24 @@ async fn restore_into(b: &TempDb, target: &Target, r: &Restore<'_>) -> RestoreDo
     restore::run(b.store(), target, r).await.unwrap()
 }
 
+/// A store of the pair of `b` whose PostgreSQL user is `user`.
+async fn as_postgres_user(b: &TempDb, user: &str, password: &str) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    // The URL of the tests with this login in place of its user: `scheme://user:password@rest`.
+    let pg = b.postgres_url();
+    let (scheme, rest) = pg.split_once("://").unwrap();
+    Store::connect(
+        &format!("{}/{}", ch.trim_end_matches('/'), b.name()),
+        &format!(
+            "{scheme}://{user}:{password}@{}",
+            rest.split_once('@').unwrap().1
+        ),
+    )
+    .await
+    .unwrap()
+}
+
 /// The document of the restore of the backup `id` at `target` into a new empty pair, whose SQL user takes its password
 /// from a secret file of the test.
 pub(crate) async fn on_a_new_host(target: &Target, id: &str) -> RestoreDoc {
@@ -371,10 +391,11 @@ async fn backup_of_other_schema_files_is_refused() {
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
 // table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0, the user logs in with the new password only, and neither the document, its text nor the query
-// log of the server holds the password. The log is read once it holds the two statements that set the password:
-// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of
-// truth: the rows written into A, the manifest, count() on B, the login and the query log of the server.
+// every invariant 0, `migrate` needs no backup before the next migration, the user logs in with the new password only,
+// and neither the document, its text nor the query log of the server holds the password. The log is read once it holds
+// the two statements that set the password: ClickHouse adds the row of a statement after its answer, so a missing row
+// would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
+// query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -437,6 +458,8 @@ async fn backup_verify_restores_counts() {
                 f.table,
                 f.rows
             );
+        } else if f.table == "job" {
+            assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
         } else {
             assert_eq!(u64::try_from(n).unwrap(), f.rows, "{}", f.table);
         }
@@ -450,6 +473,31 @@ async fn backup_verify_restores_counts() {
             .unwrap(),
     ));
     assert_eq!(report.exit_code(), 0, "{report:?}");
+
+    // `migrate` takes this backup for the one before the next migration, and does not read the target.
+    let next = Migration {
+        version: CLICKHOUSE.last().unwrap().version + 1,
+        name: "next",
+        sql: "-- online\nSELECT 1",
+    };
+    let clickhouse: Vec<Migration> = CLICKHOUSE.iter().copied().chain([next]).collect();
+    let unread = || panic!("the target is not read");
+    let planned = migrations::run(
+        b.store(),
+        &Options {
+            files: Files {
+                clickhouse: &clickhouse,
+                postgres: POSTGRES,
+            },
+            dry_run: true,
+            backup: Some(&unread),
+            ..Options::new()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.backup.result, BackupResult::Restored);
+    assert_eq!(planned.backup.id.as_deref(), Some(backup.id.as_str()));
 
     assert!(user.logs_in(&user.password).await);
     assert!(!user.logs_in("bigbrotr").await);
@@ -686,9 +734,11 @@ async fn removes_events_without_sighting() {
 
 // Property (test `restore::ids_above_stored`): the PostgreSQL files are older than the ClickHouse pieces: a relay and
 // a session written into ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never
-// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, and
+// gave. After the restore the next relay id and the next block of session ids are above every id in ClickHouse, the
+// next row of each table whose ids come from a sequence (a host, a relay, a job) takes an id above those loaded, and
 // `doctor` counts no cursor beyond acknowledged and no sequence behind the data. Source of truth: the ids planted here
-// in the pause of the backup, and the sequences of B read with SQL.
+// in the pause of the backup, the catalog of B for the tables with a sequence, and the ids that B then gives.
+// Restricted: the PostgreSQL user that restores owns the database and is no superuser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ids_above_stored() {
     let a = seeded().await;
@@ -719,8 +769,21 @@ async fn ids_above_stored() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
-    restore_into(&b, &target, &r).await;
+    let owner = format!("{}_own", b.name());
     let pg = b.postgres();
+    pg.batch_execute(&format!(
+        "CREATE ROLE {owner} LOGIN NOSUPERUSER PASSWORD 'own'; ALTER DATABASE {} OWNER TO {owner}",
+        b.name()
+    ))
+    .await
+    .unwrap();
+    let doc = restore::run(&as_postgres_user(&b, &owner, "own").await, &target, &r).await;
+    pg.batch_execute(&format!(
+        "REASSIGN OWNED BY {owner} TO CURRENT_USER; DROP ROLE {owner}"
+    ))
+    .await
+    .unwrap();
+    assert!(doc.as_ref().is_ok_and(|d| d.ok), "{doc:?}");
     let relay: i64 = pg
         .query_one("SELECT nextval(pg_get_serial_sequence('relay', 'id'))", &[])
         .await
@@ -733,6 +796,48 @@ async fn ids_above_stored() {
         .get(0);
     assert!(relay > 5000, "next relay id {relay}");
     assert!(block * 1_000 > 900_000, "next session block {block}");
+
+    // The writers that start after the restore: the next row of each table whose ids come from a sequence.
+    let next = [
+        (
+            "host",
+            "INSERT INTO host (name, network) VALUES ('next.example.com', 'clearnet') RETURNING id::bigint",
+        ),
+        (
+            "job",
+            "INSERT INTO job (name, state) VALUES ('next', 'queued') RETURNING id",
+        ),
+        (
+            "relay",
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             VALUES ('wss://next.example.com', 1, 'clearnet', 'active', now(), now(), 'seed') RETURNING id::bigint",
+        ),
+    ];
+    let with_sequence: Vec<String> = pg
+        .query(
+            "SELECT table_name::text FROM information_schema.columns WHERE table_schema = current_schema() \
+               AND (is_identity = 'YES' OR column_default LIKE 'nextval(%') ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        with_sequence,
+        next.map(|(table, _)| table),
+        "a table with no next row here"
+    );
+    for (table, insert) in next {
+        let loaded: i64 = pg
+            .query_one(&format!("SELECT max(id)::bigint FROM {table}"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        let id: i64 = pg.query_one(insert, &[]).await.unwrap().get(0);
+        assert!(id > loaded, "{table}: next id {id}, loaded up to {loaded}");
+    }
     let doctor = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
         .await
         .unwrap();

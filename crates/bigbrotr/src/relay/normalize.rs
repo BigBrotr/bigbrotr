@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Out, Style};
+use crate::render::form::first_width;
 use crate::render::inert::{inert, inert_line};
 
 /// `bigbrotr.relay.normalize/1`.
@@ -181,16 +182,11 @@ impl Parts<'_> {
 
 fn text(doc: &NormalizeDoc, style: &Style) -> String {
     let mut s = String::new();
-    let width = if style.tty {
-        doc.items
-            .iter()
-            .map(|i| i.url.as_deref().unwrap_or(&i.input).chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(crate::render::inert::LINE_CHARS)
-    } else {
-        0
-    };
+    let shown = doc
+        .items
+        .iter()
+        .map(|i| i.url.as_deref().unwrap_or(&i.input));
+    let width = first_width(shown, style);
     for i in &doc.items {
         let line = match (&i.url, &i.rejected) {
             (Some(url), _) => {

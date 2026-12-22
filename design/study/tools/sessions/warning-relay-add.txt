@@ -1,14 +1,14 @@
 $ bigbrotr relay add wss://relay.example.org
-{ok}✓{/} {b}relay.example.org is in the registry as a candidate.{/}
-{warn}!{/} {b}collect does not connect to a candidate.{/}
-  bigbrotr.toml has relays = "discovered": collect connects to a relay when
-  the census finds it active. The census checks candidates in its next
-  round, at 09:15:02 UTC.
+{ok}✓{/} {b}relay.example.org is in the registry: active, health unknown.{/}
+{warn}!{/} {b}collect does not read this relay yet.{/}
+  [collect] relays in bigbrotr.toml is a list of 100 URLs that does not
+  name it. collect reads the relays of that list and no other.
 
   Ways forward:
-    bigbrotr relay check relay.example.org
-                            run the checks now
+    add "wss://relay.example.org" to [collect] relays, then:
+      bigbrotr config check
+      bigbrotr config env && docker compose up -d
     bigbrotr relay show relay.example.org
-                            its state after the checks
+                            its state in the registry
 $ echo $?
 0

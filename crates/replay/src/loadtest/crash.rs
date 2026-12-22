@@ -55,11 +55,11 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use bigbrotr_core::doc::thousands;
 use serde_json::{Value, json};
 
 use super::ch::Ch;
 use super::feed::{self, Source};
-use super::report::thousands;
 use super::stack::{self, Stack};
 use super::{CORPUS_R, LIVE_BUDGET, LIVE_EVENTS_PER_S, RECORD, RELAYS, Relays};
 use super::{export, float, git, now_ms, utc_name};

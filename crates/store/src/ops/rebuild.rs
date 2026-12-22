@@ -12,6 +12,7 @@ use super::{Hooks, LOCATORS, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::rows::derived::{self, Derived, State};
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -137,7 +138,9 @@ pub async fn run_with(
     let Some(lock) = Lock::take(store, &name).await? else {
         return Ok(Rebuild::Busy);
     };
-    let jobs = lock.start_jobs(&name).await?;
+    // Each queued row (maintain's, prune's, the repair's) and each running one, whose process is dead as this session
+    // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
+    let jobs = job::take(&lock.0, &name, SystemTime::now()).await?;
     let mut doc = RebuildDoc {
         table: tbl.as_str().to_owned(),
         months: Vec::new(),
@@ -194,7 +197,7 @@ pub async fn run_with(
     }
     // Step 7.
     lock.state(store, tbl, State::Ok).await?;
-    lock.end_jobs(&jobs).await?;
+    job::end(&lock.0, &jobs, true, SystemTime::now()).await?;
     lock.release(&name).await?;
     Ok(Rebuild::Done(doc))
 }
@@ -244,49 +247,6 @@ impl Lock {
             .map_err(pg_error(
                 "prove the rebuild lock: its session ended, so another rebuild can run; this one stopped",
             ))?;
-        Ok(())
-    }
-
-    /// The `job` rows of this rebuild: each queued one (maintain's, prune's, the repair's) and each running one, whose
-    /// process is dead as this session holds the lock, become `running`; with none, a new row. A row queued later
-    /// stays queued: it asks for a rebuild that reads the record after its cause.
-    async fn start_jobs(&self, name: &str) -> Result<Vec<i64>, Error> {
-        let at = "start the rebuild job rows";
-        let mut ids: Vec<i64> = self
-            .0
-            .query(
-                "UPDATE job SET state = 'running', started = now() \
-                 WHERE name = $1 AND state IN ('queued', 'running') RETURNING id",
-                &[&name],
-            )
-            .await
-            .map_err(pg_error(at))?
-            .iter()
-            .map(|r| r.get(0))
-            .collect();
-        if ids.is_empty() {
-            ids.push(
-                self.0
-                    .query_one(
-                        "INSERT INTO job (name, state, started) VALUES ($1, 'running', now()) RETURNING id",
-                        &[&name],
-                    )
-                    .await
-                    .map_err(pg_error(at))?
-                    .get(0),
-            );
-        }
-        Ok(ids)
-    }
-
-    async fn end_jobs(&self, ids: &[i64]) -> Result<(), Error> {
-        self.0
-            .execute(
-                "UPDATE job SET state = 'done', ended = now() WHERE id = ANY($1)",
-                &[&ids],
-            )
-            .await
-            .map_err(pg_error("end the rebuild job rows"))?;
         Ok(())
     }
 

@@ -29,6 +29,8 @@ const OPEN_READ_S: u32 = 1_800;
 const DAILY_S: u32 = 86_400;
 /// New connections per host in an hour from all roles together (start value, docs/spec/collect.md#limits).
 const HOST_CEILING_PER_H: u32 = 60;
+/// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
+const CENSUS_STALE_MS: i64 = 30_000;
 /// `SoleSourceHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 const SOLE_SOURCE_HIGH: f32 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
@@ -49,6 +51,7 @@ pub(super) async fn relay(
     let collected = collect.collects(&r);
     let sessions = Sessions::read(&reads, r.id, now_ms).await?;
     let vantage = vantage(store.newest_round().await?);
+    let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
     if !collected {
         missing.push(("live".to_owned(), MissingWord::NotCollected));
@@ -57,7 +60,7 @@ pub(super) async fn relay(
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
-        Measured::read(store, &reads, &r, collect, vantage, now_ms).await?
+        Measured::read(store, &reads, &r, collect, vantage, host_active, now_ms).await?
     };
     Ok(RelayDoc {
         format: RelayFormat::V1,
@@ -66,7 +69,7 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: r.health,
+        health: health(&r, measured.facts.as_ref(), host_active, now_ms),
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -128,6 +131,8 @@ struct Measured {
     tested_nips: Vec<u16>,
     latency: Latency,
     open_success: OpenSuccess,
+    /// The census facts of the relay, for the health read rule.
+    facts: Option<Facts>,
 }
 
 impl Measured {
@@ -161,6 +166,7 @@ impl Measured {
                 refused: 0,
                 unknown: 0,
             },
+            facts: None,
         })
     }
 
@@ -170,6 +176,7 @@ impl Measured {
         r: &Registered,
         collect: &Collect,
         vantage: Vantage,
+        host_active: u64,
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
@@ -186,7 +193,6 @@ impl Measured {
             now_ms,
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
-        let host_active = registry::active_on(store, r.host.0).await?;
         let pace = pace(r, collect, &judged, words, &lines, host_active)?;
         Ok(Measured {
             refused: Refused {
@@ -207,6 +213,7 @@ impl Measured {
             tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
             latency: latency(facts.as_ref(), vantage),
             open_success: judged.open_success,
+            facts,
         })
     }
 }
@@ -265,6 +272,60 @@ fn vantage(newest: Option<StoredRound>) -> Vantage {
     }
 }
 
+/// The `open` + `read` interval of a relay that answers, on a host with `host_active` active relays: the smallest
+/// multiple of 30 min that keeps the census connections of the host (2 an hour per relay) under its ceiling
+/// (docs/spec/census.md#pace, step 2).
+fn host_interval_s(host_active: u64) -> u32 {
+    let per_hour = u64::from(3_600 / OPEN_READ_S);
+    let k = host_active
+        .saturating_mul(per_hour)
+        .div_ceil(u64::from(HOST_CEILING_PER_H))
+        .max(1);
+    u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
+}
+
+/// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
+/// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
+/// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
+/// alike.
+pub(super) fn health(
+    r: &Registered,
+    facts: Option<&Facts>,
+    host_active: u64,
+    now_ms: i64,
+) -> Health {
+    if r.state != RelayState::Active {
+        return r.health;
+    }
+    let census_runs = r
+        .census_at_ms
+        .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS);
+    let Some(f) = facts.filter(|_| census_runs) else {
+        return Health::Unknown;
+    };
+    let down = r.health == Health::Down;
+    // the census does not check a `down` relay that collect reads, so the connections of collect count for it alone
+    let (collect_ms, contact_ms) = if down {
+        (f.collect_ms, f.contact_ms)
+    } else {
+        (None, None)
+    };
+    let evidence_ms = f.checked_ms.max(f.live_ms).max(collect_ms);
+    let contact_ms = f.last_ms.max(contact_ms);
+    let paused_ms = r.refused_until_ms.max(f.paused_ms);
+    let mut longest_s = host_interval_s(host_active);
+    if paused_ms > evidence_ms.max(contact_ms) {
+        longest_s = longest_s.max(DAILY_S);
+    }
+    if down {
+        longest_s = longest_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX));
+    }
+    match evidence_ms {
+        Some(at) if now_ms - at <= 3 * i64::from(longest_s) * 1_000 => r.health,
+        _ => Health::Unknown,
+    }
+}
+
 /// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).
 fn pace(
     r: &Registered,
@@ -289,15 +350,9 @@ fn pace(
         _ if refuses_403 => DAILY_S,
         _ => OPEN_READ_S,
     };
-    // the host ceiling lengthens only the interval of an answering relay: the smallest multiple of 30 min that keeps
-    // the census connections of the host (2 an hour per relay) under it
+    // the host ceiling lengthens only the interval of an answering relay
     let interval = if base == OPEN_READ_S {
-        let per_hour = u64::from(3_600 / OPEN_READ_S);
-        let k = host_active
-            .saturating_mul(per_hour)
-            .div_ceil(u64::from(HOST_CEILING_PER_H))
-            .max(1);
-        u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
+        host_interval_s(host_active)
     } else {
         base
     };

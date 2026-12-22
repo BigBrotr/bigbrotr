@@ -5,11 +5,10 @@
 //! 24 h, the write probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
 //! (`role_fields`), which the role keeps in its `role_status` row.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CensusRelays, Health, RelayState, Vantage};
 use bigbrotr_core::relay_state::REFUSES_MS;
+use bigbrotr_core::unix_ms;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusStatus;
 use bigbrotr_store::lookup::{AddressCount, address_counts};
@@ -197,14 +196,6 @@ pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
     }
 }
 
-/// A time as Unix ms; a time before 1970 is negative.
-fn unix_ms(t: SystemTime) -> i64 {
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
-}
-
 /// The value of `format`: no other string reads as this document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum CensusStatusFormat {
@@ -319,7 +310,7 @@ pub struct Checks {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
     use bigbrotr_store::writer::RoundRow;

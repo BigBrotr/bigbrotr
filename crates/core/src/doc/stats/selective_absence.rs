@@ -46,18 +46,6 @@ pub struct SelectiveAbsenceParams {
     pub relay_share: f64,
 }
 
-impl SelectiveAbsenceParams {
-    /// The denominator slot of `cite` (docs/spec/api.md#cut): `author_share 0.9 · relay_share 0.1`. Each share is
-    /// written as `params` prints it (`1.0`, `1e-7`), never in the form of Rust (`1`, `0.0000001`).
-    pub fn slot(&self) -> String {
-        format!(
-            "author_share {} · relay_share {}",
-            serde_json::Value::from(self.author_share),
-            serde_json::Value::from(self.relay_share)
-        )
-    }
-}
-
 /// One item: the expected events of a month, relay and kind, or a month that is not recorded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
