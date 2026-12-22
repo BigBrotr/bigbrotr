@@ -2,18 +2,21 @@
 //! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
 //! vantage and the canary: the v0.3 lines of `census status`. A field that a later issue fills (the refusals, the
 //! `limited` rounds, the canary pool) is 0 or empty until that issue exists. The lines of v0.5 (networks, the last
-//! 24 h, the write probe, publishing) are not here yet.
+//! 24 h, the write probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
+//! (`role_fields`), which the role keeps in its `role_status` row.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{Health, RelayState, Vantage};
+use bigbrotr_core::doc::{CensusRelays, Health, RelayState, Vantage};
+use bigbrotr_core::relay_state::REFUSES_MS;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusStatus;
 use bigbrotr_store::lookup::{AddressCount, address_counts};
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::Serialize;
+use serde_json::{Map, Value, json};
 
 use crate::cycle::SLICE_MS;
 
@@ -46,6 +49,56 @@ pub async fn addresses(store: &Store) -> Result<Addresses, bigbrotr_store::Error
         active: counts.first().copied().unwrap_or_default(),
         dormant: counts.get(1).copied().unwrap_or_default(),
     })
+}
+
+/// Reads the fields of `roles.census` of `bigbrotr.status/1` but `state`, `since_ms` and `heartbeat_age_s`
+/// (docs/spec/api.md#res-status): `last_check_ms` as given (`CensusStatus::last_check_ms`), and the `active` relays of
+/// the registry at `now_ms`. A relay whose run of refused rounds is 7 days or more counts in `refusing` in place of its
+/// health word (docs/spec/census.md#refusals), so the five counts add up to the `active` relays; the addresses are
+/// those of all of them (`lookup::address_counts`).
+pub async fn role_fields(
+    store: &Store,
+    last_check_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<Map<String, Value>, bigbrotr_store::Error> {
+    let registry = store.census_relays().await?;
+    let mut relays = CensusRelays {
+        up: 0,
+        flaky: 0,
+        down: 0,
+        unknown: 0,
+        refusing: 0,
+        addresses: 0,
+        addresses_cdn: 0,
+    };
+    let mut active: Vec<RelayId> = Vec::new();
+    for r in registry
+        .relays
+        .iter()
+        .filter(|r| r.state == RelayState::Active)
+    {
+        let refuses = |since| now_ms.saturating_sub(unix_ms(since)) >= REFUSES_MS;
+        let n = match r.health {
+            _ if r.refused_since.is_some_and(refuses) => &mut relays.refusing,
+            Health::Up => &mut relays.up,
+            Health::Flaky => &mut relays.flaky,
+            Health::Down => &mut relays.down,
+            Health::Unknown => &mut relays.unknown,
+        };
+        *n += 1;
+        active.push(r.id);
+    }
+    let on = address_counts(store, &[active])
+        .await?
+        .first()
+        .copied()
+        .unwrap_or_default();
+    relays.addresses = u32::try_from(on.addresses).unwrap_or(u32::MAX);
+    relays.addresses_cdn = u32::try_from(on.cdn).unwrap_or(u32::MAX);
+    Ok(Map::from_iter([
+        ("last_check_ms".to_owned(), json!(last_check_ms)),
+        ("relays".to_owned(), json!(relays)),
+    ]))
 }
 
 /// The document of `census status` from the rows of `Store::census_status` and the `Addresses`, read at `as_of_ms`.
