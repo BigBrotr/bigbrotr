@@ -192,7 +192,7 @@ jobs:
       # end of the job. The exit status goes to a file: the step "The release image and its binary" reads it.
       - name: Start the build of the release image in the background, with no cache
         run: |
-          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
+          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/image.pid"
       # The crates before the last one compile on every core, so the steps below would only slow them. The line
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
@@ -215,7 +215,7 @@ jobs:
         run: |
           tail -n +1 -f --pid="$(cat "$RUNNER_TEMP/image.pid")" "$RUNNER_TEMP/image.log"
           [ "$(cat "$RUNNER_TEMP/image.rc")" = 0 ] || { echo "the build of the release image failed"; exit 1; }
-          docker build --target binary --output type=local,dest=release .
+          docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
           release/bigbrotr --version
       - uses: actions/upload-artifact@v7
         if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again
