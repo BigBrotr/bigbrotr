@@ -27,7 +27,7 @@ pub const REFUSES_MS: i64 = 7 * DAY_MS;
 /// the last answered round, and a failed round after it (start value).
 pub const LIMITED_503_MS: i64 = 7 * DAY_MS;
 
-/// The one rule for a run of refused rounds, as every surface names it (docs/spec/census.md#refusals). A relay
+/// The one rule for a run of refused rounds, as every surface names it (docs/spec/census.md#refusals): `words`. A relay
 /// with no run has no word: `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -36,8 +36,28 @@ pub enum Words {
     Paused,
     /// The run is 7 days or more: "refuses this installation".
     Refuses,
-    /// 7 days of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection".
+    /// 7 days or more of HTTP 403 alone: "refuses this installation", and the relay gets one connection a day.
+    RefusesDaily,
+    /// 7 days or more of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection", one connection a day.
     BotProtection,
+}
+
+impl Words {
+    /// The run is 7 days or more: these words take the place of the health word.
+    pub fn refuses(self) -> bool {
+        self != Words::Paused
+    }
+
+    /// The 403 rule holds the relay: the pause of its host is 24 h, and it gets one connection a day.
+    pub fn daily(self) -> bool {
+        matches!(self, Words::RefusesDaily | Words::BotProtection)
+    }
+}
+
+/// Whether a run of refused rounds that began at `since_ms` is at `now_ms` old enough for "refuses this installation" in
+/// place of "paused (rate limit)": the part of `words` that a reader of `refused_since` alone can tell.
+pub fn refuses(since_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(since_ms) >= REFUSES_MS
 }
 
 /// The outcome of one round (docs/spec/census.md#health-evidence): `round_outcome` of `relay_state_log`.
@@ -481,11 +501,13 @@ fn end_refusals(r: &mut Relay) {
 /// The words of the relay's run of refusals at `now_ms`; `None` with no run. The line texts are the census's.
 pub fn words(relay: &Relay, now_ms: i64) -> Option<Words> {
     let since = relay.refused_since_ms?;
-    Some(if now_ms.saturating_sub(since) < REFUSES_MS {
+    Some(if !refuses(since, now_ms) {
         Words::Paused
-    } else if relay.refused_403_only && relay.cf_mitigated {
+    } else if !relay.refused_403_only {
+        Words::Refuses
+    } else if relay.cf_mitigated {
         Words::BotProtection
     } else {
-        Words::Refuses
+        Words::RefusesDaily
     })
 }
