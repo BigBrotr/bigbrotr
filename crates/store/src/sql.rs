@@ -136,14 +136,7 @@ fn reader_password(secrets: &Path) -> Result<String, Error> {
         ),
     };
     let secret = read_secret(&file).map_err(|r| refused(r.to_string()))?;
-    let text = std::str::from_utf8(secret.bytes()).map_err(|_| refused("not UTF-8 text".into()))?;
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty() {
-        return Err(refused("empty".into()));
-    }
-    if line.contains('\n') {
-        return Err(refused("more than one line".into()));
-    }
+    let line = secret.line().map_err(|rule| refused(rule.to_owned()))?;
     Ok(line.to_owned())
 }
 

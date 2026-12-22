@@ -23,7 +23,7 @@ use super::{Facts, PER_PARTITION};
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
-use crate::pg::rows::invariant_day::Invariant as DayCheck;
+use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
@@ -742,8 +742,10 @@ async fn invariants(
     // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
     // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
     // reads no stored check.
-    let checked_to = match day::last_checked(pg, Day::MAX).await? {
-        Some(_) if !full => day::last_checked(pg, day::last_closed(store, today).await?).await?,
+    let checked_to = match invariant_day::last_whole(pg, Day::MAX).await? {
+        Some(_) if !full => {
+            invariant_day::last_whole(pg, day::last_closed(store, today).await?).await?
+        }
         _ => None,
     };
     let stored = match checked_to {

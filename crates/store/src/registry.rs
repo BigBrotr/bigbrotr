@@ -171,7 +171,7 @@ async fn add(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Added,
             relay: relay_id(l.id),
             state: l.state,
         },
-        None => match candidate_for_update(&tx, url).await? {
+        None => match rows::candidate_for_update(&tx, url).await? {
             Some((was, attempts)) => {
                 rows::requeue(&tx, url, time(clock) + ADD_HOLD).await?;
                 Added::Candidate { was, attempts }
@@ -323,7 +323,7 @@ pub(crate) async fn validated(
     at: impl FnOnce() -> SystemTime,
 ) -> Result<bool, Error> {
     rows::lock(c, url).await?;
-    let Some((Status::Waiting, count)) = candidate_for_update(c, url).await? else {
+    let Some((Status::Waiting, count)) = rows::candidate_for_update(c, url).await? else {
         return Ok(false);
     };
     let now = at();
@@ -344,25 +344,6 @@ pub(crate) async fn validated(
             Ok(true)
         }
     }
-}
-
-/// The status and the count of failed attempts of the `candidate` row of `url`, locked until the end of the
-/// transaction: the count that a failure of the URL is written on.
-async fn candidate_for_update(
-    c: &impl GenericClient,
-    url: &RelayUrl,
-) -> Result<Option<(Status, i16)>, Error> {
-    let at = "read and lock the candidate row of a URL";
-    let row = c
-        .query_opt(
-            "SELECT status, attempts FROM candidate WHERE url = $1 FOR UPDATE",
-            &[&url.as_str()],
-        )
-        .await
-        .map_err(pg_error(at))?;
-    row.map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
-        .transpose()
-        .map_err(pg_error(at))
 }
 
 /// The id and host of the relay of `url` in the transaction `c`, entered when new (`Store::relay_host`): the URL lock,

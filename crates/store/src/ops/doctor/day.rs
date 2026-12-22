@@ -290,27 +290,12 @@ pub(super) async fn unclean_stop(
     Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
-/// The newest insert day up to `up_to` with both checks in `invariant_day`; `None` with none.
-pub(super) async fn last_checked(
-    pg: &tokio_postgres::Client,
-    up_to: Day,
-) -> Result<Option<Day>, Error> {
-    let row = pg
-        .query_one(
-            "SELECT max(ins) FROM (SELECT ins FROM invariant_day WHERE ins <= $1 GROUP BY ins HAVING count(*) = 2) AS whole",
-            &[&up_to],
-        )
-        .await
-        .map_err(pg_error("read the last checked insert day"))?;
-    Ok(row.get(0))
-}
-
 /// The closed insert days at `today` that have no stored check yet, oldest first: from the day after the last
 /// checked one (with none, from the first insert day of the record) to the newest closed day. `maintain` checks
 /// them in this order with `check_day`, so the checked days have no gap.
 pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
     let pg = store.postgres();
-    let from = match last_checked(pg, Day::MAX).await? {
+    let from = match invariant_day::last_whole(pg, Day::MAX).await? {
         Some(d) => d + 1,
         None => {
             let first: (Option<u16>, Option<u16>) = store
@@ -389,19 +374,9 @@ pub(super) async fn stored(
     to: Day,
 ) -> Result<[(u64, Vec<Day>); 2], Error> {
     let mut out: [(u64, Vec<Day>); 2] = Default::default();
-    for row in pg
-        .query(
-            "SELECT name, sum(value)::bigint, \
-               coalesce(array_agg(ins ORDER BY ins) FILTER (WHERE value > 0), '{}') \
-             FROM invariant_day WHERE ins <= $1 GROUP BY name",
-            &[&to],
-        )
-        .await
-        .map_err(pg_error("read the stored invariant checks"))?
-    {
-        let name: Invariant = row.get(0);
-        let i = usize::from(name == CHECKS[1]);
-        out[i] = (u64::try_from(row.get::<_, i64>(1)).unwrap_or(0), row.get(2));
+    for sum in invariant_day::sums(pg, to).await? {
+        let i = usize::from(sum.name == CHECKS[1]);
+        out[i] = (u64::try_from(sum.value).unwrap_or(0), sum.days);
     }
     Ok(out)
 }

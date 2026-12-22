@@ -285,10 +285,8 @@ impl Cursor<'_> {
     }
 }
 
-/// What a scan view carries in the reference (docs/spec/data.md#views): it reads everything it covers.
-const SLOW: &str = "slow: always with a kind and a time range";
-
-/// The reference: one section per view in name order, its kind, its comment and a table of its columns. Every text
+/// The reference: one section per view in name order, its kind, its comment and a table of its columns. A scan view that
+/// is slow says so in its comment, with the columns to filter by (docs/spec/data.md#views). Every text
 /// of the engine goes through `inline`, so no comment can end its cell, its line or the document.
 pub fn render(views: &[View]) -> String {
     let mut out = String::from(
@@ -302,7 +300,7 @@ pub fn render(views: &[View]) -> String {
     for v in views {
         out.push_str(&format!("\n## bb.{}\n\n", inline(&v.name)));
         if v.parameters.is_empty() {
-            out.push_str(&format!("Scan view: {SLOW}.\n\n"));
+            out.push_str("Scan view.\n\n");
         } else {
             let parameters: Vec<String> = v
                 .parameters

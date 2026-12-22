@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::backup::Report;
@@ -20,6 +21,7 @@ use bigbrotr_store::ops::backup::verify::{
 use bigbrotr_store::ops::{Hooks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::job::BackupFacts;
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
@@ -869,5 +871,67 @@ async fn verify_beside_an_exclusive_schema_hold() {
         .unwrap()
         .get(0);
     assert!(released, "the hold was the test's to the end");
+    clean(&target).await;
+}
+
+/// The `ended` of the job row `backup` that the command `by` wrote last.
+async fn ended_by(db: &TempDb, by: &str) -> std::time::SystemTime {
+    db.postgres()
+        .query_one(
+            "SELECT ended FROM job WHERE name = 'backup' AND args ->> 'by' = $1 ORDER BY id DESC LIMIT 1",
+            &[&by],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property (docs/spec/flow.md#alerts, `BackupLate` and `BackupVerifyFailed`): `Coordination::backup_facts` on the rows
+// that real commands write. A target with no backup yet gives the first sight alone, a run gives its end, and a run
+// that fails keeps the end of the run before it. A verify that finds a damaged piece gives one bad chain; its own
+// job row, `done` and newer, is no backup. The next run writes a new base: its end, and no bad chain. Source of truth:
+// the commands run here, the byte flipped at the target, and the job rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn backup_facts_of_real_runs() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let seen = std::time::UNIX_EPOCH + Duration::from_secs(1_796_774_400);
+    assert!(c.backup_target_seen(seen).await.unwrap());
+    let facts = |done_at, bad_chains| BackupFacts {
+        done_at,
+        target_at: Some(seen),
+        bad_chains,
+    };
+    assert_eq!(c.backup_facts().await.unwrap(), facts(None, 0));
+
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let first_end = ended_by(&db, "backup run").await;
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 0));
+    assert!(!c.backup_target_seen(seen).await.unwrap());
+
+    let bad = entry(&manifest(&target, &first.id).await, "events", "202412").clone();
+    let file = data_file(&target, &bad.piece).await;
+    damage(&target, &file, |b| {
+        let at = b.len() / 2;
+        b[at] ^= 0xFF;
+    })
+    .await;
+    let doc = done(&db, &collect, &target, Some(&first.id), Scope::All).await;
+    assert!(!doc.ok);
+    assert!(ended_by(&db, "backup verify").await > first_end);
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
+
+    // The same minute again: the id of the first backup is taken, so this run fails.
+    run(db.store(), &target, plan(t0)).await.unwrap_err();
+    assert!(ended_by(&db, "backup run").await > first_end);
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(first_end), 1));
+
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let second_end = ended_by(&db, "backup run").await;
+    assert_eq!(c.backup_facts().await.unwrap(), facts(Some(second_end), 0));
     clean(&target).await;
 }

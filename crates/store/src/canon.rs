@@ -17,9 +17,13 @@ use tokio_postgres::{Client, GenericClient};
 use crate::chain::Clock;
 use crate::coordination::Coordination;
 use crate::pg::Again;
+use crate::pg::rows::job;
 use crate::pg::rows::registry as rows;
 use crate::registry::{relay_id, time};
 use crate::{Error, Store, ch_error, count, pg_error};
+
+/// The job whose row holds the checkpoint of the relay map.
+const JOB: &str = "canon";
 
 /// The longest alias chain that resolves; a longer one, or a cycle, maps its address to itself.
 pub const MAX_STEPS: usize = 8;
@@ -266,35 +270,15 @@ async fn written_at(store: &Store, version: u32) -> Result<i64, Error> {
 /// The checkpoint of the newest job row `canon`; `None` before the first load, and for a checkpoint that this binary
 /// cannot read, which counts as no load.
 async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
-    let row = store
-        .postgres()
-        .query_opt(
-            "SELECT checkpoint::text FROM job WHERE name = 'canon' ORDER BY id DESC LIMIT 1",
-            &[],
-        )
-        .await
-        .map_err(pg_error("read the checkpoint of the relay map"))?;
-    Ok(row
-        .and_then(|r| r.get::<_, Option<String>>(0))
-        .and_then(|text| serde_json::from_str(&text).ok()))
+    Ok(job::position(store.postgres(), JOB)
+        .await?
+        .and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// Writes `c` into the newest job row `canon`, or into a new one when there is none.
 async fn set_checkpoint(store: &Store, c: Checkpoint) -> Result<(), Error> {
-    let text = serde_json::json!(c).to_string();
     let at = UNIX_EPOCH + Duration::from_millis(c.at_ms.unsigned_abs());
-    store
-        .postgres()
-        .execute(
-            "WITH up AS (UPDATE job SET state = 'done', started = $2, ended = $2, checkpoint = $1::text::jsonb \
-               WHERE id = (SELECT max(id) FROM job WHERE name = 'canon') RETURNING id) \
-             INSERT INTO job (name, state, started, ended, checkpoint) \
-             SELECT 'canon', 'done', $2, $2, $1::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-            &[&text, &at],
-        )
-        .await
-        .map_err(pg_error("write the checkpoint of the relay map"))?;
-    Ok(())
+    job::set_position(store.postgres(), JOB, &serde_json::json!(c), at).await
 }
 
 /// The time of the newest alias decision of the user, in Unix milliseconds: `alias` and `unalias` keep it in the
