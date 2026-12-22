@@ -486,9 +486,10 @@ async fn backup_verify_restores_counts() {
 }
 
 // Property (test `restore::refuses_non_empty`): ClickHouse with a row, or PostgreSQL with a row, is exit 2 and the
-// engines are as before; a backup of a newer schema than this binary is exit 2 and changes nothing. Engines that
-// `migrate` alone has filled count as empty: a restore stopped after its migrations runs again and passes. Source of
-// truth: the rows and tables of B read before and after, and the manifest rewritten here.
+// engines are as before; a backup of a newer schema than this binary (the files of this binary and one more) is exit
+// 2 and changes nothing. Engines that `migrate` alone has filled count as empty: a restore stopped after its
+// migrations runs again and passes. Source of truth: the rows and tables of B read before and after, and the
+// manifest rewritten here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_non_empty() {
     let a = seeded().await;
@@ -541,7 +542,9 @@ async fn refuses_non_empty() {
 
     let mut newer = manifest(&target, &backup.id).await;
     let kept = newer.clone();
-    newer.schema.clickhouse = 9_999;
+    // A newer build of the same files: one file more, after the files of this binary.
+    newer.schema.clickhouse += 1;
+    newer.schema_files.clickhouse.push("f".repeat(64));
     let path = format!("backups/{}/BACKUP.json", backup.id);
     target
         .put(&path, serde_json::to_vec(&newer).unwrap())

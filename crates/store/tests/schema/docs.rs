@@ -320,8 +320,8 @@ async fn a_running_migration_is_read_whole() {
 }
 
 // Property (race): on a database that a migration left half done, the reference is refused as behind this binary,
-// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file, the
-// state that a file stopped before its row leaves (docs/spec/data.md#migrations).
+// never written from the half schema. Source of truth: the ClickHouse ledger without the row of its last file and
+// with the mark of that file, the state that a file stopped before its row leaves (docs/spec/data.md#migrations).
 #[tokio::test]
 async fn half_done_migration_is_refused() {
     let db = TempDb::new().await;
@@ -334,6 +334,15 @@ async fn half_done_migration_is_refused() {
     db.clickhouse()
         .query("DELETE FROM schema_migrations WHERE version = ?")
         .bind(last.version)
+        .execute()
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query_raw(&format!(
+            "ALTER TABLE schema_migrations MODIFY COMMENT 'applying {} {}'",
+            last.full_name(),
+            last.sha256()
+        ))
         .execute()
         .await
         .unwrap();

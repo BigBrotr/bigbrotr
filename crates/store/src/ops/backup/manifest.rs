@@ -91,7 +91,7 @@ impl Manifest {
                 return Err(Error::BackupRefused {
                     reason: format!(
                         "backup {} was made by bigbrotr {} with other schema files: the fingerprints of \
-                         migrations/{engine}/ in its manifest are not those of this binary; nothing was written",
+                         migrations/{engine}/ in its manifest are not those of this binary",
                         self.id, self.bigbrotr
                     ),
                     fix: "restore with the build that made the backup: no other build can"
