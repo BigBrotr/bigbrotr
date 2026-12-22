@@ -340,41 +340,53 @@ impl TempDb {
     }
 
     /// Makes the user `<database>_<role>` by the statements of the ClickHouse migrations that make the user `role`, in
-    /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database.
+    /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database. Grants
+    /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
     async fn make_user(&self, role: &str) -> String {
         let user = format!("{}_{role}", self.name);
         let ch = self.clickhouse();
         let target = Target::of(ch)
             .await
             .expect("the database and the cores of ClickHouse");
-        let mut made = 0;
-        for m in CLICKHOUSE {
-            for statement in statements(m.parts().0) {
-                // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
-                let code: Vec<&str> = statement
-                    .lines()
-                    .filter(|l| !l.trim_start().starts_with("--"))
-                    .collect();
-                let code = code.join("\n");
-                let code = code.trim();
-                let named = rename(code, role, &user);
-                if named == code
-                    || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
-                        .iter()
-                        .any(|k| code.starts_with(k))
-                {
-                    continue;
+        let to = format!(" TO {user}");
+        let mut sqls: Vec<String> = Vec::new();
+        for statement in CLICKHOUSE.iter().flat_map(|m| statements(m.parts().0)) {
+            // The word `reader`, not the profile `bb_reader`; the comment lines before a statement are no code.
+            let code: Vec<&str> = statement
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("--"))
+                .collect();
+            let code = code.join("\n");
+            let code = code.trim();
+            let named = rename(code, role, &user);
+            if named == code
+                || !["CREATE USER", "ALTER USER", "GRANT", "REVOKE"]
+                    .iter()
+                    .any(|k| code.starts_with(k))
+            {
+                continue;
+            }
+            let sql = target.statement(&named);
+            let before = sqls.last_mut().filter(|s| s.starts_with("GRANT "));
+            match (before, sql.strip_prefix("GRANT ")) {
+                (Some(grants), Some(grant)) if grants.ends_with(&to) && grant.ends_with(&to) => {
+                    grants.truncate(grants.len() - to.len());
+                    grants.push_str(&format!(", {grant}"));
                 }
-                let sql = target.statement(&named);
-                ch.query_raw(&sql)
-                    .param("password", self.clickhouse_password())
-                    .execute()
-                    .await
-                    .unwrap_or_else(|e| panic!("the {role} of {}: {sql}: {e}", self.name));
-                made += 1;
+                _ => sqls.push(sql),
             }
         }
-        assert!(made > 0, "no statement of the migrations makes {role}");
+        assert!(
+            !sqls.is_empty(),
+            "no statement of the migrations makes {role}"
+        );
+        for sql in sqls {
+            ch.query_raw(&sql)
+                .param("password", self.clickhouse_password())
+                .execute()
+                .await
+                .unwrap_or_else(|e| panic!("the {role} of {}: {sql}: {e}", self.name));
+        }
         user
     }
 
