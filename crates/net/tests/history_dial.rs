@@ -315,8 +315,12 @@ mod history_dial {
                 settle(&s.run).await;
                 assert_eq!(s.upgrades(), 0, "{case}: the dial did not wait");
                 assert_eq!(s.held(), 0, "{case}: a history permit while the dial waits");
+                let unconnected = |s: &Setup| s.run.table.unconnected(&s.run.url);
+                assert!(unconnected(&s), "{case}: no socket, and none in its dial");
+                assert_eq!(s.run.table.history_sockets(), 0, "{case}");
                 drop(held);
                 assert_eq!(ended(&mut s.run).await, work.served(), "{case}");
+                assert!(!unconnected(&s), "{case}: after the wait");
                 assert_eq!(s.upgrades(), 1, "{case}");
                 assert_eq!(s.first(), Some(work.reserved()), "{case}: the request out");
                 assert_eq!(s.held(), 0, "{case}: after the work");
@@ -621,6 +625,68 @@ mod history_dial {
             s.run.lookups.recv().await.unwrap();
             assert!(s.run.lookups.try_recv().is_err(), "{case}: a second dial");
         }
+    }
+
+    /// The body fetch of one id that no relay holds is over, and the relay of `run` answered it.
+    async fn fetched_one(run: &mut Run) {
+        assert_eq!(
+            ended(run).await,
+            Ended::Fetched {
+                missed: 1,
+                unsent: 0,
+                refused: false,
+                budget: false,
+            }
+        );
+    }
+
+    /// Property: with a pool of one history socket (`Table::history_pool`) three relays get their body fetches, each on
+    /// a socket that closes when the next relay needs the place, not at its idle close 600 s later, and at most one is
+    /// open or in its dial at one time. Race: the three fetches come at once, then twice more while the sockets change
+    /// hands. Restricted: the smallest pool. Hostile: the relay whose idle socket holds the place goes away without a word:
+    /// its place still goes to the next one. Source of truth: docs/spec/collect.md#limits ("History sockets"); the
+    /// upgrades that each relay counts, the clock and the places of the table.
+    #[tokio::test(start_paused = true)]
+    async fn idle_socket_gives_its_place() {
+        let net = replay(config(fixtures::synthetic(EVENTS), 3, Vec::new())).await;
+        let first = spawn_probe(net.addr(0));
+        let table = first.table.clone();
+        table.history_pool(1);
+        let (second, third) = (
+            first.beside_probe(net.addr(1)),
+            first.beside_probe(net.addr(2)),
+        );
+        let mut runs = [first, second, third];
+        let id = vec![EventId([0xee; 32])];
+        let started = runs[0].clock.unix_ms();
+        for round in 1..=3 {
+            for run in &runs {
+                run.actor.fetch(id.clone(), SESSION);
+            }
+            for run in &mut runs {
+                fetched_one(run).await;
+                assert!(table.history_sockets() <= 1, "round {round}");
+            }
+        }
+        let upgrades = |i: usize| net.counters(i).upgrades.len();
+        assert!((0..3).all(|i| (1..=3).contains(&upgrades(i))));
+        assert!(
+            (0..3).map(upgrades).sum::<usize>() >= 5,
+            "one for each change"
+        );
+
+        runs[0].actor.fetch(id.clone(), SESSION);
+        fetched_one(&mut runs[0]).await;
+        settle(&runs[0]).await;
+        net.kill(0).await;
+        runs[1].actor.fetch(id, SESSION);
+        fetched_one(&mut runs[1]).await;
+        let waited_ms = runs[0].clock.unix_ms() - started;
+        assert!(waited_ms < 60_000, "an idle close: {waited_ms} ms");
+        for run in runs {
+            drop(run.stop(Stop::Clean).await);
+        }
+        assert_eq!(table.history_sockets(), 0);
     }
 
     /// The case that #1861 measured: twelve relays on the address of a thirteenth hold its twelve history places

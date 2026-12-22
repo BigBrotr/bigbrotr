@@ -13,21 +13,18 @@
 //! (docs/spec/collect.md#scheduler, "Budget"). The session is all or nothing: it ends `ok` with the asked window only
 //! when every piece completed, and at the first piece that does not, it ends with that status and covers nothing.
 
-use std::collections::HashSet;
-
 use bigbrotr_core::permit::{Permit, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, EVENT_BYTES_START, History, Read};
+use super::{Answer, EVENT_BYTES_START, History, Outcomes, Read};
 use crate::actor::{LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, NegError, Step};
 use crate::refused;
-use crate::walk::Fate;
 
 /// A piece of at most this many seconds that the relay still refuses for its size ends the session `refused_size`;
 /// a cut by count makes no piece shorter.
@@ -583,7 +580,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// be a cut (docs/spec/collect.md#class, "Limits from measurement"). A copy that passes admission proves its id
     /// served, whatever ends the answer; a `CLOSED` that refuses nothing (`auth-required:`, `restricted:` or another
     /// prefix) and an answer with no `EOSE` (silence, a closed socket, a message above the limit) leave the ids of
-    /// the request not checkable. The copies are `req` copies of the session, as the bodies of a fetch: their
+    /// the request not checkable. Collect gets what came of each id before the end (`Report::Checked`). The copies are `req` copies of the session, as the bodies of a fetch: their
     /// sightings stay whatever the status. The status of the session: `violation` for a need id still not served,
     /// else `inconsistent` for a served have or held-elsewhere id, else `ok`. A request that cannot go out ends it
     /// as one of the walk: `refused` in a host pause or at a refusal, `budget` at credit 0 with the reservation spent
@@ -611,70 +608,35 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
         let mut reserve = Some(answers);
         let mut sub = self.sub();
-        let mut inconsistent = false;
+        let mut outcomes = Outcomes::default();
+        let (mut attempts, mut asked, mut inconsistent, mut unanswered) = (0, false, false, false);
         let mut ended = None;
-        let mut attempts = 0;
-        while attempts < NEED_ATTEMPTS {
+        while attempts < NEED_ATTEMPTS && !(need.is_empty() && once.is_empty()) {
             let ids: Vec<EventId> = need.iter().chain(&once).copied().collect();
-            if ids.is_empty() {
-                break;
-            }
-            if self.paused() {
-                // A check does not go out during a host pause: the claims stay unproved.
-                ended = Some(Status::Refused);
-                break;
-            }
-            if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
-                // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
-                ended = Some(Status::Budget);
-                break;
-            }
-            let asked: HashSet<EventId> = ids.iter().copied().collect();
-            let mut served = HashSet::new();
-            let answer = self
-                .ask(
-                    |sub| ClientMsg::ReqIds { sub, ids },
-                    &mut sub,
-                    &mut r,
-                    &mut reserve,
-                    |copy| match copy {
-                        Ok(copy) if asked.contains(&copy.event().id) => {
-                            served.insert(copy.event().id);
-                            Fate::New
-                        }
-                        // An id not asked, or a body that fails verification, is no served id.
-                        _ => Fate::Out,
-                    },
-                )
-                .await;
-            inconsistent |= once.iter().any(|id| served.contains(id));
-            once.clear();
-            let asked = need.len();
-            need.retain(|id| !served.contains(id));
-            ended = match answer {
-                Answer::Eose => {
-                    // Some of the need ids: the relay can have cut the answer, so the ids left count no attempt.
-                    if need.len() == asked {
-                        attempts += 1;
-                    }
-                    None
+            let (answer, served) = self.by_ids(ids, &mut sub, &mut r, &mut reserve).await;
+            if let Some(served) = &served {
+                asked = true;
+                inconsistent |= once.iter().any(|id| served.contains(id));
+                outcomes.once(&once, served, &answer);
+                once.clear();
+                let left = need.len();
+                let came = need.extract_if(.., |id| served.contains(id));
+                outcomes.served.extend(came);
+                // Some of the need ids: the relay can have cut the answer, so the ids left count no attempt.
+                if need.len() == left {
+                    attempts += 1;
                 }
-                Answer::Closed(_) => {
-                    need.clear();
-                    None
-                }
-                Answer::Lost if !self.stopping() => {
-                    need.clear();
-                    None
-                }
-                Answer::Lost | Answer::Unsent => Some(Status::Interrupted),
-                Answer::Violation => Some(Status::Violation),
-                Answer::Refused { .. } | Answer::Paused => Some(Status::Refused),
-                Answer::Budget | Answer::NoPermit => Some(Status::Budget),
-            };
-            if ended.is_some() {
-                break;
             }
+            match answer {
+                Answer::Eose => continue,
+                Answer::Closed(_) => unanswered = true,
+                Answer::Lost if !self.stopping() => unanswered = true,
+                Answer::Lost | Answer::Unsent => ended = Some(Status::Interrupted),
+                Answer::Violation => ended = Some(Status::Violation),
+                Answer::Refused { .. } | Answer::Paused => ended = Some(Status::Refused),
+                Answer::Budget | Answer::NoPermit => ended = Some(Status::Budget),
+            }
+            break;
         }
         drop(reserve);
         self.unsubscribe(&sub).await;
@@ -683,12 +645,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let count = s.rejected.entry(reason).or_default();
             *count = count.saturating_add(n);
         }
-        match ended {
+        let status = match ended {
             Some(status) => status,
-            None if !need.is_empty() => Status::Violation,
+            None if !(need.is_empty() || unanswered) => Status::Violation,
             None if inconsistent => Status::Inconsistent,
             None => Status::Ok,
+        };
+        if asked {
+            // The 1% rule ends an answer whose bodies failed the verification: those ids were not served.
+            if status == Status::Violation {
+                outcomes.not_served.append(&mut need);
+            } else {
+                outcomes.not_checkable.append(&mut need);
+            }
         }
+        self.checked(session, outcomes).await;
+        status
     }
 
     /// The message limit of the history socket, when it is open.

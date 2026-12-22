@@ -3,7 +3,8 @@
 //! held-elsewhere samples once, each answer read out of the reservation of the session, also at credit 0 on the socket
 //! that the session holds, never during a host pause. A request that must dial at credit 0 does not go out: the session
 //! ends `budget`. A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a
-//! `CLOSED` that refuses nothing and an answer with no `EOSE` are not checkable; no ids pass.
+//! `CLOSED` that refuses nothing and an answer with no `EOSE` are not checkable; no ids pass. Collect gets what came of
+//! each id whose request went out, before the end (`Report::Checked`).
 //! Source of truth: what each replay relay holds and serves (its hostile mode), the `REQ` filters that it logged, and
 //! the frames of the tap; never the code of the actor.
 
@@ -89,6 +90,7 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
             | Report::Piece { session, .. }
             | Report::Fetched { session, .. }
             | Report::Checkpoint { session, .. }
+            | Report::Checked { session, .. }
             | Report::Samples { session, .. } => Some(*session),
             Report::SessionOpen(o) => Some(o.session),
             Report::SessionEnd(e) => Some(e.session),
@@ -143,12 +145,32 @@ async fn sampled(
 
 /// The copies of the samples of session `id` and its end.
 async fn after_samples(run: &mut Run, id: SessionId) -> (BTreeSet<EventId>, SessionEnd) {
+    let (outcomes, end) = outcomes(run, id).await;
+    (outcomes.map(|[served, ..]| served).unwrap_or_default(), end)
+}
+
+/// What came of the ids of the samples of session `id`, as collect gets it: served, not served, not checkable; `None`
+/// when no request went out. And its end. The served ids are those of the copies that came before it.
+async fn outcomes(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 3]>, SessionEnd) {
     let mut copies = BTreeSet::new();
+    let mut outcomes = None;
     let end = loop {
         match next_of(run, id).await {
             Report::Copy { copy, .. } => {
                 assert_eq!(copy.method(), Method::Req);
+                assert!(outcomes.is_none(), "a copy after what came of the samples");
                 copies.insert(copy.event().id);
+            }
+            Report::Checked {
+                served,
+                not_served,
+                not_checkable,
+                ..
+            } => {
+                let all = [&served, &not_served, &not_checkable].map(|ids| ids.len());
+                let lists = [served, not_served, not_checkable].map(|ids| set(&ids));
+                assert_eq!(lists.each_ref().map(BTreeSet::len), all, "an id twice");
+                assert!(outcomes.replace(lists).is_none(), "one report a session");
             }
             Report::SessionEnd(end) => break end,
             other => panic!("want the copies of the samples, got {other:?}"),
@@ -159,7 +181,9 @@ async fn after_samples(run: &mut Run, id: SessionId) -> (BTreeSet<EventId>, Sess
         // A session that does not pass its checks covers nothing.
         assert_eq!(end.window.t_from, end.window.t_to, "{end:?}");
     }
-    (copies, end)
+    let served = outcomes.as_ref().map(|[served, ..]| served.clone());
+    assert_eq!(served.unwrap_or_default(), copies);
+    (outcomes, end)
 }
 
 /// The ids of each `REQ` by ids that the relay received, in order.
@@ -202,10 +226,11 @@ async fn need_never_served_is_violation() {
             ..Samples::default()
         })
         .unwrap();
-    let (copies, end) = after_samples(&mut run, SessionId(101)).await;
-    assert!(copies.is_empty());
+    let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!(end.status, Status::Violation);
     assert_eq!(asked(&net), vec![set(&given[..20]); 3]);
+    let none = BTreeSet::new();
+    assert_eq!(outcomes, Some([none.clone(), set(&given[..20]), none]));
 }
 
 /// A normal relay: the first request asks the three samples together, a need id that its answer did not bring (the
@@ -238,9 +263,18 @@ async fn need_served_again_and_absent_ids_pass() {
         have: vec![lacked.1],
         elsewhere: vec![elsewhere],
     };
-    let (copies, end) = sampled(&mut run, SessionId(101), set_of, given).await;
+    run.actor
+        .history(W, Class::Nip77, SessionId(101), Some(set_of));
+    let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+    reply.send(given).unwrap();
+    let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
-    assert_eq!(copies, set(&[a, b]));
+    let absent = set(&[lacked.1, elsewhere]);
+    assert_eq!(
+        outcomes,
+        Some([set(&[a, b]), absent, BTreeSet::new()]),
+        "`a` came with its second request"
+    );
     assert_eq!(end.found, 2);
     assert_eq!(
         asked(&net),
@@ -290,14 +324,19 @@ async fn cut_need_sample_counts_no_attempt() {
             have: vec![once[0]],
             elsewhere: vec![once[1]],
         };
-        let (copies, end) = sampled(&mut run, SessionId(101), LocalSet::default(), given).await;
+        run.actor
+            .history(W, Class::Nip77, SessionId(101), Some(LocalSet::default()));
+        let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+        reply.send(given).unwrap();
+        let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
         assert_eq!(end.status, status, "{case}");
-        let served = match case {
-            "cut" => 20,
-            "absent" => 9,
-            _ => 5,
+        // Served, not served (the have and the held-elsewhere id with them), not checkable.
+        let want = match case {
+            "cut" => [20, 2, 0],
+            "absent" => [9, 6 + 2, 0],
+            _ => [5, 2, 15],
         };
-        assert_eq!(copies.len(), served, "{case}");
+        assert_eq!(outcomes.unwrap().map(|ids| ids.len()), want, "{case}");
         let sent = tap
             .history()
             .iter()
@@ -371,7 +410,8 @@ async fn served_have_or_elsewhere_is_inconsistent() {
 
 /// The tap answers each `REQ` by ids of the actor in place of a relay that never serves its need ids
 /// (`AdvertisePopular`): with `CLOSED` `auth-required:`, `restricted:` or another prefix, or with nothing at all. The
-/// need ids are then not checkable: asked once, they change no status, and the session ends `ok`.
+/// ids of every sample are then not checkable: asked once, they change no status, and the session ends `ok`. So are the
+/// have and the held-elsewhere ids of a session with no need sample, which no need id shows.
 #[tokio::test(start_paused = true)]
 async fn refused_and_silent_answers_are_not_checkable() {
     let corpus = synthetic(10);
@@ -395,19 +435,34 @@ async fn refused_and_silent_answers_are_not_checkable() {
             ..Play::pass()
         };
         let (_net, tap, mut run) = relay(&corpus, Some(Hostile::AdvertisePopular), play).await;
-        let given = Samples {
-            need: vec![corpus[0].id, corpus[1].id],
+        let once = Samples {
+            have: vec![made_up(0xa1).1],
+            elsewhere: vec![made_up(0xe1).1],
             ..Samples::default()
         };
-        let (copies, end) = sampled(&mut run, SessionId(101), LocalSet::default(), given).await;
-        assert_eq!((end.status, end.window), (Status::Ok, W), "{answer:?}");
-        assert!(copies.is_empty());
-        let requests = tap
-            .history()
-            .iter()
-            .filter(|f| f.out && f.head().0 == "REQ")
-            .count();
-        assert_eq!(requests, 1, "{answer:?}");
+        let all = Samples {
+            need: vec![corpus[0].id, corpus[1].id],
+            ..once.clone()
+        };
+        for (n, given) in [(1, all), (2, once)] {
+            let id = SessionId(100 + n);
+            let asked = [&given.need, &given.have, &given.elsewhere].map(|ids| ids.clone());
+            run.actor
+                .history(W, Class::Nip77, id, Some(LocalSet::default()));
+            let (_, reply) = to_samples(&mut run, id).await;
+            reply.send(given).unwrap();
+            let (outcomes, end) = outcomes(&mut run, id).await;
+            assert_eq!((end.status, end.window), (Status::Ok, W), "{answer:?}");
+            let none = BTreeSet::new();
+            let want = [none.clone(), none, set(&asked.concat())];
+            assert_eq!(outcomes, Some(want), "{answer:?}");
+            let requests = tap
+                .history()
+                .iter()
+                .filter(|f| f.out && f.head().0 == "REQ")
+                .count();
+            assert_eq!(requests, usize::try_from(n).unwrap(), "{answer:?}");
+        }
     }
 }
 
@@ -430,8 +485,9 @@ async fn no_ids_pass() {
         .history(W, Class::Nip77, SessionId(102), Some(LocalSet::default()));
     let (_, reply) = to_samples(&mut run, SessionId(102)).await;
     drop(reply);
-    let (_, end) = after_samples(&mut run, SessionId(102)).await;
+    let (none, end) = outcomes(&mut run, SessionId(102)).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
+    assert_eq!(none, None);
     assert!(asked(&net).is_empty());
 }
 
@@ -541,9 +597,11 @@ async fn samples_that_must_dial_at_credit_0() {
             ..Samples::default()
         })
         .unwrap();
-    let (copies, end) = after_samples(&mut run, SessionId(101)).await;
+    let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!(end.status, Status::Budget);
-    assert!(copies.is_empty());
+    // One attempt of 3: neither served nor not served.
+    let none = BTreeSet::new();
+    assert_eq!(outcomes, Some([none.clone(), none, set(&[need])]));
     assert_eq!(
         asked(&net),
         vec![set(&[need])],
@@ -573,9 +631,9 @@ async fn host_pause_stops_the_samples() {
             ..Samples::default()
         })
         .unwrap();
-    let (copies, end) = after_samples(&mut run, SessionId(101)).await;
+    let (none, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!(end.status, Status::Refused);
-    assert!(copies.is_empty());
+    assert_eq!(none, None);
     assert!(asked(&net).is_empty());
 }
 

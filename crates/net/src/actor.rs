@@ -239,11 +239,23 @@ pub enum Report {
     },
     /// NIP-77, with `Shared::samples`: every piece of `session` is reconciled, its `Need`, `Have` and `Piece` came
     /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
-    /// them by id, then ends with their result. A `reply` dropped unanswered gives no ids: nothing to test, so the
+    /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered gives no ids: nothing to test, so the
     /// checks pass.
     Samples {
         session: SessionId,
         reply: oneshot::Sender<Samples>,
+    },
+    /// The spot check of `session` that collect gave the ids of (`Handle::check`, or the reply of `Samples`) is over:
+    /// what came of each id whose request went out (docs/spec/collect.md#spot-checks). It comes before the next
+    /// `Checkpoint` and before the end of the session; a check that sent no request gives none. `served`: a copy of the
+    /// id passed the verification. `not_served`: the relay answered the request to its `EOSE` without it, a need id 3
+    /// times or with a body that failed the 1% rule. `not_checkable`: its request got no `EOSE` (a `CLOSED`, a refusal,
+    /// silence, a closed socket, an answer that credit 0 cut).
+    Checked {
+        session: SessionId,
+        served: Vec<EventId>,
+        not_served: Vec<EventId>,
+        not_checkable: Vec<EventId>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or

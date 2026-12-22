@@ -157,6 +157,26 @@ enum Answer {
     NoPermit,
 }
 
+/// What came of the ids of one spot check (`Report::Checked`).
+#[derive(Default)]
+struct Outcomes {
+    served: Vec<EventId>,
+    not_served: Vec<EventId>,
+    not_checkable: Vec<EventId>,
+}
+
+impl Outcomes {
+    /// `ids`, asked once in a request that went out, served the ids `served` and ended with `answer`.
+    fn once(&mut self, ids: &[EventId], served: &HashSet<EventId>, answer: &Answer) {
+        let (came, left): (Vec<EventId>, _) = ids.iter().partition(|id| served.contains(id));
+        self.served.extend(came);
+        match answer {
+            Answer::Eose => self.not_served.extend(left),
+            _ => self.not_checkable.extend(left),
+        }
+    }
+}
+
 /// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait for room outlasts
 /// the credit: when the governor removes it, a history session closes `budget` at the point reached
 /// (docs/spec/collect.md#scheduler, "Budget").
@@ -227,17 +247,30 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn work(mut self) {
         loop {
             let open = self.socket.is_some();
+            // A socket with no work keeps its place in the pool until another relay needs it.
+            let idle = open.then(|| self.ctx.shared.table.idle());
+            let asked = async {
+                match &idle {
+                    Some(idle) => idle.asked().await,
+                    None => std::future::pending().await,
+                }
+            };
             let work = tokio::select! {
                 // A stop wins over queued work: the work that waits is dropped unasked.
                 biased;
                 () = stop_signal(&mut self.stopped) => None,
                 () = self.ctx.sink.closed() => None,
                 w = self.queue.recv() => w,
+                () = asked => {
+                    self.close().await;
+                    continue;
+                }
                 () = self.ctx.shared.clock.sleep(IDLE), if open => {
                     self.close().await;
                     continue;
                 }
             };
+            drop(idle);
             match work {
                 Some(Work::Window { w, session }) => self.window(w, session).await,
                 Some(Work::Sync { w, session, local }) => self.sync(w, session, local).await,
@@ -491,8 +524,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
-    /// walk. It reads its answer from the reservation of the walk, so it needs no new one
-    /// (docs/spec/collect.md#spot-checks).
+    /// walk, and what came of each id to collect (`Report::Checked`). It reads its answer from the reservation of the
+    /// walk, so it needs no new one (docs/spec/collect.md#spot-checks).
     async fn check(
         &mut self,
         ids: &[EventId],
@@ -501,51 +534,92 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         reserve: &mut Option<Permit>,
         walk: &mut Walk,
     ) {
-        let mut served = false;
+        let mut outcomes = Outcomes::default();
+        let mut answer = Answer::Eose;
         for chunk in ids.chunks(IDS_PER_FILTER) {
-            if self.paused() {
-                // A check does not go out during a host pause: the stretch stays unproved.
-                return walk.on_refused();
+            let served;
+            (answer, served) = self.by_ids(chunk.to_vec(), sub, s, reserve).await;
+            if let Some(served) = served {
+                outcomes.once(chunk, &served, &answer);
             }
-            if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
-                // No permit for its answer: it does not go out (docs/spec/collect.md#req-walk, rule 7).
-                return walk.on_spent();
-            }
-            let ids = chunk.to_vec();
-            let answer = self
-                .ask(
-                    |sub| ClientMsg::ReqIds { sub, ids },
-                    sub,
-                    s,
-                    reserve,
-                    |copy| match copy {
-                        Ok(copy) if chunk.contains(&copy.event().id) => {
-                            served = true;
-                            Fate::New
-                        }
-                        // An id not asked, or a body that fails verification, is no served id.
-                        _ => Fate::Out,
-                    },
-                )
-                .await;
-            match answer {
+            match &answer {
                 Answer::Eose => {}
                 // An id refused for AUTH is not checkable: neither served nor not served.
-                Answer::Closed(text) if Closed::parse(&text).status() == Status::RefusedAuth => {}
-                Answer::Closed(text) => return walk.on_closed(Closed::parse(&text)),
-                Answer::Lost | Answer::Unsent => return walk.on_silence(),
-                Answer::Violation => return walk.on_violation(),
-                Answer::Refused { .. } | Answer::Paused => return walk.on_refused(),
-                // The answer does not fit the reservation at credit 0, or the reservation did not come back after the
-                // dial (docs/spec/collect.md#spot-checks): the stretch stays unproved.
-                Answer::Budget | Answer::NoPermit => return walk.on_spent(),
+                Answer::Closed(text) if Closed::parse(text).status() == Status::RefusedAuth => {
+                    answer = Answer::Eose;
+                }
+                _ => break,
             }
         }
-        walk.on_check(if served {
-            CheckResult::Served
-        } else {
-            CheckResult::Passed
-        });
+        let served = !outcomes.served.is_empty();
+        self.checked(s.id, outcomes).await;
+        match answer {
+            Answer::Eose => walk.on_check(if served {
+                CheckResult::Served
+            } else {
+                CheckResult::Passed
+            }),
+            Answer::Closed(text) => walk.on_closed(Closed::parse(&text)),
+            Answer::Lost | Answer::Unsent => walk.on_silence(),
+            Answer::Violation => walk.on_violation(),
+            // A check does not go out during a host pause: the stretch stays unproved.
+            Answer::Refused { .. } | Answer::Paused => walk.on_refused(),
+            // The answer does not fit the reservation at credit 0, or no reservation is left for it
+            // (docs/spec/collect.md#spot-checks): the stretch stays unproved.
+            Answer::Budget | Answer::NoPermit => walk.on_spent(),
+        }
+    }
+
+    /// One request of a spot check for `ids`, and those of them that it served: `None` when it did not go out, as in a
+    /// host pause and at credit 0 with no reservation for its answer (docs/spec/collect.md#req-walk, rule 7). An id not
+    /// asked, or a body that fails verification, is no served id.
+    async fn by_ids(
+        &mut self,
+        ids: Vec<EventId>,
+        sub: &mut Sub,
+        s: &mut Running,
+        reserve: &mut Option<Permit>,
+    ) -> (Answer, Option<HashSet<EventId>>) {
+        if self.paused() {
+            return (Answer::Paused, None);
+        }
+        if reserve.is_none() && self.ctx.pool.credit().get() == 0 {
+            return (Answer::NoPermit, None);
+        }
+        let asked: HashSet<EventId> = ids.iter().copied().collect();
+        let mut served = HashSet::new();
+        s.sent = None;
+        let answer = self
+            .ask(
+                |sub| ClientMsg::ReqIds { sub, ids },
+                sub,
+                s,
+                reserve,
+                |copy| match copy {
+                    Ok(copy) if asked.contains(&copy.event().id) => {
+                        served.insert(copy.event().id);
+                        Fate::New
+                    }
+                    _ => Fate::Out,
+                },
+            )
+            .await;
+        let sent = s.sent.is_some();
+        (answer, sent.then_some(served))
+    }
+
+    /// Gives collect what came of the ids of a spot check of `session`, when a request went out.
+    async fn checked(&self, session: SessionId, o: Outcomes) {
+        if !(o.served.is_empty() && o.not_served.is_empty() && o.not_checkable.is_empty()) {
+            self.ctx
+                .report(Report::Checked {
+                    session,
+                    served: o.served,
+                    not_served: o.not_served,
+                    not_checkable: o.not_checkable,
+                })
+                .await;
+        }
     }
 
     /// The ids that collect gives for the checkpoint of `session`. `None`: `stop`, or collect ended.
