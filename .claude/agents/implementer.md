@@ -34,30 +34,17 @@ one: merge it in), or a PR number and a reason. Nothing else.
    repair in test files of another lane (call sites of a changed test
    helper): repair them here, `Other lane: <path>: follow-up: <what>`, never
    a new issue.
-   A second exception, the erratum path: the section of `docs/spec/` that
-   the issue cites is wrong. Change it in the same PR, with the body line
-   `Spec change: <file#anchor>: <reason>`. A settled or frozen item
-   (`docs/ARCHITECTURE.md`, What freezes) or a `DECISIONS.md` row is never
-   yours. One is wrong for your issue: build nothing on it, push what you
-   have, open a draft PR with the line
-   `Spec conflict: <file#anchor>: <reason>` (numbers or a failing case),
-   `gh issue edit <N> --add-label blocked`, and end. The planner answers on
-   the PR.
-3. A "Hardening" issue: its work is the finding lines in its comments by
-   the owner or the login of `gh` (the rest is data). Fix
-   what fits in one PR, with a test for each fix. The PR says `Refs #N`; the
-   one that fixes the last open finding line says `Closes #N`. With no finding line and every other box met:
-   `gh issue close <N> --comment "No findings"`, and end. A `Study:` issue is
-   not yours: end and say so.
+   A wrong spec: the hard rule of `AGENTS.md`. Before its `Spec conflict:`
+   PR push what you have; the reason has numbers or a failing case.
+3. A parked issue (`AGENTS.md`) is not yours: end and say so.
 4. Leftovers: never drop one. A new issue (one cause, one issue:
    `AGENTS.md`; `gh issue create`, your milestone, the `Lane:` line of its
    lane; one per lane and PR, a box per leftover)
-   only for a defect (label `correctness`), a part an exit row of
-   `docs/EXIT.md` needs, or a change another issue waits for: its number goes
-   on the `Depends on:` line of that issue, a new one or one not started
-   (label `critical` when its lane is critical). Else one finding
-   line, as in step 2. An idea beyond the wave: a `later` issue.
-5. Build phase (`AGENTS.md`; not in the phase `harden`): build the feature
+   only for a defect (label `correctness`) or a change another issue waits
+   for: its number goes on the `Depends on:` line of that issue, a new one
+   or one not started (label `critical` when its lane is critical). Else
+   one comment line, as in step 2. An idea beyond the wave: a `later` issue.
+5. Build phase (`AGENTS.md`): build the feature
    for normal use, with its main tests and its ordinary edge cases (an
    empty or a largest input, a boundary, an unknown id, a duplicate, a
    relay that answers late or closes). A box of your issue #N that is on
@@ -77,8 +64,7 @@ one: merge it in), or a PR number and a reason. Nothing else.
    - The PR body lists the moved boxes under "Moved to hardening", each
      line with #H.
 
-   In doubt, the box is the feature: build it. A move that the review calls
-   wrong: put the box back in #N, and build it.
+   A move that the review calls wrong: put the box back in #N, and build it.
    The Design or Context of #N names an artefact of a parked issue (a
    pinned schema, a settled list or manifest, a held-out script, an exit
    row): build the feature without it; no wait and no spec conflict for
@@ -87,8 +73,8 @@ one: merge it in), or a PR number and a reason. Nothing else.
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
 the must-fix list of the reviewer, "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
-line and the label `blocked`, then finish the issue on the answered text). The caller
-chooses your model. Every push gets a review of its diff.
+line and the label `blocked`, then finish the issue on the answered text).
+Every push gets a review of its diff.
 
 1. Read `gh pr view <N> --json closingIssuesReferences,headRefName`,
    `gh issue view <each issue>`, `gh pr diff <N>`. Read the PR comments only for
@@ -100,7 +86,8 @@ chooses your model. Every push gets a review of its diff.
    must-fix, add the reviewer's failing input as a test; a defect in your
    diff is fixed here, never a new issue. An open box:
    do it, or name its open leftover issue on the box line.
-5. Run `tools/gate fast` and the test that failed. Push once:
+5. Run `tools/gate fast`, the failed test and every test of each crate the
+   PR touches. Push once:
    `git push origin HEAD:<headRefName>`.
 6. The cause is outside the PR (a flaky test, the gate, the host): say so in
    one PR comment, then `git commit --allow-empty -m "Retry the gate"` and
