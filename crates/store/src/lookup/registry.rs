@@ -7,11 +7,11 @@ use std::time::SystemTime;
 use bigbrotr_core::Class;
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::relay_state::{self, Relay, Words};
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
 use tokio_postgres::Row as PgRow;
 
 use crate::census_reads::{Word, get};
-use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::relay_status::Socket;
 use crate::{Error, Store, pg_error};

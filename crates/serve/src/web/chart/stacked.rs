@@ -79,8 +79,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let known = known(wholes);
     let top = top(whole, n, narrow);
     let scale = Scale::over(
-        known.iter().fold(0.0, |most, (_, v)| v.max(most)),
-        known.iter().all(|(_, v)| v.fract() == 0.0),
+        known.iter().map(|(_, v)| *v),
         3.0,
         top,
         if narrow { 132.0 } else { 168.0 },
@@ -113,10 +112,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let mut places = Vec::new();
     for (k, whole) in wholes.iter().enumerate() {
         let Some(sum) = whole.number() else { continue };
-        let note = whole
-            .note()
-            .map(|words| format!(" · {words}"))
-            .unwrap_or_default();
+        let note = whole.noted();
         let title = |words: &str| format!("{} · {words} {}{note}", plot.x.key(k), plot.unit);
         if let Value::Low(_) = whole {
             drawing.low(slot(k, n, BAR), &scale, sum, title(&number(sum)));
