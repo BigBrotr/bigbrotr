@@ -552,7 +552,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{ATTEMPTS, End, Fetch, IDS_PER_REQUEST, Request, Wanted};
-    use crate::collect::scheduler::plan::WANTED_CAP;
 
     const A: RelayId = RelayId(1);
     const B: RelayId = RelayId(2);
@@ -561,6 +560,9 @@ mod tests {
     const S1: SessionId = SessionId(10);
     const S2: SessionId = SessionId(11);
     const S3: SessionId = SessionId(12);
+    /// The ids of a relay with a long queue: far above each number that a test asserts of it, the 500 ids of a request
+    /// and the 1,001 that come back at once.
+    const BACKLOG: u32 = 20_000;
 
     fn id(n: u32) -> EventId {
         let mut b = [0; 32];
@@ -1000,19 +1002,20 @@ mod tests {
         assert!(fetch.ids.is_empty() && fetch.open.is_empty() && fetch.queues.is_empty());
     }
 
-    /// Relays take turns. A never serves and holds the cap of wanted ids; B holds 1 id and C 1,000. The cap is
-    /// placed once: later steps place only the ids that come back. With A's request open, free connections go to B
-    /// and C; with one connection, the turn goes A, B, C, so B's id fails at its third ask while A still has
-    /// 999,000 ids. At 16 connections and 20 more relays, A takes one connection, not 16.
+    /// Relays take turns. A never serves and holds `BACKLOG` ids; B holds 1 id and C 1,000. The backlog is placed once:
+    /// later steps place only the ids that come back. With A's request open, free connections go to B and C; with one
+    /// connection, the turn goes A, B, C, so B's id fails at its third ask while A still has 19,000 ids. At 16
+    /// connections and 20 more relays, A takes one connection, not 16.
     #[test]
     fn relays_take_turns() {
         let (served, actors) = (none(), all());
-        let cap = u32::try_from(WANTED_CAP).unwrap();
-        let backlog: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A], 0)).collect();
+        let backlog: Vec<Wanted> = (0..BACKLOG).map(|n| wanted(n, &[A], 0)).collect();
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &backlog);
-        fetch.add(S2, B, &[wanted(cap, &[B], 0)]);
-        let c_ids: Vec<Wanted> = (cap + 1..cap + 1_001).map(|n| wanted(n, &[C], 0)).collect();
+        fetch.add(S2, B, &[wanted(BACKLOG, &[B], 0)]);
+        let c_ids: Vec<Wanted> = (BACKLOG + 1..BACKLOG + 1_001)
+            .map(|n| wanted(n, &[C], 0))
+            .collect();
         fetch.add(S3, C, &c_ids);
         let a = only(&fetch.step(&served, &actors, 1).requests).clone();
         assert_eq!((a.relay, a.ids.len()), (A, IDS_PER_REQUEST));
@@ -1048,19 +1051,19 @@ mod tests {
         // A's first 500 ids were asked 3 times too: they fail with B's id.
         let want: Vec<(SessionId, EventId)> = (0..500)
             .map(|n| (S1, id(n)))
-            .chain([(S2, id(cap))])
+            .chain([(S2, id(BACKLOG))])
             .collect();
         assert_eq!(failed, want);
         assert_eq!(ended, vec![(S2, End::Done)]);
 
-        // The restricted case: the cap at A, 16 connections, 20 relays more with 1 id each.
+        // The restricted case: the backlog at A, 16 connections, 20 relays more with 1 id each.
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &backlog);
         for n in 0..20 {
             fetch.add(
                 SessionId(100 + u64::from(n)),
                 RelayId(10 + n),
-                &[wanted(cap + n, &[], 0)],
+                &[wanted(BACKLOG + n, &[], 0)],
             );
         }
         let step = fetch.step(&served, &actors, 16);
@@ -1290,11 +1293,10 @@ mod tests {
         assert_eq!(step.failed, vec![(S2, id(1))]);
         assert_eq!(step.ended, vec![(S2, End::Done)]);
 
-        // The restricted case: A holds the cap of wanted ids, 500 in its open request and the others in its queue,
-        // and loses its actor with no `stop_relay`. One step takes the queue away; the session ends when the open
-        // request is back, and nothing stays in RAM.
-        let cap = u32::try_from(WANTED_CAP).unwrap();
-        let backlog: Vec<Wanted> = (0..cap).map(|n| wanted(n, &[A, B], 0)).collect();
+        // The restricted case: A holds `BACKLOG` ids, 500 in its open request and the others in its queue, and loses
+        // its actor with no `stop_relay`. One step takes the queue away; the session ends when the open request is
+        // back, and nothing stays in RAM.
+        let backlog: Vec<Wanted> = (0..BACKLOG).map(|n| wanted(n, &[A, B], 0)).collect();
         let mut fetch = Fetch::default();
         fetch.add(S1, A, &backlog);
         let r = only(&fetch.step(&served, &all(), 16).requests).clone();

@@ -55,8 +55,8 @@ impl Collect {
     }
 
     /// Starts collect live only (`since = "none"`) with the global options `args` and its stdout to `stdout`. With
-    /// history on, a process that lives past its second plan step starts history sessions, and its lines and rows
-    /// would depend on the speed of the host.
+    /// history on, a process starts history sessions at its first credit (docs/spec/flow.md#history-start), and its
+    /// lines and rows would depend on the speed of the host.
     pub(crate) fn start_with(
         db: &TempDb,
         urls: &[String],
