@@ -71,11 +71,12 @@ impl Resolve for Hosts {
 }
 
 /// The clock of the dialers: the time of the rounds plus each wait of the table and of the checks, which ends at once.
-/// The longest wait of a census dial is the minute of the requests of its host: a longer one is for the next hour,
-/// which no dial may do (`LongWait`).
+#[derive(Clone)]
 struct Virtual {
     rounds: Manual,
-    waited_ms: AtomicU64,
+    waited_ms: Arc<AtomicU64>,
+    /// The longest wait that ends; a longer one is a `LongWait`.
+    longest: Duration,
 }
 
 impl Clock for Virtual {
@@ -89,7 +90,7 @@ impl Clock for Virtual {
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        if wait > Duration::from_secs(60) {
+        if wait > self.longest {
             return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
@@ -135,7 +136,7 @@ pub(crate) struct World {
     pub(crate) canaries: Canaries,
     /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
     pub(crate) canary: Option<Canary<Hosts>>,
-    net: Arc<dyn Clock>,
+    net: Virtual,
     census: Option<Census>,
 }
 
@@ -145,16 +146,18 @@ impl World {
         let db = TempDb::without_fsync().await;
         let clock = Manual::new(T0);
         let hosts = Hosts::default();
-        let net: Arc<dyn Clock> = Arc::new(Virtual {
+        // The stand-in for collect makes more connections in an hour than the budget lets it, so it waits for the next.
+        let net = Virtual {
             rounds: clock.clone(),
-            waited_ms: AtomicU64::new(0),
-        });
+            waited_ms: Arc::default(),
+            longest: Duration::MAX,
+        };
         let collect = Collect {
             writer: db.writer().await,
             epochs: 0,
             guard: Guard::default(),
             hosts: hosts.clone(),
-            table: Table::new(Arc::clone(&net), &NetMetrics::default()),
+            table: Table::new(Arc::new(net.clone()), &NetMetrics::default()),
             sockets: BTreeMap::new(),
         };
         World {
@@ -224,12 +227,17 @@ impl World {
     }
 
     /// The dialer of a census, paced at the census gap of the default key: 200 ms (docs/spec/census.md#pace, rule 6).
+    /// Its longest wait is the minute of the requests of a host: no dial of the census waits for the next hour.
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
+        let clock: Arc<dyn Clock> = Arc::new(Virtual {
+            longest: Duration::from_secs(60),
+            ..self.net.clone()
+        });
         Net::new(
             Guard::default(),
             self.hosts.clone(),
-            Table::new(Arc::clone(&self.net), &NetMetrics::default()),
-            Arc::clone(&self.net),
+            Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            clock,
             Coordination::connect(&self.db.postgres_url())
                 .await
                 .unwrap(),
