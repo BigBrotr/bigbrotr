@@ -3083,12 +3083,14 @@ async fn refused_beside_a_session_in_flight() {
     assert!(frames(&second_tap, "NEG-OPEN", true).is_empty());
 }
 
-/// Property: a complete NIP-77 round is a successful request, so the next refusal of its host starts a new run at the
-/// first wait instead of doubling the last one (docs/spec/collect.md#backoff). The relay refuses the first and the
-/// third `NEG-OPEN` with `NEG-ERR rate-limited:`; the session between them, after the pause, reconciles. Source of
-/// truth: the tap, which counts the `NEG-OPEN`s; the start values of #backoff.
+/// Property: a complete NIP-77 round is a successful request, so the run of refusals of its host ends once the host has
+/// been quiet for the wait of its last pause, and not before (docs/spec/collect.md#backoff). The relay refuses each
+/// `NEG-OPEN` with `NEG-ERR rate-limited:` but the second and the fourth. The second reconciles at the end of the
+/// first pause, and the third is refused right after it: 120 s. The fourth reconciles at the end of that pause, and
+/// the fifth is refused 120 s later: 60 s again. Source of truth: the tap, which counts the `NEG-OPEN`s; the start
+/// values of #backoff.
 #[tokio::test(start_paused = true)]
-async fn success_resets_the_refusal_wait() {
+async fn success_and_quiet_end_the_refusal_run() {
     let w = Window {
         t_from: T0,
         t_to: T0 + DAY,
@@ -3096,7 +3098,9 @@ async fn success_resets_the_refusal_wait() {
     let opens = AtomicU64::new(0);
     let play = Play {
         up: Box::new(move |text| {
-            if text.starts_with(r#"["NEG-OPEN""#) && opens.fetch_add(1, Ordering::SeqCst) != 1 {
+            if text.starts_with(r#"["NEG-OPEN""#)
+                && opens.fetch_add(1, Ordering::SeqCst).is_multiple_of(2)
+            {
                 let sub = text.split('"').nth(3).unwrap();
                 Up::Answer(format!(r#"["NEG-ERR","{sub}","rate-limited: slow down"]"#))
             } else {
@@ -3106,20 +3110,23 @@ async fn success_resets_the_refusal_wait() {
         ..Play::pass()
     };
     let (_net, _tap, mut run) = nip77(spread(100, w, 24), 1_000_000, play, limits()).await;
-    for (id, want) in [
-        (101, Status::Refused),
-        (102, Status::Ok),
-        (103, Status::Refused),
+    for (id, quiet_s, refused) in [
+        (101, 0, Some(60)),
+        (102, 0, None),
+        (103, 0, Some(120)),
+        (104, 0, None),
+        (105, 120, Some(60)),
     ] {
         if let Some(pause) = run.table.paused(&run.url) {
             let left = pause.until_ms - run.clock.unix_ms();
             tokio::time::advance(Duration::from_millis(u64::try_from(left).unwrap())).await;
         }
+        tokio::time::advance(Duration::from_secs(quiet_s)).await;
         run.actor.history(w, Class::Nip77, SessionId(id), None);
         let got = session(&mut run, SessionId(id)).await;
+        let want = refused.map_or(Status::Ok, |_| Status::Refused);
         assert_eq!(got.end.status, want, "{id}");
-        if want == Status::Refused {
-            assert_eq!(run.table.paused(&run.url).unwrap().wait_s, 60, "{id}");
-        }
+        let wait_s = run.table.paused(&run.url).map(|p| p.wait_s);
+        assert_eq!(wait_s, refused, "{id}");
     }
 }

@@ -692,6 +692,57 @@ mod retry {
         )
     }
 
+    /// A run of refusals ends only after a quiet time (docs/spec/collect.md#backoff). A relay serves each live `REQ`
+    /// with its `EOSE` and then closes it with `rate-limited:`: the pauses are 60 s, 120 s, 240 s, … up to 6 h, though
+    /// a request succeeded before each refusal. No live `REQ` comes in a pause. After the last pause the relay serves
+    /// for the 6 h of that pause less 1 ms and refuses: the run goes on. Then it serves for the whole 6 h, and its
+    /// next refusal pauses 60 s: a new run. Source of truth: the frames of a scripted relay and their times, and the
+    /// start values of that section, by hand.
+    #[tokio::test(start_paused = true)]
+    async fn refusal_run_needs_quiet() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let mut relay = accept(&listener).await;
+        // The live `REQ` that comes next, answered.
+        async fn serve(relay: &mut Ws) {
+            while read(relay).await != LIVE_REQ {}
+            relay
+                .send(Message::text(r#"["EOSE","live"]"#))
+                .await
+                .unwrap();
+        }
+        // The refusal of the live subscription, now: the pause that it gives.
+        async fn refuse(relay: &mut Ws, run: &mut Run) -> Pause {
+            relay.send(Message::text(CLOSED_LIVE)).await.unwrap();
+            held_until(run, is_closed_refusal).await;
+            run.table.paused(&run.url).unwrap()
+        }
+
+        let mut pause = Pause {
+            until_ms: BASE_MS,
+            wait_s: 0,
+        };
+        for want in [
+            60, 120, 240, 480, 960, 1_920, 3_840, 7_680, 15_360, 21_600, 21_600,
+        ] {
+            serve(&mut relay).await;
+            assert!(run.clock.unix_ms_at(Instant::now()) >= pause.until_ms);
+            pause = refuse(&mut relay, &mut run).await;
+            assert_eq!(pause.wait_s, want);
+        }
+        for (short_ms, want) in [(1, 21_600), (0, 60)] {
+            serve(&mut relay).await;
+            let quiet_ms = pause.until_ms + i64::from(pause.wait_s) * 1_000 - short_ms;
+            let left = quiet_ms - run.clock.unix_ms_at(Instant::now());
+            let left = Duration::from_millis(u64::try_from(left).unwrap());
+            // The relay reads on, so that each ping gets its pong; the recovery `REQ` gets no answer.
+            let end = Instant::now() + left;
+            while tokio::time::timeout_at(end, read(&mut relay)).await.is_ok() {}
+            pause = refuse(&mut relay, &mut run).await;
+            assert_eq!(pause.wait_s, want, "{short_ms} ms short of the quiet time");
+        }
+    }
+
     /// Moves the paused clock to the end of `pause`, to the millisecond.
     async fn to_the_end(run: &Run, pause: Pause) {
         let now = run.clock.unix_ms_at(Instant::now());
@@ -848,10 +899,9 @@ mod retry {
     }
 
     /// No live `REQ` goes out during a pause of the host (docs/spec/collect.md#backoff, rule 2). A pause that begins
-    /// while the socket opens: the live `REQ` goes out at its end. A pause that begins while the relay sends its
-    /// stored answer to `limit:0`: at the `EOSE` the replacing `REQ` cannot go out, so the `req` session of those
-    /// events ends `refused`, the subscription closes, and the actor subscribes again at the pause end. Source of
-    /// truth: the frames the scripted relay reads, and their times.
+    /// while the socket opens: the live `REQ` goes out at its end. A pause that begins while the relay sends events
+    /// before its `EOSE`: the subscription stays open, and at the `EOSE` the live session starts with no new request,
+    /// in the pause or after it. Source of truth: the frames the scripted relay reads, and their times.
     #[tokio::test(start_paused = true)]
     async fn paused_live_asks_nothing() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -882,15 +932,24 @@ mod retry {
             .send(Message::text(r#"["EOSE","live"]"#))
             .await
             .unwrap();
-        let reports = held_until(&mut run, |r| matches!(r, Report::SessionEnd(_))).await;
-        let Some(Report::SessionEnd(end)) = reports.last() else {
-            unreachable!()
-        };
-        assert_eq!((end.session, end.status), (early.session, Status::Refused));
-        assert_eq!(read(&mut relay).await, r#"["CLOSE","live"]"#);
-        // A new subscription after the `CLOSE`, with an id of its own (docs/spec/collect.md#live).
-        assert_eq!(read(&mut relay).await, r#"["REQ","live-1",{"limit":0}]"#);
-        assert!(run.clock.unix_ms_at(Instant::now()) >= again.until_ms);
+        let reports = held_until(
+            &mut run,
+            |r| matches!(r, Report::SessionOpen(o) if o.method == Method::Live),
+        )
+        .await;
+        let end = reports.iter().find_map(|r| match r {
+            Report::SessionEnd(end) => Some(end),
+            _ => None,
+        });
+        let end = end.expect("the end of the early session");
+        assert_eq!(
+            (end.session, end.status),
+            (early.session, Status::Interrupted)
+        );
+        // The pause, and as long again.
+        let quiet = Duration::from_secs(2 * u64::from(again.wait_s));
+        let asked = tokio::time::timeout(quiet, read(&mut relay)).await;
+        assert!(asked.is_err(), "{asked:?}");
     }
 
     /// A rate `NOTICE` that refuses a history request leaves the subscription of the request open on the relay: the

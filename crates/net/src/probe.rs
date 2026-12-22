@@ -28,7 +28,7 @@ pub struct Probe {
 /// How step 1, `REQ {"limit":0}`, ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Live {
-    /// `EOSE` arrived: the step passed.
+    /// The step passed: `EOSE` arrived, or an event came and the 30 s of the step passed.
     Eose,
     /// `CLOSED auth-required:` or `restricted:`.
     AuthRequired,
@@ -94,11 +94,10 @@ impl Step {
 /// How a `REQ` step ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
+    /// `EOSE`; at step 1 also the end of its 30 s once an event came.
     Eose,
     /// `CLOSED`; `access`: its prefix is `auth-required:` or `restricted:`. Its text is relay data and is not kept.
-    Closed {
-        access: bool,
-    },
+    Closed { access: bool },
     /// No end came: silence, the socket closed, a message above the limit.
     Lost,
     /// Invalid events ended the request by the 1% rule (docs/spec/collect.md#verification).

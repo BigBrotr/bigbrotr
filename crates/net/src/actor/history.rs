@@ -133,7 +133,7 @@ enum Read {
 
 /// How one request ended.
 enum Answer {
-    /// `EOSE`: the subscription stays open on the relay until its `CLOSE`.
+    /// `EOSE`, or the end of `Running::within`: the subscription stays open on the relay until its `CLOSE`.
     Eose,
     /// `CLOSED`, with the relay's text: the relay ended the subscription.
     Closed(String),
@@ -822,12 +822,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;
+        let within = s.within.map(|within| clock.now() + within);
+        let over = || within.is_some_and(|end| clock.now() >= end);
         loop {
             let (text, permit, at) = match self
                 .read(&mut socket, Some(s), reserve, &mut deadline)
                 .await
             {
                 Read::Text(text, permit, at) => (text, permit, at),
+                Read::Silent if answered && over() => {
+                    self.keep(socket);
+                    return Answer::Eose;
+                }
                 Read::Silent => {
                     self.ctx.silence();
                     return Answer::Lost;
@@ -843,6 +849,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.frame(text.len());
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
+                    // A busy relay gives the read no silent moment.
+                    if over() {
+                        self.keep(socket);
+                        return Answer::Eose;
+                    }
                     answered = true;
                     let r = Received {
                         relay: self.ctx.relay,
@@ -881,6 +892,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // collect for room in its channel is not silence (rule 7). No other frame moves the deadline
                     // (docs/spec/collect.md#req-walk, rule 8).
                     deadline = self.deadline();
+                    if let Some(end) = within {
+                        deadline = deadline.min(end);
+                    }
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
                     s.pages += 1;
