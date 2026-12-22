@@ -25,7 +25,7 @@ use tokio_tungstenite::MaybeTlsStream;
 use url::{ParseError, Url};
 
 use crate::addr::{Kind, Table};
-use crate::dial::{self, DialError, Guard, Reached, Resolve};
+use crate::dial::{self, DialError, Guard, Reached, Resolve, Wire};
 
 /// The `Accept` header of a NIP-11 GET.
 pub const NIP11: &str = "application/nostr+json";
@@ -269,9 +269,13 @@ pub async fn fetch(
     loop {
         let Reached {
             stream,
-            peer,
-            mut places,
-            deadline,
+            wire:
+                Wire {
+                    peer,
+                    mut places,
+                    deadline,
+                    ..
+                },
             ..
         } = dial::reach(at.relay(), guard, resolver, table, Kind::Other, left)
             .await

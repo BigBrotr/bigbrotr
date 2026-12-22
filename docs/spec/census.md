@@ -745,7 +745,7 @@ The stored row is the fact; the class is read from it. A round with a `refused` 
 
 **Dial guard refusals.** A check that the dial guard refuses is `fail` with reason `blocked-address`. For `open` it counts as a failed round in the [life cycle](#life-cycle): the relay cannot be reached under the rules, so it goes `down` and then `dormant` like any unreachable relay. It is never published ([nip66.md#internal-model](nip66.md#internal-model)).
 
-**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection. An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the test corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
+**Local faults.** These are census-side faults: status `unknown`, reason `monitor`. A SOCKS5 proxy that refuses the connection or fails itself ([collect.md#tor](collect.md#tor), "What the proxy answers"). An OS "network is unreachable" error (`ENETUNREACH`), which means the census host has no route for that family. Why: in the test corpus 70,203 rows of "network is unreachable" were recorded as relay failures (measured); they were almost certainly a missing IPv6 route on the monitor.
 
 **Content-addressed documents.**
 
@@ -899,7 +899,7 @@ Overlay networks go through a SOCKS5 proxy in a container next to BigBrotr. The 
 Timeouts are the values of the crawler of the test corpus; parallelism values are start values. `dns`, `ssl`, `net` and `geo` have no meaning behind a proxy (no public address, usually no certificate): `skip` with reason `not-applicable`.
 
 - **Tor off by default.** `networks = ["clearnet", "tor"]` in `[collect]` turns it on; `config env` then gives the `tor` service `scale: 1` ([deploy.md#services](deploy.md#services), [config.md](config.md)); the file that `init` writes carries this line as a comment. `.onion` candidates are recorded anyway, so turning Tor on later validates them at once.
-- **Proxy down.** A proxy that does not accept the connection is a local fault (`unknown`, reason `monitor`); `bigbrotr doctor` names the missing Compose profile.
+- **Proxy down.** A proxy that does not accept the connection, or fails itself ([collect.md#tor](collect.md#tor), "What the proxy answers"), is a local fault (`unknown`, reason `monitor`); `bigbrotr doctor` names the missing Compose profile.
 - **I2P and Lokinet** are a later row. Trigger: a measurable population (the NIP-66 feed today has 5 Tor, 0 I2P and 0 Lokinet relays, measured 2026-12). The URL rules already validate their names, so their candidates are recorded from v0.3.
 
 Open: Lokinet is a network tunnel with its own DNS, not a SOCKS5 proxy; the container may need its own SOCKS server (not verified).
