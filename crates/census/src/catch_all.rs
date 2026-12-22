@@ -13,10 +13,11 @@
 //!
 //! Budget: each test takes the turn of its host (`Net::turn`), which the round and the validation attempts take too,
 //! then dials inside the budget of the host, as a candidate does (`validate::budget`). A paused host, or one at its
-//! hourly ceiling, gets no test in the pass, and the next pass tries again; a refused answer pauses the host for both
-//! roles. The keys of one host are tested one after the other, at most `PARALLEL` hosts at once. The sockets and the
-//! requests of the tests are in the census part of the shared limits (`Net::new`), beside those of the checks and of
-//! the validation attempts: 4 sockets on an address, 2 requests to a host in any minute.
+//! hourly ceiling, in its rows or in the table of the process (`Turn::open`), gets no test in the pass, and the next
+//! pass tries again; a refused answer pauses the host for both roles. The keys of one host are tested one after the
+//! other, at most `PARALLEL` hosts at once. The sockets and the requests of the tests are in the census part of the
+//! shared limits (`Net::new`), beside those of the checks and of the validation attempts: 4 sockets on an address, 2
+//! requests to a host in any minute.
 //!
 //! The scope of a pass is read at its start: a relay set `dormant` meanwhile leaves its key in that pass, and the next
 //! pass, after the next stored epoch, reads it.
@@ -266,8 +267,8 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
     }
 
     /// The test of the random path `url` at `at_ms` (the instant of its count), in the `turn` of its host: the budget
-    /// of the host, the `open` and the `read`, then the pause of a refused answer. `None`: no dial, as the budget or a
-    /// pause held it.
+    /// of the host, the `open` and the `read`, then the pause of a refused answer. `None`: no connection, as the
+    /// budget or a pause held it.
     async fn test(&self, turn: Turn, url: &RelayUrl, at_ms: i64) -> Option<Step1> {
         let net = self.net;
         let at = system_time(at_ms);
@@ -277,7 +278,7 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
         // The test writes no `open` row, so the sockets of the host are not counted. The random path has no relay row,
         // so its request, as its refusal, goes into the day counters of no relay (data.md#postgresql), as a
         // candidate's.
-        let (open, read, _) = net.open_read(turn, url, 0).await;
+        let (open, read, _) = net.open_read(turn, url, 0).await?;
         if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
             let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
             net.table.refused(url, refusal, own, spread);

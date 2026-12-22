@@ -6,10 +6,10 @@
 //!
 //! Budget, before each dial, in the turn of the host (`budget`, also of the random path of `catch_all`): the pause of
 //! the host of the URL, its counts (`Coordination::url_host`), then the count of the dial (`Coordination::count_url`).
-//! A host with no relay has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits). A host at
-//! its hourly ceiling, or a budget that cannot be read or counted, gets no dial and no write: the next pass tries
-//! again. A refused answer is no attempt: it pauses the host for both roles, and the next attempt comes after the
-//! pause.
+//! A host with no relay has no budget row yet: nothing counts its connections (docs/spec/collect.md#limits) but the
+//! table of the process. A host at its hourly ceiling, there (`Turn::open`) or in its rows, or a budget that cannot be
+//! read or counted, gets no connection and no write: the next pass tries again. A refused answer is no attempt: it
+//! pauses the host for both roles, and the next attempt comes after the pause.
 //!
 //! Hostile relays: `net::validate` reads every answer within its timeouts; a relay text never enters a log or a row.
 
@@ -50,8 +50,8 @@ pub enum Outcome {
     /// No attempt counted: a refused answer, a pause of the host, or no evidence on the relay. The next attempt
     /// comes at this time.
     Later(SystemTime),
-    /// No dial: the host is at its hourly ceiling, or its budget was not read or counted. Nothing is written, and the
-    /// next pass tries again.
+    /// No connection: the host is at its hourly ceiling, or the URL at its own in the table of the process, or the
+    /// budget was not read or counted. Nothing is written, and the next pass tries again.
     Late,
 }
 
@@ -75,7 +75,10 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     // The attempt is one open of the census to its host: it holds the turn of the host to its end. On the heap: the
     // future of a dial is large, and each caller would hold it.
     let step = Box::pin(steps::attempt(url, &net.guard, &net.resolver, &net.table));
-    match turn.open(step).await {
+    let Some(step) = turn.open(step).await else {
+        return Outcome::Late;
+    };
+    match step {
         Step::Pass => Outcome::Passed,
         Step::Fail(f) if f.reason == CheckReason::Monitor => again,
         Step::Fail(f) => Outcome::Failed(f),

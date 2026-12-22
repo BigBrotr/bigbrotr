@@ -6,8 +6,9 @@
 //! wait before it: the counts and the pause of the host from `Coordination::host`, read anew, so the connections of
 //! collect count; the count of the relay from the `relay_status` rows of the round start; then
 //! `Coordination::count_connection`, the instant of the check (`at`). A host or relay at its hourly ceiling waits: the
-//! check is late, the relay is due again in the next round, and no row is written. A paused host gets `skip`
-//! `monitor` rows. A refused answer pauses the host in the table of the process and in PostgreSQL, for both roles.
+//! check is late, the relay is due again in the next round, and no row is written. So is a check whose dial the table
+//! of the process would hold to the next hour (`Turn::open`). A paused host gets `skip` `monitor` rows. A refused
+//! answer pauses the host in the table of the process and in PostgreSQL, for both roles.
 //!
 //! A check runs in the round of its `at`: one that would start at or after the end of its round does not start in it.
 //! It is late, as at the ceiling, so the rows of a round never hold a time of the next one.
@@ -20,8 +21,11 @@
 //! relay text never enters a log.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::poll_fn;
 use std::net::IpAddr;
+use std::pin::pin;
 use std::sync::{Arc, PoisonError};
+use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
@@ -83,19 +87,35 @@ pub struct Net<R> {
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
 }
 
-/// The turn of a host for one open of the census: no other open of the census to the host starts while it is held,
-/// nor `HOST_GAP` after its open ends. A turn with no open leaves no gap.
+/// The turn of a host for one open of the census, to `url`: no other open of the census to the host starts while it is
+/// held, nor `HOST_GAP` after its open ends. A turn with no open leaves no gap.
 pub(crate) struct Turn {
     last: tokio::sync::OwnedMutexGuard<Option<Duration>>,
     clock: Arc<dyn Clock>,
+    table: Table,
+    url: RelayUrl,
     opened: bool,
 }
 
 impl Turn {
-    /// Runs `open`, the one open of the turn, and ends the turn with it.
-    pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> T {
+    /// Runs `open`, the one open of the turn, whose dial is to the URL of the turn, and ends the turn with it. `None`:
+    /// the dial came to wait for the next hour (`Table::holding`). The table of the process has no new connection left
+    /// for the URL or for its host in this hour, which the budget rows do not always say: no row counts a dial to a
+    /// host with no relay. The open ends there, with no connection, and the turn leaves no gap: a dial that waited in
+    /// the turn would hold every other open of the census to the host, and so each round, until the hour ends. The
+    /// count of the dial stays in the budget rows, which were behind the table.
+    pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> Option<T> {
         self.opened = true;
-        open.await
+        let mut open = pin!(open);
+        // The table marks the wait in the poll in which the dial comes to it.
+        let done = poll_fn(|cx| match open.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending if self.table.holding(&self.url) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        })
+        .await;
+        self.opened = done.is_some();
+        done
     }
 }
 
@@ -179,6 +199,8 @@ impl<R> Net<R> {
         Turn {
             last,
             clock: Arc::clone(&self.clock),
+            table: self.table.clone(),
+            url: url.clone(),
             opened: false,
         }
     }
@@ -220,8 +242,8 @@ pub struct Checks<'n, R> {
 /// How the check of one relay ended.
 enum Done {
     Rows(Box<[CheckRow; 2]>),
-    /// The host or the relay is at its hourly ceiling, the count failed, or the round ended before the check started:
-    /// no connection, no row.
+    /// The host or the relay is at its hourly ceiling, in the budget rows or in the table of the process, the count
+    /// failed, or the round ended before the check started: no connection, no row.
     Late,
 }
 
@@ -491,7 +513,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
         let host_sockets = collect_sockets
             .saturating_add(u16::try_from(self.net.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
-        let (open, read, requested) = self.net.open_read(turn, &r.url, host_sockets).await;
+        let Some((open, read, requested)) = self.net.open_read(turn, &r.url, host_sockets).await
+        else {
+            return Done::Late;
+        };
         if requested && let Err(e) = coordination.count_request(r.id, at).await {
             tracing::warn!(relay = r.id.0, error = %e, "a request is not counted");
         }
@@ -553,13 +578,13 @@ impl<R: Resolve + Sync> Net<R> {
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
     /// socket: the check of a relay, and the random path of step 1 of the alias test (`catch_all`); and whether the
     /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
-    /// into the `open` row only.
+    /// into the `open` row only. `None`: no connection, as the dial would wait for the next hour (`Turn::open`).
     pub(crate) async fn open_read(
         &self,
         turn: Turn,
         url: &RelayUrl,
         host_sockets: u16,
-    ) -> (Open, Option<Read>, bool) {
+    ) -> Option<(Open, Option<Read>, bool)> {
         let net = self;
         let dialed = turn.open(dial::dial(
             url,
@@ -569,7 +594,7 @@ impl<R: Resolve + Sync> Net<R> {
             Kind::Other,
             monitor::MESSAGE_MAX,
         ));
-        match dialed.await {
+        Some(match dialed.await? {
             Err(failed) => {
                 let failed = *failed;
                 let peer = failed.peer.map(|p| p.ip());
@@ -603,7 +628,7 @@ impl<R: Resolve + Sync> Net<R> {
                 };
                 (open, Some(read), requested)
             }
-        }
+        })
     }
 }
 
