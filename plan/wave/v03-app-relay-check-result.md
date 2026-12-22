@@ -2,11 +2,10 @@ Title: relay check prints each step, asks step 4 with ids, writes its result whe
 Type: Feature
 Milestone: v0.3
 Lane: app
-Depends on: #2424
 
 **Goal.** `bigbrotr relay check <relay>` prints the example of `docs/spec/collect.md#class`, measures the broad-filters flag, and writes the class of a relay that no collect uses, so the next collect starts with it.
 
-**Context.** `docs/spec/collect.md#class` (the steps, the ids of step 4, the example, what is written), `#limits` (the CLI counts its requests in the columns of the roles). `crates/bigbrotr/src/probe.rs` prints the URL and the class only, asks step 4 with no id (`Vec::new()`, so `broad_filters_refused` is always `null`), writes no field of `relay_status`, and counts its connections only. #2424 gives the new name and the header line with `relay <relay_id>`. On `dev`: `Store::write_probe`, `Store::collect_locked`, `Store::newest_id`, `Store::held_elsewhere`, `Coordination::count_request`, `Coordination::count_refusal`, and the pool of step 4 in collect (`collect/scheduler/samples.rs`).
+**Context.** `docs/spec/collect.md#class` (the steps, the ids of step 4, the example, what is written), `#limits` (the CLI counts its requests in the columns of the roles). `crates/bigbrotr/src/probe.rs` prints the header line and the class only, asks step 4 with no id (`Vec::new()`, so `broad_filters_refused` is always `null`), writes no field of `relay_status`, and counts its connections only. On `dev`: `Store::write_probe`, `Store::collect_locked`, `Store::newest_id`, `Store::held_elsewhere`, `Coordination::count_request`, `Coordination::count_refusal`, and the pool of step 4 in collect (`collect/scheduler/samples.rs`).
 
 **Design.** Before the dial: the relay row and the ids of step 4, from the one pool function that collect uses. After it: one line per step that was sent, then the line `class` with the class before ("was"). `bigbrotr.relay.probe/1` gains `steps`, `was` and `stored`. collect uses the relay when a process holds the collect lock and the file lists the relay or says `"discovered"`: then nothing is written and the text says so. A relay that the registry does not hold is checked and never written. Each `REQ`, `COUNT` and `NEG-OPEN` is counted with `count_request`, each refusal with `count_refusal`. Out of scope: the census checks and `--store` (v0.5); the hourly bound of an unknown URL (#2168).
 

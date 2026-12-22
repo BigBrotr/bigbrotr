@@ -2,7 +2,7 @@ Title: relay list filters by socket state and by what a relay requires and lists
 Type: Feature
 Milestone: v0.3
 Lane: app
-Depends on: #2419, #2425
+Depends on: #2425
 
 **Goal.** `relay list --socket`, `--requires` and `--candidates` print what they ask, and `unbuilt` has the exit code of a retry that cannot succeed.
 
