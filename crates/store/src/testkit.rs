@@ -58,8 +58,9 @@ pub struct TempDb {
     /// Whether the pair was made with `migrate`: then it has the users of `OWN` for itself, and it can have a reader,
     /// which takes the settings profiles that `migrate` makes.
     migrated: bool,
-    /// Whether both databases are on the servers that all tests share: then its end removes leftovers of killed tests.
-    /// Another PostgreSQL server shows no client of an old pair that is at work, and its lock holds back no other test.
+    /// Whether PostgreSQL is the server that all tests share. The databases of a server of the test's own go with it,
+    /// maybe before the end of the pair, so that end does nothing there; nor does it remove leftovers of killed tests:
+    /// such a server does not show whether an old pair is at work, and its lock holds back no other test.
     shared: bool,
 }
 
@@ -558,11 +559,10 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
-        let (name, shared, ch, pg) = (
+        let (name, ch, pg) = (
             self.name.clone(),
-            self.shared,
             self.ch_admin.clone(),
-            self.pg_admin.clone(),
+            self.shared.then(|| self.pg_admin.clone()),
         );
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for a later test, which removes it after 24 h.
@@ -573,7 +573,7 @@ impl Drop for TempDb {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(remove(&name, &ch, &pg, shared))
+                rt.block_on(remove(&name, &ch, pg.as_ref()))
             })),
         };
         // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
@@ -607,15 +607,20 @@ impl Drop for Removal {
     }
 }
 
-/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, when the servers are
-/// the `shared` ones, it removes leftovers of killed tests, on the connections and with the names that this took.
+/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, on the connections and
+/// with the names that this took, it removes leftovers of killed tests. Without `pg`, the shared PostgreSQL server, it
+/// removes only what ClickHouse holds of the pair.
 async fn remove(
     name: &str,
     ch: &ClickHouseUrl,
-    pg: &tokio_postgres::Config,
-    shared: bool,
+    pg: Option<&tokio_postgres::Config>,
 ) -> Result<(), String> {
     let ch = clickhouse_client(ch);
+    let own = |n: &str| n.starts_with(name);
+    let Some(pg) = pg else {
+        let there = Names::of_clickhouse(&ch).await?;
+        return there.of(own, own).remove_clickhouse(&ch, Whose::Own).await;
+    };
     let (pg, connection) = pg
         .connect(tokio_postgres::NoTls)
         .await
@@ -623,9 +628,8 @@ async fn remove(
     let connection = tokio::spawn(connection);
     let removed = async {
         let there = Names::read(&ch, &pg).await?;
-        let own = |n: &str| n.starts_with(name);
         there.of(own, own).remove(&ch, &pg, Whose::Own).await?;
-        if shared && let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {
+        if let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {
             eprintln!("TempDb {name}: the leftovers of killed tests: {e}");
         }
         Ok(())
@@ -657,7 +661,24 @@ enum Whose {
 }
 
 impl Names {
+    /// Those of both engines.
     async fn read(ch: &clickhouse::Client, pg: &tokio_postgres::Client) -> Result<Names, String> {
+        let clickhouse = Names::of_clickhouse(ch).await?;
+        let postgres = pg
+            .query(
+                "SELECT datname::text, EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid = d.oid \
+                 AND a.backend_type = 'client backend') FROM pg_database d WHERE starts_with(datname, 't_')",
+                &[],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Names {
+            postgres: postgres.iter().map(|r| (r.get(0), r.get(1))).collect(),
+            ..clickhouse
+        })
+    }
+
+    async fn of_clickhouse(ch: &clickhouse::Client) -> Result<Names, String> {
         let (clickhouse, users, grants) = tokio::try_join!(
             ch.query("SELECT name FROM system.databases WHERE startsWith(name, 't_')")
                 .fetch_all(),
@@ -670,17 +691,9 @@ impl Names {
             .fetch_all(),
         )
         .map_err(|e| e.to_string())?;
-        let postgres = pg
-            .query(
-                "SELECT datname::text, EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid = d.oid \
-                 AND a.backend_type = 'client backend') FROM pg_database d WHERE starts_with(datname, 't_')",
-                &[],
-            )
-            .await
-            .map_err(|e| e.to_string())?;
         Ok(Names {
             clickhouse,
-            postgres: postgres.iter().map(|r| (r.get(0), r.get(1))).collect(),
+            postgres: Vec::new(),
             users,
             grants,
         })
@@ -708,15 +721,23 @@ impl Names {
         pg: &tokio_postgres::Client,
         whose: Whose,
     ) -> Result<(), String> {
-        let (force, sync) = match whose {
-            Whose::Own => (" WITH (FORCE)", " SYNC"),
-            Whose::Left => ("", ""),
+        let force = match whose {
+            Whose::Own => " WITH (FORCE)",
+            Whose::Left => "",
         };
         for (d, _) in &self.postgres {
             let sql = format!("DROP DATABASE IF EXISTS \"{d}\"{force}");
             let done = pg.batch_execute(&sql).await;
             done.map_err(|e| format!("{sql}: {e}"))?;
         }
+        self.remove_clickhouse(ch, whose).await
+    }
+
+    async fn remove_clickhouse(&self, ch: &clickhouse::Client, whose: Whose) -> Result<(), String> {
+        let sync = match whose {
+            Whose::Own => " SYNC",
+            Whose::Left => "",
+        };
         let mut sqls = Vec::new();
         if !self.users.is_empty() {
             sqls.push(format!("DROP USER IF EXISTS `{}`", self.users.join("`, `")));

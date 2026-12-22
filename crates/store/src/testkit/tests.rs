@@ -233,7 +233,7 @@ async fn left_pairs_go() {
     let _ = connection.await;
     a.until_gone(&all, &at_work).await;
     for name in [&near, &new] {
-        remove(name, &db.ch_admin, &db.pg_admin, false)
+        remove(name, &db.ch_admin, Some(&db.pg_admin))
             .await
             .unwrap();
     }
@@ -333,4 +333,27 @@ async fn each_test_removes_leftovers() {
         .await
         .unwrap();
     assert!(ledger > 0);
+}
+
+// Property: a pair with a PostgreSQL server of its own leaves nothing on the shared ClickHouse, also when that server is
+// gone before the pair ends, as when both go at the end of a test. Source of truth: the system tables of ClickHouse. The
+// pair is made as `TempDb::on_postgres` makes it, here on the shared server, so its PostgreSQL database stays: this test
+// drops it.
+#[tokio::test]
+async fn own_postgres_goes_first() {
+    let probe = TempDb::unmigrated().await;
+    let admin = Admin::of(&probe).await;
+    let mut db = TempDb::unmigrated_on(probe.pg_url.clone()).await;
+    let name = db.name().to_owned();
+    admin
+        .ch(&format!("GRANT SELECT ON {name}.* TO reader"))
+        .await;
+    db.pg_admin = "postgres://nobody@127.0.0.1:1/none".parse().unwrap();
+    // With no runtime around it the drop waits for the removal.
+    std::thread::spawn(move || drop(db)).join().unwrap();
+    let left = admin.holds(&name).await;
+    admin
+        .pg(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await;
+    assert_eq!(left, [format!("postgres {name}")]);
 }
