@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{Governor, Limits};
@@ -251,7 +252,7 @@ async fn coordination_tables_only_bigbrotr() {
 }
 
 /// A folder of its own for the secret files of one test.
-pub(crate) fn secrets(db: &TempDb) -> PathBuf {
+fn secrets(db: &TempDb) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("secrets_{}", db.name()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -260,7 +261,7 @@ pub(crate) fn secrets(db: &TempDb) -> PathBuf {
 
 /// Writes `bytes` as the secret file `name` of `dir` with `mode`. A file of this uid with mode 0600 or 0400 keeps the
 /// file rules of docs/spec/security.md#secrets.
-pub(crate) fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
+fn secret_file(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> PathBuf {
     let file = dir.join(name);
     std::fs::write(&file, bytes).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -736,7 +737,7 @@ async fn collect_reads_error_counts() {
 /// profiles and workloads are global to a server, so a test that breaks the users or writes the reader limits of a
 /// machine needs a server of its own (docs/spec/code.md#own-engine). The container and its data volume go when the
 /// test ends.
-pub(crate) struct OwnClickHouse {
+struct OwnClickHouse {
     name: String,
     image: String,
     /// The shell command of the health check of the service, which Compose runs as `sh -c` in the container.
@@ -745,7 +746,7 @@ pub(crate) struct OwnClickHouse {
 }
 
 impl OwnClickHouse {
-    pub(crate) fn start() -> OwnClickHouse {
+    fn start() -> OwnClickHouse {
         let compose = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
         )
@@ -833,7 +834,7 @@ impl OwnClickHouse {
 
     /// The address of the server, `http://127.0.0.1:<port>`: the published port changes when the container starts
     /// again.
-    pub(crate) fn url(&self) -> String {
+    fn url(&self) -> String {
         format!("http://{}", self.docker(&["port", &self.name, "8123/tcp"]))
     }
 
@@ -894,8 +895,14 @@ impl OwnClickHouse {
         ]);
     }
 
-    fn restart(&self, damage: &str) {
-        self.docker(&["stop", "-t", "60", &self.name]);
+    /// Kills the server, as a power loss ends it with no clean stop, runs `damage` on its data and starts it again. The
+    /// lists of its users, profiles and roles are written before: the server writes them up to a minute after a change,
+    /// and one that is killed before makes them again at its start from the files that it can read. The user of an
+    /// emptied file is then gone, where a server that has run for longer keeps it as broken (code 515).
+    async fn lose_power(&self, damage: &str) {
+        let written = admin(&self.url()).query("SYSTEM RELOAD USERS").execute();
+        written.await.unwrap();
+        self.docker(&["kill", &self.name]);
         self.on_data(damage);
         self.docker(&["start", &self.name]);
         self.ready();
@@ -983,78 +990,6 @@ async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
     set_users(&store, dir, &USERS, None).await.unwrap();
 }
 
-// Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
-// passwords, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
-// (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
-// ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
-// census, collect's grants and the profile bb_reader_modes gone (by SQL before the stop, as a list or a file taken
-// back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
-// in its file at the same start; its old password is refused after it. Sources of truth: the users, grants, profiles,
-// resource and workloads as the admin user read them after the first start, and the logins that the engine accepts or
-// refuses. On a server of its own: the shared one has every test on these users.
-#[tokio::test]
-async fn user_step_repairs_after_a_power_loss() {
-    let own = OwnClickHouse::start();
-    let db = TempDb::unmigrated().await;
-    let dir = secrets(&db);
-    for user in USERS {
-        secret_file(
-            &dir,
-            &format!("ch_{user}"),
-            format!("{user}-1\n").as_bytes(),
-            0o600,
-        );
-    }
-    let url = own.url();
-    migrate_and_users(&url, &db, &dir).await;
-    let before = access_state(&admin(&url)).await;
-    for user in USERS {
-        assert_eq!(
-            login_at(&url, user, &format!("{user}-1")).await,
-            None,
-            "{user}"
-        );
-    }
-    migrate_and_users(&url, &db, &dir).await;
-    assert_eq!(
-        access_state(&admin(&url)).await,
-        before,
-        "a start with nothing to repair"
-    );
-
-    for sql in [
-        "DROP USER census",
-        "REVOKE ALL ON *.* FROM collect",
-        "DROP SETTINGS PROFILE bb_reader_modes",
-    ] {
-        admin(&url).query(sql).execute().await.unwrap();
-    }
-    own.restart(
-        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
-         && rm workload/workload_reads_operator.sql",
-    );
-    secret_file(&dir, "ch_census", b"census-2\n", 0o600);
-    let url = own.url();
-    let damaged = login_at(&url, "reader", "reader-1").await;
-    assert!(
-        damaged.as_ref().is_some_and(|e| e.contains("Code: 515.")),
-        "the damage of reader: {damaged:?}"
-    );
-    migrate_and_users(&url, &db, &dir).await;
-    assert_eq!(access_state(&admin(&url)).await, before);
-    for (user, password) in [
-        ("collect", "collect-1"),
-        ("census", "census-2"),
-        ("reader", "reader-1"),
-    ] {
-        assert_eq!(login_at(&url, user, password).await, None, "{user}");
-    }
-    assert!(
-        login_at(&url, "census", "census-1").await.is_some(),
-        "the old password of census"
-    );
-}
-
 /// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
 /// each settings profile one other setting, each resource the master thread alone, each workload another weight
 /// under its parent, and each user that `state` shows with a profile list the list `default`.
@@ -1112,25 +1047,9 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
 // (docs/spec/data.md#global-objects). So an edit of the file reaches a server that an earlier content of it made.
 // Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
 // definition, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
-// grants that the file gave the new server, as the admin user read them before the change. On a server of its own:
-// the shared one has every test on these objects.
-#[tokio::test]
-async fn earlier_objects_take_the_file() {
-    let own = OwnClickHouse::start();
-    let url = own.url();
-    let first = TempDb::unmigrated().await;
-    let dir = secrets(&first);
-    for user in USERS {
-        secret_file(
-            &dir,
-            &format!("ch_{user}"),
-            format!("{user}-1\n").as_bytes(),
-            0o600,
-        );
-    }
-    migrate_and_users(&url, &first, &dir).await;
-    let ch = admin(&url);
-    let file = access_state(&ch).await;
+// grants that the file gave the new server, as the admin user read them before the change (`file`).
+async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, file: &[String]) {
+    let ch = admin(url);
     for kind in [
         "CREATE SETTINGS PROFILE ",
         "CREATE RESOURCE ",
@@ -1143,12 +1062,12 @@ async fn earlier_objects_take_the_file() {
         );
     }
 
-    other_definitions(&ch, &file).await;
+    other_definitions(&ch, file).await;
     let changed = access_state(&ch).await;
     assert_eq!(changed.len(), file.len());
     let same: Vec<&String> = changed
         .iter()
-        .zip(&file)
+        .zip(file)
         .filter(|(c, f)| {
             c == f
                 && (f.contains(" PROFILE ")
@@ -1158,10 +1077,10 @@ async fn earlier_objects_take_the_file() {
         .map(|(c, _)| c)
         .collect();
     assert!(same.is_empty(), "not changed: {same:?}");
-    migrate_and_users(&url, &first, &dir).await;
+    migrate_and_users(url, first, dir).await;
     assert_eq!(access_state(&ch).await, file, "after the user step");
 
-    other_definitions(&ch, &file).await;
+    other_definitions(&ch, file).await;
     ch.query("CREATE DATABASE second").execute().await.unwrap();
     let second = TempDb::unmigrated().await;
     let store = Store::connect(
@@ -1180,4 +1099,109 @@ async fn earlier_objects_take_the_file() {
         .filter(|l| !l.contains(" ON second."))
         .collect();
     assert_eq!(after, file, "after the migrate of a second database");
+}
+
+// Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
+// passwords, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
+// (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
+// ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
+// census, collect's grants and the profile bb_reader_modes gone (by SQL before the kill, as a list or a file taken
+// back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
+// in its file at the same start; its old password is refused after it. Sources of truth: the users, grants, profiles,
+// resource and workloads as the admin user read them after the first start (`before`), and the logins that the engine
+// accepts or refuses.
+async fn user_step_repairs_after_a_power_loss(
+    own: &OwnClickHouse,
+    db: &TempDb,
+    dir: &Path,
+    before: &[String],
+) {
+    let url = own.url();
+    migrate_and_users(&url, db, dir).await;
+    assert_eq!(
+        access_state(&admin(&url)).await,
+        before,
+        "a start with nothing to repair"
+    );
+    for user in USERS {
+        assert_eq!(
+            login_at(&url, user, &format!("{user}-1")).await,
+            None,
+            "{user}"
+        );
+    }
+
+    for sql in [
+        "DROP USER census",
+        "REVOKE ALL ON *.* FROM collect",
+        "DROP SETTINGS PROFILE bb_reader_modes",
+    ] {
+        admin(&url).query(sql).execute().await.unwrap();
+    }
+    own.lose_power(
+        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
+         && rm workload/workload_reads_operator.sql",
+    )
+    .await;
+    secret_file(dir, "ch_census", b"census-2\n", 0o600);
+    let url = own.url();
+    let damaged = login_at(&url, "reader", "reader-1").await;
+    assert!(
+        damaged.as_ref().is_some_and(|e| e.contains("Code: 515.")),
+        "the damage of reader: {damaged:?}"
+    );
+    migrate_and_users(&url, db, dir).await;
+    assert_eq!(access_state(&admin(&url)).await, before);
+    for (user, password) in [
+        ("collect", "collect-1"),
+        ("census", "census-2"),
+        ("reader", "reader-1"),
+    ] {
+        assert_eq!(login_at(&url, user, password).await, None, "{user}");
+    }
+    assert!(
+        login_at(&url, "census", "census-1").await.is_some(),
+        "the old password of census"
+    );
+}
+
+// Property: the three cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,
+// the workloads), which every test of the shared server reads through. They share one server of their own
+// (docs/spec/code.md#own-engine, case 1). Each leaves it as the first start made it but the power loss, which comes
+// last: it changes a password.
+#[tokio::test]
+async fn earlier_objects_take_the_file() {
+    let own = OwnClickHouse::start();
+    let db = TempDb::unmigrated().await;
+    let dir = secrets(&db);
+    for user in USERS {
+        secret_file(
+            &dir,
+            &format!("ch_{user}"),
+            format!("{user}-1\n").as_bytes(),
+            0o600,
+        );
+    }
+    let url = own.url();
+    migrate_and_users(&url, &db, &dir).await;
+    let file = access_state(&admin(&url)).await;
+
+    let mut cases = Cases::default();
+    // Boxed: a future of this size is not held by value (clippy::large_futures).
+    let other = other_definitions_take_the_file(&url, &db, &dir, &file);
+    cases
+        .wait("other_definitions_take_the_file", Box::pin(other))
+        .await;
+    for sql in [
+        "DROP DATABASE IF EXISTS second SYNC",
+        "REVOKE ALL ON second.* FROM collect, census, reader",
+    ] {
+        admin(&url).query(sql).execute().await.unwrap();
+    }
+    let limits = crate::reader::limits_follow_the_machine(&url, &db, &dir);
+    cases.wait("limits_follow_the_machine", limits).await;
+    let loss = user_step_repairs_after_a_power_loss(&own, &db, &dir, &file);
+    cases
+        .wait("user_step_repairs_after_a_power_loss", loss)
+        .await;
 }

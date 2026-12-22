@@ -15,15 +15,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::Provenance;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use tokio::sync::watch;
 
 use crate::chain::Clock;
 
-use crate::migrations::{CLICKHOUSE, Mode, Target, migrate, statements};
+use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
 use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer};
-use crate::{Store, clickhouse_client};
+use crate::{Engine, Store, clickhouse_client};
 
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,10 @@ const POSTGRES_URL: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgre
 const REPAIR: &str =
     "git show origin/dev:compose.yaml | docker compose -f - up -d --wait clickhouse";
 
+/// How many tables `TempDb::without_fsync` changes at once: each change waits for the disk, not for a core. The server
+/// takes 1,000 queries at once from all tests, so not all the tables of a pair together.
+const ALTERS_AT_ONCE: usize = 8;
+
 /// The roles whose ClickHouse user a migrated pair has for itself (`TempDb::user`).
 const OWN: [&str; 2] = ["collect", "census"];
 
@@ -43,8 +48,8 @@ const OWN: [&str; 2] = ["collect", "census"];
 /// pair, its companions (`<name>_verify` of `backup verify`), the users of the pair, and the grants on all of them,
 /// never a shared user or a role. Then it removes a few leftovers of killed tests (`leftovers`). All that is done before
 /// it returns with no runtime around it, before the runtime ends inside one (`Removal`). It holds one PostgreSQL
-/// connection and one ClickHouse client; the admin connections live only while the pair is made or removed, so a test
-/// holds at most 2 connections per engine.
+/// connection and one ClickHouse client; the admin connections live only while the pair is made or removed. So a test
+/// holds at most 2 connections per engine, and more only while `without_fsync` changes its tables (`ALTERS_AT_ONCE`).
 pub struct TempDb {
     name: String,
     store: Store,
@@ -55,13 +60,23 @@ pub struct TempDb {
     pg_url: String,
     /// The reader of the test, made at the first call of `TempDb::reader`.
     reader: tokio::sync::OnceCell<String>,
-    /// Whether the pair was made with `migrate`: then it has the users of `OWN` for itself, and it can have a reader,
-    /// which takes the settings profiles that `migrate` makes.
-    migrated: bool,
+    holds: Holds,
     /// Whether PostgreSQL is the server that all tests share. The databases of a server of the test's own go with it,
     /// maybe before the end of the pair, so that end does nothing there; nor does it remove leftovers of killed tests:
     /// such a server does not show whether an old pair is at work, and its lock holds back no other test.
     shared: bool,
+}
+
+/// What a `TempDb` has beside its empty databases.
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    /// Nothing: the test runs `migrate` itself.
+    Nothing,
+    /// Every migration, and the users of `OWN` for itself. It can have a reader, which takes the settings profiles that
+    /// `migrate` makes.
+    Migrated,
+    /// The PostgreSQL migrations, and no ClickHouse database (`TempDb::postgres_only`).
+    PostgresOnly,
 }
 
 impl TempDb {
@@ -98,7 +113,7 @@ impl TempDb {
         })
         .await;
         revoked.unwrap_or_else(|e| panic!("{shared}: {e}"));
-        self.migrated = true;
+        self.holds = Holds::Migrated;
         self
     }
 
@@ -118,7 +133,7 @@ impl TempDb {
             .fetch_all()
             .await
             .expect("the tables of the pair");
-        for table in tables {
+        let alters = tables.iter().map(|table| {
             db.clickhouse()
                 .query(&format!(
                     "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
@@ -126,10 +141,44 @@ impl TempDb {
                 // Nor of the metadata file that the change writes.
                 .with_setting("fsync_metadata", "0")
                 .execute()
-                .await
-                .expect("ALTER TABLE MODIFY SETTING");
-        }
+        });
+        stream::iter(alters)
+            .buffer_unordered(ALTERS_AT_ONCE)
+            .try_collect::<()>()
+            .await
+            .expect("ALTER TABLE MODIFY SETTING");
         db
+    }
+
+    /// The PostgreSQL database of a pair as `new` makes it, and no ClickHouse one, for a test that reads and writes
+    /// PostgreSQL alone: nearly all the time of `new` goes to the ClickHouse file and to the users of the pair. A store
+    /// of it (`store`, `store_as`, `store_on`) sends its ClickHouse requests to the database `<name>_is_postgres_only`,
+    /// which does not exist, so the server refuses each one at once with that name (code 81, UNKNOWN_DATABASE): a test
+    /// that uses ClickHouse after all takes `new`.
+    pub async fn postgres_only() -> TempDb {
+        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
+        let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
+        let ch_admin = clickhouse_admin();
+        let name = fresh_name();
+        let pg_db = create_postgres(&pg_admin, &name).await;
+        let ch = no_clickhouse(&ch_admin, &name);
+        let store = Store::unasked(clickhouse_client(&ch), &ch, &pg_db)
+            .await
+            .expect("connect to the test database");
+        let files: Vec<_> = POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect();
+        if let Err(e) = apply(&store, &files).await {
+            panic!("the PostgreSQL files in {name}: {e}");
+        }
+        TempDb {
+            name,
+            store,
+            ch_admin,
+            pg_admin,
+            pg_url,
+            reader: tokio::sync::OnceCell::new(),
+            holds: Holds::PostgresOnly,
+            shared: true,
+        }
     }
 
     /// An empty pair, for the tests of `migrate` itself.
@@ -141,12 +190,7 @@ impl TempDb {
     }
 
     async fn unmigrated_on(pg_url: String) -> TempDb {
-        let ch_url =
-            std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
-        let ch_admin = ClickHouseUrl {
-            database: None,
-            ..ClickHouseUrl::parse(&ch_url).expect("BB_TEST_CLICKHOUSE")
-        };
+        let ch_admin = clickhouse_admin();
         let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
 
         let admin = clickhouse_client(&ch_admin);
@@ -168,23 +212,11 @@ impl TempDb {
             .execute()
             .await
             .expect("CREATE DATABASE in ClickHouse");
-        let (pg, connection) = pg_admin
-            .connect(tokio_postgres::NoTls)
-            .await
-            .expect("PostgreSQL of BB_TEST_POSTGRES");
-        let connection = tokio::spawn(connection);
-        pg.batch_execute(&format!("CREATE DATABASE {name}"))
-            .await
-            .expect("CREATE DATABASE in PostgreSQL");
-        drop(pg);
-        let _ = connection.await;
-
+        let pg_db = create_postgres(&pg_admin, &name).await;
         let ch_db = ClickHouseUrl {
             database: Some(name.clone()),
             ..ch_admin.clone()
         };
-        let mut pg_db = pg_admin.clone();
-        pg_db.dbname(&name);
         let store = Store::open(&ch_db, &pg_db)
             .await
             .expect("connect to the test pair");
@@ -195,7 +227,7 @@ impl TempDb {
             pg_admin,
             pg_url,
             reader: tokio::sync::OnceCell::new(),
-            migrated: false,
+            holds: Holds::Nothing,
             shared: false,
         }
     }
@@ -321,7 +353,7 @@ impl TempDb {
     /// role, on this database only. A pair that the test migrates itself has the shared ones, as an installation. Any
     /// other name is the name of the user.
     pub fn user(&self, role: &str) -> String {
-        if self.migrated && OWN.contains(&role) {
+        if self.holds == Holds::Migrated && OWN.contains(&role) {
             format!("{}_{role}", self.name)
         } else {
             role.to_owned()
@@ -331,6 +363,9 @@ impl TempDb {
     /// The URL of this database as `TempDb::user(user)`: a user that a migration or this pair made has the password of
     /// the engine URL.
     fn clickhouse_url_as(&self, user: &str) -> ClickHouseUrl {
+        if self.holds == Holds::PostgresOnly {
+            return no_clickhouse(&self.ch_admin, &self.name);
+        }
         ClickHouseUrl {
             user: self.user(user),
             database: Some(self.name.clone()),
@@ -344,12 +379,26 @@ impl TempDb {
     }
 
     /// A store of this pair as `user` in ClickHouse, as the role of that user opens it: its reads pass only with the
-    /// grants of the user. It has its own PostgreSQL connection: with the store's connection, the 2 of a test.
+    /// grants of the user (none passes in a pair of `postgres_only`). It has its own PostgreSQL connection: with the
+    /// store's connection, the 2 of a test.
     pub async fn store_as(&self, user: &str) -> Store {
-        match Store::open(&self.clickhouse_url_as(user), &self.store.pg_config).await {
-            Ok(s) => s,
-            Err(e) => panic!("store of {} as {user}: {e}", self.name),
-        }
+        self.store_on(user, &self.postgres_url()).await
+    }
+
+    /// A store as `store_as(user)` makes it, whose PostgreSQL connections take the URL `pg_url` of this database: with
+    /// a name of its own for its backends, or through a proxy.
+    pub async fn store_on(&self, user: &str, pg_url: &str) -> Store {
+        let pg = pg_url.parse().expect("a PostgreSQL URL");
+        let ch = self.clickhouse_url_as(user);
+        // Boxed: this future is part of the future of a test.
+        let store = Box::pin(async {
+            match self.holds {
+                Holds::PostgresOnly => Store::unasked(clickhouse_client(&ch), &ch, &pg).await,
+                Holds::Nothing | Holds::Migrated => Store::open(&ch, &pg).await,
+            }
+        })
+        .await;
+        store.unwrap_or_else(|e| panic!("store of {} as {user}: {e}", self.name))
     }
 
     /// The reader of this test, for `clickhouse_as` and `store_as`: the user `<database>_reader`, made at the first
@@ -363,7 +412,7 @@ impl TempDb {
     /// test had migrated, and on a fresh engine its `ALTER USER ... SETTINGS PROFILE` fails with code 180 (`THERE_IS_NO_PROFILE`).
     pub async fn reader(&self) -> String {
         assert!(
-            self.migrated,
+            self.holds == Holds::Migrated,
             "the reader of {} needs a migrated pair (TempDb::new)",
             self.name
         );
@@ -491,6 +540,40 @@ impl TempDb {
             .await
             .expect("DROP TRIGGER");
     }
+}
+
+/// The admin URL of the ClickHouse of the tests, with no database.
+fn clickhouse_admin() -> ClickHouseUrl {
+    let url = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
+    ClickHouseUrl {
+        database: None,
+        ..ClickHouseUrl::parse(&url).expect("BB_TEST_CLICKHOUSE")
+    }
+}
+
+/// The ClickHouse URL of a store of `TempDb::postgres_only`: it names a database that does not exist, and so says why.
+fn no_clickhouse(admin: &ClickHouseUrl, name: &str) -> ClickHouseUrl {
+    ClickHouseUrl {
+        database: Some(format!("{name}_is_postgres_only")),
+        ..admin.clone()
+    }
+}
+
+/// Makes the PostgreSQL database `name`, and gives the way to connect to it.
+async fn create_postgres(admin: &tokio_postgres::Config, name: &str) -> tokio_postgres::Config {
+    let (pg, connection) = admin
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("PostgreSQL of BB_TEST_POSTGRES");
+    let connection = tokio::spawn(connection);
+    pg.batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("CREATE DATABASE in PostgreSQL");
+    drop(pg);
+    let _ = connection.await;
+    let mut database = admin.clone();
+    database.dbname(name);
+    database
 }
 
 /// The clock of a chain that a test moves (`chain::Clock`): no epoch is due and no cold buffer ages until the test

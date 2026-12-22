@@ -2538,7 +2538,7 @@ async fn stop_mid_reconciliation() {
 }
 
 /// Property: the local set holds history permits of 40 B per id while its session runs (docs/spec/flow.md#permits,
-/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `budget`
+/// item 4), and a local set that leaves no room for one answer beside it in the whole history pool ends `no_credit`
 /// with no request. Source of truth: the pool, read by the tap at the relay's first `NEG-MSG`, and the tap's log.
 #[tokio::test(start_paused = true)]
 async fn local_set_holds_permits() {
@@ -2575,7 +2575,7 @@ async fn local_set_holds_permits() {
         Some(LocalSet(local_of(&too_many))),
     );
     let got = session(&mut run, SessionId(102)).await;
-    assert_eq!(got.end.status, Status::Budget);
+    assert_eq!(got.end.status, Status::NoCredit);
     let requests = tap.log()[asked..]
         .iter()
         .filter(|f| f.out && matches!(f.head().0, "COUNT" | "NEG-OPEN"))
@@ -2583,10 +2583,10 @@ async fn local_set_holds_permits() {
     assert_eq!(requests, 0);
 }
 
-/// Property: with no history credit the session asks nothing and ends `budget`, its local set unheld; with credit
+/// Property: with no history credit the session asks nothing and ends `no_credit`, its local set unheld; with credit
 /// again the next session runs. Source of truth: the credit that the test sets; the tap's log.
 #[tokio::test(start_paused = true)]
-async fn no_credit_is_budget() {
+async fn no_credit_ends_the_session() {
     let w = Window {
         t_from: T0,
         t_to: T0 + DAY,
@@ -2597,7 +2597,7 @@ async fn no_credit_is_budget() {
     run.actor
         .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
     let got = session(&mut run, SessionId(101)).await;
-    assert_eq!(got.end.status, Status::Budget);
+    assert_eq!(got.end.status, Status::NoCredit);
     assert!(tap.history().is_empty());
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 
@@ -2626,7 +2626,7 @@ enum Fall {
 
 /// Property (case table): no wait of a NIP-77 session for room outlasts the credit (docs/spec/collect.md#scheduler,
 /// "Budget"; docs/spec/collect.md#nip77): when the governor removes it mid-session, the `COUNT` answer, the
-/// `NEG-OPEN`, the next round and an answer past its reservation wait for no credit, and the session ends `budget` at
+/// `NEG-OPEN`, the next round and an answer past its reservation wait for no credit, and the session ends `no_credit` at
 /// once, covering nothing, with its local set given back. A reconciliation that the relay still holds gets its
 /// `NEG-CLOSE`. Before the fix each case waited for credit with no end (no session end in 48 h of the paused clock).
 /// Race: the credit falls while the request is on the wire (`AtOpen`): the answer that its reservation covers is still
@@ -2709,7 +2709,7 @@ async fn credit_falls_to_zero_mid_session() {
             run.pool.credit().set(0);
         }
         let got = session(&mut run, SessionId(101)).await;
-        assert_eq!(got.end.status, Status::Budget, "{case}");
+        assert_eq!(got.end.status, Status::NoCredit, "{case}");
         assert_eq!(run.pool.in_use(PoolKind::History), 0, "{case}");
         let out = |kind| frames(&tap, kind, true).len();
         let want = match fall {
@@ -2943,7 +2943,7 @@ async fn waiting_for_a_slot(
 }
 
 /// Property: the credit falls to 0 while the `COUNT` of a session waits for a slot of the host ceiling: when the slot
-/// comes, the `COUNT` does not go out, whose answer would not be read, and the session ends `budget`, covering nothing
+/// comes, the `COUNT` does not go out, whose answer would not be read, and the session ends `no_credit`, covering nothing
 /// (docs/spec/collect.md#nip77, "Windows"; docs/spec/collect.md#scheduler, "Budget"). Before the fix the `COUNT` went
 /// out after its slot (the finding of the review of PR #1920). Race: the credit falls after the check before the dial
 /// passed. Source of truth: the credit that the test sets; the tap's log; the pool's own count.
@@ -2956,7 +2956,10 @@ async fn credit_0_while_waiting_for_a_slot() {
     let (_net, tap, mut run, counts) = waiting_for_a_slot(w, None).await;
     run.pool.credit().set(0);
     let (before, end) = run.until_end().await;
-    assert_eq!((end.session, end.status), (SessionId(102), Status::Budget));
+    assert_eq!(
+        (end.session, end.status),
+        (SessionId(102), Status::NoCredit)
+    );
     assert_eq!(end.window.t_from, end.window.t_to);
     assert!(before.is_empty(), "{before:?}");
     assert_eq!(frames(&tap, "COUNT", true).len(), counts);

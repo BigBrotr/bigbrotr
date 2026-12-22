@@ -148,14 +148,14 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     row(
         &mut s,
         style,
-        "sole",
-        &match doc.sole_source_share {
+        "no other",
+        &match doc.seen_on_no_other {
             Some(share) => vec![
                 vec![format!(
                     "{} of the bodies that live made new in the last 24 h",
                     percent(f64::from(share))
                 )],
-                vec!["came only from this relay".to_owned()],
+                vec!["came from no other relay".to_owned()],
             ],
             None => vec![vec![
                 "not measured: the sample holds fewer than 1,000 ids".to_owned(),

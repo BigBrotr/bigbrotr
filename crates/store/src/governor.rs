@@ -200,9 +200,9 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
         };
         return (next, Rule::CollectionGuard);
     }
-    // Past the history guard the relays above the sole-source value close first.
+    // Past the history guard the relays above the seen-on-no-other value close first.
     let live = if disk == Disk::History {
-        Live::SoleClosed
+        Live::NoOtherClosed
     } else {
         Live::Reading
     };

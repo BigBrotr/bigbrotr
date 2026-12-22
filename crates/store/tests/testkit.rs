@@ -3,6 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 
+use bigbrotr_core::url::canonical;
 use bigbrotr_store::migrations::{Mode, migrate};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::FutureExt;
@@ -251,6 +252,97 @@ async fn without_fsync_writes_parts_with_no_fsync() {
         "new: {seen:?}"
     );
     assert_eq!(seen[1], (0, vec![0]), "without_fsync");
+}
+
+/// What the PostgreSQL database of `db` holds, as its catalog shows it: each relation with its columns, each
+/// constraint, index and function, the files in the ledger, and the number of rows of each table.
+async fn postgres_state(db: &TempDb) -> Vec<String> {
+    let rows = db
+        .postgres()
+        .query(
+            "SELECT format('%s %s: %s', c.relkind, c.relname, string_agg(format('%s %s %s %s', a.attname, \
+                 format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid)), ', ' \
+                 ORDER BY a.attnum)) \
+             FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+             LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum \
+             WHERE c.relnamespace = 'public'::regnamespace GROUP BY c.oid \
+             UNION ALL SELECT format('%s on %s: %s', conname, conrelid::regclass, pg_get_constraintdef(oid)) \
+             FROM pg_constraint WHERE connamespace = 'public'::regnamespace \
+             UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' \
+             UNION ALL SELECT pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = 'public'::regnamespace \
+             UNION ALL SELECT format('file %s %s %s', version, name, sha256) FROM schema_migrations \
+             UNION ALL SELECT format('rows of %s: %s', tablename, \
+                 (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM %I', tablename), false, true, \
+                 '')))[1]) FROM pg_tables WHERE schemaname = 'public' \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+// Property: `TempDb::postgres_only` has the PostgreSQL database that `TempDb::new` has, no ClickHouse database and no
+// user of a pair, and it is gone when the runtime of its test has ended; a store of it, as a role or by a URL of the
+// test, writes and reads PostgreSQL. Hostile: a test that uses ClickHouse after all, by the client, as a role, by a
+// store or by a writer, gets the refusal of the server at once, with a database name that says why. Source of truth:
+// the PostgreSQL catalog of a pair that `TempDb::new` made, system.databases, system.users, and the engine's code 81
+// (UNKNOWN_DATABASE).
+#[tokio::test]
+async fn postgres_only_has_the_postgres_half() {
+    let (whole, db) = tokio::join!(TempDb::new(), TempDb::postgres_only());
+    let state = postgres_state(&db).await;
+    assert!(state.iter().any(|l| l.starts_with("r relay: ")));
+    assert_eq!(state, postgres_state(&whole).await);
+    let made: Vec<String> = whole
+        .clickhouse()
+        .query(
+            "SELECT name FROM system.databases WHERE startsWith(name, ?) \
+             UNION ALL SELECT name FROM system.users WHERE startsWith(name, ?)",
+        )
+        .bind(db.name())
+        .bind(db.name())
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(made, [""; 0]);
+
+    let url = canonical("wss://relay.example/").unwrap();
+    let id = db.store().relay_id(&url, "operator").await.unwrap();
+    let as_role = db.store_as("collect").await;
+    let by_url = db.store_on("collect", &db.postgres_url()).await;
+    for store in [&as_role, &by_url] {
+        assert_eq!(store.relay_id(&url, "operator").await.unwrap(), id);
+    }
+
+    let why = format!("Database {}_is_postgres_only does not exist", db.name());
+    let writer = AssertUnwindSafe(db.writer()).catch_unwind().await;
+    let writer = *writer.err().unwrap().downcast::<String>().unwrap();
+    let store = migrate(&as_role, Mode::Check).await.unwrap_err();
+    for (what, error) in [
+        ("client", select_one(db.clickhouse()).await),
+        ("role", select_one(&db.clickhouse_as("census")).await),
+        ("store", store.to_string()),
+        ("writer", writer),
+    ] {
+        assert!(
+            error.contains(&why) && error.contains("Code: 81"),
+            "{what}: {error}"
+        );
+    }
+
+    let ending = async { TempDb::postgres_only().await.name().to_owned() };
+    let gone = ended(Builder::new_current_thread(), ending).await.unwrap();
+    assert_eq!(left(&whole, &[gone]).await, (0, 0));
+}
+
+/// The error of `SELECT 1`.
+async fn select_one(ch: &clickhouse::Client) -> String {
+    ch.query("SELECT 1")
+        .execute()
+        .await
+        .unwrap_err()
+        .to_string()
 }
 
 /// The rows of `sql` with its one `?` bound to `user`, each row as one text: the access state of a user.

@@ -761,7 +761,7 @@ alerts      none
 | rounds | `open_success` | v0.3 |
 | refused, limited, pace | `refused`, `limited`, `pace`, in the exact text of [census.md#reading](census.md#reading), only when they apply | v0.3 |
 | nip11, ssl, dns · http | `latest.nip11` (with `declared_nips`, `limitation`, `retention`), `tested_nips`, `latest.ssl`, `latest.dns`, `latest.http`; for an address in the CDN ranges `dns · http` adds "behind CDN <provider>" and `geo · net` prints the ASN as "edge network" | v0.5 |
-| alerts | `alerts` | v0.3 (`SoleSourceHigh`, `ListedRelayDown`); census facts v0.5 |
+| alerts | `alerts` | v0.3 (`SeenOnNoOtherHigh`, `ListedRelayDown`); census facts v0.5 |
 
 No line says which events reached this installation first from a relay: no table keeps it. For an alias the document holds `alias_of` and no measurements, and so does the text. `alias_of` is the decided target. The relay map counts the sightings of the alias under the target while the target is not an alias; when the target later becomes an alias itself, under the end of the chain, the first relay that is not an alias, and under the alias itself for a cycle or a chain over 8 steps ([census.md](census.md), "No alias points to an alias when it is decided"; [data.md#canonical](data.md#canonical)). The document has no field for that end, so the text names the target with that condition; `bigbrotr relay show <target>` shows the next step, and the `aliases` line of the end lists the alias:
 

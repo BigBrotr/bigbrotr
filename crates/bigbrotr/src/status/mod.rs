@@ -485,8 +485,9 @@ pub(crate) struct RelayDoc {
     /// Counts by reject reason today.
     pub(crate) invalid: Option<serde_json::Value>,
     pub(crate) silence_closes: Option<i32>,
-    /// The share of the bodies that live made new in the last 24 h that came only from this relay.
-    pub(crate) sole_source_share: Option<f32>,
+    /// The share of the bodies that live made new in the last 24 h and that no other relay gave
+    /// (docs/spec/flow.md#seen-on-no-other); `null`: the sample holds fewer than 1,000 ids.
+    pub(crate) seen_on_no_other: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -521,7 +522,7 @@ impl RelayDoc {
             wanted: t.wanted,
             invalid: t.invalid.clone(),
             silence_closes: t.silence_closes,
-            sole_source_share: t.sole_source,
+            seen_on_no_other: t.seen_on_no_other,
         }
     }
 }

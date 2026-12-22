@@ -2571,7 +2571,7 @@ mod host {
         };
         assert_eq!(
             (code, doc["type"].as_str()),
-            (Some(1), Some("/docs/problems#budget-spent")),
+            (Some(1), Some("/docs/problems#probe-limit")),
             "{doc}"
         );
         assert_eq!(upgrades(), before);

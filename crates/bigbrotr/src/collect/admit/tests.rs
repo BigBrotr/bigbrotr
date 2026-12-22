@@ -1586,15 +1586,15 @@ async fn later_copies_need_no_read() {
     assert_eq!(copies, 4);
 }
 
-// Property: the sole-source share of a relay counts each copy that another relay gives of its new bodies through the
-// stage, also a copy that the filter of its session did not ask for and an id of a NIP-77 need list whose body is
+// Property: the seen-on-no-other share of a relay counts each copy that another relay gives of its new bodies through
+// the stage, also a copy that the filter of its session did not ask for and an id of a NIP-77 need list whose body is
 // known. Relay A makes 2 bodies new by live; B sends the first outside the kinds of its live session, and the NIP-77
 // session of C names the second in its need list: A is then alone on none of them. Each step changes A's share by one
 // body, so a path that does not count gives it 0.5 or 1.0 at the end. Hostile: the copies that the stage drops or
-// does not fetch. Source of truth: docs/spec/flow.md#sole-source ("no other relay gave a copy since", of any result),
-// the sample of every id with a floor of 1 and the copies that this test sends.
+// does not fetch. Source of truth: docs/spec/flow.md#seen-on-no-other ("no other relay gave a copy since", of any
+// result), the sample of every id with a floor of 1 and the copies that this test sends.
 #[tokio::test]
-async fn sole_source_counts_dropped_and_needed_copies() {
+async fn no_other_counts_dropped_and_needed_copies() {
     let (items, _chain) = mpsc::channel(64);
     let shares = Shares::new(super::super::flow::Sample { every: 1, floor: 1 });
     let admission = Admission {

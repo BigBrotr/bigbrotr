@@ -4,6 +4,9 @@ Each recipe answers one question with the `bb.*` views of the read-only user `re
 client connected as `reader`; the limits of the profile `bb_reader` hold for every query. Put your own ids, public
 keys, tag values and time ranges in place of the examples.
 
+`SELECT * FROM bb.help` lists the views: the question that each one answers, its parameters, what a read costs, and a
+query that runs.
+
 `bb.event` and `bb.sighting` are scan views: always give them a kind and a `created_at` range, as the recipes do. A
 scan with no kind and no range reads the whole archive and stops at the time limit of the profile. One id is
 `bb.event_by_id` or `bb.sightings_of`, one author `bb.events_of`, one tag value `bb.tagged`: these read a lookup key
@@ -25,7 +28,7 @@ The relays that had the event, how each copy came, when it was first seen, and t
 
 ```sql
 -- 2. Which relays had it, seen when (q-31, q-32)
-SELECT relay_url, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
+SELECT relay, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
 FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b')
 ORDER BY first_seen LIMIT 6;
 ```
@@ -75,7 +78,7 @@ installation count; gift wraps (kind 1059) are left out, because their `created_
 SELECT kind, round(quantile(0.5)(d), 2) AS p50_s, round(quantile(0.95)(d), 1) AS p95_s,
        countIf(d < -60) AS future_dated, count() AS events
 FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 AS d
-      FROM bb.sighting WHERE method = 'live' AND src = 0 AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
+      FROM bb.sighting WHERE method = 'live' AND import_id IS NULL AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 ```
 
@@ -98,10 +101,10 @@ these kinds out.
 
 ```sql
 -- 14. Relays that serve restricted kinds to an anonymous reader (collect.md#restricted): local sightings by live or req, without AUTH, per relay and kind
-SELECT relay_url, kind, uniqExact(id) AS events, min(first_seen) AS first, max(first_seen) AS last
+SELECT relay, kind, uniqExact(id) AS events, min(first_seen) AS first, max(first_seen) AS last
 FROM bb.sighting
-WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'req') AND src = 0
+WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'req') AND import_id IS NULL
   AND created_at >= 1793491200 AND created_at < 1796083200
-GROUP BY relay_url, kind
-ORDER BY relay_url, kind;
+GROUP BY relay, kind
+ORDER BY relay, kind;
 ```

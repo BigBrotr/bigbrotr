@@ -15,7 +15,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_replay::{Hostile, Rate};
 use bigbrotr_store::migrations::{
-    self, CLICKHOUSE, Files, MigrateDoc, Migration, Options, POSTGRES, SchemaLock,
+    self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, POSTGRES, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
@@ -28,7 +28,8 @@ use super::common::role::{
 };
 use super::{
     assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since, invariants,
-    live_only, live_only_ticking, live_pos, lock_free, pairs, recovery_since, relay_ids, w_ms,
+    live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs, recovery_since,
+    relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -1566,7 +1567,8 @@ async fn announcement_pauses_and_resumes() {
 // PostgreSQL ledger gone) or a live announcement: collect waits for `migrate` and writes nothing, then starts once the
 // ledger is whole or the announcement is gone (equal: it starts). A newer database (a ClickHouse ledger row above the
 // files of this binary): exit 2 with "schema is newer than this binary". A changed fingerprint (a PostgreSQL ledger
-// row with another SHA-256): exit 2 naming the file. Restricted: the ClickHouse user `collect` reads its ledger.
+// row with another SHA-256, of a build without the tables that the take of the collect lock writes): exit 2 naming the
+// file. Restricted: the ClickHouse user `collect` reads its ledger.
 // Sources of truth: the table of docs/spec/deploy.md#upgrade; the ledgers written by SQL from the DDL of
 // docs/spec/data.md#migrations; the record by SQL; the exit code and stderr of the process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1638,10 +1640,141 @@ async fn schema_states() {
         )
         .await
         .unwrap();
+    db.postgres()
+        .batch_execute("DROP TABLE collect_fence, collect_stop")
+        .await
+        .unwrap();
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(2), "changed; log:\n{log}");
     assert!(log.contains("migrations/postgres/0001_"), "{log}");
     assert_eq!(record(&db).await, (0, 0, 0, 0), "changed: nothing written");
+}
+
+/// The clean-stop mark (docs/spec/statistics.md#clean-stop).
+async fn clean(db: &TempDb) -> bool {
+    db.postgres()
+        .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// The tables of the PostgreSQL database of the test, by its catalog.
+async fn postgres_tables(db: &TempDb) -> i64 {
+    db.postgres()
+        .query_one(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+// Property: collect started before `migrate` waits and starts after it. On an empty pair, and in the middle of an
+// upgrade (the ClickHouse files applied, no PostgreSQL table yet), it logs that the schema is older, holds no collect
+// lock and makes nothing. Race: of three that wait, one starts once `migrate` applied the rest, and the others exit 1
+// at its lock. The one that runs has cleared the clean-stop mark, and its clean stop sets it. Sources of truth: the
+// start table of docs/spec/deploy.md#upgrade; docs/spec/collect.md#role; docs/spec/statistics.md#clean-stop;
+// `pg_locks`, `pg_tables` and `collect_stop` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unmigrated_waits_then_starts() {
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
+    let _users = TempDb::new().await;
+    let db = TempDb::unmigrated().await;
+    let older = "the schema is older than this binary";
+    let mut waiting = vec![live_only(&db, &urls(&net)), live_only(&db, &urls(&net))];
+    for c in &waiting {
+        logged(c, older, 1).await;
+    }
+    assert_eq!(lock_holder(&db).await, None, "empty: no lock");
+    assert_eq!(postgres_tables(&db).await, 0, "empty: nothing written");
+
+    let half = Options {
+        files: Files {
+            clickhouse: CLICKHOUSE,
+            postgres: &[],
+        },
+        ..Options::new()
+    };
+    migrations::run(db.store(), &half).await.unwrap();
+    waiting.push(live_only(&db, &urls(&net)));
+    logged(&waiting[2], older, 1).await;
+    assert!(waiting.iter().all(|c| !c.ended()));
+    assert_eq!(lock_holder(&db).await, None, "half: no lock");
+    assert_eq!(postgres_tables(&db).await, 0, "half: nothing written");
+
+    migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    let first = Instant::now();
+    while waiting.iter().filter(|c| c.ended()).count() < 2 {
+        assert!(first.elapsed() < DEADLINE, "more than one collect runs");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (ended, mut runs): (Vec<_>, Vec<_>) = waiting.into_iter().partition(Collect::ended);
+    for c in ended {
+        let (status, log) = c.term().await;
+        assert_eq!(status.code(), Some(1), "log:\n{log}");
+        assert!(log.contains("another collect holds this database"), "{log}");
+    }
+    let c = runs.pop().expect("one collect runs");
+    live_open(&db, &c, 1).await;
+    assert!(!clean(&db).await, "a collect that runs has no clean stop");
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert!(clean(&db).await, "log:\n{log}");
+}
+
+// Property: a start in the middle of an upgrade by a later release waits for its end. While that `migrate` applies (it
+// holds the schema lock in exclusive mode, and the ledger table has the mark of a file that this binary does not know)
+// collect waits for the schema lock without the collect lock; once the file has its ledger row, collect exits 2 with
+// "schema is newer than this binary", never with the message to build the database again. Sources of truth: the start
+// table of docs/spec/deploy.md#upgrade; the mark of docs/spec/data.md#migrations, "Run again"; `pg_locks`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_waits_for_an_apply() {
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let db = TempDb::new().await;
+    db.postgres()
+        .execute("SELECT pg_advisory_lock($1)", &[&SCHEMA_KEY])
+        .await
+        .unwrap();
+    let sql = async |text: String| db.clickhouse().query(&text).execute().await.unwrap();
+    let sha = "0".repeat(64);
+    sql(format!(
+        "ALTER TABLE schema_migrations MODIFY COMMENT 'applying 9999_from_a_later_release {sha}'"
+    ))
+    .await;
+    let c = live_only(&db, &urls(&net));
+    wait_until("collect waits for the schema lock", &c, || async {
+        db.postgres()
+            .query_one(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND NOT l.granted \
+                 AND a.application_name = 'bigbrotr collect' \
+                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 1
+    })
+    .await;
+    assert_eq!(lock_holder(&db).await, None);
+    sql(format!(
+        "INSERT INTO schema_migrations (version, name, sha256, applied) \
+         VALUES (9999, 'from_a_later_release', '{sha}', now64(3))"
+    ))
+    .await;
+    sql("ALTER TABLE schema_migrations MODIFY COMMENT ''".to_owned()).await;
+    db.postgres()
+        .execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
+        .await
+        .unwrap();
+    let (status, log) = exited(c).await;
+    assert_eq!(status.code(), Some(2), "log:\n{log}");
+    assert!(log.contains("schema is newer than this binary"), "{log}");
+    assert_eq!(record(&db).await, (0, 0, 0, 0), "nothing written");
 }
 
 // Property: a pause survives the races around it. (1) `migrate` gives up while collect still commits its last epoch
@@ -1916,13 +2049,10 @@ async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
             2,
             "at the tick {at_the_tick}: no clean stop closed the live sessions"
         );
-        let clean: bool = db
-            .postgres()
-            .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
-            .await
-            .unwrap()
-            .get(0);
-        assert!(!clean, "at the tick {at_the_tick}: no clean-stop mark");
+        assert!(
+            !clean(&db).await,
+            "at the tick {at_the_tick}: no clean-stop mark"
+        );
         assert_eq!(
             last_batch(&db).await,
             held,
@@ -1971,12 +2101,7 @@ async fn schema_lock_lost_during_the_clean_stop() {
     );
     assert!(!log.contains("collect stopped"), "{log}");
     assert_eq!(last_batch(&db).await, held, "a batch row after the hold");
-    let clean: bool = pg
-        .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(!clean, "no clean-stop mark");
+    assert!(!clean(&db).await, "no clean-stop mark");
     pg.execute("SELECT pg_advisory_unlock($1)", &[&SCHEMA_KEY])
         .await
         .unwrap();
@@ -2017,11 +2142,5 @@ async fn sigterm_takes_a_lost_schema_lock_again() {
     );
     assert!(log.contains("collect stopped"), "{log}");
     assert_eq!((live(&db, "ok").await, live(&db, "open").await), (2, 0));
-    let clean: bool = db
-        .postgres()
-        .query_one("SELECT clean FROM collect_stop WHERE id = 1", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(clean, "the clean-stop mark");
+    assert!(clean(&db).await, "the clean-stop mark");
 }

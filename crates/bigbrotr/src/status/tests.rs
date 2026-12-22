@@ -499,7 +499,7 @@ pub(crate) async fn hostile_relay(db: &TempDb) -> RelayUrl {
         live_rate: Some(412.0),
         cold_bytes: Some(6_200_000),
         invalid: Some(json!({"bad\u{7}sig": 2})),
-        sole_source: Some(0.004),
+        seen_on_no_other: Some(0.004),
         ..Tick::new(i32::try_from(id).unwrap())
     };
     relay_status::upsert_changed(db.postgres(), at(NOW - 5_000), &[tick])
