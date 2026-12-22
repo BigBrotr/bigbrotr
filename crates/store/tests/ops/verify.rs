@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{Bulk, Disk};
@@ -818,6 +819,46 @@ async fn doctor_reports_the_cycle() {
         "{f:?}"
     );
     assert!(doc.invariants.is_some());
+    clean(&target).await;
+}
+
+// Property: an id or a tag that names no backup is not found: exit 4, an error that names it and the command that lists
+// the backups, with no proof row and no scratch schema; a tag of two backups names the newer one, as in `restore`.
+// Source of truth: docs/spec/cli.md#exit-codes (4: not found), the ids of the two backups made here, and
+// `backup_proof`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn verify_names_its_backup() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    seed(&db).await;
+    let mut ids = Vec::new();
+    for at in [start(), start() + 60] {
+        let tagged = bigbrotr_store::ops::backup::Run {
+            tag: Some("pre-0.3.0".to_owned()),
+            ..plan(at)
+        };
+        ids.push(run(db.store(), &target, tagged).await.unwrap().id);
+    }
+    for id in ["2020-01-01T0000Z", "pre-0.2.0"] {
+        let e = verify::run(db.store(), &target, Some(id), Scope::Next, &v())
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 4, "{e}");
+        let Error::BackupNotFound { detail, fix } = &e else {
+            panic!("{e}")
+        };
+        assert!(
+            detail.starts_with(&format!("no complete backup {id} at s3://")),
+            "{detail}"
+        );
+        assert_eq!(fix, "bigbrotr backup list names the complete backups");
+    }
+    assert_eq!(proofs(&db).await, 0);
+    assert!(!scratch_schema(&db).await);
+
+    let collect = db.store().collect_lock().await.unwrap();
+    let doc = done(&db, &collect, &target, Some("pre-0.3.0"), Scope::Next).await;
+    assert_eq!(doc.backup, ids[1], "the newer of {ids:?}");
     clean(&target).await;
 }
 
