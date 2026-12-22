@@ -388,7 +388,7 @@ async fn queue(c: &impl GenericClient, names: &[String], args: &str) -> Result<(
 }
 
 /// A `FINAL` read merges inside each partition only, as the scan views do (docs/spec/data.md#exact-counts).
-const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
+pub(crate) const PER_PARTITION: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 
 /// The insert days with provenance `off` for any part of the day, as a subquery of `ins` values: collect writes no
 /// sighting then, so `events_without_sighting` of `doctor` leaves their bodies out and `restore` removes none of them
