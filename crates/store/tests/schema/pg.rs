@@ -1069,6 +1069,7 @@ async fn checkpoint_rows() {
         resolved_at: None,
         notified_at: None,
         notify_error: Some(s("connection refused")),
+        reading: None,
     };
     alert_state::put(pg, &firing).await.unwrap();
     alert_state::put(
@@ -1078,6 +1079,7 @@ async fn checkpoint_rows() {
             resolved_at: Some(t(DAY_START + 60)),
             notified_at: Some(t(DAY_START + 61)),
             notify_error: None,
+            reading: Some(12),
             ..firing.clone()
         },
     )
@@ -1087,7 +1089,7 @@ async fn checkpoint_rows() {
         dump(pg, "alert_state").await,
         [
             "(DiskLow,critical,resolved,\"2026-12-09 00:00:00+00\",\"4% free\",\"2026-12-09 00:01:00+00\",\
-             \"2026-12-09 00:01:01+00\",)"
+             \"2026-12-09 00:01:01+00\",,12)"
         ]
     );
 
@@ -1218,6 +1220,7 @@ fn tick(mark: &str, at: u64) -> Vec<Alert> {
             resolved_at: None,
             notified_at: Some(t(at + 1)),
             notify_error: None,
+            reading: i64::try_from(at).ok(),
         })
         .to_vec()
 }

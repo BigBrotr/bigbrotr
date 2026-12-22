@@ -1,6 +1,7 @@
 //! The tests of the migrations themselves (docs/spec/code.md#migrations). Lane store-schema.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod alert_facts;
 mod docs;
 mod exact;
 mod fixture;
