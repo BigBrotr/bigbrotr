@@ -21,6 +21,7 @@ pub mod invariant_day;
 pub mod level_raise;
 pub mod marked_day;
 pub mod migration_announce;
+pub mod open_epoch;
 pub mod part_snapshot;
 pub mod registry;
 pub mod relay_state;

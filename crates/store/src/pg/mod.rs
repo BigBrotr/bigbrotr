@@ -25,7 +25,10 @@ use crate::{Error, Store, pg_error, registry};
 use lock::Key;
 use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
-use rows::{collect_fence, collect_stop, epoch_journal, relay_status, repeats, text_enum, wanted};
+use rows::{
+    collect_fence, collect_stop, epoch_journal, open_epoch, relay_status, repeats, text_enum,
+    wanted,
+};
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
 const SESSION_BLOCK: u64 = 1_000;
@@ -1159,8 +1162,8 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, and the delete of the `epoch_journal` row of
-/// the epoch. Returns how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one
+/// day of each locator in `skipped`, marked since the seal of the epoch, and the deletes of the `epoch_journal` and
+/// `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one
 /// always and the next ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last
 /// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
 /// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
@@ -1271,6 +1274,7 @@ pub(crate) async fn commit_epoch(
     }
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;
+    open_epoch::acknowledged(pg, number).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(deleted)
 }

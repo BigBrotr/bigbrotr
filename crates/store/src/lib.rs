@@ -146,11 +146,7 @@ pub enum Error {
     /// An epoch of a writer with provenance `off` holds rows of `table` (`sightings` or `samples`), or the chain of such
     /// a writer got one: a bug of the code that pushed them. No row of the epoch is written and nothing is
     /// acknowledged (docs/spec/collect.md#levels, #nip77).
-    ProvenanceOffRow {
-        epoch: u64,
-        table: &'static str,
-        rows: u64,
-    },
+    ProvenanceOffRow { table: &'static str, rows: u64 },
     /// ClickHouse answered a statement of `bigbrotr sql` with an error, or the rows could not be written to the file of
     /// `--out`: `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record,
     /// so a terminal shows it inert. `fix` is the way on: for a timeout, the hint of docs/spec/api.md#sql-limits.
@@ -250,9 +246,9 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
-            Error::ProvenanceOffRow { epoch, table, rows } => write!(
+            Error::ProvenanceOffRow { table, rows } => write!(
                 f,
-                "epoch {epoch} holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
+                "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
             Error::SqlFailed { detail, .. } => f.write_str(detail),
             Error::SqlRefused { reason, .. } => f.write_str(reason),

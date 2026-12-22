@@ -770,11 +770,12 @@ impl Chain {
         self.clock.set(due.unwrap());
     }
 
-    /// The acknowledgement of epoch `n` or a later one.
-    async fn acked(&mut self, n: u64) {
+    /// The acknowledgement of the epoch that `seal` sealed last: the number of an epoch is at least its seal time.
+    async fn acked(&mut self) {
+        let sealed = u64::try_from(self.clock.now()).unwrap();
         within(
             "the epoch is acknowledged",
-            self.acks.wait_for(|a| a.is_some_and(|a| a.epoch >= n)),
+            self.acks.wait_for(|a| a.is_some_and(|a| a.epoch >= sealed)),
         )
         .await
         .unwrap();
@@ -815,7 +816,7 @@ async fn clean_mark_follows_the_writer() {
         assert!(!db.store().collect_clean().await.unwrap());
         let mut chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
         chain.seal().await;
-        chain.acked(1).await;
+        chain.acked().await;
         assert!(!clean(&db).await, "round {round}: a live writer");
         // The last epoch waits at its `batch` row until the test's transaction ends: the input is closed, and the
         // mark stays false until that epoch is acknowledged.
@@ -851,8 +852,11 @@ async fn clean_mark_follows_the_writer() {
         assert!(clean(&db).await, "round {round}: after the clean end");
         assert!(db.store().collect_clean().await.unwrap());
         let last = i64::try_from(last.unwrap()).unwrap();
-        assert_eq!(batch_epochs(&db).await, (last, Some(last)));
-        assert_eq!(last, 2 * round, "two epochs a round");
+        assert_eq!(
+            batch_epochs(&db).await,
+            (2 * round, Some(last)),
+            "two epochs a round"
+        );
         lock_free(&db).await;
     }
     let _lock = db.store().collect_lock().await.unwrap();
@@ -893,11 +897,11 @@ async fn lost_session_keeps_the_mark_false() {
     let mut chain = Chain::start(w.with_metrics(metrics));
     assert!(!clean(&db).await);
     chain.seal().await;
-    chain.acked(1).await;
+    chain.acked().await;
     end_holder(&db).await;
     assert!(!clean(&db).await, "between two epochs");
     chain.seal().await;
-    chain.acked(2).await;
+    chain.acked().await;
     assert!(holder(&db).await.is_some());
     assert!(!clean(&db).await, "after the take again");
 
@@ -952,14 +956,14 @@ async fn lost_session_keeps_the_mark_false() {
     end_holder(&db).await;
     assert!(!clean(&db).await, "inside the epoch");
     db.grant_insert("sessions").await;
-    chain.acked(3).await;
+    chain.acked().await;
     assert_eq!(count("SELECT count() FROM sessions").await, 1);
     assert!(!clean(&db).await, "after the epoch");
     let (ended, last) = chain.close().await;
     ended.unwrap();
     assert!(clean(&db).await);
     let last = i64::try_from(last.unwrap()).unwrap();
-    assert_eq!(batch_epochs(&db).await, (last, Some(last)));
+    assert_eq!(batch_epochs(&db).await, (4, Some(last)));
 }
 
 // Property (race): 200 rounds, each a writer that ends cleanly and then a new writer that commits one epoch with 5
@@ -1077,14 +1081,14 @@ async fn refused_mark_is_the_error_of_the_chain() {
         .await
         .unwrap();
     chain.seal().await;
-    chain.acked(1).await;
+    chain.acked().await;
     let (ended, last) = chain.close().await;
     let e = ended.unwrap_err();
     assert!(matches!(e, Error::Postgres { .. }), "{e}");
     assert!(e.to_string().contains("set the clean-stop mark"), "{e}");
     assert!(!clean(&db).await);
     let last = i64::try_from(last.unwrap()).unwrap();
-    assert_eq!(batch_epochs(&db).await, (last, Some(last)));
+    assert_eq!(batch_epochs(&db).await, (2, Some(last)));
 }
 
 // Property (restricted): a writer without the collect lock (census, and a chain on such a writer) never writes the
@@ -1103,7 +1107,7 @@ async fn writer_without_the_lock_keeps_the_mark() {
         assert_eq!(clean(&db).await, mark);
         let mut chain = Chain::start(db.writer().await);
         chain.seal().await;
-        chain.acked(n + 3).await;
+        chain.acked().await;
         chain.close().await.0.unwrap();
         assert_eq!(clean(&db).await, mark);
         assert_eq!(holder(&db).await, None);

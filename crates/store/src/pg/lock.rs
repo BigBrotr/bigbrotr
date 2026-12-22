@@ -29,6 +29,12 @@ impl Key {
         name: "census",
         sql: "x'626263656e737573'::bigint",
     };
+    /// "bbepochn": a take of an epoch number holds it to the end of its transaction (docs/spec/flow.md#epoch-number). No
+    /// hash, as a job lock has: a job of the same hash would stop the chain of collect while it runs.
+    pub(crate) const EPOCH_NUMBER: Key = Key {
+        name: "epoch_number",
+        sql: "x'626265706f63686e'::bigint",
+    };
     /// One compaction at a time.
     pub(crate) const COMPACT: Key = Key {
         name: "compact",

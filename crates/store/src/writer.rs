@@ -44,6 +44,7 @@ use crate::dedupe::{KnownId, Seen};
 use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
+use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::repeats;
 use crate::{Error, ch_error, count, pg, pg_error};
 
@@ -74,6 +75,8 @@ const FINALS_READ: usize = 4_096;
 /// because its number, its seal time and its W decide the `batch` row and the `ins` of every row.
 #[derive(Debug)]
 pub struct Epoch {
+    /// The number taken in `open_epoch` at the seal (`Writer::take_number`), 0 before it: an open epoch and a cold
+    /// buffer have none (docs/spec/flow.md#epoch-number).
     number: u64,
     /// W, the `w` of its `batch` row: the receive time up to which the producer had sent every live row when the
     /// epoch was sealed (docs/spec/collect.md, terms).
@@ -649,7 +652,6 @@ pub struct Writer {
     waiting: watch::Sender<WantedKeys>,
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
-    next_epoch: u64,
     /// The time of the last `COMMIT_WINDOW` epoch transactions, oldest first: until the answer, or the limit of one
     /// that did not answer in it. They give the limit of the next one (`commit_limit`).
     commits: VecDeque<Duration>,
@@ -812,16 +814,6 @@ impl Writer {
             .map_err(ch_error("read the hosts copies"))?;
         let pg = connection.client().await?;
         let chain = ChainIds::read(&ch, pg, Form::Collect).await?;
-        let last: i64 = pg
-            .query_one("SELECT coalesce(max(epoch), 0) FROM batch", &[])
-            .await
-            .map_err(pg_error("read the last epoch"))?
-            .get(0);
-        // A journal row is an epoch with no `batch` row whose sightings the start of collect still writes: a new epoch
-        // with its number would replace that row before the completion read it.
-        let last = u64::try_from(last)
-            .unwrap_or(0)
-            .max(epoch_journal::max_epoch(pg).await?);
         let pinned: Vec<(RelayId, i64)> = pinned(pg).await?.into_iter().collect();
         Ok(Writer {
             ch,
@@ -836,7 +828,6 @@ impl Writer {
                 limit: EPOCH_ROWS,
             }),
             acked: None,
-            next_epoch: last + 1,
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             repeated: 0,
@@ -874,6 +865,9 @@ impl Writer {
     /// PostgreSQL on the connection of the collect lock, the sightings and samples with their chain ids. A crash inside
     /// leaves the row, and a second run writes the same keys again, which merge. A row that cannot be read (a count
     /// that does not match its bytes) is an error before any write.
+    ///
+    /// At the end it releases the epoch numbers that the earlier process left open: its inserts have ended and its
+    /// journal rows are complete, so no row can land under them (docs/spec/flow.md#epoch-number).
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
         let rows = epoch_journal::read(self.pg.lock().await.client().await?).await?;
@@ -881,6 +875,7 @@ impl Writer {
         for row in rows {
             done.push(self.complete(row).await?);
         }
+        open_epoch::release(self.pg.lock().await.client().await?, BodyWriter::Collect).await?;
         Ok(done)
     }
 
@@ -998,11 +993,6 @@ impl Writer {
         &self.metrics
     }
 
-    /// The number of the next epoch: one above the last `batch` and `epoch_journal` row when the writer opened.
-    pub(crate) fn next_epoch(&self) -> u64 {
-        self.next_epoch
-    }
-
     /// The number of `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`), at each
     /// acknowledgement that changes it, and their limit. Collect reads it beside the chain, as the governor reads
     /// `chain_running`: the value of an acknowledged epoch is there before its `Ack` goes out on the channel of
@@ -1027,13 +1017,35 @@ impl Writer {
         self
     }
 
+    /// Takes the number of `epoch`, sealed and not sent yet, on the connection of the collect lock (`open_epoch::take`).
+    /// Its time is in the chain time of the epoch. An error leaves the epoch with no number: nothing of it was sent, and
+    /// the next take first deletes the row that a lost answer can have left.
+    pub(crate) async fn take_number(&mut self, epoch: &mut Epoch) -> Result<(), Error> {
+        let start = Instant::now();
+        let mut connection = self.pg.lock().await;
+        let pg = connection.client().await?;
+        // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
+        epoch.number = timed(
+            &self.metrics,
+            "open_epoch",
+            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms),
+        )
+        .await
+        .inspect_err(|_| connection.reset())?;
+        self.written = Some(Written {
+            steps: start.elapsed(),
+            ..Written::new(epoch.number)
+        });
+        Ok(())
+    }
+
     /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> events (one
-    /// INSERT per month partition) ->
-    /// sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions -> samples, each step
-    /// acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the marks of the
-    /// skipped locators and the delete of the journal row in one PostgreSQL transaction. A locator insert past its
-    /// deadline, or into a table above its parts limit, is skipped, and its insert day is marked. `Err` means nothing
-    /// was acknowledged: the same epoch can be sent again, and a step that the engine acknowledged is not sent again.
+    /// INSERT per month partition) -> sightings, checks, id_index, tags, by_time and by_author in parallel -> sessions
+    /// -> samples, each step acknowledged before the next; then the `batch` row, the cursors, the repeated rows, the
+    /// marks of the skipped locators and the delete of the journal row and of the open number in one PostgreSQL
+    /// transaction. A locator insert past its deadline, or into a table above its parts limit, is skipped, and its
+    /// insert day is marked. `Err` means nothing was acknowledged: the same epoch can be sent again under its number,
+    /// and a step that the engine acknowledged is not sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let span = tracing::info_span!("epoch", id = epoch.number);
         // On the heap: the steps hold the futures of every insert at once, and a caller holds this one in its own.
@@ -1052,7 +1064,6 @@ impl Writer {
             ];
             if let Some(&(table, rows)) = per_relay.iter().find(|(_, rows)| *rows > 0) {
                 return Err(Error::ProvenanceOffRow {
-                    epoch: epoch.number,
                     table,
                     rows: count(rows),
                 });

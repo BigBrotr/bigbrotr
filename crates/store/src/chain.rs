@@ -1,7 +1,7 @@
 //! The chain: fills an epoch from the rows of collect, seals it after the epoch length, 128 MB of `events` rows or
-//! 1,000,000 rows, commits it with retries, and passes each acknowledgement back. One epoch is in flight; the next fills
-//! meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch). The rows of cold months wait
-//! in `Cold` and join the epochs that it fills. The census has a chain of its own (`census`).
+//! 1,000,000 rows, takes its number, commits it with retries, and passes each acknowledgement back. One epoch is in
+//! flight; the next fills meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch). The
+//! rows of cold months wait in `Cold` and join the epochs that it fills. The census has a chain of its own (`census`).
 
 pub mod census;
 
@@ -150,9 +150,8 @@ pub async fn run(
         ..
     } = writer.inputs.clone();
     let mut cold = Cold::of(&writer);
-    let mut number = writer.next_epoch();
     let provenance = writer.provenance;
-    let mut open = Epoch::new(number, provenance);
+    let mut open = Epoch::new(0, provenance);
     let mut idle = Some(writer);
     let mut chain: Option<InFlight> = None;
     let deadline = |from: i64| from + epoch_ms(*length.borrow());
@@ -171,13 +170,12 @@ pub async fn run(
             let now = clock.now_ms();
             cold.fill(&mut open, now, closed);
             open.seal(now, w_ms);
-            number += 1;
-            let sealed = std::mem::replace(&mut open, Epoch::new(number, provenance));
+            let mut sealed = std::mem::replace(&mut open, Epoch::new(0, provenance));
             // The take: the governor reads the age of the chain from it, which only grows while the chain stalls.
             w.taken.send_replace(Some(sealed.sealed_at()));
             // The epoch ends with its commit: the permits of its rows return with the acknowledgement.
             chain = Some(Box::pin(async move {
-                let ack = commit_until_acked(&mut w, &sealed).await;
+                let ack = commit_until_acked(&mut w, &mut sealed).await;
                 drop(sealed);
                 (w, ack)
             }));
@@ -201,10 +199,10 @@ pub async fn run(
                     // No `neg` sighting and no sample with provenance `off` (docs/spec/collect.md#nip77): a producer that
                     // sends one has a bug, and the chain ends before the row reaches an epoch, as a kill would.
                     Some(Item::Announced { .. }) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { epoch: number, table: "sightings", rows: 1 });
+                        return Err(Error::ProvenanceOffRow { table: "sightings", rows: 1 });
                     }
                     Some(Item::Sample(_)) if provenance == Provenance::Off => {
-                        return Err(Error::ProvenanceOffRow { epoch: number, table: "samples", rows: 1 });
+                        return Err(Error::ProvenanceOffRow { table: "samples", rows: 1 });
                     }
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
@@ -246,10 +244,11 @@ fn epoch_ms(length: Duration) -> i64 {
 }
 
 /// The ack of `epoch`, or `CollectLocked`, `CollectFenced` or `ProvenanceOffRow`: the errors that a retry cannot clear.
-async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error> {
+/// Its number is taken once, from its seal time: each retry of the commit sends the epoch under the same number.
+async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
-        match w.commit(epoch).await {
+        match numbered_commit(w, epoch).await {
             Ok(ack) => return Ok(ack),
             Err(
                 e @ (Error::CollectLocked | Error::CollectFenced | Error::ProvenanceOffRow { .. }),
@@ -263,6 +262,14 @@ async fn commit_until_acked(w: &mut Writer, epoch: &Epoch) -> Result<Ack, Error>
             }
         }
     }
+}
+
+/// One commit of `epoch`, after the take of its number when it has none.
+async fn numbered_commit(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
+    if epoch.number() == 0 {
+        w.take_number(epoch).await?;
+    }
+    w.commit(epoch).await
 }
 
 fn now_ms() -> i64 {

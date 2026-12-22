@@ -1175,7 +1175,7 @@ mod chain {
         run.settle().await;
         assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
         db.grant_insert("events").await;
-        let want = run.last + 1;
+        let want = run.number(due);
         let first = run
             .acks
             .wait_for(|a| a.is_some_and(|a| a.epoch == want))

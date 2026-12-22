@@ -462,8 +462,7 @@ async fn cursor_moves_only_after_ack() {
     }
 }
 
-// Property: `run` commits every item it was sent (copies, an announced id, a session row, a cursor move), in epochs
-// numbered after the last `batch` row, and passes back the acknowledgement of the last one; it returns when the
+// Property: `run` commits every item it was sent (copies, an announced id, a session row, a cursor move), and passes back the acknowledgement of the last one; it returns when the
 // sender closes. Source of truth: the rows in both engines.
 #[tokio::test]
 async fn run_commits_every_item() {
@@ -2225,7 +2224,12 @@ async fn provenance_off_writes_no_sightings() {
     drop(tx);
     chain.await.unwrap().unwrap();
     let last: Ack = ack.borrow().unwrap();
-    assert_eq!(last.epoch, 1, "one epoch: {last:?}");
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    assert_eq!(
+        last.epoch,
+        u64::try_from(SEAL_MS).unwrap(),
+        "the seal time: {last:?}"
+    );
     assert_eq!(last.copies, 2_000);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1_000);
     assert_eq!(
@@ -2269,7 +2273,6 @@ async fn refuses_sighting_when_off() {
             matches!(
                 e,
                 bigbrotr_store::Error::ProvenanceOffRow {
-                    epoch: 1,
                     table: "sightings",
                     rows: 1
                 }
@@ -2288,7 +2291,6 @@ async fn refuses_sighting_when_off() {
         matches!(
             e,
             bigbrotr_store::Error::ProvenanceOffRow {
-                epoch: 1,
                 table: "samples",
                 rows: 1
             }
@@ -2392,7 +2394,6 @@ async fn chain_refuses_per_relay_rows_when_off() {
             matches!(
                 e,
                 bigbrotr_store::Error::ProvenanceOffRow {
-                    epoch: 1,
                     table: t,
                     rows: 1
                 } if t == table

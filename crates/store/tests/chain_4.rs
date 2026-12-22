@@ -21,9 +21,10 @@ mod chain {
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
-    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
+    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Map;
     use bigbrotr_store::pg::rows::wanted;
+    use bigbrotr_store::testkit::Manual;
     use bigbrotr_store::writer::{Hot, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -398,38 +399,67 @@ mod chain {
         pg_count(db, "SELECT count(*) FROM epoch_journal").await
     }
 
-    // Property: a journal row of epoch n with no `batch` row n makes the next writer start above n, also when the
-    // highest `batch` row is below it; with a `batch` row above the journal, above that. Source of truth: the epoch of
-    // the first `Ack` of `chain::run`, and the rows written here.
+    /// The number of the one epoch that `chain::run` of `w` seals at `at`, with a copy of `e` in it.
+    async fn one_epoch(w: Writer, e: &Event, relay: RelayId, at: i64) -> u64 {
+        let w = w.with_inputs(Inputs {
+            clock: std::sync::Arc::new(Manual::new(at)),
+            ..Inputs::default()
+        });
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks));
+        tx.send(Item::Copy(
+            copy(e, relay, 1_796_860_000_000),
+            Seen::New,
+            permit(),
+        ))
+        .await
+        .unwrap();
+        drop(tx);
+        chain.await.unwrap().unwrap();
+        ack.borrow().unwrap().epoch
+    }
+
+    // Property: no epoch of a new writer meets the journal row of a cut epoch n. A writer that seals after n numbers
+    // above n, though the highest `batch` row is below it, and leaves the row. After a clock that went back, the start
+    // of collect completes the row and releases n before the first take: an epoch sealed in the millisecond n then has
+    // that number, the next one in the same millisecond n + 1. Source of truth: the epoch of each `Ack` of
+    // `chain::run`, the clock of the test, and the rows of `batch`, `open_epoch` and `epoch_journal` by SQL.
     #[tokio::test]
     async fn epoch_number_above_journal() {
         let db = TempDb::without_fsync().await;
         let relays = relays(&db, 1).await;
-        let events = synthetic(4);
+        let events = synthetic(6);
         db.writer()
             .await
             .commit(&walk(2, &events[..1], &relays, 1_000))
             .await
             .unwrap();
+        let cut = SEAL_MS - 1;
         let entries: Vec<Journaled> = walked(&events[1..2], &relays).into_iter().collect();
-        put_journal(&db, 9, i32::from(SEAL_DAY), &entries).await;
-        for (want, copy_of) in [(10, &events[2]), (11, &events[3])] {
-            let (tx, rx) = tokio::sync::mpsc::channel(4);
-            let (acks, ack) = tokio::sync::watch::channel(None);
-            let chain = tokio::spawn(bigbrotr_store::chain::run(rx, db.writer().await, acks));
-            tx.send(Item::Copy(
-                copy(copy_of, relays[0], 1_796_860_000_000),
-                Seen::New,
-                permit(),
-            ))
-            .await
-            .unwrap();
-            drop(tx);
-            chain.await.unwrap().unwrap();
-            assert_eq!(ack.borrow().unwrap().epoch, want);
-            // The row of epoch 9 is not touched by the epochs above it.
+        put_journal(&db, cut, i32::from(SEAL_DAY), &entries).await;
+        for (want, copy_of) in [(SEAL_MS, &events[2]), (SEAL_MS + 1, &events[3])] {
+            let number = one_epoch(db.writer().await, copy_of, relays[0], SEAL_MS).await;
+            assert_eq!(number, u64::try_from(want).unwrap());
             assert_eq!(journal(&db).await.len(), 1);
         }
+
+        let db = TempDb::without_fsync().await;
+        let relays = self::relays(&db, 1).await;
+        put_journal(&db, cut, i32::from(SEAL_DAY), &entries).await;
+        db.postgres()
+            .execute("INSERT INTO open_epoch VALUES ($1, 'collect')", &[&cut])
+            .await
+            .unwrap();
+        for (want, copy_of) in [(cut, &events[4]), (cut + 1, &events[5])] {
+            let mut w = db.writer().await;
+            w.complete_journal().await.unwrap();
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+            let number = one_epoch(w, copy_of, relays[0], cut).await;
+            assert_eq!(number, u64::try_from(want).unwrap());
+        }
+        assert_eq!(journal(&db).await.len(), 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 2);
     }
 
     // Property: a large `events` INSERT of the journaled bodies with the chain id of `events`, whose client died while
@@ -1266,7 +1296,8 @@ mod chain {
                 w.close_open_sessions().await.unwrap();
                 open = [None; 3];
                 random_checks(&db, &relays, &sent, &announced, false, &at).await;
-                // As the new writer numbers: after the last `batch` and `epoch_journal` row.
+                // Above the last `batch` and `epoch_journal` row: this writer completes no journal row of the cut epoch,
+                // and no writer commits an epoch of its number.
                 number = u64::try_from(
                     pg_count(
                         &db,

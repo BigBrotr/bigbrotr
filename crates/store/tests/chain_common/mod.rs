@@ -460,12 +460,18 @@ impl Run {
         due.unwrap()
     }
 
+    /// The number of the next epoch when the chain seals it at `at` (docs/spec/flow.md#epoch-number, rule 1): that
+    /// millisecond, or 1 above the last epoch when that is higher.
+    pub(crate) fn number(&self, at: i64) -> u64 {
+        u64::try_from(at).unwrap().max(self.last + 1)
+    }
+
     /// Sets the clock to `at`, at or after the deadline of the open epoch, and waits for its acknowledgement.
     pub(crate) async fn epoch_at(&mut self, at: i64) -> Ack {
         let due = self.deadline().await;
         assert!(at >= due, "{at} before the deadline {due}");
         self.clock.set(at);
-        let want = self.last + 1;
+        let want = self.number(at);
         let ack = *self
             .acks
             .wait_for(|a| a.is_some_and(|a| a.epoch >= want))
