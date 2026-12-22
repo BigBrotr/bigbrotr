@@ -343,6 +343,7 @@ Rules:
 | `bigbrotr.doctor/1` | `bigbrotr doctor` | `data.events`, `data.sightings`, `invariants` | [cli.md#doctor](cli.md#doctor) |
 | `bigbrotr.scrub/1` | `bigbrotr scrub` | `checked`, `bad` (count of bad rows), `bad_id`, `bad_sig`, `bad_ids` | [cli.md#short-commands](cli.md#short-commands) |
 | `bigbrotr.config.check/1` | `bigbrotr config check` | — | [config.md#config-check](config.md#config-check) |
+| `bigbrotr.status.collect/1`, `bigbrotr.status.history/1`, `bigbrotr.status.disk/1`, `bigbrotr.status.relay/1` | `bigbrotr status` with the part | — | [cli.md#status](cli.md#status), "Parts" |
 | `bigbrotr.status.census/1` | `bigbrotr status census` | — | [cli.md#census](cli.md#census) |
 | `bigbrotr.sql/1` | `bigbrotr sql` | — | [cli.md#sql](cli.md#sql) |
 | `bigbrotr.backups/1` | `bigbrotr backup list` (`bigbrotr.backup.list/1` until [#names](#names)) | — | [cli.md#backup](cli.md#backup) |

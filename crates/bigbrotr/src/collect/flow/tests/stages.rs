@@ -236,7 +236,7 @@ async fn lag_gone(role: &mut Role, mut at: SystemTime) -> SystemTime {
 // 100 s after the copy: the p95 of the summary, of the copies acknowledged in the last minute, is 0 there. The gauge of
 // the dedupe map is the ratio of the summary: 1 while no copy needed a read, 0 once the only copy of a known id did.
 // Source of truth: docs/spec/flow.md#metrics (the lag of the stage `record`: received to epoch confirmed, the oldest
-// item, 0 when none waits); docs/spec/cli.md#status ("copies resolved in RAM"); the receive time by SQL
+// item, 0 when none waits); docs/spec/api.md#res-status (`dedupe_hit_share`); the receive time by SQL
 // (`sightings.first_seen`), the time of each tick by hand. Restricted: PostgreSQL refuses the `batch` row of the epoch,
 // then ClickHouse refuses the read of `events` to the user `collect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -405,9 +405,9 @@ async fn in_the_row() {
 }
 
 // stages::copies_against_replay. Property: with a dedupe map that holds every id, as the start of collect loads it,
-// each copy that 20 relays serve is answered in RAM: `dedupe_hit_share` is 1.0, no copy is new, and the copies of the
-// tally are the copies that the relays served. Source of truth: the served log of the replay relays, one line per copy
-// sent; docs/spec/cli.md#status ("copies resolved in RAM": the copies of known ids that the map answered without a read
+// each copy that 20 relays serve is answered by the map: `dedupe_hit_share` is 1.0, no copy is new, and the copies of
+// the tally are the copies that the relays served. Source of truth: the served log of the replay relays, one line per
+// copy sent; docs/spec/api.md#res-status (`dedupe_hit_share`: the received events that the map answered without a read
 // of the engine); the map loaded by `load_map` from the bodies that a first collect wrote. Race: 20 relays send the
 // same ids at once. Restricted: the stage reads as the SQL user `collect`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
