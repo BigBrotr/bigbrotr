@@ -23,7 +23,7 @@
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): a run holds the schema lock in shared mode
 //! on a connection named `bigbrotr census`, and reads the announcement of a `migrate` on it at each governor tick. A
 //! live announcement pauses the run: it stops as at a stop, the chain commits the last closed round, the lock goes,
-//! and the census writes nothing until the announcement is gone; then it takes the lock again as at its start and
+//! and the census stores nothing until the announcement is gone; then it takes the lock again as at its start and
 //! goes on with its rounds.
 
 use std::future::Future;
@@ -38,6 +38,7 @@ use bigbrotr_store::chain::{self, Clock};
 use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::writer::{CensusEpoch, CheckRow, Round, RoundRow};
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -45,7 +46,7 @@ use crate::Error;
 use crate::catch_all::Tester;
 use crate::checks::{Checked, Checks, Net, system_time};
 use crate::metrics::CensusMetrics;
-use crate::validate;
+use crate::{status, validate};
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
 pub const SLICE_MS: i64 = 300_000;
@@ -138,18 +139,25 @@ pub async fn rounds<R: Resolve + Sync>(
     }
 }
 
-/// The census lock of a database, the schema lock in shared mode, and the number of the first round of the run that
-/// holds them.
+/// The census lock of a database, the schema lock in shared mode, and of the run that holds them the number of its
+/// first round and the counts that it read last.
 pub struct Held {
     lock: CensusLock,
     schema: SchemaLock,
     first: u32,
+    fields: watch::Sender<Map<String, Value>>,
 }
 
 impl Held {
     /// The number of the first round of the run: one above the last round of the database.
     pub fn first(&self) -> u32 {
         self.first
+    }
+
+    /// The `fields` of the `role_status` row of the census (`status::role_fields`) as the run read them last: at its
+    /// start and after each stored epoch, with `bb_census_relays`. Empty until the first read of the run has ended.
+    pub fn fields(&self) -> watch::Receiver<Map<String, Value>> {
+        self.fields.subscribe()
     }
 
     /// The census epoch of `rows`, the checks of `round`: the copies of each relay that they cite and of its host,
@@ -201,6 +209,7 @@ pub async fn start(store: &Store, clock: &dyn Clock) -> Result<Held, bigbrotr_st
         schema,
         // u32 rounds of 5 min last 40,000 years.
         first: last.saturating_add(1),
+        fields: watch::Sender::new(Map::new()),
     })
 }
 
@@ -240,11 +249,12 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 }
 
 /// Runs the rounds of `held` on `clock` until `stop` resolves, with the checks of each round on `net`, through a census
-/// chain on the writer of `store`, and sets the census metrics: the registry counts from a read at the start and one
-/// after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no timer: an epoch
-/// stored while a read still runs drops that read for a new one. `listed` is the list of `[collect] relays`, read at
-/// the start of the run (docs/spec/census.md#scope): the run enters its URLs into the registry before the first round
-/// (`enter`; `Err(Store)` when one is not entered), the rounds check only its relays, and the candidates wait. With
+/// chain on the writer of `store`, and sets the census metrics and `Held::fields`: the registry counts from a read at
+/// the start and one after each stored epoch. A read runs beside the rounds, which never wait for it, and it has no
+/// timer: an epoch stored while a read still runs drops that read for a new one. `listed` is the list of `[collect]
+/// relays`, read at the start of the run (docs/spec/census.md#scope): the run enters its URLs into the registry before
+/// the first round (`enter`; `Err(Store)` when one is not entered), the rounds check only its relays, and the
+/// candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
 /// stored epoch once the passes before have ended. After the stop the chain commits the last closed round, then the run
@@ -303,13 +313,16 @@ pub async fn run<R: Resolve + Sync>(
             return Ok(());
         }
         let Held {
-            lock, schema: hold, ..
+            lock,
+            schema: hold,
+            fields,
+            ..
         } = held;
         if let Err(e) = hold.release().await {
             tracing::warn!(error = %e, "the schema lock ended with its connection");
         }
         tracing::warn!(
-            "the census pauses for a migration: its last closed round is committed, and it writes nothing until the \
+            "the census pauses for a migration: its last closed round is committed, and it stores nothing until the \
              announcement is gone"
         );
         let hold = tokio::select! {
@@ -323,6 +336,7 @@ pub async fn run<R: Resolve + Sync>(
             lock,
             schema: hold,
             first: last.saturating_add(1),
+            fields,
         };
         tracing::info!(
             round = held.first,
@@ -363,7 +377,7 @@ async fn stretch<R: Resolve + Sync>(
     let mut chain = Chain(tokio::spawn(chain::census::run(rows_rx, writer, acks)));
     let until_end = async {
         let looped = rounds(store, held, checks, clock, &rows, metrics, stop);
-        let read = counts(store, metrics);
+        let read = counts(store, clock, metrics, &held.fields);
         let pass = passes(store, &held.lock, tester, clock);
         tokio::pin!(looped, read, pass);
         let mut reading = true;
@@ -374,7 +388,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
                 Ok(()) = acked.changed() => {
-                    read.set(counts(store, metrics));
+                    read.set(counts(store, clock, metrics, &held.fields));
                     reading = true;
                     if validate && !passing {
                         pass.set(passes(store, &held.lock, tester, clock));
@@ -465,11 +479,23 @@ async fn passes<R: Resolve + Sync>(
     }
 }
 
-/// Reads the registry counts into `bb_census_relays`. A read that fails keeps the last counts: the metric waits for
-/// the read after the next stored epoch.
-async fn counts(store: &Store, metrics: &CensusMetrics) {
-    match store.census_status().await {
-        Ok(status) => metrics.set_relays(&status.relays),
+/// Reads the registry counts into `bb_census_relays` and the fields of the `role_status` row into `fields`. A read
+/// that fails keeps the last ones: both wait for the read after the next stored epoch.
+async fn counts(
+    store: &Store,
+    clock: &dyn Clock,
+    metrics: &CensusMetrics,
+    fields: &watch::Sender<Map<String, Value>>,
+) {
+    let read = async {
+        let read = store.census_status().await?;
+        metrics.set_relays(&read.relays);
+        status::role_fields(store, read.last_check_ms, clock.now_ms()).await
+    };
+    match read.await {
+        Ok(read) => {
+            fields.send_replace(read);
+        }
         Err(e) => tracing::warn!(error = %e, "the registry counts are not read"),
     }
 }

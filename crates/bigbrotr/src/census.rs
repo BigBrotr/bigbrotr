@@ -1,11 +1,13 @@
 //! The census role, `census status` and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#census):
 //! the file of `-c`, the engines of the environment, the census lock, the dialer of the role, the seed list, the
-//! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the document and the readiness
-//! rule are `bigbrotr_census::status`.
+//! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
+//! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
+
+mod heartbeat;
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::{CensusCmd, cycle, status};
@@ -16,12 +18,14 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::{Error, Store, engine_hosts};
+use tokio::sync::oneshot;
 
 use crate::cli::{Failure, Global, Out, Role};
 use crate::collect::{Resolver, Signals, Stopped, engine_addresses, no_address};
 use crate::config::Relays;
 use crate::config::seeds::Seeds;
 use crate::date::now_ms;
+use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census` or `bigbrotr census status`.
 pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
@@ -37,7 +41,8 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
-/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope).
+/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). Its
+/// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
 fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     // `config check` refuses a file with no seed list, and its lines are canonical: a file that passed has them all.
@@ -67,9 +72,15 @@ fn role(global: &Global, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await?;
         let held = cycle::start(&store, &Wall).await?;
         let coordination = Coordination::connect(&pg).await?;
-        Ok::<_, Error>((store, held, coordination))
+        let heartbeat = Heartbeat {
+            coordination: Coordination::connect(&pg).await?,
+            since: SystemTime::now(),
+            fields: held.fields(),
+            wait: WRITE_WAIT,
+        };
+        Ok::<_, Error>((store, held, coordination, heartbeat))
     });
-    let (store, held, coordination) = match started {
+    let (store, held, coordination, heartbeat) = match started {
         Ok(started) => started,
         Err(e @ Error::CensusLocked) => {
             out.line(&format!("error: {e}"));
@@ -103,6 +114,9 @@ fn role(global: &Global, out: &Out) -> u8 {
                 coordination,
                 derived.census_gap,
             );
+            let (clean, stopped) = oneshot::channel();
+            let heartbeat =
+                tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
             match held.seed(&list, env!("CARGO_PKG_VERSION"), now_ms()).await {
                 Ok(entered) => tracing::info!(entered, "the seed list is read"),
                 Err(e) => return ended_with(&e, out),
@@ -129,6 +143,11 @@ fn role(global: &Global, out: &Out) -> u8 {
                 stop,
             )
             .await;
+            if ended.is_ok() {
+                // `stopped` is the last write of the run. A run that failed drops `clean`: it writes none.
+                let _ = clean.send(());
+                let _ = heartbeat.await;
+            }
             match (ended, how) {
                 (Ok(()), Some(Stopped::Interrupt)) => 130,
                 (Ok(()), _) => {

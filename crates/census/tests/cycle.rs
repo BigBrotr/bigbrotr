@@ -28,6 +28,7 @@ use bigbrotr_store::migrations::{
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::CensusEpoch;
 use prometheus_client::registry::Registry;
+use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -109,6 +110,7 @@ impl Loop {
 /// store with the reads of their rounds.
 struct Run {
     first: u32,
+    fields: watch::Receiver<Map<String, Value>>,
     metrics: CensusMetrics,
     ticks: mpsc::Sender<SystemTime>,
     stop: oneshot::Sender<()>,
@@ -151,7 +153,7 @@ impl Run {
     ) -> Run {
         let store = db.store_as("census").await;
         let held = cycle::start(&store, clock).await.unwrap();
-        let first = held.first();
+        let (first, fields) = (held.first(), held.fields());
         let (stop, stopped) = oneshot::channel();
         let (ticks, ticked) = mpsc::channel(1);
         let (run, of_run) = (clock.clone(), metrics.clone());
@@ -174,6 +176,7 @@ impl Run {
         });
         Run {
             first,
+            fields,
             metrics,
             ticks,
             stop,
@@ -549,6 +552,188 @@ async fn relay_counts_follow_the_registry() {
     series(&registry, 2).await;
     assert_eq!(rounds(&db).await.len(), 1);
     assert_eq!(relay_series(&registry), registry_counts(&db).await);
+    run.stop().await.unwrap();
+}
+
+/// The `active` relays of `relay` by the words of `roles.census.relays` at T0, the import pseudo relays left out
+/// (docs/spec/data.md#import: no relay evidence): the health word, or `refusing` when the run of refused rounds is
+/// 7 days or more (docs/spec/census.md#refusals). Then the addresses and the CDN addresses that the test knows.
+async fn role_relays(db: &TempDb, addresses: u32, cdn: u32) -> Value {
+    let row = db
+        .postgres()
+        .query_one(
+            "WITH active AS (SELECT CASE WHEN s.refused_since <= to_timestamp($1::bigint / 1000) - interval '7 days' \
+               THEN 'refusing' ELSE r.health END AS word \
+               FROM relay r LEFT JOIN relay_status s ON s.relay = r.id \
+               WHERE r.state = 'active' AND r.network <> 'import') \
+             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'flaky'), \
+               count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
+               count(*) FILTER (WHERE word = 'refusing') FROM active",
+            &[&T0],
+        )
+        .await
+        .unwrap();
+    let n = |i: usize| row.get::<_, i64>(i);
+    json!({"up": n(0), "flaky": n(1), "down": n(2), "unknown": n(3), "refusing": n(4),
+           "addresses": addresses, "addresses_cdn": cdn})
+}
+
+/// The next fields of the `role_status` row that a run reads; a read that never comes fails the test at `DEADLINE`.
+async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value {
+    tokio::time::timeout(DEADLINE, fields.changed())
+        .await
+        .unwrap_or_else(|_| panic!("the run read no fields in {DEADLINE:?}"))
+        .unwrap();
+    Value::Object(fields.borrow_and_update().clone())
+}
+
+// Property: a run reads the fields of `roles.census` at its start and again after a stored round, each time equal to
+// the SQL of this test over the registry: the `active` relays by health, a relay that refuses for 7 days or more in
+// `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
+// with the CDN apart, and the newest check. No relay of another state and no import pseudo relay counts. An empty
+// registry gives 0 in each count and no check, which is a value that was read; before the first read the fields are
+// empty. With the keys that the row has as columns they are `roles.census` of the document. Source of truth:
+// docs/spec/api.md#res-status (`roles.census`), docs/spec/census.md#refusals (the table) and #reading (addresses);
+// the SQL of `role_relays`, and the addresses and times written here.
+#[tokio::test]
+async fn role_fields_equal_the_registry() {
+    let db = TempDb::new().await;
+    let mut run = Run::start(&db, &Manual::new(T0)).await;
+    assert_eq!(
+        next_fields(&mut run.fields).await,
+        json!({"last_check_ms": null, "relays": role_relays(&db, 0, 0).await})
+    );
+    run.stop().await.unwrap();
+    key_free(&db).await;
+
+    let clock = Manual::new(T0);
+    let pg = db.postgres();
+    let mut ids = Vec::new();
+    for (name, state, health) in [
+        ("up1", "active", "up"),
+        ("up2", "active", "up"),
+        ("flaky", "active", "flaky"),
+        ("down", "active", "down"),
+        ("new", "active", "unknown"),
+        ("week", "active", "up"),
+        ("days", "active", "up"),
+        ("dormant", "dormant", "down"),
+        ("blocked", "blocked", "up"),
+        ("alias", "alias", "up"),
+    ] {
+        ids.push(
+            relay(&db, &format!("wss://{name}.test"), state, health)
+                .await
+                .0,
+        );
+    }
+    pg.batch_execute(
+        "INSERT INTO relay (url, norm_version, network, state, health, state_at, discovered_at, discovered_source) \
+         VALUES ('import:lab', 1, 'import', 'active', 'unknown', now(), now(), 'import')",
+    )
+    .await
+    .unwrap();
+    // `week` refuses since 7 days to the ms, `days` since one ms less.
+    for (relay, since) in [
+        (ids[5], T0 - 7 * 1_440 * MIN),
+        (ids[6], T0 - 7 * 1_440 * MIN + 1),
+    ] {
+        pg.execute(
+            "INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+             VALUES ($1, now(), 'refused', 1, to_timestamp($2::bigint / 1000.0))",
+            &[&i32::try_from(relay).unwrap(), &since],
+        )
+        .await
+        .unwrap();
+    }
+    // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `flaky` on a CDN
+    // address, `week` on a second one, `dormant` on an address of its own. `down` reached none.
+    let ch = db.clickhouse();
+    ch.query("INSERT INTO hosts (id, name, network) SELECT ?, 'h.test', 'clearnet'")
+        .bind(1_u32)
+        .execute()
+        .await
+        .unwrap();
+    for (i, at, ip, cdn, status) in [
+        (0, T0 - 9 * MIN, "'203.0.113.9'", "", "ok"),
+        (0, T0 - 5 * MIN, "'203.0.113.1'", "", "ok"),
+        (1, T0 - 5 * MIN, "'203.0.113.1'", "", "ok"),
+        (2, T0 - 5 * MIN, "'203.0.113.2'", "testcdn", "ok"),
+        (3, T0 - 5 * MIN, "NULL", "", "fail"),
+        (5, T0 - 5 * MIN, "'203.0.113.3'", "", "ok"),
+        (7, T0 - 5 * MIN, "'203.0.113.4'", "", "ok"),
+    ] {
+        ch.query(&format!(
+            "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, reason, ip, cdn) \
+             SELECT 'open', 1, ?, fromUnixTimestamp64Milli(?), 0, 1, 1, 1, '{status}', '', \
+               toIPv6OrNull({ip}), '{cdn}'"
+        ))
+        .bind(ids[i])
+        .bind(at)
+        .execute()
+        .await
+        .unwrap();
+    }
+    let checked = |at: i64| {
+        ch.query(
+            "INSERT INTO relay_latest (host, relay, type, port, at, status, reason, health) \
+             SELECT 1, ?, 'open', 0, fromUnixTimestamp64Milli(?), 'ok', '', 'up'",
+        )
+        .bind(ids[0])
+        .bind(at)
+        .execute()
+    };
+    checked(T0 - 5 * MIN).await.unwrap();
+
+    let mut run = Run::listed(
+        &db,
+        &clock,
+        CensusMetrics::default(),
+        Fixed::default(),
+        Vec::new(),
+    )
+    .await;
+    // The task of the run has not run yet: this test has one thread.
+    assert!(run.fields.borrow().is_empty());
+    let read = next_fields(&mut run.fields).await;
+    let relays = role_relays(&db, 2, 1).await;
+    assert_eq!(
+        relays,
+        json!({"up": 3, "flaky": 1, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
+    );
+    assert_eq!(
+        read,
+        json!({"last_check_ms": T0 - 5 * MIN, "relays": relays})
+    );
+    let mut role = read;
+    for (key, value) in [
+        ("state", json!("running")),
+        ("since_ms", json!(T0)),
+        ("heartbeat_age_s", json!(0)),
+    ] {
+        role[key] = value;
+    }
+    let doc: bigbrotr_core::doc::CensusStatus = serde_json::from_value(role.clone()).unwrap();
+    assert_eq!(serde_json::to_value(doc).unwrap(), role);
+
+    // A user blocks a relay, one goes down and one comes back between two rounds.
+    open_until(&clock, T0 + SLICE_MS).await;
+    pg.batch_execute(
+        "UPDATE relay SET state = 'blocked' WHERE url = 'wss://up2.test'; \
+         UPDATE relay SET health = 'down' WHERE url = 'wss://up1.test'; \
+         UPDATE relay_status SET refused_since = NULL",
+    )
+    .await
+    .unwrap();
+    checked(T0 + MIN).await.unwrap();
+    close_at(&clock, T0 + SLICE_MS, T0 + 2 * SLICE_MS).await;
+    let read = next_fields(&mut run.fields).await;
+    let relays = role_relays(&db, 2, 1).await;
+    assert_eq!(
+        relays,
+        json!({"up": 2, "flaky": 1, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
+    );
+    assert_eq!(read, json!({"last_check_ms": T0 + MIN, "relays": relays}));
     run.stop().await.unwrap();
 }
 
