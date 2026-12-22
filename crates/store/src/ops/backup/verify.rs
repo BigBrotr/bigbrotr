@@ -1,8 +1,9 @@
 //! `bigbrotr backup verify` (docs/spec/deploy.md#backup-verify, docs/spec/cli.md#backup): under the job lock `backup`,
 //! one partition of a backup restored with its chain of pieces into the scratch database `<record>_verify`, counted,
 //! checked file by file and on a sample of ids and signatures, proven in `backup_proof`, and dropped; then the
-//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted. The space it takes is
-//! one partition, never the whole backup, and it starts only with that room above the history guard.
+//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted, and its config files
+//! looked up at the target. The space it takes is one partition, never the whole backup, and it starts only with that
+//! room above the history guard.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -60,12 +61,15 @@ pub enum Scope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerifyDoc {
     pub format: VerifyFormat,
-    /// Every proof of this run passed.
+    /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
     /// The backup id.
     pub backup: String,
     pub partitions: Vec<PartitionProof>,
     pub postgres: Vec<PostgresProof>,
+    /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
+    /// restores without them, the settings do not.
+    pub config_missing: Vec<String>,
     /// The verify cycle after this run: its number, the partitions of the backup proven in it, and all of them.
     pub cycle: u32,
     pub cycle_done: u64,
@@ -249,6 +253,7 @@ async fn verify(
         backup: m.id.clone(),
         partitions: Vec::new(),
         postgres: Vec::new(),
+        config_missing: Vec::new(),
         cycle: 0,
         cycle_done: 0,
         cycle_total: 0,
@@ -279,7 +284,16 @@ async fn verify(
         doc.partitions.push(proof);
     }
     doc.postgres = postgres(lock.pg(), target, m).await?;
-    doc.ok &= doc.postgres.iter().all(|p| p.ok);
+    for rel in &m.config {
+        if target
+            .get(&format!("backups/{}/{rel}", m.id))
+            .await?
+            .is_none()
+        {
+            doc.config_missing.push(rel.clone());
+        }
+    }
+    doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
     cycle(lock.pg(), m, &mut doc).await?;
     Ok(Ended::Done(doc))
 }
@@ -643,7 +657,7 @@ async fn postgres(
         .await
         .map_err(pg_error("begin the PostgreSQL proof"))?;
     let loaded = async {
-        let live = scratch_schema(pg, m, PG_SCRATCH).await?;
+        let live = scratch_schema(pg, m.schema.postgres, PG_SCRATCH).await?;
         copy_files(pg, &live, &files).await
     }
     .await;
@@ -682,12 +696,12 @@ async fn postgres(
     Ok(out)
 }
 
-/// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to the version of `m`, and the
+/// Inside an open transaction: the schema `schema` made by the PostgreSQL migrations up to `version`, and the
 /// search path set to it for the rest of the transaction. Returns the schema of the store, whose tables give the form
 /// of a table that no migration makes (the ledger).
 async fn scratch_schema(
     pg: &tokio_postgres::Client,
-    m: &Manifest,
+    version: u32,
     schema: &str,
 ) -> Result<String, Error> {
     let at = || pg_error("make the scratch schema");
@@ -703,7 +717,7 @@ async fn scratch_schema(
     .map_err(at())?;
     for mig in migrations::list(Engine::Postgres)
         .iter()
-        .filter(|mig| mig.version <= m.schema.postgres)
+        .filter(|mig| mig.version <= version)
     {
         pg.batch_execute(mig.parts().0).await.map_err(at())?;
     }
@@ -879,11 +893,20 @@ impl VerifyDoc {
                 p.detail.as_deref().unwrap_or_default()
             ));
         }
+        for rel in &self.config_missing {
+            s.push_str(&format!(
+                "config       {rel} is missing at the target {}\n",
+                marks.of(false)
+            ));
+        }
+        let record = self.partitions.iter().all(|p| p.ok) && self.postgres.iter().all(|p| p.ok);
         s.push_str(&format!(
             "{} {} · scratch dropped · cycle {} of {} partitions\n",
             marks.of(self.ok),
             if self.ok {
                 "restorable"
+            } else if record {
+                "the record is restorable, its config files are not: the next backup run copies them again"
             } else {
                 "not restorable: the next backup run starts a new base"
             },
@@ -896,8 +919,42 @@ impl VerifyDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{Wait, fits, room_on};
+    use super::{PG_SCRATCH, Wait, fits, room_on, scratch_schema};
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
+    use crate::testkit::TempDb;
+
+    // Property (docs/spec/deploy.md#upgrade): in the scratch schema of the PostgreSQL proof only the trigger
+    // `batch_fence` is off; every other trigger of the schema acts on the copy as on the live tables. Source of truth:
+    // `pg_trigger` of the live schema of the same database, which `migrate` made, less that one name.
+    #[tokio::test]
+    async fn only_the_fence_is_off_in_the_scratch_schema() {
+        let db = TempDb::new().await;
+        let pg = db.postgres();
+        let triggers = async |schema: &str| -> Vec<(String, bool)> {
+            pg.query(
+                "SELECT c.relname || '.' || t.tgname, t.tgenabled <> 'D' FROM pg_trigger t \
+                 JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND NOT t.tgisinternal ORDER BY 1",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect()
+        };
+        pg.batch_execute("BEGIN").await.unwrap();
+        let live = scratch_schema(pg, u32::MAX, PG_SCRATCH).await.unwrap();
+        let mut want = triggers(&live).await;
+        assert!(want.iter().all(|(_, on)| *on), "{want:?}");
+        let fence = want
+            .iter_mut()
+            .find(|(name, _)| name == "batch.batch_fence")
+            .unwrap();
+        fence.1 = false;
+        assert_eq!(triggers(PG_SCRATCH).await, want);
+        pg.batch_execute("ROLLBACK").await.unwrap();
+    }
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never

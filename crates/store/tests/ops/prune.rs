@@ -1433,7 +1433,7 @@ async fn waits_for_a_killed_insert() {
         async move {
             ch.query(
                 "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(12000) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0",
             )
             .bind(nov)

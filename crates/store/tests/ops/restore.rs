@@ -21,6 +21,7 @@ use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::Parser;
 
 use super::backup::{DEC, NOV, clean, credentials_file, manifest, plan, start, target, target_url};
+use super::governor::with_go_ahead;
 use super::record;
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
@@ -823,6 +824,73 @@ async fn unwritable_config_stops_before_the_engines() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
+    clean(&target).await;
+}
+
+// Property (hostile): a backup whose `config/bigbrotr.toml` is gone at the target restores all the same: `ok`, each
+// partition holds the rows of the manifest, `config` is `null`, the text says to write the file by hand, and no
+// `bigbrotr.toml.restored` is written. `backup verify` of the same backup names the file before: exit 3, with the
+// partition of the step and each PostgreSQL file proven, and `ok` once the file is back. Source of truth: the object
+// deleted here at the target, the manifest, which still names it, and count() on B.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_config_file_stops_no_restore() {
+    let a = seeded().await;
+    let collect = a.store().collect_lock().await.unwrap();
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let m = manifest(&target, &backup.id).await;
+    assert_eq!(m.config, ["config/bigbrotr.toml"]);
+    let path = format!("backups/{}/config/bigbrotr.toml", backup.id);
+    let file = target.get(&path).await.unwrap().unwrap();
+    target.delete(&path).await.unwrap();
+
+    let v = Verify {
+        disk_free_min: DiskFreeMin::Bytes(1),
+        lock_wait: Duration::from_secs(5),
+        sample: SAMPLE,
+    };
+    let proof = async || {
+        let ended = with_go_ahead(
+            &a,
+            &collect,
+            verify::run(a.store(), &target, Some(&backup.id), Scope::Next, &v),
+        );
+        ended.await.unwrap().into_doc().unwrap()
+    };
+    let doc = proof().await;
+    assert_eq!(doc.config_missing, ["config/bigbrotr.toml"]);
+    assert!(
+        doc.partitions.iter().all(|p| p.ok) && doc.postgres.iter().all(|p| p.ok),
+        "{doc:?}"
+    );
+    let text = doc.render(Marks::PIPE);
+    assert!(
+        text.contains("config/bigbrotr.toml is missing at the target"),
+        "{text}"
+    );
+    assert!(text.contains("the record is restorable"), "{text}");
+    let report = OpsReport::Backup(backup::Report::Verify(doc));
+    assert_eq!(report.exit_code(), 3, "{report:?}");
+
+    let b = TempDb::unmigrated().await;
+    let (secrets, out) = (
+        Folder::new(&format!("{}_secrets", b.name())),
+        Folder::new(&format!("{}_out", b.name())),
+    );
+    let user = User::new(&b, &secrets);
+    let users = [user.name.as_str()];
+    let toml = out.0.join("bigbrotr.toml.restored");
+    let doc = restore_into(&b, &target, &plan_of(&backup.id, &secrets, &users, &toml)).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(doc.config, None);
+    let text = doc.render(Marks::PIPE);
+    assert!(text.contains("write bigbrotr.toml by hand"), "{text}");
+    assert!(!toml.exists());
+    assert_eq!(counts(&b, &m).await, want(&m));
+
+    target.put(&path, file).await.unwrap();
+    let doc = proof().await;
+    assert!(doc.ok && doc.config_missing.is_empty(), "{doc:?}");
     clean(&target).await;
 }
 

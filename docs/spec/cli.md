@@ -1141,7 +1141,7 @@ Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flig
 <a id="backup"></a>
 ## backup and restore
 
-The mechanism (target, manifest, pieces, retention, the daily verify step) is in [deploy.md#backup](deploy.md#backup); the new-host and rollback steps are in [deploy.md#restore](deploy.md#restore). A backup id is its UTC start time to the minute (`2027-05-16T0911Z`); a tag (`pre-0.5.0`) can stand for the id.
+The mechanism (target, manifest, pieces, retention, the daily verify step) is in [deploy.md#backup](deploy.md#backup); the new-host and rollback steps are in [deploy.md#restore](deploy.md#restore). A backup id is its UTC start time to the minute (`2027-05-16T0911Z`); a tag (`pre-0.5.0`) can stand for the id, and of two backups with one tag it names the newer.
 
 ```
 $ ./bigbrotr backup run
@@ -1171,7 +1171,7 @@ $ ./bigbrotr backup list --json
 
 `backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `elapsed_s`.
 
-`backup verify` runs the next daily step now; `backup verify <id> --all` proves every partition of that backup one at a time, in the space of one partition, and exits 3 when a count differs. A step that fails marks the chain of that partition bad and raises the alert `BackupVerifyFailed` ([flow.md#alerts](flow.md#alerts)); the next backup starts a new base for that partition, and `bigbrotr backup run` does it now ([deploy.md#backup-verify](deploy.md#backup-verify)). A step that would bring free space below the history guard waits and says how much space it needs. `backup run` refuses a `file://` target on the same file system as the ClickHouse data (exit 2).
+`backup verify` runs the next daily step now; `backup verify <id> --all` proves every partition of that backup one at a time, in the space of one partition, and exits 3 when a count differs or a config file of the backup is missing at the target. A step that fails marks the chain of that partition bad and raises the alert `BackupVerifyFailed` ([flow.md#alerts](flow.md#alerts)); the next backup starts a new base for that partition, and `bigbrotr backup run` does it now ([deploy.md#backup-verify](deploy.md#backup-verify)). A step that would bring free space below the history guard waits and says how much space it needs. `backup run` refuses a `file://` target on the same file system as the ClickHouse data (exit 2).
 
 Every command that writes or deletes at the target (`backup run`, `backup verify`, `restore`, the backup of `upgrade`) holds the PostgreSQL job lock `backup`, as maintain's daily jobs do. A command waits at most 60 s (start value) for it, then exits 1:
 

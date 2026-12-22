@@ -185,7 +185,7 @@ pub struct RestoreDoc {
     pub orphans_removed: u64,
     /// The insert days at and after the cut marked for the locators.
     pub days_marked: u64,
-    /// The path of `bigbrotr.toml.restored`; `null` when the backup holds no `bigbrotr.toml`.
+    /// The path of `bigbrotr.toml.restored`; `null` when the target holds no `bigbrotr.toml` of the backup.
     pub config: Option<String>,
 }
 
@@ -279,23 +279,22 @@ async fn restore(
     })
 }
 
-/// Writes the `bigbrotr.toml` of the backup to `out` and returns its path; `None` when the backup holds none. It goes
-/// before the first write into the engines: a folder that does not take the file, or a target that lost it, stops the
-/// restore while they are empty, so the same command runs again. A restore that fails later leaves the file, and the
-/// next one writes it again.
+/// Writes the `bigbrotr.toml` of the backup to `out` and returns its path; `None` when the target holds none. It goes
+/// before the first write into the engines: a folder that does not take the file stops the restore while they are
+/// empty, so the same command runs again. A file that the target lost stops nothing, since the record is whole without
+/// it and no other run would find it. A restore that fails later leaves the file, and the next one writes it again.
 async fn write_config(target: &Target, m: &Manifest, out: &Path) -> Result<Option<String>, Error> {
     let Some(rel) = m.config.iter().find(|c| *c == "config/bigbrotr.toml") else {
         return Ok(None);
     };
-    let bytes = target
-        .get(&format!("backups/{}/{rel}", m.id))
-        .await?
-        .ok_or_else(|| {
-            failed(format!(
-                "backups/{}/{rel} is named by the manifest and missing; nothing was restored",
-                m.id
-            ))
-        })?;
+    let path = format!("backups/{}/{rel}", m.id);
+    let Some(bytes) = target.get(&path).await? else {
+        tracing::warn!(
+            "{path} is named by the manifest and missing at the target: the restore goes on without it; write \
+             bigbrotr.toml by hand"
+        );
+        return Ok(None);
+    };
     std::fs::write(out, bytes).map_err(|e| {
         let reason = format!("{} cannot be written: {e}", out.display());
         // Space can come back by itself: exit 1. A folder of another user cannot: exit 2 (docs/spec/cli.md#exit-codes).
@@ -674,7 +673,10 @@ impl RestoreDoc {
                     "config     wrote {path} (the file of the backup); compare, then: mv {path} bigbrotr.toml"
                 );
             }
-            None => s.push_str("config     the backup holds no bigbrotr.toml\n"),
+            None => s.push_str(
+                "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
+                 config env\n",
+            ),
         }
         let _ = writeln!(
             s,

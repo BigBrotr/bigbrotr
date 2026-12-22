@@ -2578,8 +2578,8 @@ fn hold(
 // built from the token read by SQL, `system.processes` and `system.query_log` as the admin user, and `truth` after it
 // ended. The insert reads blocks of 5 rows in one thread and keeps rows only in the first two: the engine writes a
 // block when the next block with rows comes, so the first 5 rows land at once, the next 5 wait, and the empty blocks
-// keep the insert running (0.05 s of engine time each, 120 s in all, so a failed test ends) until the test stops it,
-// which drops the waiting 5.
+// keep the insert running (0.05 s of engine time each, 1,800 s in all, as long as `within` waits, so only the test ends
+// it) until the test stops it, which drops the waiting 5.
 #[tokio::test]
 async fn waits_for_a_running_chain_insert() {
     let db = TempDb::new().await;
@@ -2591,7 +2591,7 @@ async fn waits_for_a_running_chain_insert() {
             ch.query(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                  SELECT 1, SHA256('author'), 1700000000 + number, SHA256(toString(number)), \
-                 toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(12000) \
+                 toFixedString('', 64), [], '', 0, 'meta', 20796 FROM numbers(180000) \
                  WHERE number < 10 OR sleepEachRow(0.01) != 0",
             )
             .with_setting("query_id", id)
