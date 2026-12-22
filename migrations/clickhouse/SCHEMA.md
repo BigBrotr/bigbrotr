@@ -348,6 +348,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | unserved | Array(String) | neg: the first 100 unserved ids, lower-case hex. |
 | tls | Enum8('none' = 0, 'verified' = 1) | ws, or wss with a valid chain. |
 | status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'no_credit' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
+| compared | Nullable(UInt64) | neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none. |
 | missing_known | UInt64 | req: known ids of the walked stretches that the walk did not return. |
 
 ## bb.sighting

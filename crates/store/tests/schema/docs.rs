@@ -138,7 +138,7 @@ async fn reader_reads_what_admin_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
-    assert_eq!(read.len(), 16);
+    assert_eq!(read.len(), 17);
     let event = read.iter().find(|v| v.name == "event").unwrap();
     assert!(
         event.comment.contains("one id is bb.event_by_id."),
@@ -198,7 +198,7 @@ async fn declared_columns_equal_system_columns() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     for (name, create) in rows {
         let listed: Vec<(String, String, String)> = db
             .clickhouse()

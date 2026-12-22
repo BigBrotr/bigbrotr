@@ -1071,6 +1071,7 @@ CREATE OR REPLACE VIEW bb.session (
   status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                       'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                       'no_credit' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
+  compared      Nullable(UInt64)                COMMENT 'neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none.',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
 SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,
@@ -1079,7 +1080,7 @@ SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.meth
        if(s.method = 'neg', s.remote_ids, NULL) AS remote_ids, s.bytes AS bytes, s.messages AS messages,
        s.pages AS pages,
        CAST(s.rejected, 'Map(String, UInt32)') AS rejected, arrayMap(x -> lower(hex(x)), s.unserved) AS unserved,
-       s.tls AS tls, s.status AS status, s.missing_known AS missing_known
+       s.tls AS tls, s.status AS status, nullIf(s.compared, 0) AS compared, s.missing_known AS missing_known
 FROM bigbrotr.sessions AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0

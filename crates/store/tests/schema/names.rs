@@ -262,11 +262,12 @@ async fn views_have_vocabulary_names() {
 }
 
 // Property: a view gives NULL where a value is missing, never 0, '' or the year 1970: `ended` and `remote_ids` of an
-// open `req` session, `state`, `health`, `state_reason` and `alias_of` of a URL with no log row, `import_id` of a
-// sighting of this installation, `reason` of a check that is ok, `canon_removed` with no removed month and `as_of` of
-// a table with no day; the value stands where there is one. `insert_day <= '2026-12-01'` selects by date with no
-// cast, on both sides of the day. Source of truth: the fixture (sessions 25 and 71 are open, relay 2 has no log row,
-// one import sighting; 20,788 is 2026-12-01) and the rule "No sentinel" of docs/spec/data.md#views.
+// open `req` session, `compared` of a session that is no audit, `state`, `health`, `state_reason` and `alias_of` of a
+// URL with no log row, `import_id` of a sighting of this installation, `reason` of a check that is ok, `canon_removed`
+// with no removed month and `as_of` of a table with no day; the value stands where there is one. `insert_day <=
+// '2026-12-01'` selects by date with no cast, on both sides of the day. Source of truth: the fixture (sessions 25 and
+// 71 are open, relay 2 has no log row, one import sighting; 20,788 is 2026-12-01) and the rule "No sentinel" of
+// docs/spec/data.md#views.
 #[tokio::test]
 async fn no_sentinel() {
     let db = TempDb::new().await;
@@ -292,6 +293,16 @@ async fn no_sentinel() {
     assert_eq!(
         null("SELECT DISTINCT toString(method) FROM bb.session WHERE remote_ids IS NOT NULL").await,
         text(&["neg"])
+    );
+    db.clickhouse()
+        .query("INSERT INTO sessions (id, relay, method, status, compared) VALUES (900, 1, 'neg', 'ok', 5)")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(
+        null("SELECT concat(toString(id), ' ', toString(assumeNotNull(compared))) FROM bb.session WHERE compared IS NOT NULL").await,
+        text(&["900 5"]),
+        "the audits"
     );
     assert_eq!(
         null(
