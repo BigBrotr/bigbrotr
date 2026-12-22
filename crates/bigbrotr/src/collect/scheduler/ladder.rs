@@ -148,10 +148,10 @@ mod tests {
         UnservedBelow,
         PartialLost,
         PartialRefused,
-        PartialBudget,
+        PartialNoCredit,
         /// Ends that add nothing and end nothing.
         Refused,
-        Budget,
+        NoCredit,
         RefusedAuth,
         RefusedSize,
         RefusedAge,
@@ -175,9 +175,9 @@ mod tests {
         Kind::UnservedBelow,
         Kind::PartialLost,
         Kind::PartialRefused,
-        Kind::PartialBudget,
+        Kind::PartialNoCredit,
         Kind::Refused,
-        Kind::Budget,
+        Kind::NoCredit,
         Kind::RefusedAuth,
         Kind::RefusedSize,
         Kind::RefusedAge,
@@ -198,9 +198,9 @@ mod tests {
             Kind::Saturated => (Status::Saturated, true, false),
             Kind::PartialLost => (Status::Interrupted, true, true),
             Kind::PartialRefused => (Status::Refused, true, false),
-            Kind::PartialBudget => (Status::Budget, true, false),
+            Kind::PartialNoCredit => (Status::NoCredit, true, false),
             Kind::Refused => (Status::Refused, false, false),
-            Kind::Budget => (Status::Budget, false, false),
+            Kind::NoCredit => (Status::NoCredit, false, false),
             Kind::RefusedAuth => (Status::RefusedAuth, false, false),
             Kind::RefusedSize => (Status::RefusedSize, false, false),
             Kind::RefusedAge => (Status::RefusedAge, false, false),
@@ -675,7 +675,7 @@ mod tests {
                                 | Kind::UnservedBelow
                                 | Kind::PartialLost
                                 | Kind::PartialRefused
-                                | Kind::PartialBudget
+                                | Kind::PartialNoCredit
                         )
                     })
                 })
@@ -725,7 +725,7 @@ mod tests {
         // Property: over random ends of 3 relays (every kind of #history-wait), registry leaves and clock steps that
         // cross 1 h and 24 h of a run, a relay waits exactly while a wait of the model runs, checked at each step and
         // at the last millisecond of the model's wait and the one after, and has the failures of the model. No failure:
-        // `ok`, `refused`, `budget`, `violation`, unserved ids, an `unsent` id of another holder, a stop, a live
+        // `ok`, `refused`, `no_credit`, `violation`, unserved ids, an `unsent` id of another holder, a stop, a live
         // recovery. Hostile: a run of only failures and violations never ends, however long. Source of truth:
         // docs/spec/collect.md#history-wait; the model folds the ends again with `core::retry` (the waits of
         // docs/spec/collect.md#backoff).

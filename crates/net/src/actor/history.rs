@@ -178,7 +178,7 @@ impl Outcomes {
 }
 
 /// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait for room outlasts
-/// the credit: when the governor removes it, a history session closes `budget` at the point reached
+/// the credit: when the governor removes it, a history session closes `no_credit` at the point reached
 /// (docs/spec/collect.md#scheduler, "Budget").
 enum Carved {
     Permit(Permit),
@@ -402,7 +402,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         continue;
                     }
                     if self.ctx.pool.credit().get() == 0 {
-                        walk.on_budget();
+                        walk.on_no_credit();
                         continue;
                     }
                     drop(reserve.take());
@@ -410,7 +410,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     match self.reserve(need).await {
                         Ok(permit) => reserve = Some(permit),
                         // The credit fell to 0 while the page waited for room: no reservation is left, so a check
-                        // would hold no permit (rule 7), and the walk ends `budget` at its last passed check.
+                        // would hold no permit (rule 7), and the walk ends `no_credit` at its last passed check.
                         Err(Answer::NoPermit) => {
                             walk.on_spent();
                             continue;
@@ -812,7 +812,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// A history permit of `bytes`, at most the whole pool, waited for under the credit: for the answer of a request
     /// (a request larger than the pool reserves the pool, and its answer takes top-ups), for a local set, or for the
     /// permits that a dial gave back (`open`). Waiting for room is not silence. The wait ends at credit 0, also when
-    /// the credit falls to 0 while it waits: the governor removed the credit, and a history session closes `budget`
+    /// the credit falls to 0 while it waits: the governor removed the credit, and a history session closes `no_credit`
     /// at the point reached (docs/spec/collect.md#scheduler, "Budget"). `Err`: `NoPermit` at credit 0, `Lost` at
     /// `stop`.
     async fn reserve(&mut self, bytes: usize) -> Result<Permit, Answer> {

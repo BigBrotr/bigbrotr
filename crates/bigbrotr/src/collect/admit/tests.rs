@@ -1581,16 +1581,16 @@ async fn later_copies_need_no_read() {
     assert_eq!(copies, 4);
 }
 
-// Property: the sole-source share of a relay counts each copy that another relay gives of its new bodies through the
-// stage, also a copy that the filter of its session did not ask for, an id of a NIP-77 need list whose body is known,
-// and an id that another relay announced before the body came. Relay A makes 4 bodies new by live; B sends the first
-// outside the kinds of its live session, the NIP-77 session of C names the second in its need list after its body came
-// and the third before, and D, whose session is over, announced the fourth: A is then alone on none of them. Each step
-// changes A's share by one body, in the 24 h and in the 7 days, so a path that does not count gives another share.
-// Hostile: the copies that the stage drops or does not fetch. Source of truth: docs/spec/flow.md#sole-source ("no other
-// relay gave a copy", by any method), a sample of every id with a floor of 1 and the copies that this test sends.
+// Property: the seen-on-no-other share of a relay counts each copy that another relay gives of its new bodies through
+// the stage, also a copy that the filter of its session did not ask for, an id of a NIP-77 need list whose body is
+// known, and an id that another relay announced before the body came. Relay A makes 4 bodies new by live; B sends the
+// first outside the kinds of its live session, the NIP-77 session of C names the second in its need list after its body
+// came and the third before, and D, whose session is over, announced the fourth: A is then alone on none of them. Each
+// step changes A's share by one body, in the 24 h and in the 7 days, so a path that does not count gives another share.
+// Hostile: the copies that the stage drops or does not fetch. Source of truth: docs/spec/flow.md#seen-on-no-other ("no
+// other relay gave a copy", by any method), a sample of every id with a floor of 1 and the copies that this test sends.
 #[tokio::test]
-async fn sole_source_counts_dropped_and_needed_copies() {
+async fn no_other_counts_dropped_and_needed_copies() {
     let (items, _chain) = mpsc::channel(64);
     let every = super::super::flow::Sample { every: 1, floor: 1 };
     let shares = Shares::new(every, every);

@@ -9,7 +9,7 @@
 //! Each piece is one reconciliation of `neg::Client`, and its lists go to collect as `Need` and `Have`, then its
 //! bounds, its `COUNT` and the sizes of its lists as `Piece`. A refusal of a `COUNT`, a `NEG-OPEN` or the dial of the
 //! history socket pauses the host (`Ctx::refused`) and ends the session `refused`. At credit 0 the session waits for
-//! no credit: a request, a round or an answer past its reservation stops, and the session ends `budget`
+//! no credit: a request, a round or an answer past its reservation stops, and the session ends `no_credit`
 //! (docs/spec/collect.md#scheduler, "Budget"). The session is all or nothing: it ends `ok` with the asked window only
 //! when every piece completed, and at the first piece that does not, it ends with that status and covers nothing.
 
@@ -116,7 +116,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over its pieces.
     /// The local set holds a history permit to the end, and with `Shared::samples` so do the answers of its samples,
     /// but for the dials of the history socket (`History::open`); a set that leaves no room in the whole history pool
-    /// for one answer beside them can never run: `budget`, as at credit 0 before its permit comes.
+    /// for one answer beside them can never run: `no_credit`, as at credit 0 before its permit comes.
     pub(super) async fn sync(&mut self, w: Window, session: SessionId, local: LocalSet) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
@@ -331,7 +331,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Counted::Unsupported;
                 }
                 // At credit 0 the answer does not wait for credit, and the socket drops with it.
-                Read::NoCredit(_) => return Counted::End(Status::Budget),
+                Read::NoCredit(_) => return Counted::End(Status::NoCredit),
                 Read::Closed | Read::Limit | Read::Stopped => {
                     return Counted::End(Status::Interrupted);
                 }
@@ -389,7 +389,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One reconciliation of the piece against the local ids inside it. Its `NEG-OPEN` counts in the host ceiling,
     /// its `NEG-MSG` rounds do not; each goes out with the permit for its answer: twice the last answer, at most
     /// the NIP-77 message limit (docs/spec/flow.md#permits, item 3). At credit 0 that permit does not come, and an
-    /// answer past it is not read: `budget`. `messages` and `bytes` count the `NEG-OPEN` and `NEG-MSG` frames both
+    /// answer past it is not read: `no_credit`. `messages` and `bytes` count the `NEG-OPEN` and `NEG-MSG` frames both
     /// ways, the traffic of the bytes per remote id (docs/spec/collect.md#nip77).
     pub(super) async fn reconcile(
         &mut self,
@@ -445,7 +445,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Reconciled::End(Status::Interrupted);
                 }
                 // At credit 0 a frame past the reservation is not read, and the socket drops with it.
-                Read::NoCredit(_) => return Reconciled::End(Status::Budget),
+                Read::NoCredit(_) => return Reconciled::End(Status::NoCredit),
                 Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
@@ -585,7 +585,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// `req` copies of the session, as the bodies of a fetch: their sightings stay whatever the status. The status of
     /// the session: `violation` for a need id still not served, else `inconsistent` for a served have or held-elsewhere
     /// id, else `ok`. A request that cannot go out ends it as one of the walk: `refused` in a host pause or at a
-    /// refusal, `budget` at credit 0 with the reservation spent or given back for a dial (`History::open`),
+    /// refusal, `no_credit` at credit 0 with the reservation spent or given back for a dial (`History::open`),
     /// `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
     async fn spot(&mut self, session: SessionId, s: &mut Running, answers: Permit) -> Status {
         let (reply, given) = oneshot::channel();
@@ -635,7 +635,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Answer::Lost | Answer::Unsent => ended = Some(Status::Interrupted),
                 Answer::Violation => ended = Some(Status::Violation),
                 Answer::Refused { .. } | Answer::Paused => ended = Some(Status::Refused),
-                Answer::Budget | Answer::NoPermit => ended = Some(Status::Budget),
+                Answer::Budget | Answer::NoPermit => ended = Some(Status::NoCredit),
             }
             break;
         }
@@ -672,12 +672,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Whether a new request may go out: a host pause that stops it is a refusal (docs/spec/collect.md#backoff), and
-    /// no credit is `budget`.
+    /// no credit is `no_credit`.
     fn may_ask(&self) -> Result<(), Status> {
         if self.paused() {
             Err(Status::Refused)
         } else if self.ctx.pool.credit().get() == 0 {
-            Err(Status::Budget)
+            Err(Status::NoCredit)
         } else {
             Ok(())
         }
@@ -687,7 +687,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of `reserve` from the
     /// bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause
     /// began), for a pause that the dial met, or for one that began while the request waited for its slot (the socket
-    /// stays); `budget` when the permits that the dial gave back do not come back at credit 0, or when the credit fell
+    /// stays); `no_credit` when the permits that the dial gave back do not come back at credit 0, or when the credit fell
     /// to 0 while the request waited for its slot, as a new request does not go out at credit 0 (`may_ask`; the socket
     /// stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
     async fn request(
@@ -719,7 +719,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // here, and its slot is spent.
         if self.ctx.pool.credit().get() == 0 {
             self.keep(socket);
-            return Err(Status::Budget);
+            return Err(Status::NoCredit);
         }
         request(&mut socket, slot, text)
             .await
@@ -752,11 +752,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 }
 
 /// The status of a session whose request did not go out for `answer`: `refused` in a host pause or at a refusal,
-/// `budget` with no permit at credit 0, else `interrupted` (a failed dial, `stop`).
+/// `no_credit` with no permit at credit 0, else `interrupted` (a failed dial, `stop`).
 fn unsent(answer: &Answer) -> Status {
     match answer {
         Answer::Refused { .. } | Answer::Paused => Status::Refused,
-        Answer::NoPermit => Status::Budget,
+        Answer::NoPermit => Status::NoCredit,
         _ => Status::Interrupted,
     }
 }

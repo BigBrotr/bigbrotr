@@ -631,7 +631,7 @@ impl Handle {
         self.control.send_modify(|c| c.hold = hold);
     }
 
-    /// The live subscription closes or opens again: the governor states `sole_closed` and `closed`
+    /// The live subscription closes or opens again: the governor states `no_other_closed` and `closed`
     /// (docs/spec/flow.md#governor). The no-thrash hour of the actor closes it too; it opens when neither holds it.
     pub fn live(&self, sub: LiveSub) {
         self.control
@@ -691,7 +691,7 @@ pub fn spawn<R: Resolve + Send + Sync + 'static>(
 }
 
 /// Starts only the history part of the actor of `relay`: no live socket and no live subscription. For `bigbrotr relay
-/// probe`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
+/// check`, which runs `Handle::probe` once and stops (docs/spec/collect.md#class): the probe's requests go out on the
 /// one history socket, so a relay that allows one connection per address gives its class, where a live socket beside
 /// it could take the only place. A probe writes no session row and takes no session id.
 pub fn spawn_probe<R: Resolve + Send + Sync + 'static>(

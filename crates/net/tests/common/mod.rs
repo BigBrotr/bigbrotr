@@ -114,7 +114,7 @@ impl FakeRelay {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stop {
     Silence,
-    Budget,
+    NoCredit,
     /// `CLOSED` with this text.
     Closed(&'static str),
     /// The host is paused.
@@ -155,7 +155,7 @@ pub(crate) fn drive(
         {
             match stop {
                 Stop::Silence => walk.on_silence(),
-                Stop::Budget => walk.on_budget(),
+                Stop::NoCredit => walk.on_no_credit(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
                 Stop::Violation => walk.on_violation(),

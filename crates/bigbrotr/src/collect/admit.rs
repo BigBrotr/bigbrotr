@@ -482,7 +482,7 @@ pub(super) struct Admission {
     pub(super) queue_max: usize,
     /// The dedupe map as the start loaded it (docs/spec/collect.md#start-stop-crash, step 4).
     pub(super) map: SharedMap,
-    /// The sole-source share of each relay: the live state `sole_closed` closes the relays above its value.
+    /// The seen-on-no-other share of each relay: the live state `no_other_closed` closes the relays above its value.
     pub(super) shares: Shares,
     /// The history runner, when one runs.
     pub(super) hub: Option<Hub>,
@@ -496,8 +496,8 @@ pub(super) struct Admission {
     pub(super) evidence: Option<Evidence>,
     /// `[collect] provenance` is `all`: with `off` no `neg` sighting and no sample leaves the stage (`Stage::send`).
     pub(super) provenance: bool,
-    /// The clock of the stage: the time at which it sends each copy (the tally, the sole-source shares), of its ticks
-    /// (W, the expiry of the map) and of the hold of a stray. The wall clock in the role.
+    /// The clock of the stage: the time at which it sends each copy (the tally, the seen-on-no-other shares), of its
+    /// ticks (W, the expiry of the map) and of the hold of a stray. The wall clock in the role.
     pub(super) clock: Arc<dyn Clock>,
     /// The cold bytes of the writer of the chain (`Writer::cold`): the `pinned` time of each relay tells which cold
     /// rows an acknowledged epoch has written (`Stage::confirm`).
@@ -1042,7 +1042,7 @@ impl Stage {
             Open::new(copy.relay(), hub.as_ref().is_some_and(|h| h.runs(session)))
         });
         if !open.asked.matches(copy.event()) {
-            // Dropped, but the relay gave a copy: the sole-source share counts a copy of any result.
+            // Dropped, but the relay gave a copy: the seen-on-no-other share counts a copy of any result.
             let (relay, id) = (copy.relay(), copy.event().id);
             self.shares.copy(relay, &id, copy.method(), None, now);
             open.out_of_filter += 1;
@@ -1106,7 +1106,7 @@ impl Stage {
             for id in ids {
                 match map.known_id(&id) {
                     Some(known) => {
-                        // The relay holds the body: a `neg` copy for the sole-source share.
+                        // The relay holds the body: a `neg` copy for the seen-on-no-other share.
                         self.shares.copy(open.relay, &id, Method::Neg, None, now);
                         if let Some(claims) = open.claims.as_mut() {
                             claims.need(known);
@@ -1669,7 +1669,8 @@ impl Stage {
         for (b, known) in known {
             for relay in holders.remove(&b.id).unwrap_or_default() {
                 if relay != b.server && !void.contains(&(relay, b.id)) {
-                    // It has the body too: a `neg` copy for the sole-source share, as a need id whose body is known.
+                    // It has the body too: a `neg` copy for the seen-on-no-other share, as a need id whose body is
+                    // known.
                     self.shares.copy(relay, &b.id, Method::Neg, None, now);
                     if let Some(claims) = self.waiting(relay, &b.id) {
                         claims.hold(known);

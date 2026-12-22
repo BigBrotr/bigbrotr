@@ -6,6 +6,7 @@ pub mod backup;
 pub mod bulk;
 pub mod compact;
 pub mod doctor;
+pub mod page;
 pub mod progress;
 pub mod prune;
 pub mod rebuild;
@@ -29,7 +30,7 @@ use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, pg_error};
 
-/// The locators that the chain writes, that a mark names and that `maintain rebuild` rebuilds
+/// The locators that the chain writes, that a mark names and that `rebuild` rebuilds
 /// (docs/spec/data.md#locators). `by_arrival` (v0.4) is never marked: it is written with the bodies.
 pub const LOCATORS: [Locator; 4] = [
     Locator::IdIndex,

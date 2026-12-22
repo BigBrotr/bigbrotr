@@ -20,7 +20,7 @@ pub enum Status {
     RefusedAge = 6,
     Refused = 7,
     Violation = 8,
-    Budget = 9,
+    NoCredit = 9,
     Inconsistent = 10,
 }
 
@@ -36,7 +36,7 @@ impl Status {
         Status::RefusedAge,
         Status::Refused,
         Status::Violation,
-        Status::Budget,
+        Status::NoCredit,
         Status::Inconsistent,
     ];
 
@@ -52,7 +52,7 @@ impl Status {
             Status::RefusedAge => "refused_age",
             Status::Refused => "refused",
             Status::Violation => "violation",
-            Status::Budget => "budget",
+            Status::NoCredit => "no_credit",
             Status::Inconsistent => "inconsistent",
         }
     }

@@ -2,7 +2,7 @@
 //! (docs/spec/collect.md#spot-checks): the need sample until 3 answers served none of the ids left, the have and the
 //! held-elsewhere samples once, each answer read out of the reservation of the session, also at credit 0 on the socket
 //! that the session holds, never during a host pause. A request that must dial at credit 0 does not go out: the session
-//! ends `budget`. A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a
+//! ends `no_credit`. A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a
 //! `CLOSED` that refuses nothing and an answer with no `EOSE` are not checkable; no ids pass. Collect gets what came of
 //! each id whose request went out, before the end (`Report::Checked`).
 //! Source of truth: what each replay relay holds and serves (its hostile mode), the `REQ` filters that it logged, and
@@ -495,7 +495,7 @@ async fn no_ids_pass() {
 /// the samples the history pool holds the reservation and 40 B per local id (docs/spec/flow.md#permits, item 4),
 /// and at its end nothing. At credit 0 the samples still go out and are
 /// read from it: a served need id passes and a served have id ends the session `inconsistent`. A relay whose first
-/// message is larger than the reservation (`Huge`) ends a session at credit 0 `budget`; with credit the same answer
+/// message is larger than the reservation (`Huge`) ends a session at credit 0 `no_credit`; with credit the same answer
 /// takes a top-up and the session passes.
 #[tokio::test(start_paused = true)]
 async fn samples_read_the_reservation_at_credit_0() {
@@ -541,7 +541,7 @@ async fn samples_read_the_reservation_at_credit_0() {
         })
         .unwrap();
     let (copies, end) = after_samples(&mut run, SessionId(101)).await;
-    assert_eq!(end.status, Status::Budget);
+    assert_eq!(end.status, Status::NoCredit);
     assert!(copies.is_empty());
 
     run.pool.credit().set(POOL_BYTES);
@@ -558,7 +558,7 @@ async fn samples_read_the_reservation_at_credit_0() {
 /// answer to the first one, so the `CLOSE` before the second fails and the socket is gone. The governor removed the
 /// credit while the session waited for collect. The dial gives the reservation of the answers and the permit of the
 /// local set back, and at credit 0 they do not come back: the second request does not go out, and the session ends
-/// `budget` with no wait for credit (docs/spec/collect.md#spot-checks), holding no permit. Before the fix the
+/// `no_credit` with no wait for credit (docs/spec/collect.md#spot-checks), holding no permit. Before the fix the
 /// session waited for credit with no end. The need id is one that the relay lacks, so it is asked again.
 #[tokio::test(start_paused = true)]
 async fn samples_that_must_dial_at_credit_0() {
@@ -598,7 +598,7 @@ async fn samples_that_must_dial_at_credit_0() {
         })
         .unwrap();
     let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
-    assert_eq!(end.status, Status::Budget);
+    assert_eq!(end.status, Status::NoCredit);
     // One attempt of 3: neither served nor not served.
     let none = BTreeSet::new();
     assert_eq!(outcomes, Some([none.clone(), none, set(&[need])]));

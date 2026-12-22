@@ -944,9 +944,9 @@ async fn recovery_windows_bounded() {
     }
 }
 
-// Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `budget`
+// Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `no_credit`
 // (docs/spec/collect.md#scheduler, "Budget"), and the relay failed nothing: its history wait and its NEG error count
-// stay as they were (docs/spec/collect.md#history-wait: `budget` adds nothing), and the wanted row keeps its attempts
+// stay as they were (docs/spec/collect.md#history-wait: `no_credit` adds nothing), and the wanted row keeps its attempts
 // (docs/spec/collect.md#nip77: only an id asked and not served is a failed attempt). One NIP-77 replay relay holds one
 // event of 2023-10, and a row covers it down to 2023-11, so the plan gives it October. Its session reconciles `ok` with
 // that id to fetch; the credit falls to 0 before the runner hears the end, so the body request does not go out. Before
@@ -956,7 +956,7 @@ async fn recovery_windows_bounded() {
 // request log of the replay relay; the `wanted` rows by SQL; the table of docs/spec/collect.md#history-wait; the first
 // wait of `core::retry::failure`, 2 s ± 20%, longer than the 1 s of the second step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fetch_at_credit_0_is_budget() {
+async fn fetch_at_credit_0_is_no_credit() {
     const JAN_1: u64 = 1_704_067_200;
     let db = TempDb::new().await;
     let corpus = synthetic_at(1, OCT_15);
@@ -1071,7 +1071,7 @@ async fn fetch_at_credit_0_is_budget() {
         panic!("want the final row of the session");
     };
     assert_eq!(last.session, end.session);
-    assert!(last.window.is_empty(), "a budget end covers nothing");
+    assert!(last.window.is_empty(), "a no_credit end covers nothing");
     // The status, the history wait 1 ms after the end on the plan's clock, the NEG errors, the attempts of the row.
     assert_eq!(
         (
@@ -1080,7 +1080,7 @@ async fn fetch_at_credit_0_is_budget() {
             runner.neg_errors.get(&relay).copied().unwrap_or(0),
             super::attempts(&db, relay).await,
         ),
-        (Status::Budget, false, 0, vec![0])
+        (Status::NoCredit, false, 0, vec![0])
     );
     let bodies_asked = net
         .counters(0)

@@ -41,9 +41,9 @@ const TICK_MS: u64 = 10_000;
 const GRACE_MS: u64 = 2 * TICK_MS;
 /// The readings under the collection guard after its grace, before the prune.
 const HOLD_MS: u64 = 3 * TICK_MS;
-/// The sole-source value of docs/spec/flow.md#sole-source: the history guard closes the live subscriptions of the
-/// relays above it.
-const SOLE_SOURCE_HIGH: f64 = 0.25;
+/// The seen-on-no-other value of docs/spec/flow.md#seen-on-no-other: the history guard closes the live subscriptions of
+/// the relays above it.
+const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// One reading a second.
 const READ_EVERY: Duration = Duration::from_secs(1);
 /// The longest wait for the live subscriptions of the fed relays after `up`.
@@ -61,9 +61,9 @@ const FILL_PER_S: f64 = 200.0;
 /// The months of the fill: the 3 months before the month that the prune names, so the prune drops all of it.
 const FILL_MONTHS: u32 = 3;
 /// The flood relay: fed relay 0, with new events that no other relay gives, below its live token bucket of 500
-/// events a second (docs/spec/collect.md#live), so its sole-source share is above `SOLE_SOURCE_HIGH` from the start.
-/// It holds them (`Relays::hold`): a copy that a guard or the pause limit leaves unread in its socket comes back by
-/// the recovery of the gap, as from a relay of the network, and row 0 judges that.
+/// events a second (docs/spec/collect.md#live), so its seen-on-no-other share is above `SEEN_ON_NO_OTHER_HIGH` from the
+/// start. It holds them (`Relays::hold`): a copy that a guard or the pause limit leaves unread in its socket comes back
+/// by the recovery of the gap, as from a relay of the network, and row 0 judges that.
 const FLOOD: u16 = 0;
 const FLOOD_PER_S: f64 = 450.0;
 /// The events of one batch of a generated source; two batches wait ahead of the feed.
@@ -99,8 +99,8 @@ pub struct Reading {
     pub credit: Option<i64>,
     /// The fed relays that hold a live subscription on the replay side (`Handle::live_subscriptions`).
     pub open: u64,
-    /// Of those, the relays whose `sole_source` in `relay_status` is above `SOLE_SOURCE_HIGH`.
-    pub sole_open: u64,
+    /// Of those, the relays whose `seen_on_no_other` in `relay_status` is above `SEEN_ON_NO_OTHER_HIGH`.
+    pub no_other_open: u64,
 }
 
 /// The guards as the readings show them.
@@ -118,7 +118,7 @@ pub struct Judged {
     pub credit_zero_ticks: Option<u64>,
     /// The most relays that a guard closes and that held a live subscription at one reading, from `GRACE_MS` after
     /// the guard started to its end: under the collection guard every relay, under the history guard the relays
-    /// above the sole-source value. `None` with no such reading.
+    /// above the seen-on-no-other value. `None` with no such reading.
     pub live_held_at_guard: Option<u64>,
     /// The relays with a live subscription at the last reading before the history guard.
     pub live_before: u64,
@@ -217,7 +217,7 @@ pub fn judge(readings: &[Reading], g: &Guards) -> Judged {
             if inside(&collection, r.ms) {
                 Some(r.open)
             } else if inside(&history, r.ms) {
-                Some(r.sole_open)
+                Some(r.no_other_open)
             } else {
                 None
             }
@@ -645,7 +645,7 @@ fn series(readings: &[Reading]) -> impl Iterator<Item = sample::Sample> + '_ {
         [
             ("row7_free_bytes", Some(float(r.free))),
             ("row7_live_open", Some(float(r.open))),
-            ("row7_live_sole_open", Some(float(r.sole_open))),
+            ("row7_live_no_other_open", Some(float(r.no_other_open))),
             (
                 "row7_credit",
                 r.credit.and_then(|c| u64::try_from(c).ok()).map(float),
@@ -697,11 +697,12 @@ async fn read_loop(
         every.tick().await;
         let ms = now_ms();
         let c = ch.clone();
-        let Ok(Ok((free, governor, sole))) = tokio::task::spawn_blocking(move || engines(&c)).await
+        let Ok(Ok((free, governor, above))) =
+            tokio::task::spawn_blocking(move || engines(&c)).await
         else {
             continue;
         };
-        let sole_open = sole
+        let no_other_open = above
             .iter()
             .filter_map(|url| index.get(url))
             .filter(|i| {
@@ -715,13 +716,13 @@ async fn read_loop(
             tick_ms: governor.map(|(t, _)| t),
             credit: governor.map(|(_, c)| c),
             open: open(net),
-            sole_open: u64::try_from(sole_open).unwrap_or(u64::MAX),
+            no_other_open: u64::try_from(no_other_open).unwrap_or(u64::MAX),
         });
     }
 }
 
 /// The free disk of the volume, the tick and credit of the governor row, and the served URLs of the relays above
-/// the sole-source value.
+/// the seen-on-no-other value.
 #[allow(clippy::type_complexity)]
 fn engines(ch: &Ch) -> io::Result<(u64, Option<(u64, i64)>, Vec<String>)> {
     let free =
@@ -733,11 +734,11 @@ fn engines(ch: &Ch) -> io::Result<(u64, Option<(u64, i64)>, Vec<String>)> {
         let (t, c) = l.split_once('\t')?;
         Some((t.parse().ok()?, c.trim().parse().ok()?))
     });
-    let sole = ch.query(&format!(
+    let above = ch.query(&format!(
         "SELECT m.url FROM {RELAY_STATUS} AS s INNER JOIN {HARNESS}.relay_map AS m ON m.relay = s.relay \
-         WHERE s.sole_source > {SOLE_SOURCE_HIGH} FORMAT TSV"
+         WHERE s.seen_on_no_other > {SEEN_ON_NO_OTHER_HIGH} FORMAT TSV"
     ))?;
-    Ok((free, governor, sole.lines().map(str::to_owned).collect()))
+    Ok((free, governor, above.lines().map(str::to_owned).collect()))
 }
 
 /// A source of the events `make(i)` for `i` from 0, each with its one relay, made and signed `BATCH` at a time on a
@@ -768,8 +769,8 @@ fn generated(make: impl Fn(u64, &[Keypair]) -> (Event, u16) + Send + 'static) ->
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Event `i` of the fill: `FILL_CONTENT` random characters of `ALPHABET`, a `created_at` in `from_s .. to_s`, on fed
-/// relay `1 + i mod (NORMAL − 1)`: one copy each, so no relay of the fill holds a sole-source share near
-/// `SOLE_SOURCE_HIGH`.
+/// relay `1 + i mod (NORMAL − 1)`: one copy each, so no relay of the fill holds a seen-on-no-other share near
+/// `SEEN_ON_NO_OTHER_HIGH`.
 fn fill_event(i: u64, keys: &[Keypair], from_s: u64, to_s: u64) -> (Event, u16) {
     let mut seed = i ^ 0x0066_696c_6c00; // "fill"
     let mut content = String::with_capacity(FILL_CONTENT);
@@ -913,14 +914,14 @@ mod tests {
         assert_eq!(month_before(1_798_761_600, 13).1, "2025-12");
     }
 
-    fn r(ms: u64, free: u64, tick: u64, credit: i64, open: u64, sole_open: u64) -> Reading {
+    fn r(ms: u64, free: u64, tick: u64, credit: i64, open: u64, no_other_open: u64) -> Reading {
         Reading {
             ms,
             free,
             tick_ms: (tick > 0).then_some(tick),
             credit: (tick > 0).then_some(credit),
             open,
-            sole_open,
+            no_other_open,
         }
     }
 
@@ -928,7 +929,7 @@ mod tests {
     // the history guard started that shows it, each tick counted once, a tick of before the guard not at all, and
     // no count when credit 0 never came, so row 7 does not pass, also with 0 or 1 tick read after the guard (a
     // governor that stops writing its row); a guard ends only above its value plus 1/15; a relay counts
-    // as held only after the grace of 2 ticks, and only for the guard in force: the sole-source relays under the
+    // as held only after the grace of 2 ticks, and only for the guard in force: the seen-on-no-other relays under the
     // history guard (one that opens again counts), every relay under the collection guard. Source of truth: the
     // readings written here, with `disk_free_min` 3 GB, and the thresholds of docs/spec/flow.md#disk.
     #[test]

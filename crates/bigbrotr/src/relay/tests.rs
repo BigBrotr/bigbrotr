@@ -318,10 +318,12 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
 // docs/spec/cli.md#rules (the text is a rendering of the document and nothing more), docs/spec/cli.md#event and #relay.
 #[tokio::test]
 async fn text_renders_from_document() {
-    use crate::cli::args::Page;
+    use bigbrotr_store::ops::page::Page;
+
     use crate::cli::{EventArgs, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
+    use crate::render::form::Listing;
     use record::{DAY, HOUR, MIN, R};
 
     let db = record::database().await;
@@ -366,28 +368,26 @@ async fn text_renders_from_document() {
         absence: false,
         scan: false,
         since: None,
+        page: Page::default(),
     };
     let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
         panic!("not the event")
     };
     args.absence = true;
-    let Read::Absence(absent) = event::read(&store, &input, &args, now).await.unwrap() else {
-        panic!("not the absence page")
+    let Read::Absence(id) = event::read(&store, &input, &args, now).await.unwrap() else {
+        panic!("not the absence pages")
     };
+    let absent = event::absent(&store, &id, &args, now, None).await.unwrap();
     assert_eq!(page.items.len(), 1, "{page:?}");
     assert_eq!(absent.items.len(), 1, "{absent:?}");
-    let (doc_s, page_s, absent_s) = (
-        saved(doc.as_ref()),
-        saved(page.as_ref()),
-        saved(absent.as_ref()),
-    );
+    let (doc_s, page_s, absent_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&absent));
     for style in [PIPE, TTY] {
         let text = render::event::event(&doc, &page, &style);
         assert!(!text.is_empty());
         assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
         assert_eq!(
-            render::event::absence(&absent, &style),
-            render::event::absence(&absent_s, &style)
+            render::event::absence(&absent, &style, &mut Listing::default()),
+            render::event::absence(&absent_s, &style, &mut Listing::default())
         );
     }
 
@@ -405,10 +405,7 @@ async fn text_renders_from_document() {
         software: None,
         requires: None,
         sort: None,
-        page: Page {
-            limit: None,
-            cursor: None,
-        },
+        page: Page::default(),
         candidates: false,
         aliases: false,
     };
@@ -426,48 +423,37 @@ async fn text_renders_from_document() {
     let list_s = saved(&list);
     for style in [PIPE, TTY] {
         assert_eq!(
-            render::relay::relays(&list, &style),
-            render::relay::relays(&list_s, &style)
+            render::relay::relays(&list, &style, &mut Listing::default()),
+            render::relay::relays(&list_s, &style, &mut Listing::default())
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
     for (sessions, checks) in [(false, false), (true, false), (false, true)] {
         let show = RelayShowArgs {
-            url: url.as_str().to_owned(),
+            relay: url.as_str().to_owned(),
             sessions,
             checks,
             check_type: None,
             since: None,
             until: None,
-            page: Page {
-                limit: None,
-                cursor: None,
-            },
+            page: Page::default(),
         };
-        let shown = super::shown(&store, &url, &show, Some(&listed), now)
+        let shown = super::shown(&store, &url, &show, Some(&listed), now, None)
             .await
             .unwrap();
         for style in [PIPE, TTY] {
-            let (a, b) = match &shown {
-                super::Shown::Relay(d) => (
-                    render::relay::relay(d, &style),
-                    render::relay::relay(&saved(d.as_ref()), &style),
-                ),
+            let copy = match &shown {
+                super::Shown::Relay(d) => super::Shown::Relay(Box::new(saved(d.as_ref()))),
                 super::Shown::Sessions(d) => {
                     assert_eq!(d.items.len(), 1, "{d:?}");
-                    (
-                        render::relay::sessions(d, &style),
-                        render::relay::sessions(&saved(d.as_ref()), &style),
-                    )
+                    super::Shown::Sessions(Box::new(saved(d.as_ref())))
                 }
                 super::Shown::Checks(d) => {
                     assert_eq!(d.items.len(), 6, "{d:?}");
-                    (
-                        render::relay::checks(d, &style),
-                        render::relay::checks(&saved(d.as_ref()), &style),
-                    )
+                    super::Shown::Checks(Box::new(saved(d.as_ref())))
                 }
             };
+            let [a, b] = [&shown, &copy].map(|s| s.text(&style, &mut Listing::default()));
             assert!(!a.is_empty());
             assert_eq!(a, b, "{shown:?}");
         }

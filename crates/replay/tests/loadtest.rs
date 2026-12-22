@@ -3115,6 +3115,7 @@ mod row0 {
 mod readload {
     use std::sync::Arc;
 
+    use bigbrotr_replay::cases::Cases;
     use bigbrotr_replay::loadtest::ch::Ch;
     use bigbrotr_replay::loadtest::pass::{self, Item, READ, Verdict};
     use bigbrotr_replay::loadtest::readload::{
@@ -3285,9 +3286,8 @@ mod readload {
         [\"CMD-SHELL\", \"clickhouse-client --host \\\"$$(hostname -i)\\\" --user bigbrotr --password bigbrotr -q \
         'SELECT 1'\"], interval: 1s, retries: 120}\n";
 
-    /// The stack of `ENGINE`, up, with the user `reader`, `settings` its user settings (empty: none); the admin
-    /// client, then the reader client.
-    fn reader_engine(settings: &str) -> (TempStack, Ch, Ch) {
+    /// The stack of `ENGINE`, up, and its admin client.
+    fn reader_engine() -> (TempStack, Ch) {
         let engine = temp_stack(ENGINE);
         engine
             .stack
@@ -3304,14 +3304,21 @@ mod readload {
         assert_eq!(memory.trim(), ENGINE_MEMORY.to_string());
         let addr = engine.stack.run(&["port", "clickhouse", "8123"]).unwrap();
         let admin = Ch::parse(&format!("http://bigbrotr:bigbrotr@{}", addr.trim())).unwrap();
+        (engine, admin)
+    }
+
+    /// The client of the user `name` of the engine, which this makes with `settings` (empty: none).
+    fn user(engine: &TempStack, admin: &Ch, name: &str, settings: &str) -> Ch {
         admin
             .query(&format!(
-                "CREATE USER reader IDENTIFIED WITH sha256_password BY 'bigbrotr' {settings}"
+                "CREATE USER {name} IDENTIFIED WITH sha256_password BY 'bigbrotr' {settings}"
             ))
             .unwrap();
-        admin.query("GRANT SELECT ON *.* TO reader").unwrap();
-        let reader = Ch::parse(&format!("http://reader:bigbrotr@{}", addr.trim())).unwrap();
-        (engine, admin, reader)
+        admin
+            .query(&format!("GRANT SELECT ON *.* TO {name}"))
+            .unwrap();
+        let addr = engine.stack.run(&["port", "clickhouse", "8123"]).unwrap();
+        Ch::parse(&format!("http://{name}:bigbrotr@{}", addr.trim())).unwrap()
     }
 
     /// The distinct queries of the clients in the query log that hold `filter`: each sample names its own read, and
@@ -3330,12 +3337,11 @@ mod readload {
     // stack: the query log holds exactly the queries the clients asked, each with the user `reader`. The reads fail
     // here (the engine has no `bb` views), and a failed query is logged with its user too. Source of truth:
     // `system.query_log` of the engine, against the reads the clients counted.
-    #[test]
-    fn clients_are_reader() {
-        let (_engine, admin, reader) = reader_engine("");
+    fn clients_are_reader(engine: &TempStack, admin: &Ch) {
+        let reader = user(engine, admin, "reader", "");
         let ids = Arc::new(vec!["ab".repeat(32)]);
         let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
-        let count = |filter: &str| client_queries(&admin, filter);
+        let count = |filter: &str| client_queries(admin, filter);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while count("1") < 30.0 {
             assert!(std::time::Instant::now() < deadline, "no 30 reads in 120 s");
@@ -3357,15 +3363,16 @@ mod readload {
     // each ask: the reads still refused at the end of a phase are its longest waits, and they count in its latency
     // (docs/spec/code.md#load-report, `phase_refused`). With 1 slot, which a query of the test holds, the 3 clients
     // are refused across the stop; they ask again 30 times more after it; once the slot is free, the query log holds
-    // exactly the asks that their samples count. Source of truth: `system.query_log` of the engine (refused asks
-    // have the code 202 there), against the asks of the samples.
-    #[test]
-    fn a_read_refused_at_the_stop_runs() {
-        let (_engine, admin, reader) =
-            reader_engine("SETTINGS max_concurrent_queries_for_user = 1");
+    // exactly the asks that their samples count. The clients have a user of this case, `one_slot`, so the log tells
+    // their asks from those of the other case. Source of truth: `system.query_log` of the engine (refused asks have
+    // the code 202 there), against the asks of the samples.
+    fn a_read_refused_at_the_stop_runs(engine: &TempStack, admin: &Ch) {
+        let settings = "SETTINGS max_concurrent_queries_for_user = 1";
+        let reader = user(engine, admin, "one_slot", settings);
         let ids = Arc::new(vec!["ab".repeat(32)]);
         let clients = Clients::start(&reader, 2, 1, ids, Arc::new(vec![1]));
-        let count = |filter: &str| client_queries(&admin, filter);
+        let count =
+            |filter: &str| client_queries(admin, &format!("user = 'one_slot' AND {filter}"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let before_deadline = |what: &str| {
             assert!(std::time::Instant::now() < deadline, "{what} in 120 s");
@@ -3382,7 +3389,7 @@ mod readload {
                 }
             }
         });
-        let held = "SELECT count() FROM system.processes WHERE user = 'reader' \
+        let held = "SELECT count() FROM system.processes WHERE user = 'one_slot' \
                     AND position(query, 'system.numbers') > 0";
         while admin.number(held).unwrap() < 1.0 {
             before_deadline("the slot held");
@@ -3399,7 +3406,7 @@ mod readload {
         }
         admin
             .query(
-                "KILL QUERY WHERE user = 'reader' AND position(query, 'system.numbers') > 0 SYNC",
+                "KILL QUERY WHERE user = 'one_slot' AND position(query, 'system.numbers') > 0 SYNC",
             )
             .unwrap();
         let samples = stopped.join().unwrap();
@@ -3407,6 +3414,18 @@ mod readload {
         let asked: u32 = samples.iter().map(|s| 1 + s.refused).sum();
         assert!(samples.iter().any(|s| s.refused > 0));
         assert_eq!(count("1"), f64::from(asked), "every ask is in a sample");
+    }
+
+    // Property: the two cases above, on one engine. Each has a user of its own there; the first counts the queries of
+    // every user, so it comes first.
+    #[test]
+    fn reads_run_as_reader_and_a_refused_one_runs_again() {
+        let (engine, admin) = reader_engine();
+        let mut cases = Cases::default();
+        cases.run("clients_are_reader", || clients_are_reader(&engine, &admin));
+        cases.run("a_read_refused_at_the_stop_runs", || {
+            a_read_refused_at_the_stop_runs(&engine, &admin);
+        });
     }
 }
 
@@ -3615,6 +3634,8 @@ mod scale {
 mod start {
     use std::path::Path;
     use std::time::{Duration, Instant};
+
+    use bigbrotr_replay::cases::Cases;
 
     use super::{TempContainer, TempStack, docker, fresh_name, now_ms, stack, temp_stack};
 
@@ -3880,30 +3901,14 @@ services:
         assert_eq!(err, "docker compose ps: no container of collect");
     }
 
-    // Property: the exit code of a service waits while a pause holds its container, and comes once the container
-    // ends after the pause. Source of truth: the 137 (128 + SIGKILL) of a container that `docker compose kill`
-    // ends, and Docker's own count of failed checks for the span of the pause.
-    #[test]
-    fn the_exit_code_waits_through_a_pause() {
-        let t = temp_stack(ORDERED);
-        mark(&t, "postgres");
-        t.stack.start(&["postgres"]).unwrap();
-        let id = running(&t, &["postgres"]).remove(0);
-        docker(&["pause", &id]);
-        let s = t.stack.clone();
-        let code = std::thread::spawn(move || s.exit_code("postgres"));
-        three_checks(&t);
-        assert!(!code.is_finished(), "{:?}", code.join());
-        docker(&["unpause", &id]);
-        t.stack.run(&["kill", "-s", "KILL", "postgres"]).unwrap();
-        assert_eq!(code.join().unwrap().unwrap(), 137);
-    }
-
     // Property: an exec into a container that a pause holds runs once the container runs again, and not before: the
     // daemon refuses it while the pause lasts, and nothing of it runs then. An exec that fails for any other reason
-    // ends at once with its error. Source of truth: the file that the exec writes, and its exit code.
+    // ends at once with its error. The exit code of a service waits through the same pause, and comes once the
+    // container ends after it. Source of truth: the file that the exec writes, and its exit code; the 137 (128 +
+    // SIGKILL) of a container that `docker compose kill` ends; Docker's own count of failed checks for the span of the
+    // pause.
     #[test]
-    fn an_exec_waits_through_a_pause() {
+    fn an_exec_and_an_exit_code_wait_through_a_pause() {
         let t = temp_stack(ORDERED);
         mark(&t, "postgres");
         t.stack.start(&["postgres"]).unwrap();
@@ -3912,22 +3917,37 @@ services:
         let s = t.stack.clone();
         let exec =
             std::thread::spawn(move || s.run(&["exec", "-T", "postgres", "touch", "/shared/exec"]));
+        let s = t.stack.clone();
+        let code = std::thread::spawn(move || s.exit_code("postgres"));
         three_checks(&t);
-        assert!(!exec.is_finished(), "{:?}", exec.join());
-        assert!(!t.dir.join("exec").exists());
+        let mut cases = Cases::default();
+        cases.run("the pause holds the exec", || {
+            assert!(!exec.is_finished());
+            assert!(!t.dir.join("exec").exists());
+        });
+        cases.run("the pause holds the exit code", || {
+            assert!(!code.is_finished());
+        });
         docker(&["unpause", &id]);
-        exec.join().unwrap().unwrap();
-        assert!(t.dir.join("exec").exists());
-
-        let err = t
-            .stack
-            .run(&["exec", "-T", "postgres", "false"])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.starts_with("docker compose exec -T postgres false"),
-            "{err}"
-        );
+        cases.run("the exec runs after the pause", || {
+            exec.join().unwrap().unwrap();
+            assert!(t.dir.join("exec").exists());
+        });
+        cases.run("an exec that fails ends with its error", || {
+            let err = t
+                .stack
+                .run(&["exec", "-T", "postgres", "false"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.starts_with("docker compose exec -T postgres false"),
+                "{err}"
+            );
+        });
+        t.stack.run(&["kill", "-s", "KILL", "postgres"]).unwrap();
+        cases.run("the exit code comes after the pause", || {
+            assert_eq!(code.join().unwrap().unwrap(), 137);
+        });
     }
 
     /// The service `postgres` of tests/load/compose.yaml as a shell, with every health setting of that file but its
@@ -3998,9 +4018,27 @@ services:
     // start of the same engine from its second failed check on, before its fifth check passes (restricted: the budget
     // holds), and an engine that exits ends it at once (hostile: no wait of the whole budget for a dead engine).
     // Source of truth: the tries that the check counts in its container, the failing streak and state that `docker
-    // inspect` reports, and Docker's own count of failed checks for the span of the pause.
+    // inspect` reports, and Docker's own count of failed checks for the span of the pause. The three starts, each on a
+    // stack of its own, run at once: nearly all of the time is the 2 s between two checks.
     #[test]
     fn a_slow_first_start_of_an_engine_holds_through_a_pause() {
+        let starts: [(&'static str, fn()); 3] = [
+            ("a_pause_keeps_the_budget", a_pause_keeps_the_budget),
+            ("the_budget_ends_a_start", the_budget_ends_a_start),
+            ("a_dead_engine_ends_a_start", a_dead_engine_ends_a_start),
+        ];
+        // The name of a thread stands before the message of its panic.
+        let at_once = starts.map(|(name, start)| {
+            let thread = std::thread::Builder::new().name(name.to_owned());
+            (name, thread.spawn(start).unwrap())
+        });
+        let mut cases = Cases::default();
+        for (name, start) in at_once {
+            cases.run(name, || start.join().unwrap());
+        }
+    }
+
+    fn a_pause_keeps_the_budget() {
         let mut slow = load_stack(&[SLOW_ENGINE]);
         slow.stack.set_env("BB_LOAD_START_RETRIES", "5".to_owned());
         let s = slow.stack.clone();
@@ -4025,7 +4063,9 @@ services:
             .parse()
             .unwrap();
         assert!(tries >= 5, "{tries} tries");
+    }
 
+    fn the_budget_ends_a_start() {
         let mut counted = load_stack(&[SLOW_ENGINE]);
         counted
             .stack
@@ -4033,7 +4073,9 @@ services:
         let err = counted.stack.start(&["postgres"]).unwrap_err().to_string();
         // At least the 2 retries, and before the fifth check, which passes.
         assert!((2..5).contains(&failed_checks(&err)), "{err}");
+    }
 
+    fn a_dead_engine_ends_a_start() {
         let dead = load_stack(&[
             SLOW_ENGINE,
             "services:\n  postgres:\n    command: [\"exit 1\"]\n",
@@ -4852,16 +4894,16 @@ mod image {
     // Property (#1955): a stack of tests/load/compose.yaml starts the binary built from the sources of its own tree,
     // never the crates that a build of another tree left in a cache, nor the image that another tree built. Hostile:
     // tree A is built first, so its outputs are newer than every file of tree B, which differs from A only in the
-    // content of one source file of a library crate, under the same paths and with the same Cargo.lock. Race: A starts
-    // after B was built (a build of another checkout between the build and the start of a run), and two trees C and
-    // D build at the same time. The first build runs on a host where no build of these trees ran (the restricted
-    // case: nothing to reuse). Source of truth: the mark of each tree, a random text written into its source, against
-    // what the built binary prints.
+    // content of one source file of a library crate, under the same paths and with the same Cargo.lock. Race: B and a
+    // third such tree C build at the same time, and A starts after both were built (a build of another checkout
+    // between the build and the start of a run). The first build runs on a host where no build of these trees ran (the
+    // restricted case: nothing to reuse). Source of truth: the mark of each tree, a random text written into its
+    // source, against what the built binary prints.
     #[test]
     fn the_image_holds_the_code_of_its_own_tree() {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
         let old = SystemTime::now() - Duration::from_secs(3600);
-        let marks: Vec<String> = ["a", "b", "c", "d"]
+        let marks: Vec<String> = ["a", "b", "c"]
             .iter()
             .map(|t| format!("{}-{t}", fresh_name()))
             .collect();
@@ -4875,17 +4917,13 @@ mod image {
             })
             .collect();
         stacks[0].build();
-        assert_eq!(stacks[0].output(), marks[0]);
-        stacks[1].build();
-        assert_eq!(stacks[1].output(), marks[1]);
-        assert_eq!(stacks[0].output(), marks[0]);
         std::thread::scope(|s| {
             let c = s.spawn(|| stacks[2].build());
-            stacks[3].build();
+            stacks[1].build();
             c.join().unwrap();
         });
-        assert_eq!(stacks[2].output(), marks[2]);
-        assert_eq!(stacks[3].output(), marks[3]);
+        let printed: Vec<String> = stacks.iter().map(TreeStack::output).collect();
+        assert_eq!(printed, marks);
         drop(stacks);
         std::fs::remove_dir_all(&root).unwrap();
     }

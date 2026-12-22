@@ -5,16 +5,19 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
+use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::doctor::{DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
 use serde_json::Value;
 
+use self::form::Listing;
 use crate::cli::Style;
 use crate::config::{Finding, kinds};
 use crate::doc::{ConfigCheckDoc, Threshold};
 
+pub(crate) mod backup;
 pub(crate) mod census;
 pub(crate) mod event;
 pub(crate) mod form;
@@ -386,7 +389,9 @@ pub(crate) fn ops(report: &OpsReport, style: &Style) -> String {
         OpsReport::Scrub(doc) => scrub(doc, style),
         OpsReport::Prune(doc) => prune(doc, style),
         OpsReport::Reconcile(doc) => doc.text(),
-        OpsReport::Backup(doc) => doc.render(Marks::PIPE),
+        OpsReport::Backup(Report::Run(doc)) => doc.render(Marks::PIPE),
+        OpsReport::Backup(Report::Verify(doc)) => doc.render(Marks::PIPE),
+        OpsReport::Backup(Report::List(doc)) => backup::list(doc, style, &mut Listing::default()),
         OpsReport::Restore(doc) => doc.render(Marks::PIPE),
     }
 }

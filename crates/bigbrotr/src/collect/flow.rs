@@ -8,7 +8,8 @@
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
 //! - a relay at its part of the cold total (`ChainOut::cold_per_relay`) is not read until its cold rows go out;
 //! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
-//!   sole-source value at `sole_closed`; each opens again, with its gap asked as `req`, when the state allows it.
+//!   seen-on-no-other value at `no_other_closed`; each opens again, with its gap asked as `req`, when the state allows
+//!   it.
 //!
 //! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
 //! governor row that carries it: the summary counts the socket states that those rows hold.
@@ -44,11 +45,11 @@ use crate::date::{now_ms, unix_ms};
 use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
 
-/// `SoleSourceHigh` (docs/spec/flow.md#alerts): a relay whose sole-source share is above this value closes its live
-/// subscription first past the history guard (start value).
-pub(super) const SOLE_SOURCE_HIGH: f64 = 0.25;
-/// The spans over which `Shares` counts: 24 h in hours for the sole-source share, and 7 days in parts of 6 h for the
-/// order of the live budget (docs/spec/collect.md#relays, rule 2).
+/// `SeenOnNoOtherHigh` (docs/spec/flow.md#alerts): a relay whose seen-on-no-other share is above this value closes its
+/// live subscription first past the history guard (start value).
+pub(super) const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
+/// The spans over which `Shares` counts: 24 h in hours for the seen-on-no-other share, and 7 days in parts of 6 h for
+/// the order of the live budget (docs/spec/collect.md#relays, rule 2).
 const DAY: Span = Span {
     bucket_ms: 3_600_000,
     buckets: 24,
@@ -84,14 +85,14 @@ pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governo
 }
 
 /// The sample of a share: 1 id in `every`, and no share while fewer than `floor` sampled ids are in its span
-/// (docs/spec/flow.md#sole-source).
+/// (docs/spec/flow.md#seen-on-no-other).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
     pub(super) every: u64,
     pub(super) floor: u64,
 }
 
-/// The sample of docs/spec/flow.md#sole-source: 1 id in 64, at least 1,000 ids.
+/// The sample of docs/spec/flow.md#seen-on-no-other: 1 id in 64, at least 1,000 ids.
 pub(super) const SAMPLE: Sample = Sample {
     every: 64,
     floor: 1_000,
@@ -116,11 +117,11 @@ impl Span {
     }
 }
 
-/// The share of each relay in the bodies that no other relay gave: over 24 h the sole-source share
-/// (docs/spec/flow.md#sole-source), of the sampled bodies that a live copy made new, the share whose first copy came on
-/// the relay's live subscription and of which no other relay gave a copy since; over 7 days the order of the live
-/// budget (`week`), of the bodies of that week that any copy made new. The admission stage tells it every copy; the
-/// flow and the history runner read. Clones share the counts.
+/// The share of each relay in the bodies that no other relay gave: over 24 h the seen-on-no-other share
+/// (docs/spec/flow.md#seen-on-no-other), of the sampled bodies that a live copy made new, the share whose first copy
+/// came on the relay's live subscription and of which no other relay gave a copy since; over 7 days the order of the
+/// live budget (`week`), of the bodies of that week that any copy made new. The admission stage tells it every copy;
+/// the flow and the history runner read. Clones share the counts.
 #[derive(Clone)]
 pub(super) struct Shares {
     day: Arc<Mutex<Sampled>>,
@@ -431,17 +432,17 @@ impl Steer {
         }
     }
 
-    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `sole_closed` those of
-    /// the relays above `SOLE_SOURCE_HIGH`, `reading` none. A subscription that the state no longer closes opens
+    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `no_other_closed` those of
+    /// the relays above `SEEN_ON_NO_OTHER_HIGH`, `reading` none. A subscription that the state no longer closes opens
     /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
     pub(super) fn live(&mut self, live: Live, now_ms: i64) {
-        let sole = match live {
+        let no_other = match live {
             Live::Reading | Live::Closed => HashSet::new(),
-            Live::SoleClosed => self.shares.above(SOLE_SOURCE_HIGH, now_ms),
+            Live::NoOtherClosed => self.shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms),
         };
         let mut closed = 0;
         for (relay, actor) in read_actors(&self.actors).iter() {
-            let close = live == Live::Closed || sole.contains(relay);
+            let close = live == Live::Closed || no_other.contains(relay);
             if close != actor.closed.swap(close, Ordering::Relaxed) {
                 actor.live(if close { LiveSub::Close } else { LiveSub::Open });
             }
