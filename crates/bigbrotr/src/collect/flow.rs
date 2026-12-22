@@ -527,10 +527,12 @@ impl Schema {
         match migrations::migrate(store, Mode::Check).await {
             Ok(pending) if pending.is_empty() => {}
             // The new lock goes with its connection when `lock` drops.
-            _ => {
-                return Err(
-                    "the schema changed, or cannot be read, while the lock was lost".into(),
-                );
+            Ok(_) => return Err("the schema changed while the lock was lost".into()),
+            Err(e) => {
+                return Err(format!(
+                    "the schema changed, or cannot be read, while the lock was lost: {e}"
+                )
+                .into());
             }
         }
         self.lock = lock;

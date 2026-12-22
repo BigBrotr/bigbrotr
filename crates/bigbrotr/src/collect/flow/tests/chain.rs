@@ -5,8 +5,6 @@
 //! quota, never by its age.
 
 use bigbrotr_replay::ServedLog;
-use bigbrotr_replay::fixtures::sized_at;
-use bigbrotr_store::testkit::Manual;
 
 use super::*;
 

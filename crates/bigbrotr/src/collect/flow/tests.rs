@@ -18,7 +18,7 @@ use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
 use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
@@ -1549,12 +1549,14 @@ async fn lost_schema_lock_taken_again() {
         .await
         .unwrap();
     let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
-    assert_eq!(
-        asked.expect("no ask in time"),
-        Ok(Asked::Lost(
-            "the schema changed, or cannot be read, while the lock was lost".into()
-        ))
-    );
+    match asked.expect("no ask in time") {
+        Ok(Asked::Lost(why)) => assert!(
+            why.starts_with("the schema changed, or cannot be read, while the lock was lost: ")
+                && why.contains(&later.to_string()),
+            "{why}"
+        ),
+        asked => panic!("{asked:?}"),
+    }
     reached("the new hold went", || async {
         shared_holders(&db).await.is_empty()
     })
@@ -2334,6 +2336,77 @@ async fn host_pause_shared() {
         Some(at_ms(paused.until_ms)),
         "the pause is not in the row at the first tick after PostgreSQL came back"
     );
+    role.stop().await;
+}
+
+// Property: the live pool counts the row of each new body of a live relay until the epoch of the row is acknowledged:
+// while the epoch waits, more than the contents and at most the received frames; after the acknowledgement, nothing. A
+// stage that gives a permit back, or shrinks it, before it sends the copy to the chain leaves the pool under the
+// contents (#2164). Source of truth: docs/spec/flow.md#permits (items 1 and 2: the received size when the frame is
+// read, then the whole row of a new body until its epoch is confirmed); the events that this test publishes and the
+// `REQ` of the relay's log, which gives the subscription id of the frames. The chain clock is a `Manual`: no epoch ends
+// before the test moves it.
+#[tokio::test]
+async fn live_permits_wait_for_their_epoch() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let clock = Manual::new(now_ms());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: None,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+
+    let now_s = wall_s();
+    let events: Vec<_> = (0..8).map(|k| sized_at(2_000, now_s - k)).collect();
+    for e in &events {
+        net.publish(0, e.clone());
+    }
+    while role.tally.copies() < 8 {
+        tokio::time::sleep(POLL).await;
+    }
+    let reqs = net.counters(0).reqs;
+    let live = reqs
+        .iter()
+        .find(|r| r.filters.iter().all(|f| f.limit == Some(0)))
+        .unwrap();
+    let head = format!(r#"["EVENT","{}",]"#, live.sub).len();
+    let sum = |bytes: &dyn Fn(&bigbrotr_core::Event) -> usize| -> u64 {
+        u64::try_from(events.iter().map(bytes).sum::<usize>()).unwrap()
+    };
+    let contents = sum(&|e| e.content.len());
+    let frames = sum(&|e| head + e.to_json().len());
+    let waiting = role.pool.in_use(PoolKind::Live);
+    assert!(role.acks.borrow().is_none(), "an epoch ended");
+    assert!(
+        contents < waiting && waiting <= frames,
+        "{waiting} B, of contents of {contents} B in frames of {frames} B"
+    );
+
+    // Every epoch is due at once from here on: a copy that the chain took after a seal goes out with the next one. The
+    // chain gives the permits of an epoch back just before it tells its acknowledgement.
+    while role.pool.in_use(PoolKind::Live) > 0 || role.acks.borrow().is_none() {
+        let due = *clock.deadline().borrow();
+        clock.set(due.map_or(clock.now(), |due| due.max(clock.now())));
+        tokio::time::sleep(POLL).await;
+    }
     role.stop().await;
 }
 
