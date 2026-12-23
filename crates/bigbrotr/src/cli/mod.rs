@@ -152,7 +152,7 @@ pub(crate) enum Command {
     /// events | replication | authors | delay | deletions | overlap | relay
     #[command(subcommand)]
     Stats(StatsCmd),
-    /// json | metrics
+    /// json | metrics | docs | config | alerts | openapi
     #[command(subcommand)]
     Schema(SchemaCmd),
 }
@@ -291,11 +291,20 @@ pub(crate) enum SchemaCmd {
     Json {
         /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
         name: Option<String>,
+        /// The words after the first one of a name written with spaces, for the refusal that gives the name with dots.
+        #[arg(hide = true)]
+        rest: Vec<String>,
     },
     /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
     Metrics,
     /// Print the reference of the bb.* views from their comments, as Markdown: the text of SCHEMA.md
     Docs,
+    /// Print every key of bigbrotr.toml: type, unit, default, first release, the services it restarts; as Markdown
+    Config,
+    /// Print every alert rule: severity, condition, what it says, its fix and its page; as Markdown
+    Alerts,
+    /// Print the OpenAPI document that /openapi.json serves (v0.6)
+    Openapi,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.

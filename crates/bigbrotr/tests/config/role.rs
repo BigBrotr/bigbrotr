@@ -27,7 +27,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 37] = [
+pub(super) const SET: [(&str, &str); 37] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -194,7 +194,7 @@ fn changed(config: &Config) -> BTreeSet<&'static str> {
     now.filter(differs).map(|(name, _)| name).collect()
 }
 
-fn write(name: &str, text: &str) -> PathBuf {
+pub(super) fn write(name: &str, text: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bigbrotr-role-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.toml"));
@@ -231,7 +231,7 @@ fn alone(path: &str, value: &str) -> Config {
 }
 
 /// A file with the lines `set`, each under its table.
-fn toml(set: &[(&str, &str)]) -> String {
+pub(super) fn toml(set: &[(&str, &str)]) -> String {
     let mut text = String::new();
     for table in keys::tables() {
         text.push_str(&format!("[{table}]\n"));

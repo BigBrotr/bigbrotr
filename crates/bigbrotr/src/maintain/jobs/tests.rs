@@ -51,6 +51,11 @@ async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 /// maintain on `db` with every job, as the ClickHouse user of `admin`, which the test made, and with the backup target
 /// of `facts`.
 async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
+    keeping(db, facts, Keep::default()).await
+}
+
+/// `working` with the value `keep` of its key.
+async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
     let url = db.postgres_url();
     let mut m = maintain(db, &url, courier(None, None)).await;
     m.target = facts.backup_url.is_some().then_some("file");
@@ -60,7 +65,7 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        Keep::default(),
+        keep,
     );
     m
 }
@@ -1592,6 +1597,24 @@ async fn slice_size_from_shares() {
     }
 }
 
+/// `keep = "<n> months"`.
+fn keep_months(n: u32) -> Keep {
+    Keep {
+        written: format!("{n} months"),
+        limit: keep::Limit::Months(n),
+    }
+}
+
+/// June of 2026: a month goes only when it is one of the past by the clock of the host too.
+const JUNE_2026: i64 = JUNE - 365 * DAY_MS;
+
+/// Five events in each month from 2026-01 to 2026-05.
+async fn five_months(db: &TempDb) {
+    let start = |days: i64| u64::try_from(JUNE_2026 / 1000 - days * 86_400).unwrap();
+    let blocks = [140, 110, 80, 50, 20].map(|days| block(&synthetic_at(5, start(days))));
+    Box::pin(import_at(db, JUNE_2026, blocks)).await;
+}
+
 /// The `job` rows of `keep`, for the message of a failure.
 async fn keep_rows(db: &TempDb) -> Vec<String> {
     let sql = "SELECT name || ' ' || state || ' ' || coalesce(checkpoint::text, '') FROM job WHERE name LIKE '%keep'";
@@ -1607,32 +1630,15 @@ async fn keep_rows(db: &TempDb) -> Vec<String> {
 async fn keep_removes_a_month_a_day() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    // A month goes only when it is one of the past by the clock of the host too, so this is June of 2026.
-    let june = JUNE - 365 * DAY_MS;
-    let start = |days: i64| u64::try_from(june / 1000 - days * 86_400).unwrap();
-    let blocks = [140, 110, 80, 50, 20].map(|days| block(&synthetic_at(5, start(days))));
-    Box::pin(import_at(&db, june, blocks)).await;
-    let months = async || -> Vec<String> {
+    five_months(&db).await;
+    let held = async || -> Vec<String> {
         let sql = "SELECT DISTINCT partition FROM system.parts WHERE active AND database = currentDatabase() \
                    AND table = 'events' ORDER BY 1";
         db.clickhouse().query(sql).fetch_all().await.unwrap()
     };
     let all = ["202601", "202602", "202603", "202604", "202605"];
-    let mut m = working(&db, no_target()).await;
-    let keep = Keep {
-        written: "3 months".to_owned(),
-        limit: keep::Limit::Months(3),
-    };
-    let store = db.store_as(&name(&db)).await;
-    m.jobs = Jobs::new(
-        &TABLE,
-        store,
-        db.postgres_url(),
-        checked(),
-        no_target(),
-        keep,
-    );
-    let hour = june + DAY_MS + HEAVY_FROM_MS;
+    let mut m = keeping(&db, no_target(), keep_months(3)).await;
+    let hour = JUNE_2026 + DAY_MS + HEAVY_FROM_MS;
     for (now, left) in [
         (hour + 7_000, &all[..]),
         (hour + DAY_MS, &all[1..]),
@@ -1641,8 +1647,49 @@ async fn keep_removes_a_month_a_day() {
     ] {
         let (started, _) = until_idle(&mut m, now).await;
         assert_eq!(started.iter().filter(|n| **n == "keep").count(), 1);
-        assert_eq!(months().await, left, "{:?}", keep_rows(&db).await);
+        assert_eq!(held().await, left, "{:?}", keep_rows(&db).await);
     }
+}
+
+// Property: a maintain that starts with another `keep` than the one of the announcement runs the round at its first
+// tick, though the round of the day is done: with `"off"` and with a duration that keeps the month the announcement
+// goes, and `status` has `null`; with one that still removes the month, the month and its time stay, with the new value.
+// A start with the same `keep` runs no round, and no start removes a month. Source of truth: docs/spec/config.md#keep,
+// docs/spec/data.md#postgresql ("The `keep` announcement"), the months planted here.
+#[tokio::test]
+async fn a_changed_keep_runs_at_start() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    five_months(&db).await;
+    for (day, last) in [(1, Keep::default()), (2, keep_months(6))] {
+        let hour = JUNE_2026 + day * DAY_MS + HEAVY_FROM_MS;
+        let announced =
+            |keep: &str| json!({"month": "2026-01", "at_ms": hour + DAY_MS, "keep": keep});
+        let mut m = keeping(&db, no_target(), keep_months(3)).await;
+        until_idle(&mut m, hour + 7_000).await;
+        assert_eq!(status(&db).await.fields["keep"], announced("3 months"));
+        for (i, (keep, runs, shown)) in [
+            (keep_months(3), false, announced("3 months")),
+            (keep_months(4), true, announced("4 months")),
+            (last, true, Value::Null),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // 08:00 UTC and later.
+            let now = hour + (5 + i64::try_from(i).unwrap()) * HOUR_MS;
+            let written = keep.written.clone();
+            m = keeping(&db, no_target(), keep).await;
+            assert_eq!(step(&mut m, now).await == Some("keep"), runs, "{written}");
+            let (later, _) = until_idle(&mut m, now + TICK_MS).await;
+            assert!(!later.contains(&"keep"), "{written}: {later:?}");
+            assert_eq!(status(&db).await.fields["keep"], shown, "{written}");
+        }
+    }
+    let sql = "SELECT uniqExact(partition) FROM system.parts WHERE active AND database = currentDatabase() \
+               AND table = 'events'";
+    let held: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    assert_eq!(held, 5);
 }
 
 /// A heavy file of a test, `n` after the files of this binary.

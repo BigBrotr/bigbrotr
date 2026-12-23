@@ -5,6 +5,7 @@
 
 pub(crate) mod build;
 mod census;
+mod changes;
 mod derived;
 pub(crate) mod estimate;
 pub(crate) mod filters;
@@ -13,6 +14,7 @@ mod keys;
 pub(crate) mod kinds;
 mod phase_two;
 mod rank;
+mod reference;
 mod role;
 pub(crate) mod seeds;
 pub(crate) mod serve;
@@ -24,7 +26,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
-use bigbrotr_core::policy::{EPHEMERAL, KindClass};
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
@@ -42,6 +44,7 @@ use crate::key::{KeyFile, Needs};
 #[cfg(test)]
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
+pub(crate) use changes::{Changes, RemovedKey, changes};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
@@ -57,6 +60,7 @@ pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use rank::Rank;
+pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{Start, for_role, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -474,6 +478,8 @@ struct File {
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
+    /// The keys and tables that this build does not read, each with its byte offset.
+    unread: Vec<(usize, RemovedKey)>,
     /// A `since` after it is an error.
     today: Date,
     /// The service that starts from the file: it takes the keys of its rows and no other, and runs the checks whose
@@ -481,8 +487,8 @@ struct File {
     service: Option<Service>,
 }
 
-/// Where the file gives a value, and the value as written: the text of a string, the digits of a number; empty for a
-/// list and a table.
+/// Where the file gives a value, and the value as written: the text of a string, the digits of a number, `true` or
+/// `false`; empty for a list, a table and a text that holds a secret key.
 struct Origin {
     at: usize,
     written: String,
@@ -492,8 +498,10 @@ impl Origin {
     fn of(item: &Item<'_>, text: &str) -> Origin {
         let at = item.span();
         let written = match item.get_ref() {
-            DeValue::String(s) => s.to_string(),
-            DeValue::Integer(_) => text.get(at.clone()).unwrap_or_default().to_owned(),
+            DeValue::String(s) if !holds_secret_key(item.get_ref()) => s.to_string(),
+            DeValue::Integer(_) | DeValue::Boolean(_) => {
+                text.get(at.clone()).unwrap_or_default().to_owned()
+            }
             _ => String::new(),
         };
         Origin {
@@ -503,7 +511,8 @@ impl Origin {
     }
 }
 
-const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
+/// The place of a key that stands in no table.
+const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
@@ -546,6 +555,7 @@ impl File {
             notes: Vec::new(),
             needs: Needs::default(),
             origins: HashMap::new(),
+            unread: Vec::new(),
             today,
             service,
         }
@@ -772,11 +782,11 @@ impl File {
             }
         }
         if config.memory.is_none()
-            && self.reads(&["resources.memory"])
-            && self.at("resources.memory").is_none()
+            && self.reads(&[keys::REQUIRED])
+            && self.at(keys::REQUIRED).is_none()
         {
             let f = self.finding(
-                "resources.memory",
+                keys::REQUIRED,
                 None,
                 "required",
                 "memory in [resources] is the one required key; write memory = \"6GB\" or more (bigbrotr init \
@@ -806,11 +816,12 @@ impl File {
                 continue;
             };
             if self.reads(&[&path]) {
+                let origin = Origin::of(item, &self.text);
+                self.origins.insert(path.clone(), origin);
                 if holds_secret_key(item.get_ref()) {
                     self.secret_key(&path, item);
                     continue;
                 }
-                self.origins.insert(path, Origin::of(item, &self.text));
                 (row.read)(self, item, config);
             }
         }
@@ -854,21 +865,34 @@ impl File {
         let whole = format!("[{path}]");
         match (release(&whole), release(&path)) {
             (Some(_), _) if is_empty_table(item) => {}
-            (Some(release), _) => self.later(&whole, at, release),
-            (None, Some(release)) => self.later(&format!("{name} in [{table}]"), at, release),
+            (Some(release), _) => self.later(&whole, whole.clone(), at, release),
+            (None, Some(release)) => {
+                let what = format!("{name} in [{table}]");
+                self.later(&what, format!("[{table}] {name}"), at, release);
+            }
             (None, None) if table.is_empty() => {
-                self.unknown(name, "the top level", candidates, at);
+                self.unknown(name, TOP_LEVEL, candidates, at);
             }
             (None, None) => self.unknown(name, &format!("[{table}]"), candidates, at),
         }
     }
 
-    fn later(&mut self, what: &str, at: usize, release: &str) {
+    /// An error at `at` of what this build does not read; `name` is what `migrate --dry-run` calls it.
+    fn unread(&mut self, name: String, key: &str, at: usize, rule: &str, message: String) {
+        let removed = RemovedKey {
+            key: name,
+            message: message.clone(),
+        };
+        self.unread.push((at, removed));
+        self.error_at(key, at, rule, message);
+    }
+
+    fn later(&mut self, what: &str, name: String, at: usize, release: &str) {
         let message = format!(
             "{what} is read from {release}; this binary is bigbrotr {} ({RELEASE}); remove it",
             env!("CARGO_PKG_VERSION")
         );
-        self.error_at(what, at, "later-release", message);
+        self.unread(name, what, at, "later-release", message);
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
@@ -883,7 +907,12 @@ impl File {
                 "unknown key `{key}` in {place}; remove it (every key: docs/spec/config.md)"
             ),
         };
-        self.error_at(key, at, "unknown-key", message);
+        let name = if place == TOP_LEVEL {
+            key.to_owned()
+        } else {
+            format!("{place} {key}")
+        };
+        self.unread(name, key, at, "unknown-key", message);
     }
 
     /// An `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table: the message names the secret file
@@ -893,7 +922,8 @@ impl File {
             let name = key.get_ref().as_ref();
             let at = key.span().start;
             if path.is_empty() && name == "alerts" {
-                self.error_at(
+                self.unread(
+                    "[alerts]".to_owned(),
                     "alerts",
                     at,
                     "alert-target",
@@ -906,7 +936,11 @@ impl File {
                     "{name} is an alert target, a credential that never goes in this file; remove the line and \
                      write the URL into the secret file {name} (docs/spec/deploy.md#monitoring)"
                 );
-                self.error_at(&format!("{path}{name}"), at, "alert-target", message);
+                let key = format!("{path}{name}");
+                let shown = path
+                    .strip_suffix('.')
+                    .map_or_else(|| name.to_owned(), |table| format!("[{table}] {name}"));
+                self.unread(shown, &key, at, "alert-target", message);
             }
             self.alert_targets_in(item.get_ref(), &format!("{path}{name}"));
         }
@@ -1117,10 +1151,7 @@ impl File {
             let path = format!("collect.kinds.{}", quoted(name));
             let shown = format!("kinds.{}", quoted(name));
             let left = match name {
-                "encrypted" => Left::Encrypted,
-                "regular" => Left::Class(KindClass::Regular),
-                "replaceable" => Left::Class(KindClass::Replaceable),
-                "addressable" => Left::Class(KindClass::Addressable),
+                _ if let Some(left) = kinds::NAMED.iter().find(|l| l.key() == name) => *left,
                 "ephemeral" => {
                     self.error_at(
                         &path,
@@ -1140,7 +1171,9 @@ impl File {
                     }
                 },
                 k => {
-                    self.unknown(k, "[collect.kinds]", KINDS_KEYS, at);
+                    let names = kinds::NAMED.map(Left::key);
+                    let names = names.each_ref().map(String::as_str);
+                    self.unknown(k, "[collect.kinds]", &names, at);
                     continue;
                 }
             };
@@ -1697,6 +1730,10 @@ pub(crate) mod check_tests;
 #[cfg(test)]
 #[path = "../../tests/config/role.rs"]
 mod role_tests;
+
+#[cfg(test)]
+#[path = "../../tests/config/changes.rs"]
+mod changes_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

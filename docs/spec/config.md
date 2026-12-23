@@ -218,12 +218,12 @@ Defaults and their reasons: [Defaults](#defaults).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `relays` | array of URLs, or `"discovered"` (the default) | which relays get an actor ([Which relays](#which-relays)) | v0.1 (list, required), v0.3 (`"discovered"`, the default) |
+| `relays` | array of URLs, or `"discovered"` | which relays get an actor ([Which relays](#which-relays)) | v0.1 (list, required), v0.3 (`"discovered"`, the default) |
 | `networks` | array of `"clearnet"`, `"tor"` | which networks are contacted; each overlay network turns on its proxy service | v0.1 (`clearnet`), v0.5 (`tor`) |
-| `since` | `"all"`, a date `"YYYY-MM-DD"`, a duration, or `"none"` | oldest `created_at` that history asks for ([Time window](#time-window)) | v0.2 |
-| `keep` | `"off"`, a duration in months or years, or a size | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
+| `since` | `"all"`, a date `"YYYY-MM-DD"`, a duration (`"180 days"`), or `"none"` | oldest `created_at` that history asks for ([Time window](#time-window)) | v0.2 |
+| `keep` | `"off"`, a duration in months or years (`"18 months"`), or a size (`"400GB"`) | the oldest whole `created_at` months are removed by maintain past the duration or above the size ([keep](#keep)) | v0.4 |
 | `provenance` | `"all"` or `"off"` | write sightings or not ([Provenance](#provenance)) | v0.3 |
-| `default` | level | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
+| `default` | level: `"full"`, `"lean"`, `"meta"` or `"skip"` | level of a kind that no rule covers ([Levels](#levels)) | v0.3 |
 | `max_event_size` | size, `"1KiB"` to `"512KiB"` | an event whose canonical size is larger than this is rejected and counted; the WebSocket message limit is this value + 1 KiB ([Event size](#event-size)) | v0.1 |
 | `auth` | `"off"` or `"on"` | `"on"`: answer NIP-42 challenges with the identity key after a relay refuses a read ([AUTH](#auth)) | v0.5 |
 | `[collect.kinds]` | table: rule → level | level per kind, range, the `encrypted` group or NIP-01 class ([Kinds](#kinds)) | v0.3 |
@@ -523,10 +523,10 @@ The six keys are limits, not targets. When one bites, the program gives up work 
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `memory` | size | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `memory` | size, at least `"6GB"` | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
-| `bandwidth` | rate | ceiling of history and audit download; live has no ceiling | v0.2 |
-| `transfer_per_month` | size, `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
+| `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
+| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 
@@ -1176,7 +1176,7 @@ Release: v0.3 (`--before`), v0.5 (the other forms)
 Both remove from events, sightings and transitions, and the `samples` of the `asked_at` months before the first kept month, with the same marker as `prune`. Protections:
 
 - `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind`, `author_relay`, `current` and `deletion` cover only the months still in the record, and the comments of their views say "A removed month leaves it at the next rebuild"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild)). Not printed: in some of them a rebuild can change the rows of the other months too ([statistics.md#rebuild](statistics.md#rebuild), step 5), as in `relay_lag` for the authors whose relay list was in a removed month ([statistics.md#relay-lag](statistics.md#relay-lag)) and `delay_first` for a burst that had events there ([statistics.md#delay-first](statistics.md#delay-first));
-- maintain removes at most one month per round, and `status` announces it 24 h before (`maintain.keep` of [api.md#res-status](api.md#res-status));
+- maintain removes at most one month per round, and `status` announces it 24 h before (`maintain.keep` of [api.md#res-status](api.md#res-status)). When `keep` has another value than the announcement, maintain runs the round at its start, at any hour: the announcement goes, or it has the new value, and no month goes earlier than announced;
 - a copy of what goes: export the announced month alone, with `bigbrotr export --month <YYYY-MM>`, after the round of a day (03:00 UTC). It has the time up to the next round, which removes that month. The announcement of a month stops no export; a removal stops each export that runs, of any month ([data.md#export-prune](data.md#export-prune)). So while one month goes a day, an export of the whole record that needs more than 24 h cannot end: for that one, write `keep = "off"`, and the smaller `keep` again after its end (test `keep::an_announced_month_is_exported`);
 - a month is small below a tenth of a month: 1/30 of the bytes of the 3 newest months (start value). A removal costs the same whatever it frees: a pause of collect and the locators built again.
   - With a size a small month stays, whether it was removed before or not, and its bytes count as not freed. Why: the first years of the network hold little, and events of a removed month arrive again, live, at any time; with these months first, one a day, a small disk fills before a month goes that frees space.

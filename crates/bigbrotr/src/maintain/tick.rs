@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_jobs::io::keep;
 use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
@@ -27,7 +28,7 @@ use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
-use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{self, BACKUP_TARGET, KEEP, MIGRATION, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -431,9 +432,15 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs and the heavy migration that is not done. A
-    /// write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced and the
+    /// heavy migration that is not done. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
+        if let Err(e) = self.write_status(now, state).await {
+            tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
+        }
+    }
+
+    async fn write_status(&self, now: SystemTime, state: State) -> Result<(), Error> {
         let mut fields = serde_json::Map::new();
         let next = self.jobs.next(unix_ms(now));
         fields.insert("next".into(), serde_json::json!(next));
@@ -443,6 +450,8 @@ impl Maintain<'_> {
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        let keep = self.coordination.queued_args(keep::JOB).await?;
+        fields.insert(KEEP.into(), serde_json::json!(keep));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         let row = RoleStatus {
             role: Role::Maintain,
@@ -451,9 +460,7 @@ impl Maintain<'_> {
             since: self.since,
             fields,
         };
-        if let Err(e) = self.coordination.upsert_role_status(&row).await {
-            tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
-        }
+        self.coordination.upsert_role_status(&row).await
     }
 }
 

@@ -6,6 +6,7 @@
 mod eval;
 pub(crate) mod metrics;
 pub(crate) mod notify;
+mod reference;
 pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,7 @@ use crate::status::stages::{CHAIN_HOT, MaintainSeen, PARTS_HOT};
 use crate::status::{self, Rows, STALE_MS, Unread};
 
 pub(crate) use eval::{Change, Evaluation, Previous, Starts, evaluate, verdict};
+pub(crate) use reference::{AlertRule, AlertRulesDoc};
 
 /// The page of the alerts in the documentation of this release.
 const PAGE: &str = concat!(
@@ -77,6 +79,8 @@ impl Severity {
 pub(crate) struct Rule {
     pub(crate) name: &'static str,
     pub(crate) severity: Severity,
+    /// The sentence of the condition, with its start value and its hold time, for `schema alerts`.
+    pub(crate) when: &'static str,
     /// The value as shown while the condition holds now, else `None`.
     pub(crate) condition: fn(&Inputs) -> Option<String>,
     /// How long the condition holds before the rule fires, seconds.
@@ -271,6 +275,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "LiveLagHigh",
         severity: Severity::Warn,
+        when: "live lag above 5 s for 5 min",
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > 5.0)?;
             Some(format!("live lag {lag:.2} s"))
@@ -285,6 +290,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "HistoryCreditZero",
         severity: Severity::Warn,
+        when: "the history credit is 0 for 30 min",
         condition: |i| (i.credit? == 0).then(|| "credit 0".to_owned()),
         hold_s: 30 * 60,
         at_once: None,
@@ -297,6 +303,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "InsertRejected",
         severity: Severity::Critical,
+        when: "any rejected insert",
         condition: |i| {
             let n = i.rejected_inserts.filter(|n| *n > 0)?;
             Some(format!("rejected inserts since the last tick: {n}"))
@@ -311,6 +318,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RepeatedBodies",
         severity: Severity::Warn,
+        when: "the share of repeated bodies above 1%",
         condition: |i| {
             let r = i.repeated_bodies.filter(|r| *r > 0.01)?;
             Some(format!("repeated bodies {:.2}%", r * 100.0))
@@ -325,6 +333,8 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "DiskLow",
         severity: Severity::Warn,
+        when: "the growth of the last 7 days reaches the history guard in less than 14 days, or the free space \
+              below 2 × `disk_free_min` for 10 min",
         condition: |i| {
             let (free, alert) = (i.disk_free?, i.disk_alert?);
             (free < alert).then(|| format!("free {} below {}", size(free), size(alert)))
@@ -344,6 +354,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
+        when: "the absolute offset of the host clock above 100 ms",
         condition: |i| {
             let s = i.clock_offset_s.filter(|s| s.abs() > 0.1)?;
             Some(format!("clock offset {:.0} ms", s * 1000.0))
@@ -360,6 +371,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
+        when: "the seen-on-no-other share of one relay above 25%",
         condition: |i| {
             let (relay, share) = i
                 .shares
@@ -387,6 +399,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RefusedHigh",
         severity: Severity::Warn,
+        when: "more than 5% of the active hosts refused this installation more than once on the current UTC day",
         condition: |i| {
             let (refused, hosts) = i.refused_hosts;
             (u64::from(refused) * 20 > u64::from(hosts)).then(|| {
@@ -403,6 +416,8 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupLate",
         severity: Severity::Warn,
+        when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
+              target was set more than 26 h ago",
         condition: |i| {
             let b = i.backup.as_ref()?;
             let hours = b.age_ms.filter(|a| *a > BACKUP_LATE_MS)? / 3_600_000;
@@ -424,6 +439,8 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RoleDown",
         severity: Severity::Critical,
+        when: "the status row of a role is older than 3 ticks (30 s) and does not say `stopped`, or a role \
+              restarted more than 3 times in 10 min",
         condition: |i| roles_down(&i.roles),
         hold_s: 0,
         at_once: None,
@@ -439,6 +456,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ListedRelayDown",
         severity: Severity::Warn,
+        when: "with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min",
         condition: |i| {
             let down: Vec<String> = i
                 .listed_down
@@ -457,6 +475,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RelayMapCycle",
         severity: Severity::Warn,
+        when: "the relay map holds an alias chain longer than 8 steps or a cycle",
         condition: |i| {
             // An import can bring any number of them.
             let named: Vec<String> = i
@@ -481,6 +500,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupVerifyFailed",
         severity: Severity::Warn,
+        when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ",
         condition: |i| {
             let n = i.backup.as_ref()?.chain_bad.filter(|n| *n > 0)?;
             Some(format!("the backup chain of {n} partitions is marked bad"))
@@ -497,6 +517,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RecordPartBroken",
         severity: Severity::Critical,
+        when: "`system.detached_parts` holds a broken or unexpected part of a record table",
         condition: |i| {
             let n = i.record_parts_broken.filter(|n| *n > 0)?;
             Some(format!("{n} broken or unexpected parts of record tables"))
@@ -506,12 +527,13 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
-        fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore into a new data folder \
-              ([deploy.md#restore](deploy.md#restore))",
+        fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
+              a new data folder",
     },
     Rule {
         name: "ScrubFailed",
         severity: Severity::Critical,
+        when: "the daily scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
             Some(format!("{n} events of the scrub sample do not verify"))
@@ -528,6 +550,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "CommitSlow",
         severity: Severity::Warn,
+        when: "the limit of the epoch transaction above 5 s for 10 min",
         condition: |i| {
             let ms = i.commit_limit_ms.filter(|ms| *ms > 5_000)?;
             Some(format!("epoch transaction limit {ms} ms"))
@@ -544,6 +567,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "PartsHigh",
         severity: Severity::Warning,
+        when: "the parts of one partition above 300 for 10 min",
         condition: |i| {
             let p = i.parts.filter(|p| *p > PARTS_HOT)?;
             Some(format!("parts {p:.0}"))
@@ -558,6 +582,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ChainSlow",
         severity: Severity::Warning,
+        when: "the chain above 50% of the epoch for 10 min",
         condition: |i| {
             let l = i.chain.filter(|l| *l > CHAIN_HOT)?;
             Some(format!("chain {:.0}% of the epoch", l * 100.0))

@@ -628,15 +628,12 @@ impl StoreCmd {
         }
     }
 
-    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    /// The document types of the database commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract), but
+    /// `migrate`: the binary completes that document with its part on the configuration file.
     pub fn documents() -> Vec<Document> {
-        let migrate = Document {
-            name: "migrate",
-            major: 1,
-            schema: || schemars::schema_for!(MigrateDoc),
-        };
-        std::iter::once(migrate)
-            .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
+        ops::OpsCmd::DOCUMENTS
+            .iter()
+            .copied()
             .chain([sql::DOCUMENT, lookup::CANDIDATES])
             .collect()
     }

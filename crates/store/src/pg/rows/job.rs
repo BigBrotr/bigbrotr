@@ -111,6 +111,23 @@ pub async fn states(
     .collect()
 }
 
+/// The `args` of the `queued` row of the job `name`, such as the announcement of `keep`; `None` with no such row and
+/// with one that has none.
+pub async fn queued_args(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    let at = "read the queued row of a job";
+    let row = c
+        .query_opt(
+            "SELECT args FROM job WHERE name = $1 AND state = 'queued'",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map_or(Ok(None), |row| json(&row, 0, at))
+}
+
 /// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
 pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
     let at = "read the open jobs";
@@ -839,6 +856,16 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let done = jobs_done(&c, tables, now).await;
             (c, done)
+        })
+        .await
+    }
+
+    /// The `args` of the `queued` row of the job `name` (`queued_args`): maintain reads the announcement of `keep` at
+    /// each tick.
+    pub async fn queued_args(&self, name: &str) -> Result<Option<serde_json::Value>, Error> {
+        self.run(Again::Always, |c| async move {
+            let args = queued_args(&c, name).await;
+            (c, args)
         })
         .await
     }

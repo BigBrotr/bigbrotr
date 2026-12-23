@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::role::for_role;
-use crate::config::{Service, identity};
+use crate::config::{Service, Setting, identity};
 
 const RELAYS: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
 const MEMORY: &str = "[resources]\nmemory = \"11GB\"\n";
@@ -402,6 +402,36 @@ fn probe_key_files() {
             "{all}"
         );
         assert_eq!(of(&off, &key).0, 0, "{why}: nothing needs it");
+    }
+}
+
+/// Property: the row of a boolean shows its value, the one of the file as the default, on a terminal and in a pipe; a
+/// `false` that the file writes is what this build does, so it has no "not applied in this build". Source of truth: the
+/// values written here and docs/spec/config.md#config-check.
+#[test]
+fn boolean_rows() {
+    let tables =
+        "[census]\nwrite_probe = false\n[census.publish]\nenabled = false\nextended = true\n";
+    let path = whole("booleans", "", tables);
+    let rows = [
+        ("census.write_probe", "false", "bigbrotr.toml:6", true),
+        ("census.publish.enabled", "false", "bigbrotr.toml:8", true),
+        ("census.publish.extended", "true", "bigbrotr.toml:9", false),
+        ("rank.publish.enabled", "false", "default", true),
+    ];
+    let (_, text) = run(&path, &[], false, &PLAIN);
+    let (doc, terminal) = on_terminal(&path, &[]);
+    for (key, shown, origin, applied) in rows {
+        let of = |v: &&Setting| v.key == key;
+        let row = doc.values.iter().find(of).unwrap();
+        assert_eq!(row.value.to_string(), shown, "{key}");
+        assert_eq!(row.not_applied.is_none(), applied, "{key}");
+        let line = format!("{key}\t{shown}\t{origin}");
+        assert!(text.lines().any(|l| l.starts_with(&line)), "{line}: {text}");
+        let (_, name) = key.rsplit_once('.').unwrap();
+        let words = [name, shown, origin];
+        let same = |l: &str| l.split_whitespace().eq(words);
+        assert!(terminal.lines().any(same), "{words:?}: {terminal}");
     }
 }
 
