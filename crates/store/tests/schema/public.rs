@@ -189,6 +189,7 @@ async fn operator_scans_stop_no_public_read() {
                 ch.query(
                     "SELECT count() FROM numbers_mt(1000000000000) WHERE cityHash64(number) = 1",
                 )
+                .with_setting("cancel_http_readonly_queries_on_client_close", "1")
                 .execute()
                 .await
             })
