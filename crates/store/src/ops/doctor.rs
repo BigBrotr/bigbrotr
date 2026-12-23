@@ -20,12 +20,13 @@ pub use parts::{Parts, broken_parts};
 use super::progress::{self, Bar};
 use super::prune::Run;
 use super::stop::Stop;
-use super::{Facts, PER_PARTITION, reconcile, restore};
+use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
+use crate::pg::rows::marked_day::Locator;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
@@ -303,6 +304,8 @@ struct Record {
     detached: u64,
     parts: Option<Parts>,
     prune: Option<Run>,
+    /// The locators that lack rows of stored events until their whole rebuild ends (`rebuild::due`).
+    incomplete: Vec<Locator>,
     /// Collect stopped without a clean stop and has not started since: the first insert day that it keeps open and
     /// the time of its last batch.
     unclean: Option<(Day, String)>,
@@ -330,6 +333,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
+        let incomplete = rebuild::due(store.postgres()).await?;
         let unclean = day::unclean_stop(store.postgres(), today).await?;
         Some(Record {
             data,
@@ -340,6 +344,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             detached,
             parts,
             prune: after.or(before),
+            incomplete,
             unclean,
         })
     } else {
@@ -451,6 +456,19 @@ impl DoctorDoc {
                         day::date(*d)
                     ),
                     fix: vec!["docker compose start collect".to_owned()],
+                });
+            }
+            if !r.incomplete.is_empty() {
+                let names: Vec<&str> = r.incomplete.iter().map(|l| l.as_str()).collect();
+                findings.push(Finding {
+                    key: "derived".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "{} not complete: the last whole rebuild has not ended, or a restore left the table empty; until \
+                         it ends a search that misses answers \"index incomplete\", never \"not found\"",
+                        names.join(", ")
+                    ),
+                    fix: r.incomplete.iter().map(|&l| rebuild::command(l)).collect(),
                 });
             }
             if r.detached > 0 {
