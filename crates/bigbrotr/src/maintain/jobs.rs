@@ -49,8 +49,6 @@ const TAKEN_MS: i64 = MINUTE_MS;
 /// The wait after a run of `marked_days` (start value). Under load the chain marks the day of now again and again, and
 /// with no wait the heavy jobs after it in the table would never start.
 const MARKED_EVERY_MS: i64 = MINUTE_MS;
-/// The wait after a step of a refetch: collect asks the rows of the step meanwhile.
-const REFETCH_EVERY_MS: i64 = 10_000;
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock (docs/spec/deploy.md#upgrade). With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -130,8 +128,8 @@ impl Job {
 /// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. The marked days,
 /// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
 /// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal ends:
-/// so it never waits behind a heavy job that the guard holds. `refetch` is last, as it is due again seconds after each
-/// step: before the others it would take the start of every tick from them.
+/// so it never waits behind a heavy job that the guard holds. `refetch` is last, as it is due again at the tick after
+/// each step: before the others it would take the start of every tick from them.
 pub(crate) const TABLE: [Job; 13] = [
     Job {
         heavy: false,
@@ -765,7 +763,8 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::Refetch => loop {
             match refetch::step(with.job(store), now).await? {
                 Step::Idle => return Ok(End::Done),
-                Step::Runs(_) => return Ok(End::Again(REFETCH_EVERY_MS)),
+                // At the next tick: collect asks the rows of the step meanwhile.
+                Step::Runs(_) => return Ok(End::Again(0)),
                 Step::Ended {
                     kind,
                     events,
