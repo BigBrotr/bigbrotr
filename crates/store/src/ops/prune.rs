@@ -598,18 +598,16 @@ fn first_form(plans: &[Plan]) -> Option<(usize, &Form)> {
 }
 
 /// Runs `plans` one after the other under `lock`, each as one action with its row, and writes into each what its run
-/// did. The forms that remove events share one pause of collect, from the first to the last of them. Before the step 0
-/// of each, and before its row, the room of a rewrite is read (docs/spec/flow.md#disk); a prune that gives up in the
-/// wait for collect has written nothing either (docs/spec/collect.md#prune-pause). `Some`: an action stopped for room;
-/// the plans before it are done, and it and the ones after it are not.
+/// did. Each that removes events has a pause of collect of its own: the free of it is the proof that lets its row say
+/// `done` (docs/spec/collect.md#prune-pause, step 4). Before the step 0 of each, and before its row, the room of a
+/// rewrite is read (docs/spec/flow.md#disk); an action that gives up in the wait for collect has written nothing
+/// either. `Some`: an action stopped for room; the plans before it are done, and it and the ones after it are not.
 async fn carry_out(
     store: &Store,
     lock: &Lock,
     plans: &mut [Plan],
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Option<NoRoom>, Error> {
-    let last = plans.iter().rposition(|p| p.form.is_some());
-    let mut pause = None;
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let Some(form) = plan.form.clone() else {
@@ -621,7 +619,6 @@ async fn carry_out(
             continue;
         };
         if let Some(why) = room::refuses(store, &form).await? {
-            free(pause).await;
             return Ok(Some(NoRoom {
                 at,
                 changed,
@@ -629,13 +626,11 @@ async fn carry_out(
                 why,
             }));
         }
-        if form.removes_events() && pause.is_none() {
-            pause = Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?);
-        }
+        let pause = Pause::of(store, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
         plan.id = Some(run.id);
-        let ended = steps(store, lock, &mut pause, Some(at) == last, &mut run, hooks).await;
+        let ended = steps(store, lock, pause, &mut run, hooks).await;
         plan.rows = run.rows;
         match ended {
             Ok(Some(rebuilds)) => plan.rebuilds = rebuilds,
@@ -1241,17 +1236,13 @@ async fn finish_locked(
             tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
             continue;
         }
-        let mut pause = if run.form.removes_events() {
-            Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
-        } else {
-            None
-        };
+        let pause = Pause::of(store, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
-        match steps(store, lock, &mut pause, true, &mut run, hooks).await {
+        match steps(store, lock, pause, &mut run, hooks).await {
             Ok(_) => finished.push(run.id),
             Err(Stop::NoRoom(reason)) => {
                 tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
@@ -1272,17 +1263,26 @@ pub async fn pause_held(store: &Store) -> Result<bool, Error> {
         .await
 }
 
-/// Where the proof of a pause fails.
-const PAUSE_LOST: &str = "prove the pause of collect: its session did not hold it to the end, so collect could resume \
-                          during the steps with a map that holds a removed id; the row stays running and the next \
-                          prune or start of maintain finishes it";
-
 /// The pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause` on a PostgreSQL session of
 /// its own, taken under the lock `prune`. A crash or a dropped `Pause` ends the session and frees it, so collect never
 /// waits for a dead prune.
 struct Pause(JobLock);
 
 impl Pause {
+    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`.
+    async fn of(
+        store: &Store,
+        form: &Form,
+        bound: Option<Duration>,
+    ) -> Result<Option<Pause>, Error> {
+        if !form.removes_events() {
+            return Ok(None);
+        }
+        Pause::take(store, bound.unwrap_or(STOP_WAIT))
+            .await
+            .map(Some)
+    }
+
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until the writer of collect has
     /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
     async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
@@ -1307,13 +1307,13 @@ impl Pause {
     /// answer false, or a session that ended) means that collect could resume while the steps ran: the caller writes
     /// no `done`, and the next start finishes the row inside a new pause (docs/spec/collect.md#prune-pause, step 4).
     async fn prove(self) -> Result<(), Error> {
-        self.0.release(PAUSE_LOST).await
-    }
-
-    /// The same proof without the end of the pause, between two actions of one command: the session never connects
-    /// again, so its answer proves that it has held the lock since `take`.
-    async fn prove_held(&self) -> Result<(), Error> {
-        self.0.prove(PAUSE_LOST).await
+        self.0
+            .release(
+                "prove the pause of collect: its session did not hold it to the end, so collect could resume during \
+                 the steps with a map that holds a removed id; the row stays running and the next prune or start of \
+                 maintain finishes it",
+            )
+            .await
     }
 
     /// Frees the lock on its session where no step ran. An error means that the session has ended, and the lock
@@ -1600,32 +1600,42 @@ fn now_ms() -> i64 {
 /// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
 /// of a form by key, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
 /// poorer rows); step 3 removes the events (`--to`: the richer rows). A form that removes events runs them inside
-/// `pause`, which the end proves before the row `done`, and frees when the action is the `last` one of its command.
-/// Returns the rebuild jobs queued; `None` where a `Kill` of `hooks` stopped it.
+/// `pause`, which the end proves before the row `done`. Returns the rebuild jobs queued; `None` where a `Kill` of
+/// `hooks` stopped it.
 async fn steps(
     store: &Store,
     lock: &Lock,
-    pause: &mut Option<Pause>,
-    last: bool,
+    pause: Option<Pause>,
     run: &mut Run,
     hooks: &mut Hooks<'_, u8>,
 ) -> Result<Option<Vec<String>>, Stop> {
-    let ended = steps_paused(store, lock, pause, last, run, hooks).await;
-    // A kill frees the pause with its session; an action that stopped has no step that runs now.
-    if !matches!(ended, Ok(Some(_))) {
-        free(pause.take()).await;
+    let months = match remove(store, lock, run, hooks).await {
+        Ok(Some(months)) => months,
+        // A kill frees the pause with its session; an action that stopped has no step that runs now.
+        stopped => {
+            free(pause).await;
+            return stopped.map(|_| None);
+        }
+    };
+    if let Some(pause) = pause {
+        pause.prove().await?;
     }
-    ended
+    let rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
+    if let Form::Keys(_) = run.form {
+        keys::forget(store, lock, run.id).await?;
+    }
+    run.log(store, lock, "done").await?;
+    Ok(Some(rebuilds))
 }
 
-async fn steps_paused(
+/// The steps of `run` and the deletes of its end, which are the last changes of the record; returns the months whose
+/// locators maintain rebuilds, and `None` where a `Kill` of `hooks` stopped it.
+async fn remove(
     store: &Store,
     lock: &Lock,
-    pause: &mut Option<Pause>,
-    last: bool,
     run: &mut Run,
     hooks: &mut Hooks<'_, u8>,
-) -> Result<Option<Vec<String>>, Stop> {
+) -> Result<Option<Vec<u32>>, Stop> {
     if hooks.halted(|&s| run.step >= s).await {
         return Ok(None);
     }
@@ -1640,20 +1650,7 @@ async fn steps_paused(
             return Ok(None);
         }
     }
-    // The end. Its deletes are the last changes of the record: only a pause held since its take lets the row say
-    // `done`.
-    let months = end(store, lock, run).await?;
-    if last && let Some(pause) = pause.take() {
-        pause.prove().await?;
-    } else if let Some(pause) = pause {
-        pause.prove_held().await?;
-    }
-    let rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
-    if let Form::Keys(_) = run.form {
-        keys::forget(store, lock, run.id).await?;
-    }
-    run.log(store, lock, "done").await?;
-    Ok(Some(rebuilds))
+    end(store, lock, run).await.map(Some)
 }
 
 /// Step `step` of `run`: the rows it removed.

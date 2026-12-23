@@ -1643,7 +1643,8 @@ fn uncovered(doc: &DoctorDoc) -> u64 {
 
 // Property: each block range of the part snapshot that no active part of its partition holds is a problem (exit 3,
 // the finding `parts.uncovered`); a range that a merge joined into a larger part stays covered; a partition that a
-// prune dropped since the snapshot is none, and a prune before the snapshot excuses no later loss of the same month.
+// prune or `keep` dropped since the snapshot is none, and one before the snapshot excuses no later loss of the same
+// month.
 // With no snapshot the key is absent. Source of truth: the parts of `system.parts` recorded here as maintain records
 // them, the parts dropped here by hand, and the `prune_log` rows of the real prune.
 #[tokio::test]
@@ -1670,7 +1671,13 @@ async fn uncovered_part_range() {
     assert_eq!(parts_of(&db, "202502").await.len(), 1);
     assert_eq!(uncovered(&doctor(&db).await.1), 0);
 
-    // The prune drops the months before M from three tables after the snapshot: none is uncovered.
+    // `keep`, then a prune, drop a month and the months before M from three tables after the snapshot: none is
+    // uncovered.
+    let nov = super::prune::month("2024-11");
+    let kept = prune::keep(db.store(), nov).await.unwrap();
+    assert!(kept.rows > 0);
+    let (report, doc) = doctor(&db).await;
+    assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
     super::prune::prune_m(db.store()).await.unwrap();
     let (report, doc) = doctor(&db).await;
     assert_eq!((report.exit_code(), uncovered(&doc)), (0, 0));
@@ -1696,8 +1703,7 @@ async fn uncovered_part_range() {
     assert_eq!(uncovered(&doc), 1);
 
     // A month that comes back after the prune and is then lost: the prune came before this snapshot, so it counts.
-    let nov = super::prune::month("2024-11").start_s();
-    sample(&db, nov + 10).await;
+    sample(&db, nov.start_s() + 10).await;
     snapshot(&db).await;
     ch.query("ALTER TABLE samples DROP PARTITION ID '202411'")
         .execute()

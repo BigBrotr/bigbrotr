@@ -2121,7 +2121,7 @@ async fn pause_freed_only_by_its_session() {
     assert!(!prune::pause_held(db.store()).await.unwrap());
 }
 
-// The forms of v0.5 (#764): `--provenance --before`, `--kinds [--to] [--before]`, `--author`, `--id`.
+// The forms of v0.5: `--provenance --before`, `--kinds [--to] [--before]`, `--author`, `--id`.
 
 /// The months of the record of the v0.5 forms.
 const FORM_MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
@@ -2737,6 +2737,61 @@ async fn kinds_list() {
     let gone = of(&events, |e| e.kind.0 == 1059 && e.created_at < m_start());
     assert_eq!(record_rows(&db).await, without(&rows, &gone));
     assert_eq!(log(&db).await.len(), 3);
+    doctor_clean(&db).await;
+}
+
+// Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events and sightings, and leaves every
+// row of kind 1 as it was: one `prune_log` row per kind, each `done`, no key left in `prune_keys`, `prune_pause` free
+// and `doctor` clean. Each kind has a pause of its own: the token of the collect fence after step 3 of kind 4 is not
+// the one before the command, and kind 1059 writes a third one. Source of truth: docs/spec/cli.md#prune (one action per
+// kind), docs/spec/collect.md#prune-pause (every form that removes events takes the lock and replaces the token, and
+// frees the lock before its row says `done`), the fixture's events, and `record_rows` before the prune.
+#[tokio::test]
+async fn kinds_list_removes_two_stored_kinds() {
+    let (db, events) = form_setup_of(&[1, 4, 1059]).await;
+    let rows = record_rows(&db).await;
+    let before = fence_token(&db).await;
+    let mut first = String::new();
+    let doc = prune::apply_with(
+        db.store(),
+        kinds("4,1059", None, None, Level::Skip),
+        Hooks::awaiting(3, async {
+            assert!(prune::pause_held(db.store()).await.unwrap());
+            first = fence_token(&db).await;
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        doc.kinds
+            .iter()
+            .map(|k| (k.kind, k.events, k.id))
+            .collect::<Vec<_>>(),
+        [(4, 12, Some(1)), (1059, 12, Some(2))]
+    );
+    let gone = of(&events, |e| e.kind.0 != 1);
+    assert_eq!(gone.len(), 24);
+    assert_eq!(record_rows(&db).await, without(&rows, &gone));
+    let logged = |kind: &str| {
+        (
+            "kind".to_owned(),
+            format!(r#"{{"kinds":[{kind}]}}"#),
+            "sightings,events".to_owned(),
+            "done".to_owned(),
+            3,
+        )
+    };
+    assert_eq!(forms_logged(&db).await, [logged("4"), logged("1059")]);
+    let left: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM prune_keys")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    assert_ne!(first, before);
+    assert_ne!(fence_token(&db).await, first);
+    assert!(!prune::pause_held(db.store()).await.unwrap());
     doctor_clean(&db).await;
 }
 
