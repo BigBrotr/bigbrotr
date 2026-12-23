@@ -1958,6 +1958,7 @@ collect   ○ paused    live subscriptions closed
                       the live gap is fetched again when collection resumes
 census    ● running   last check 4 min ago
                       up 1,640 · flaky 44 · down 125 · refuse 3
+serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 seen      about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 events new · yesterday 1.1 M
