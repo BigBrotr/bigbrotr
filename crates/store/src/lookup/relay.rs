@@ -114,7 +114,7 @@ pub(super) async fn relay(
         missing: Missing(missing),
         links: RelayLinks {
             checks: format!("{}/-/checks", relay_path(&r.url)),
-            docs: format!("{}/-/docs", relay_path(&r.url)),
+            nip11: format!("{}/-/nip11", relay_path(&r.url)),
             sessions: format!("{}/-/sessions", relay_path(&r.url)),
         },
         as_of_ms,

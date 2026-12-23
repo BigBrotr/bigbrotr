@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayItem,
-    RelayState, RelaysDoc, RelaysFormat, SelfLink,
+    AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayCount,
+    RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState, RelaysBy, RelaysDoc,
+    RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use serde::{Deserialize, Serialize};
@@ -21,17 +22,6 @@ use super::relay::{self, relay_path};
 use super::{Door, LookupError, Reads, cursor};
 use crate::count;
 use crate::pg::rows::relay_status::Socket;
-
-/// Which relays a list holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// The relays with `collected` true.
-    #[default]
-    Collected,
-    /// Every relay of the registry.
-    Known,
-}
 
 /// The order of a list; ties go by URL.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +63,8 @@ pub struct RelayFilter {
     pub nip: Option<u16>,
     pub software: Option<String>,
     pub requires: Option<Requires>,
+    /// ISO 3166 codes, in capitals.
+    pub country: Vec<String>,
     /// A substring of the URL, in any case.
     pub q: Option<String>,
     pub sort: Sort,
@@ -97,6 +89,7 @@ impl RelayFilter {
             ("state", words(&self.state)),
             ("health", words(&self.health)),
             ("network", words(&self.network)),
+            ("country", words(&self.country)),
         ] {
             if !set.is_empty() {
                 f.insert(name, set.into());
@@ -134,6 +127,8 @@ impl RelayFilter {
                 .requires
                 .is_none_or(|q| q == Requires::Auth && r.auth_required)
             && any(&self.network, &i.network)
+            && (self.country.is_empty()
+                || i.country.as_ref().is_some_and(|c| self.country.contains(c)))
             && self.nip.is_none_or(|n| {
                 if TESTED.contains(&n) {
                     i.tested_nips.contains(&n)
@@ -193,6 +188,55 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
     set.is_empty() || set.contains(v)
 }
 
+/// The registry with what the checks say of it, and the relays that match a filter.
+struct Matching {
+    /// The numbers and the items, in the order of the registry.
+    relays: Vec<(RelayId, RelayItem)>,
+    counts: RegistryCounts,
+    /// The newest address of every relay of the registry.
+    opens: Vec<Newest>,
+    as_of_ms: i64,
+}
+
+async fn matching(
+    door: Door<'_>,
+    collect: &Collect,
+    filter: &RelayFilter,
+    now_ms: i64,
+    collections: Option<&Collections>,
+) -> Result<Matching, LookupError> {
+    let reads = Reads::of(door).await?;
+    let registry = registry::all(door.store).await?;
+    let candidates = registry::candidates(door.store).await?;
+    let mut active_on: HashMap<u32, u64> = HashMap::new();
+    for r in registry.iter().filter(|r| r.state == RelayState::Active) {
+        *active_on.entry(r.host.0).or_default() += 1;
+    }
+    let facts = facts(&reads, &registry, &active_on, now_ms).await?;
+    let countries = evidence::countries(&reads).await?;
+    let as_of_ms = reads.as_of().await?;
+    let opens = opens(&registry, &facts);
+    let counts = counts(collect, &registry, &opens, candidates, now_ms);
+    let relays = registry
+        .iter()
+        .filter_map(|r| {
+            let facts = facts.get(&r.id);
+            let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
+            let health = relay::health(r, facts, host_active, now_ms);
+            let mut i = item(r, health, facts, collect, collections);
+            let address = facts.and_then(|f| f.address.0).filter(|_| i.cdn.is_none());
+            i.country = address.and_then(|ip| countries.get(&ip).cloned());
+            filter.matches(r, &i).then_some((RelayId(r.id), i))
+        })
+        .collect();
+    Ok(Matching {
+        relays,
+        counts,
+        opens,
+        as_of_ms,
+    })
+}
+
 /// The page of `filter` at `now_ms`: at most `limit` items, at least 1, after the item of the cursor `after`. The fields
 /// of the record come from `collections`, before the filter, the sort and the cut.
 pub(super) async fn relays(
@@ -207,27 +251,9 @@ pub(super) async fn relays(
     let limit = limit.max(1);
     let hash = filter.hash();
     let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
-    let reads = Reads::of(door).await?;
-    let registry = registry::all(door.store).await?;
-    let candidates = registry::candidates(door.store).await?;
-    let mut active_on: HashMap<u32, u64> = HashMap::new();
-    for r in registry.iter().filter(|r| r.state == RelayState::Active) {
-        *active_on.entry(r.host.0).or_default() += 1;
-    }
-    let facts = facts(&reads, &registry, &active_on, now_ms).await?;
-    let as_of_ms = reads.as_of().await?;
-    let counts = counts(collect, &registry, &facts, candidates, now_ms);
-    let mut items: Vec<RelayItem> = registry
-        .iter()
-        .filter_map(|r| {
-            let facts = facts.get(&r.id);
-            let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
-            let health = relay::health(r, facts, host_active, now_ms);
-            let i = item(r, health, facts, collect, collections);
-            filter.matches(r, &i).then_some(i)
-        })
-        .collect();
-    let matching = count(items.len());
+    let found = matching(door, collect, filter, now_ms, collections).await?;
+    let matching = count(found.relays.len());
+    let mut items: Vec<RelayItem> = found.relays.into_iter().map(|(_, i)| i).collect();
     items.sort_by(|a, b| filter.order(&filter.key(a), &filter.key(b)));
     if let Some(after) = &after {
         items.retain(|i| filter.order(&filter.key(i), after) == Ordering::Greater);
@@ -244,12 +270,70 @@ pub(super) async fn relays(
     Ok(RelaysDoc {
         format: RelaysFormat::V1,
         matching,
-        counts,
+        counts: found.counts,
         items,
         next,
         plan: "relays".to_owned(),
-        as_of_ms,
+        as_of_ms: found.as_of_ms,
     })
+}
+
+/// The relays of `filter` at `now_ms` per value of `by`, each value with the distinct addresses of its relays.
+pub(super) async fn relay_counts(
+    door: Door<'_>,
+    collect: &Collect,
+    filter: &RelayFilter,
+    by: RelaysBy,
+    now_ms: i64,
+) -> Result<RelayCountsDoc, LookupError> {
+    let found = matching(door, collect, filter, now_ms, None).await?;
+    let mut of: HashMap<Option<String>, Vec<RelayId>> = HashMap::new();
+    for (id, i) in &found.relays {
+        let value = match by {
+            RelaysBy::State => Some(token(&i.state)),
+            RelaysBy::Health => Some(token(&i.health)),
+            RelaysBy::Network => Some(token(&i.network)),
+            RelaysBy::Country if i.cdn.is_some() => Some("cdn".to_owned()),
+            RelaysBy::Country => i.country.clone(),
+        };
+        of.entry(value).or_default().push(*id);
+    }
+    let mut of: Vec<(Option<String>, Vec<RelayId>)> = of.into_iter().collect();
+    of.sort_by(|(a, x), (b, y)| {
+        let null_last = a.is_none().cmp(&b.is_none());
+        null_last.then(y.len().cmp(&x.len())).then(a.cmp(b))
+    });
+    let all: Vec<RelayId> = found.relays.iter().map(|(id, _)| *id).collect();
+    let sets: Vec<&[RelayId]> = std::iter::once(all.as_slice())
+        .chain(of.iter().map(|(_, ids)| ids.as_slice()))
+        .collect();
+    let mut addresses = addresses::counts(&found.opens, &sets).into_iter();
+    let of_all = addresses.next().unwrap_or_default();
+    let items = of.iter().zip(addresses).map(|((value, ids), a)| RelayCount {
+        value: value.clone(),
+        relays: count(ids.len()),
+        addresses: a.addresses,
+        addresses_cdn: a.cdn,
+    });
+    Ok(RelayCountsDoc {
+        format: RelayCountsFormat::V1,
+        by,
+        scope: filter.scope,
+        items: items.collect(),
+        total: count(all.len()),
+        addresses: of_all.addresses,
+        addresses_cdn: of_all.cdn,
+        scopes: ScopeCounts {
+            collected: found.counts.collected,
+            known: found.counts.known,
+        },
+        as_of_ms: found.as_of_ms,
+    })
+}
+
+/// The text of a word.
+fn token<T: Serialize>(v: &T) -> String {
+    word(v).as_str().unwrap_or_default().to_owned()
 }
 
 /// The facts of the relays by relay id, with the `live` rows of those whose health hangs on them. `active_on`: the
@@ -285,23 +369,9 @@ async fn facts(
     Ok(facts)
 }
 
-/// The registry totals, whatever the filter, with the addresses of the collected and of the known relays.
-fn counts(
-    collect: &Collect,
-    registry: &[Registered],
-    facts: &HashMap<u32, Facts>,
-    candidates: u64,
-    now_ms: i64,
-) -> RegistryCounts {
-    let collected: Vec<&Registered> = registry
-        .iter()
-        .filter(|r| r.is_collected(collect))
-        .collect();
-    let sets: [Vec<RelayId>; 2] = [
-        collected.iter().map(|r| RelayId(r.id)).collect(),
-        registry.iter().map(|r| RelayId(r.id)).collect(),
-    ];
-    let opens: Vec<Newest> = registry
+/// The newest census `open` of each relay that has one.
+fn opens(registry: &[Registered], facts: &HashMap<u32, Facts>) -> Vec<Newest> {
+    registry
         .iter()
         .filter_map(|r| {
             let f = facts.get(&r.id)?;
@@ -315,8 +385,26 @@ fn counts(
                 name: r.host.1.clone(),
             })
         })
+        .collect()
+}
+
+/// The registry totals, whatever the filter, with the addresses of the collected and of the known relays.
+fn counts(
+    collect: &Collect,
+    registry: &[Registered],
+    opens: &[Newest],
+    candidates: u64,
+    now_ms: i64,
+) -> RegistryCounts {
+    let collected: Vec<&Registered> = registry
+        .iter()
+        .filter(|r| r.is_collected(collect))
         .collect();
-    let addresses = addresses::counts(&opens, &sets);
+    let sets: [Vec<RelayId>; 2] = [
+        collected.iter().map(|r| RelayId(r.id)).collect(),
+        registry.iter().map(|r| RelayId(r.id)).collect(),
+    ];
+    let addresses = addresses::counts(opens, &sets);
     let of = |i: usize| addresses.get(i).copied().unwrap_or_default();
     let (mut paused, mut refusing) = (0, 0);
     for r in &collected {
@@ -354,7 +442,7 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
 
 /// The item of one relay, with the `health` that the list shows. The fields of the record are those of `collections`,
 /// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; those of
-/// v0.5 (`removals`, NIP-11 and `geo`) are `null`.
+/// v0.5 (`removals`, NIP-11) are `null`, and `country` is for the caller to fill.
 fn item(
     r: &Registered,
     health: Health,
