@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Counted, Rate, Socket as SocketState};
 use super::{
-    Control, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
+    Control, Cost, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, request, spread,
     stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
@@ -85,6 +85,9 @@ pub(super) struct Actor<R> {
     violations: u32,
     /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
     live_drops: VecDeque<Duration>,
+    /// The messages that came while no live session ran and that no other session counts (`count`): the next live
+    /// session counts them, also one of a later socket.
+    held: Cost,
     /// The `EVENT` messages of the live socket in the span of the live rate that runs.
     rate: Rate,
     /// What the live socket received in the bucket that runs (`Report::Delivered`).
@@ -293,7 +296,8 @@ struct Conn {
     dropping: Option<String>,
     /// The spans in which the socket was not read.
     pauses: Pauses,
-    /// A text message read and not yet parsed, with its arrival time: it waits for its live permit.
+    /// A text message read and not yet parsed, with its arrival time: it waits for its live permit. One that waits when
+    /// the socket ends is dropped, and counts (`settle`).
     pending: Option<(Bytes, i64)>,
     /// The bytes above the socket reserve that the frame of a text message waits for from the message pool, with the
     /// arrival time of its `Mark::Large`: no byte of the socket is read until they come (docs/spec/flow.md#permits,
@@ -334,7 +338,7 @@ impl Conn {
             && self.live.early.is_none()
             && self.live.session.is_none()
             && !self.live.refused;
-        live || (!self.gap_refused && self.gap.as_ref().is_some_and(|g| g.messages == 0))
+        live || (!self.gap_refused && self.gap.as_ref().is_some_and(|g| g.cost.messages == 0))
     }
 }
 
@@ -369,6 +373,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             first_failure: None,
             violations: 0,
             live_drops: VecDeque::new(),
+            held: Cost::default(),
             rate: Rate::new(Duration::ZERO),
             delivered: Deliveries::default(),
         }
@@ -532,6 +537,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
+        self.drop_next(&mut c);
         // The bytes after the last frame: pings, marks, a frame not read to its end.
         let received = self.ctx.shared.table.metrics().received(Method::Live);
         c.socket.ws.get_mut().count_read(&received);
@@ -608,6 +614,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                         continue;
                     };
                     let Some(permit) = permit else {
+                        c.pending = Some((text, at));
                         return self.close(c, at, Cause::MessageLimit).await;
                     };
                     c.pooled.clear();
@@ -670,6 +677,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             let Some(permit) = self.ctx.pool.try_take(PoolKind::Live, bytes) else {
                 if bytes > self.ctx.pool.size(PoolKind::Live) {
                     // Larger than the whole live pool: it can never be held, like a message above the limit.
+                    c.pending = Some((text, at));
                     return self.close(c, at, Cause::MessageLimit).await;
                 }
                 // Reading stops at the arrival of this frame, not at the next `tick`: a session that ends while it
@@ -830,16 +838,6 @@ fn running<'c>(c: &'c mut Conn, sub: &str) -> Option<&'c mut Running> {
             .or(c.live.next.as_mut()),
         _ if sub == c.gap_sub => c.gap.as_mut(),
         _ => None,
-    }
-}
-
-/// The socket ends: the bytes of dropped messages that no mark counted (a message whose end never came) count in the
-/// session of the message that ran, else in the live session, as a message that is no NIP-01.
-fn settle(c: &mut Conn) {
-    let left = c.socket.ws.get_ref().unmarked();
-    let sub = c.dropping.take().unwrap_or_else(|| c.live.sub.clone());
-    if let Some(s) = running(c, &sub) {
-        s.bytes = s.bytes.saturating_add(left);
     }
 }
 

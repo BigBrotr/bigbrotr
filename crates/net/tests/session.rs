@@ -1,21 +1,32 @@
 //! Property: the window that a closed walk writes is exactly the stretch it read and checked (docs/spec/collect.md#sessions,
 //! "Partial coverage, one rule"), and a failed spot check covers nothing. No written live window covers more than 10 s
 //! unread in any 60 s, and none starts or ends inside a time in which the actor did not read (docs/spec/collect.md#live).
+//! Each text message that the relay sent for its sessions counts in `messages` and its payload in `bytes`, in exactly
+//! one of them (docs/spec/data.md#session-bytes).
 //! Source of truth: the driver's own log of the events returned and of the spot checks that passed, against the
 //! generated content of `FakeRelay`; for live, the times at which the test held and freed the reads of an actor on
-//! the paused clock.
+//! the paused clock; for the counts, the frames that a tap in front of the relay logged.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::Selector;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Kind, Method, Window};
-use bigbrotr_net::actor::{self, Report, SessionEnd};
+use bigbrotr_core::{Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
+use bigbrotr_net::actor::{self, LocalSet, Report, Samples, SessionEnd};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_net::walk::{CheckResult, Walk};
+use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
+use bigbrotr_replay::{Class as ReplayClass, Nip77};
+use common::actor::{BASE_MS, Counter, POOL_BYTES, Run, limits, spawn_with, turn};
+use common::raw::{Raw, frame, live_event};
+use common::tap::{Play, Tap, Up};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
 use proptest::collection;
 use proptest::option;
@@ -239,4 +250,292 @@ fn nothing_covered_by_failed_check() {
         (run.outcome.status, run.outcome.window),
         (Status::Inconsistent, nothing)
     );
+}
+
+/// Every kind at `full` but the ephemeral ones, as the default configuration (docs/spec/collect.md#levels).
+fn no_ephemeral() -> KindPolicy {
+    let ephemeral = Selector::Range(Kind(20_000), Kind(29_999));
+    KindPolicy::new(&[(ephemeral, Level::Skip)], Level::Full).unwrap()
+}
+
+/// A NIP-77 relay with `corpus` behind a tap; it answers each live `REQ` with its 3 newest events, as a relay that
+/// ignores `limit:0`. Its actor has the gap from `gap_from_ms`.
+async fn counted(
+    corpus: &[Event],
+    gap_from_ms: Option<i64>,
+) -> (bigbrotr_replay::Handle, Tap, Run) {
+    let mut config = common::actor::config(corpus.to_vec(), 1, Vec::new());
+    config.classes = vec![ReplayClass::Nip77(Nip77::default())];
+    let net = common::actor::replay(config).await;
+    let play = Play {
+        up: Box::new(|text| Up::Pass(text.replace(r#""limit":0"#, r#""limit":3"#))),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let run = common::actor::spawn_every_session(tap.addr, gap_from_ms, no_ephemeral());
+    (net, tap, run)
+}
+
+/// The reports up to the first that `last` names, that one the last.
+async fn until(run: &mut Run, last: impl Fn(&Report) -> bool) -> Vec<Report> {
+    let mut seen = Vec::new();
+    loop {
+        let r = run.next().await;
+        let done = last(&r);
+        seen.push(r);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn live_opens(r: &Report) -> bool {
+    matches!(r, Report::SessionOpen(o) if o.method == Method::Live)
+}
+
+/// The reports up to the end of the `n`th recovery, with a live session open: the live socket has nothing to read.
+async fn recovered(run: &mut Run, seen: &mut Vec<Report>, n: usize) {
+    let live = |r: &Report| match r {
+        Report::SessionOpen(o) if o.method == Method::Live => Some(true),
+        Report::SessionEnd(e) if e.method == Method::Live => Some(false),
+        _ => None,
+    };
+    let recovery = |r: &&Report| matches!(r, Report::SessionEnd(e) if e.method == Method::Req && e.window.t_to > 0);
+    while seen.iter().filter(recovery).count() < n || seen.iter().rev().find_map(live) != Some(true)
+    {
+        seen.push(run.next().await);
+    }
+}
+
+/// The messages and their bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sum {
+    messages: u64,
+    bytes: u64,
+}
+
+impl Sum {
+    fn add(&mut self, messages: u64, bytes: usize) {
+        self.messages += messages;
+        self.bytes += u64::try_from(bytes).unwrap();
+    }
+}
+
+/// What the relay sent on its live socket and on its history socket.
+fn sent(tap: &Tap) -> (Sum, Sum) {
+    let (mut all, mut history) = (Sum::default(), Sum::default());
+    for f in tap.log().iter().filter(|f| !f.out) {
+        all.add(1, f.len);
+    }
+    for f in tap.history().iter().filter(|f| !f.out) {
+        history.add(1, f.len);
+    }
+    let live = Sum {
+        messages: all.messages - history.messages,
+        bytes: all.bytes - history.bytes,
+    };
+    (live, history)
+}
+
+/// The sums of the final rows: the sessions of the live socket, and the NIP-77 ones. Each session is open once, ends
+/// once, and `found` is its copies.
+fn rows(reports: &[Report]) -> (Sum, Sum) {
+    let mut copies: BTreeMap<SessionId, u64> = BTreeMap::new();
+    let (mut opened, mut ended) = (Vec::new(), Vec::new());
+    let (mut live, mut neg) = (Sum::default(), Sum::default());
+    for r in reports {
+        match r {
+            Report::Copy { copy, .. } => *copies.entry(copy.session()).or_default() += 1,
+            Report::SessionOpen(o) => opened.push(o.session),
+            Report::SessionEnd(e) => {
+                ended.push(e.session);
+                let sum = if e.method == Method::Neg {
+                    &mut neg
+                } else {
+                    &mut live
+                };
+                sum.messages += e.messages;
+                sum.bytes += e.bytes;
+            }
+            _ => {}
+        }
+    }
+    for r in reports {
+        if let Report::SessionEnd(e) = r {
+            assert_eq!(e.found, copies.remove(&e.session).unwrap_or(0), "{e:?}");
+        }
+    }
+    assert!(copies.is_empty(), "copies of no row: {copies:?}");
+    opened.sort_unstable();
+    ended.sort_unstable();
+    assert_eq!(opened, ended);
+    (live, neg)
+}
+
+/// The rule of docs/spec/data.md#session-bytes over the sessions of one relay: early events, a recovery, a live session
+/// with new copies, repeated ones, kinds at `skip`, a `NOTICE` and a message above the limit, a `CLOSED` of the refused
+/// class, a `NOTICE` while no session runs, the subscription after the pause, and a NIP-77 session with its `COUNT` and
+/// its samples on the history socket. The rows of each socket add up to what the relay sent on it.
+#[tokio::test(start_paused = true)]
+async fn each_byte_in_one_session() {
+    let corpus = fixtures::synthetic(40);
+    let gap = BASE_MS - 30_000;
+    let (net, tap, mut run) = counted(&corpus, Some(gap)).await;
+    let mut seen = Vec::new();
+    recovered(&mut run, &mut seen, 1).await;
+
+    let key = &fixtures::keys()[0];
+    let new = |n: u64, kind: u16, bytes: usize| {
+        fixtures::signed(
+            key,
+            SYNTHETIC_BASE + n,
+            Kind(kind),
+            Vec::new(),
+            "x".repeat(bytes),
+        )
+    };
+    for n in 0..5 {
+        net.publish(0, new(n, 1, 300));
+        net.publish(0, new(n, 1, 300));
+        net.publish(0, new(n, 20_001, 3_000));
+        net.notice(0, "be kind");
+    }
+    net.publish(0, new(9, 1, limits().message_max));
+    seen.extend(until(&mut run, live_opens).await);
+    net.publish(0, new(10, 1, 300));
+    net.closed(0, "rate-limited: slow down");
+    seen.extend(until(&mut run, |r| matches!(r, Report::Refused { .. })).await);
+    net.notice(0, "still too fast");
+    recovered(&mut run, &mut seen, 2).await;
+
+    // The oldest 10 are not in the local set: the need ids, of which the samples ask 5.
+    let ids = |e: &Event| (e.created_at, e.id);
+    let w = Window {
+        t_from: SYNTHETIC_BASE - 1_000,
+        t_to: SYNTHETIC_BASE + 1_000,
+    };
+    let local = LocalSet(corpus[10..].iter().map(ids).collect());
+    run.actor
+        .history(w, Class::Nip77, SessionId(101), Some(local));
+    seen.extend(until(&mut run, |r| matches!(r, Report::Samples { .. })).await);
+    let Some(Report::Samples { reply, .. }) = seen.pop() else {
+        unreachable!("the last report");
+    };
+    let need = corpus[..5].iter().map(|e| e.id).collect();
+    let samples = Samples {
+        need,
+        ..Samples::default()
+    };
+    reply.send(samples).unwrap();
+    let neg_ends = |r: &Report| matches!(r, Report::SessionEnd(e) if e.method == Method::Neg);
+    seen.extend(until(&mut run, neg_ends).await);
+    seen.extend(run.stop(actor::Stop::Clean).await);
+
+    let (live, history) = sent(&tap);
+    let (live_rows, neg_rows) = rows(&seen);
+    assert_eq!((live_rows, neg_rows), (live, history));
+}
+
+/// The reports up to the end of the first live session by a pause over the limit: the next one waits for its start.
+async fn past_the_pause_limit(run: &mut Run) -> Vec<Report> {
+    let mut seen = until(run, live_opens).await;
+    run.actor.hold_reads(true);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    run.actor.hold_reads(false);
+    let live_ends = |r: &Report| matches!(r, Report::SessionEnd(e) if e.method == Method::Live);
+    seen.extend(until(run, live_ends).await);
+    seen
+}
+
+/// The copies that arrive before a live session starts carry its id, and its row counts them with their messages: after
+/// the pause limit, in the 60 s before the restart, and at the 24 h renewal, before the answer of the new `REQ`
+/// (docs/spec/collect.md#live).
+#[tokio::test(start_paused = true)]
+async fn counts_before_the_start() {
+    let corpus = fixtures::synthetic(3);
+    let (net, tap, mut run) = counted(&corpus, None).await;
+    let mut seen = past_the_pause_limit(&mut run).await;
+    let key = &fixtures::keys()[0];
+    for n in 0..4 {
+        let kind = Kind(if n % 2 == 0 { 1 } else { 20_001 });
+        let content = "x".repeat(300);
+        net.publish(
+            0,
+            fixtures::signed(key, SYNTHETIC_BASE + n, kind, Vec::new(), content),
+        );
+        net.notice(0, "be kind");
+    }
+    // The restart, then the renewal, each with its recovery.
+    recovered(&mut run, &mut seen, 1).await;
+    recovered(&mut run, &mut seen, 2).await;
+    seen.extend(run.stop(actor::Stop::Clean).await);
+    let (live, history) = sent(&tap);
+    assert_eq!(rows(&seen), (live, history));
+    let skipped: u32 = seen
+        .iter()
+        .filter_map(|r| match r {
+            Report::SessionEnd(e) => e.rejected.get("skipped"),
+            _ => None,
+        })
+        .sum();
+    let sent = tap
+        .log()
+        .iter()
+        .filter(|f| !f.out && f.text.contains(r#""kind":20001"#))
+        .count();
+    assert_eq!(usize::try_from(skipped).unwrap(), sent);
+    assert!(sent > 0);
+}
+
+/// A `CLOSED` in the 60 s before the restart: the session that waited gets its row with the copies that carry its id,
+/// covers no time, and counts the `CLOSED` (docs/spec/collect.md#live).
+#[tokio::test(start_paused = true)]
+async fn closed_before_the_start() {
+    let corpus = fixtures::synthetic(3);
+    let (net, tap, mut run) = counted(&corpus, None).await;
+    let mut seen = past_the_pause_limit(&mut run).await;
+    net.publish(0, corpus[2].clone());
+    seen.extend(until(&mut run, |r| matches!(r, Report::Copy { .. })).await);
+    let Some(Report::Copy { copy, .. }) = seen.last() else {
+        unreachable!("the last report");
+    };
+    let waited = copy.session();
+    net.closed(0, "rate-limited: slow down");
+    seen.extend(until(&mut run, |r| matches!(r, Report::Refused { .. })).await);
+    let row = seen.iter().find_map(|r| match r {
+        Report::SessionEnd(e) if e.session == waited => Some(e),
+        _ => None,
+    });
+    let row = row.expect("the row of the session that waited");
+    assert_eq!((row.method, row.status), (Method::Live, Status::Refused));
+    assert_eq!((row.found, row.messages), (1, 2));
+    assert_eq!(row.started_ms, row.ended_ms);
+    seen.extend(run.stop(actor::Stop::Clean).await);
+    assert_eq!(rows(&seen), sent(&tap));
+}
+
+/// A live message that waits for its permit when the socket ends is dropped, and counts in the live session.
+#[tokio::test(start_paused = true)]
+async fn counts_a_message_without_a_permit() {
+    let raw = Raw::bind().await;
+    let pool = Pool::new(POOL_BYTES, POOL_BYTES, POOL_BYTES);
+    let mut run = spawn_with(raw.addr, pool.clone(), Arc::new(Counter::default()));
+    let mut conn = raw.accept().await;
+    conn.subscribe().await;
+    let open = run.open().await;
+    let held = pool.try_take(PoolKind::Live, POOL_BYTES).unwrap();
+    let event = live_event(&fixtures::synthetic(1)[0]);
+    conn.send(&frame(true, 1, &event)).await;
+    for _ in 0..1_000 {
+        turn().await;
+    }
+    let rest = run.stop(actor::Stop::Clean).await;
+    let [Report::SessionEnd(end)] = rest.as_slice() else {
+        panic!("want one session end: {rest:?}");
+    };
+    let eose = r#"["EOSE","live"]"#.len();
+    let bytes = u64::try_from(eose + event.len()).unwrap();
+    assert_eq!((end.session, end.found), (open.session, 0));
+    assert_eq!((end.messages, end.bytes), (2, bytes));
+    drop(held);
 }

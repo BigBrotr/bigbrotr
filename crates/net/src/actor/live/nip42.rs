@@ -11,7 +11,7 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Actor, After, AuthWait, Conn, req_close, send, settle};
+use super::{Actor, After, AuthWait, Conn, req_close, send};
 use crate::auth;
 use crate::dial::Resolve;
 
@@ -59,8 +59,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         if let Some(live) = c.live.session.take() {
             self.end(c, live, Status::Ok, at).await;
-            let id = self.ctx.shared.ids.next().await;
-            self.open_live(c, id, "resume", at).await;
+            self.open_live(c, "resume", at).await;
         }
         if c.live.next.is_some() {
             self.stage_next_live(c, at).await;
@@ -84,7 +83,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// socket reads on anonymously.
     pub(super) async fn auth_failed(&mut self, c: &mut Conn, at: i64) -> Option<After> {
         let closed = c.auth_wait.take()?.live?;
-        settle(c);
+        self.settle(c);
         Some(self.closed_socket(c, closed, at).await)
     }
 

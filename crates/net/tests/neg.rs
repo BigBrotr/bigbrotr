@@ -1283,9 +1283,9 @@ fn assert_tiles(pieces: &[Window], w: Window) {
 
 /// Property: over a real socket the session's `need` is the relay's set in the window minus the local set, `have`
 /// the local ids of the window that the relay lacks, with their `created_at`, and `remote_ids` the size of the
-/// relay's set there; `messages` and `bytes` are the `NEG-OPEN` and `NEG-MSG` frames both ways; the local ids outside
-/// the window take no part. The live session on its own socket runs through the session: it ends `ok` only at the
-/// clean stop, and every permit returns.
+/// relay's set there; `messages` and `bytes` are what the relay sent on the history socket, its `COUNT` answer
+/// included, and `pages` its `NEG-MSG`s; the local ids outside the window take no part. The live session on its own
+/// socket runs through the session: it ends `ok` only at the clean stop, and every permit returns.
 /// Source of truth: the corpus of the replay relay and the local set of the test, by set difference; the tap's log.
 #[tokio::test(start_paused = true)]
 async fn remote_ids() {
@@ -1352,14 +1352,12 @@ async fn remote_ids() {
             w.t_to - 1
         )
     );
-    let wire: Vec<Frame> = tap
-        .history()
-        .into_iter()
-        .filter(|f| matches!(f.head().0, "NEG-OPEN" | "NEG-MSG"))
-        .collect();
+    let wire: Vec<Frame> = tap.history().into_iter().filter(|f| !f.out).collect();
     assert_eq!(got.end.messages, u64::try_from(wire.len()).unwrap());
     let bytes: usize = wire.iter().map(|f| f.len).sum();
     assert_eq!(got.end.bytes, u64::try_from(bytes).unwrap());
+    let rounds = wire.iter().filter(|f| f.head().0 == "NEG-MSG").count();
+    assert_eq!(got.end.pages, u64::try_from(rounds).unwrap());
     // One `COUNT` sizes the window, one reconciliation reads it, and its `NEG-CLOSE` ends it.
     logged(&tap, "NEG-CLOSE").await;
     let out: Vec<String> = tap
