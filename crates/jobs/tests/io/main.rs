@@ -9,7 +9,12 @@ mod fixture;
 mod format;
 mod import;
 mod keep;
+// The record as the statistics tests write it.
+#[path = "../stats/rig.rs"]
+#[allow(dead_code)]
+mod rig;
 mod schema;
+mod views;
 
 use bigbrotr_jobs::io::export::{Done, ExportCmd};
 

@@ -621,6 +621,11 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an epoch cites a relay that the registry does not hold".into(),
             "bigbrotr doctor",
         ),
+        Error::NoOkFinalRow { .. } => (
+            ProblemType::Internal,
+            "an epoch holds a transition or a retention row without the ok final row of its session".into(),
+            "docker compose logs collect --tail 50",
+        ),
         Error::ProvenanceOffRow { .. } => (
             ProblemType::Internal,
             "an epoch with provenance off holds sightings or samples".into(),

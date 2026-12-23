@@ -829,6 +829,7 @@ async fn census_and_collect_write_at_once() {
             unserved: Vec::new(),
             tls: true,
             status: bigbrotr_core::session::Status::Open,
+            compared: 0,
         });
         testkit::seal(&mut theirs, T0 + 60_000, T0);
         let (a, b) = tokio::join!(census.commit_census(&mut ours), collect.commit(&theirs));

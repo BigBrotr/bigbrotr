@@ -594,7 +594,16 @@ pub(crate) async fn export(
     db: &TempDb,
     cmd: ExportCmd,
 ) -> Result<(Option<Manifest>, String), Error> {
-    export_beside(db, cmd, "", async {}).await
+    export_run(db, cmd, NOON, "", async {}).await
+}
+
+/// `export` at the instant `now_ms`.
+pub(crate) async fn export_at(
+    db: &TempDb,
+    cmd: ExportCmd,
+    now_ms: i64,
+) -> Result<(Option<Manifest>, String), Error> {
+    export_run(db, cmd, now_ms, "", async {}).await
 }
 
 /// `export`, which stands still while `then` runs, once it has written the table `at`.
@@ -604,18 +613,29 @@ pub(crate) async fn export_beside(
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Option<Manifest>, String), Error> {
-    let (done, said) = run_beside(db, cmd, at, then).await?;
+    export_run(db, cmd, NOON, at, then).await
+}
+
+async fn export_run(
+    db: &TempDb,
+    cmd: ExportCmd,
+    now_ms: i64,
+    at: &str,
+    then: impl Future<Output = ()>,
+) -> Result<(Option<Manifest>, String), Error> {
+    let (done, said) = Box::pin(run_beside(db, cmd, now_ms, at, then)).await?;
     Ok((manifest(done), said))
 }
 
 /// Runs an export at `NOON`: its result and the text that it said.
 pub(crate) async fn run(db: &TempDb, cmd: ExportCmd) -> Result<(Done, String), Error> {
-    run_beside(db, cmd, "", async {}).await
+    run_beside(db, cmd, NOON, "", async {}).await
 }
 
 async fn run_beside(
     db: &TempDb,
     cmd: ExportCmd,
+    now_ms: i64,
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Done, String), Error> {
@@ -630,7 +650,7 @@ async fn run_beside(
         },
         version: "0.4.0",
         commit: "3f9c2ab",
-        now_ms: NOON,
+        now_ms,
     };
     let done = cmd
         .run(run, &mut |line| {

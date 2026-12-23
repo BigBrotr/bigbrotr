@@ -292,7 +292,7 @@ Rebuild of one table:
 2. `DROP TABLE IF EXISTS <table>_next`, then create it as the table ([#in-place](#in-place)).
 3. D = the last closed insert day at the start; the relay map is the loaded one.
 4. For each `created_at` month of the record that still has record rows and that step 5 does not copy: fill the working tables with the slices of the month, with no key filter and `ins ≤ D`, then run the step file of the table with `d1 = 0`, `d2 = D` into `<table>_next`. A month that step 5 copies holds what the table saw up to its old `done_ins`, so only the insert days after it are read for that table, with the key filter: they add its re-added counts. The tables keyed by the first `ins` of a key get that `ins`, rolled up as [#roll-up](#roll-up) does for the insert days up to `rolled`. `author_relay` and `author_counts` have no `created_at` in their key, so two months can write one key: their months go into `<table>_part`, which the rebuild makes new as it makes `<table>_next` (`CREATE TABLE <table>_part AS <table> ENGINE = MergeTree ORDER BY` the key of the table; no migration holds it), and one statement sums `<table>_part` by the key into `<table>_next`.
-5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`. Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step, for the months of the plan that a person confirmed: another removed month is copied ([cli.md#rebuild](cli.md#rebuild)). `active_authors` and `author_cohort` have a month and are made from `author_day`, so they copy nothing and lose a month when they are counted again after `author_day` lost it: the plan of `author_day` names them; what came again after the removal still counts in `readded` alone, as the day job counts it. The rebuild reads `prune_log` again after the last month: when a prune began meanwhile, it starts again from step 2, because the rows of a month can be gone before they were read. Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied rows: the one of the rebuild before when it kept some too, else the `canon` of the table before this rebuild. It is NULL when step 5 copies no row, and never 0 for that: 0 is the map before the first alias decision ([data.md#canonical](data.md#canonical)). The cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; their `bb.*` views print "since <oldest kept month>", the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
+5. For tables keyed by `created_at` day or month: copy into `<table>_next`, unchanged, the rows of the months removed as a whole: `prune_log.what` = `months` or `keep` for every such table, and also `provenance` for the tables that read `sightings`. Those rows hold the re-added counts of the month too (`readded`). So a rebuild never erases what the statistics observed (rule 10); only `bigbrotr rebuild <table> --drop-removed` skips this step, for the months of the plan that a person confirmed: another removed month is copied ([cli.md#rebuild](cli.md#rebuild)). `active_authors` and `author_cohort` have a month and are made from `author_day`, so they copy nothing and lose a month when they are counted again after `author_day` lost it: the plan of `author_day` names them; what came again after the removal still counts in `readded` alone, as the day job counts it. The rebuild reads `prune_log` again after the last month: when a prune began meanwhile, it starts again from step 2, because the rows of a month can be gone before they were read. Nothing else is copied: the months of a partial `prune` are computed again, and a removed import is in no row (rule 10). The copied rows keep the relay map of the build that wrote them: `canon_removed` = the oldest map version among the copied rows: the one of the rebuild before when it kept some too, else the `canon` of the table before this rebuild. It is NULL when step 5 copies no row, and never 0 for that: 0 is the map before the first alias decision ([data.md#canonical](data.md#canonical)). The cut names it apart from `canon` ([#reads](#reads)). The entity tables (`relay_span`, `author_kind`, `author_relay`, `current`, `deletion`) have no month in their key: every rebuild computes them from the record as it is, so after `prune` or `keep` they cover only the months still in the record; `author_dist` reads two of them and covers the same months; the comments of their `bb.*` views say so, the rebuild report names the removed months they no longer count, and `config check` prints this limit when `keep` is set ([config.md#keep](config.md#keep)).
 6. `EXCHANGE TABLES <table>_next AND <table>`, then drop the old table and `<table>_part`, `OPTIMIZE TABLE ... FINAL`. The drop and every `TRUNCATE` of a rebuild carry the drop settings of [data.md#drop-limits](data.md#drop-limits): `tags` passes the engine's 50 GB limit after about three full-density months (16.6 GB a month, measured, #523).
 7. `done_ins = D`, `canon` = the loaded map version (of a table made from other tables: the oldest `canon` of those with a relay column, when it is older, so the table stays due until they are rebuilt), `canon_removed` as in step 5, `state = 'ok'`. The daily job continues at D + 1.
 
@@ -539,7 +539,7 @@ ARRAY JOIN arrayFilter(b -> b.1 > 0, [(k_before, toInt64(-1)), (k_after, toInt64
 GROUP BY month, kind, k, x;   -- x: the insert day of the change; every day_events row is a change
 ```
 
-`k` counts canonical relays, from every source ([#rules](#rules)), that were seen holding the event at any time: a relay that served or announced it once counts, also after it removed it. So the statistic is named "relays seen holding at any time". Two counts sit beside it in `replication_month` ([#replication-month](#replication-month)): "held at last audit" (k less the relays whose latest removal has no `back` after it) and the same k counted over distinct content groups ([#overlap](#overlap)), because one operator often runs many relay addresses on one database and an aggregator holds what other relays hold. The view `bb.replication` has the columns `month, kind, k, n` (`n` = the sum of `delta` over `ins`: events seen on exactly `k` relays at any time), `relays_collected, relays_covered, weighted_share, as_of`. Every read names its denominator: `bb.replication` adds, per (month, kind), `relays_collected(M)`, `relays_covered(M, K)` and `weighted_share(M, K)` as [#coverage](#coverage) defines them, and marks the month "low coverage" below `low_coverage_ratio`. A histogram compared across months without these numbers would mix network change with collector change.
+`k` counts canonical relays, from every source ([#rules](#rules)), that were seen holding the event at any time: a relay that served or announced it once counts, also after it removed it. So the statistic is named "relays seen holding at any time". Two counts sit beside it in `replication_month` ([#replication-month](#replication-month)): "held at last audit" (k less the relays with a removal of the event in force, [data.md#presence](data.md#presence)) and the same k counted over distinct content groups ([#overlap](#overlap)), because one operator often runs many relay addresses on one database and an aggregator holds what other relays hold. The view `bb.replication` gives k as `relays` and the sum of `delta` over `ins` as `events` (events seen on exactly that number of relays at any time). Every read names its denominator: `bb.replication` adds, per (month, kind), `relays_collected(M)`, `relays_covered(M, K)` and `weighted_share(M, K)` as [#coverage](#coverage) defines them, and `low_coverage`, true below `low_coverage_ratio`. A histogram compared across months without these numbers would mix network change with collector change.
 
 Questions: q-64. Needs: provenance `all`. Measured: 6.0 MB, 1.68 M rows; 0.07 s per day; rebuild 45.8 s; all months 19 ms (direct 35.0 s). Equal to the direct query after the 16 days, after r2 and after r3. On the test corpus it describes the crawler that collected it, not when clients sent the events.
 
@@ -1259,7 +1259,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- one row r1 = r2 per relay of the stored set holds its events of the month
 ```
 
-Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_url, r2_url, n, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `n` the shared events, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
+Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `shared` the n of the pair, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
 
 ```sql
 -- once per run of month M: {top}, the stored set: the relays with the most events in M; a tie goes to the lower id
@@ -1374,7 +1374,7 @@ The statistic is named "seen only here": events of the month seen on this relay 
 - For an old month, other relays may have held the event and dropped it past their retention before this installation asked. The surfaces print this for every month that ended more than 30 days (start value) before the cut.
 - An event that every other relay refused (spam, for example) is seen only here too.
 
-So the count is split by `declared`: whether the author declares this relay as a write relay at `created_at` (`yes`), does not (`no`), or no stored list version tells (`unknown`, [#write-relay-span](#write-relay-span)). It is always shown with its denominator: `bb.seen_only_here` adds `relays_covered`, `relays_collected` and `weighted_share` for the month in their kind-less form ([#coverage](#coverage)) ("seen only here among 1,301 relays that covered 2026-11"), and below `low_coverage_ratio` the surfaces mark it "low coverage". It is never hidden. A list version stored after the run of a month changes `declared` at the next run of that month. Questions: q-38. Needs: provenance `all`. Not measured (the daily form of the earlier definition: all months 6 ms, direct 35.6 s, measured).
+So the count is split by `declared`: whether the author declares this relay as a write relay at `created_at` (`yes`), does not (`no`), or no stored list version tells (`unknown`, [#write-relay-span](#write-relay-span)). It is always shown with its denominator: the view `bb.seen_on_no_other` adds `relays_covered`, `relays_collected` and `weighted_share` for the month in their kind-less form ([#coverage](#coverage)) ("on no other relay among 1,301 relays that covered 2026-11"), and below `low_coverage_ratio` its `low_coverage` is true and the surfaces mark it "low coverage". It is never hidden. A list version stored after the run of a month changes `declared` at the next run of that month. Questions: q-38. Needs: provenance `all`. Not measured (the daily form of the earlier definition: all months 6 ms, direct 35.6 s, measured).
 
 Release: v0.4 (first set)
 
@@ -1395,7 +1395,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `replication`, which counts "relays seen holding at any time" ([#replication](#replication)). Per event of month M:
 
-- `held_at_last_audit`: the canonical relays that were seen holding it, less the relays whose latest removal of it (a `gone` transition, or a `retention` row whose range holds `created_at`) has no `back` after it. A relay that was never audited counts as holding. Release v0.5, with the audit.
+- `held_at_last_audit`: the canonical relays that were seen holding it, less the relays with a removal of it in force ([data.md#presence](data.md#presence)). A horizon has no effect on a kind of the `restricted` set ([collect.md#restricted](collect.md#restricted)). A relay that was never audited counts as holding. Release v0.5, with the audit.
 - `content_groups`: the distinct content groups among the relays seen holding it, with the default parameters of [#overlap](#overlap) and the `overlap` rows of M; a relay outside the 1,000 of `overlap` is a group of one. Release v0.4.
 
 The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to each slice as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
@@ -1972,7 +1972,7 @@ Each statistic that rule 11 names has one test. The test builds a fixture that h
 | `authors_exclude_gift_wrap_keys` | v0.4 | a key with only kind 1059 events and a key with kind 1059 and kind 1 events: the first is in `gift_wrap_keys` and in no row of `author_day`, `active_authors`, `author_relay` or the new-author counts; the second is an author, counted by its kind 1 events only |
 | `seen_only_here_equals_direct` | v0.4 | an event on one relay and on an alias of it (seen only here), on two canonical relays (not), on one relay and an import pseudo relay (seen only here), a kind 4 event on one relay (left out), and one event each with `declared` `yes`, `no` (the author's list of that time names another relay, the current list names this one) and `unknown` (no list version, a version at `meta`) |
 | `overlap_groups_two_way` | v0.4 | a small relay whose events are all on an aggregator (one-way: two groups, "the events of A are also on B"), two relays that hold the same events (one group), and an aggregator that contains three small relays (four groups, never one) |
-| `replication_month_equals_direct` | v0.4, v0.5 | an event on two relays of one content group (`content_groups` 1, `seen_at_any_time` 2); from v0.5 an event with a `gone` row and no `back` on one of its relays (`held_at_last_audit` one less), and one with `gone` then `back` (no change) |
+| `replication_month_equals_direct` | v0.4, v0.5 | an event on two relays of one content group (`content_groups` 1, `seen_at_any_time` 2); from v0.5 an event with a `gone` row and no `back` on one of its relays (`held_at_last_audit` one less), one with `gone` then `back` and one with `gone` then a sighting by another method and no `back` (no change), and a kind 4 event below a horizon (no change) |
 | `coverage_tables_equal_sessions` | v0.4 | a relay whose first event is younger than M and a relay with a retention horizon inside M (both `partial`, not `relays_covered`); a large relay that refused M and many small relays that covered it (`weighted_share` below the plain ratio, `low_coverage` set by it) |
 | `outbox_share_direct` | v0.4 | an author with events before and after a list change (only the events of the version that names R are expected on R), a kind 4 event (not expected), an event outside every covered window of R (not expected), an event below a retention horizon of R (not expected), an event of a month that a `provenance` row of `prune_log` removed after the last closed day (not expected, and `reason` `removed` where every event is of such a month), a relay that is not collected (`reason` `not_collected`), and a relay that holds 90% of the author's events with a `declared_share` under 0.5 (not listed as undeclared) |
 | `deletion_targets_same_author` | v0.4 | a kind 5 that names an event of another author (left out), one that names an id that is not stored (`id_not_stored`), and one that names a coordinate of another author (left out) |
@@ -2089,8 +2089,8 @@ For each valid deletion request and each relay R that held a target before the r
 | Class | Latest evidence on R after `t_req` + 1 h (`t_req`: the first sighting of the request on R) |
 |---|---|
 | `still_served` | a spot check of claim `deleted_target` served the target ([collect.md#spot-checks](collect.md#spot-checks)) |
-| `still_announced` | an `ok` audit of R whose window holds the target wrote no loss for it, or a `back` row: the target is still in R's NIP-77 set |
-| `removed` | the check was not served, or a `gone` row or a horizon of R covers the target |
+| `still_announced` | a `back` row, or an `ok` audit of R whose window holds the target and that ended with no removal of it in force ([data.md#presence](data.md#presence)): the target is still in R's NIP-77 set |
+| `removed` | the check was not served; a `gone` row or a horizon of R covers the target; or an `ok` audit whose window holds the target ended with a removal of it in force: the audit did not find it again, and it writes no second row. None of the three counts when a sighting of the target on R is at or after it: R then gave the target again |
 | unknown | no evidence; also every target of a kind in the `restricted` set, which no check samples and no audit marks gone |
 
 ```sql
@@ -2122,13 +2122,26 @@ WITH
                   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) AS r, min(s.first_seen) AS t_req
            FROM targets AS t INNER JOIN bigbrotr.sightings AS s ON s.created_at = t.req_ca AND s.id = t.req_id
            WHERE s.src = 0 GROUP BY created_at, id, r),
-  held AS (SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.r AS r, t.t_req AS t_req
+  seen AS (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
+                  min(first_seen) AS at                                            -- the first time of each method
+           FROM bigbrotr.sightings WHERE src = 0 AND (created_at, id) IN (SELECT created_at, id FROM targets)
+           GROUP BY created_at, id, relay, method),
+  held AS (SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.r AS r, t.t_req AS t_req, s.ls AS ls
            FROM told AS t
-           INNER JOIN (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
-                              min(first_seen) AS fs
-                       FROM bigbrotr.sightings WHERE src = 0 AND (created_at, id) IN (SELECT created_at, id FROM targets)
-                       GROUP BY created_at, id, r) AS s ON s.created_at = t.created_at AND s.id = t.id AND s.r = t.r
+           INNER JOIN (SELECT created_at, id, r, min(at) AS fs, max(at) AS ls FROM seen GROUP BY created_at, id, r) AS s
+             ON s.created_at = t.created_at AND s.id = t.id AND s.r = t.r
            WHERE s.fs < t.t_req),
+  -- p: 2 a sighting, 1 a removal, 0 a back; a removal is in force at T when the last mark up to T, by (at, p), has p = 1
+  marks AS (SELECT created_at, id, r, at, 2 AS p FROM seen
+            UNION ALL
+            SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay),
+                   at, if(state = 'gone', 1, 0)
+            FROM bigbrotr.transitions FINAL WHERE (created_at, id) IN (SELECT created_at, id FROM targets)
+            UNION ALL
+            SELECT h1.created_at, h1.id, h1.r, rt.at, 1
+            FROM held AS h1 INNER JOIN bigbrotr.retention AS rt
+              ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(rt.relay), rt.relay) = h1.r
+            WHERE h1.created_at >= rt.t_from AND h1.created_at < rt.t_min),
   ev AS (SELECT h.created_at, h.id, h.r, x.at AS at, x.v AS v
          FROM held AS h
          INNER JOIN (
@@ -2136,27 +2149,18 @@ WITH
                   asked_at AS at, if(outcome = 'served', 'served', 'removed') AS v
            FROM bigbrotr.samples FINAL WHERE claim = 'deleted_target' AND outcome != 'not_checkable'
            UNION ALL
-           SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay),
-                  at, if(state = 'gone', 'removed', 'announced')
-           FROM bigbrotr.transitions FINAL
+           SELECT created_at, id, r, at, if(p = 1, 'removed', 'announced') FROM marks WHERE p < 2
            UNION ALL
-           SELECT h2.created_at, h2.id, h2.r, rt.at, 'removed'
-           FROM held AS h2 INNER JOIN bigbrotr.retention AS rt
-             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(rt.relay), rt.relay) = h2.r
-           WHERE h2.created_at >= rt.t_from AND h2.created_at < rt.t_min
-           UNION ALL
-           SELECT h3.created_at, h3.id, h3.r, a.ended, 'announced'
-           FROM held AS h3
+           SELECT h2.created_at, h2.id, h2.r, a.ended, if(max((m.at, m.p)).2 = 1, 'removed', 'announced')
+           FROM held AS h2
            INNER JOIN (SELECT * FROM bigbrotr.sessions FINAL WHERE method = 'neg' AND status = 'ok' AND compared > 0) AS a
-             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.relay), a.relay) = h3.r
-           LEFT JOIN (SELECT created_at, id, session FROM bigbrotr.transitions FINAL WHERE state = 'gone') AS g
-             ON g.created_at = h3.created_at AND g.id = h3.id AND g.session = a.id
-           LEFT JOIN bigbrotr.retention AS rt2 ON rt2.session = a.id
-           WHERE h3.created_at >= a.t_from AND h3.created_at < a.t_to
-             AND g.session = 0                                                     -- no gone row of this audit for the target
-             AND NOT (h3.created_at >= rt2.t_from AND h3.created_at < rt2.t_min)   -- and no horizon of this audit over it
+             ON dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(a.relay), a.relay) = h2.r
+           INNER JOIN marks AS m ON m.created_at = h2.created_at AND m.id = h2.id AND m.r = h2.r
+           WHERE h2.created_at >= a.t_from AND h2.created_at < a.t_to AND m.at <= a.ended
+           GROUP BY h2.created_at, h2.id, h2.r, a.id, a.ended
          ) AS x ON x.created_at = h.created_at AND x.id = h.id AND x.r = h.r
-         WHERE x.at > h.t_req + toIntervalSecond(3600) AND h.kind NOT IN (4, 1059, 78, 30078))
+         WHERE x.at > h.t_req + toIntervalSecond(3600) AND h.kind NOT IN (4, 1059, 78, 30078)
+           AND (x.v != 'removed' OR x.at > h.ls))                                  -- no sighting at or after it
 SELECT {m}, h.r, h.kind, count(), countIf(c = 'served'), countIf(c = 'announced'), countIf(c = 'removed'), {d}
 FROM held AS h
 LEFT JOIN (SELECT created_at, id, r, argMax(v, (at, v = 'removed')) AS c FROM ev GROUP BY created_at, id, r) AS l
@@ -2164,14 +2168,14 @@ LEFT JOIN (SELECT created_at, id, r, argMax(v, (at, v = 'removed')) AS c FROM ev
 GROUP BY h.r, h.kind;
 ```
 
-The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, a relay whose horizon covers the target, and a kind 1059 target that stays unknown).
+The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), and a kind 1059 target that stays unknown).
 
 Release: v0.8
 
 <a id="no-holder-left"></a>
 ### no_holder_left
 
-"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and the latest audit of every holder wrote a loss of cause `unexplained` (the removal causes of this file). An event with a holder that was never audited is `not_audited` (unknown); an event with a loss of any other cause on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
+"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and on every holder a removal of cause `unexplained` (the removal causes of this file) is in force ([data.md#presence](data.md#presence)). An event with a holder that was never audited is `not_audited` (unknown); an event with a removal of any other cause in force on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
 
 ```sql
 CREATE TABLE bigbrotr.no_holder_left (
@@ -2189,11 +2193,14 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- one slice of month M (monthly job)
 INSERT INTO bigbrotr.no_holder_left
 WITH
-  holders AS (SELECT created_at, id, any(kind) AS kind,
-                     dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS fs
-              FROM bigbrotr.sightings
-              WHERE created_at >= {a} AND created_at <= {b}
-                AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+  holders AS (SELECT created_at, id, any(k) AS kind,
+                     dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
+                     min(f) AS fs, max(f) AS ls          -- ls: the latest first time of a method
+              FROM (SELECT created_at, id, relay, any(kind) AS k, min(first_seen) AS f
+                    FROM bigbrotr.sightings
+                    WHERE created_at >= {a} AND created_at <= {b}
+                      AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+                    GROUP BY created_at, id, relay, method, src)
               GROUP BY created_at, id, r),
   audits AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to, ended
              FROM bigbrotr.sessions FINAL WHERE method = 'neg' AND status = 'ok' AND compared > 0),
@@ -2211,10 +2218,10 @@ WITH
           GROUP BY created_at, id, r),
   per_holder AS (SELECT h.created_at AS created_at, h.id AS id, h.kind AS kind, h.r AS r,
                         (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM aud) AS audited,
-                        argMax(l.cause, l.at) AS last_cause      -- '' after a back row, or with no loss
+                        argMax(l.cause, (l.at, l.cause != '')) AS last_cause   -- the cause of the removal in force; '' for none
                  FROM holders AS h
-                 LEFT JOIN losses AS l ON l.created_at = h.created_at AND l.id = h.id AND l.r = h.r AND l.at > h.fs
-                 GROUP BY created_at, id, kind, r, h.fs)
+                 LEFT JOIN losses AS l ON l.created_at = h.created_at AND l.id = h.id AND l.r = h.r AND l.at > h.ls
+                 GROUP BY created_at, id, kind, r)
 SELECT {m}, kind, count(), countIf(na > 0 AND ca = 0), countIf(ca > 0), countIf(na = 0 AND ca = 0 AND un = n), {d}
 FROM (SELECT created_at, id, any(kind) AS kind, count() AS n, countIf(NOT audited) AS na,
              countIf(last_cause NOT IN ('', 'unexplained')) AS ca, countIf(last_cause = 'unexplained') AS un
@@ -2223,7 +2230,7 @@ WHERE kind NOT IN (4, 1059, 78, 30078)
 GROUP BY kind;
 ```
 
-Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event with an unaudited holder, an event below a horizon, and a superseded version).
+Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event that one holder gave again by another method after its `gone` with no `back`, an event with an unaudited holder, an event below a horizon, and a superseded version).
 
 Release: v0.8
 
@@ -2240,7 +2247,7 @@ Release: v0.8
 4. An `ok` `req` or `neg` session on R holds `created_at(E)` in its written window, does not skip the kind, and ended at least 1 h after the first sighting of E anywhere, so that E existed when R was asked.
 5. R's current NIP-11 document states none of `limitation.payment_required`, `limitation.restricted_writes`, a `limitation.min_pow_difficulty` above 0, or a `limitation.max_content_length` below `content_len(E)`. A relay that states one of the first three is reported apart, under its stated limit; an event above a stated size limit is out.
 
-**Missing.** An expected event is `refused_or_never` when R has no sighting of it at all, inside the window of condition 4; `removed` when R served it before and an audit of R later wrote a loss of cause `unexplained` with no `back` after it. `removed` counts only on relays with an `ok` audit that covers the event, and its denominator is `audited`, the expected events inside such an audit. A loss of cause `retention` takes the event out of the set.
+**Missing.** An expected event is `refused_or_never` when R has no sighting of it at all, inside the window of condition 4; `removed` when R served it before and a removal of it by an audit of R, of cause `unexplained`, is in force ([data.md#presence](data.md#presence)). `removed` counts only on relays with an `ok` audit that covers the event, and its denominator is `audited`, the expected events inside such an audit. A removal of cause `retention` in force on R takes the event out of the set.
 
 **Selective.** The read publishes, per relay and month: the missing share `(refused_or_never + removed) / expected` per kind, and the (author, kind) cells with at least 20 expected events on at least 5 distinct `created_at` days whose missing share is at least 0.9 while the (relay, kind) share is below 0.1. Twenty events on one day are one failure of one client, so the day count is part of the cell.
 
@@ -2850,17 +2857,21 @@ Release: v0.10
 <a id="reads"></a>
 ## Reads
 
-One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins`, and adds `as_of` from `derived_state`. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
+One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins` up to `as_of`, and adds `as_of` from `derived_state`: a step writes its rows before its checkpoint, so without the bound a view would count a day that its `as_of` does not name. So such a table with no checkpoint gives no row. A table that its step swaps in whole ([#in-place](#in-place)) has no bound: its view gives every row, with `as_of` NULL until the first checkpoint. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
 
 ```sql
 CREATE VIEW bb.relay_day AS
-SELECT r.url AS relay_url, t.relay AS relay, t.day AS day, sum(t.n) AS n,   -- t.relay is canonical
-       (SELECT done_ins FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS as_of
-FROM bigbrotr.relay_day AS t FINAL
-INNER JOIN bigbrotr.relays AS r ON r.id = t.relay
-GROUP BY relay_url, relay, day
-COMMENT 'New (event, relay) pairs per relay and created day. Exact as of insert day as_of.';
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS done
+SELECT r.url AS relay, t.day AS day, t.events AS events, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE ins <= done
+      GROUP BY relay, day HAVING events > 0) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay   -- t.relay is canonical
+COMMENT 'Distinct events seen on each relay per UTC day of created_at.';
 ```
+
+A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `author_day`, `current`, `deletion`, the coverage tables) has no bound either: between the rows of a day and its checkpoint, a moment, its view holds that day too.
+
+**The relay of a row** of a table that counts distinct events is the one that the table counted, until its rebuild with a new relay map ([data.md#views](data.md#views), "Canonical relays"). `relay` in `bb.relay_list` and `bb.write_relay_span` is no count: it takes the loaded map at the read.
 
 **The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, `null` when a rebuild kept none, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).
 
