@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
+use bigbrotr_census::status::Outward;
 use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
     CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
@@ -953,10 +954,11 @@ enum Source {
         url: RelayUrl,
         cold_per_relay: u64,
     },
-    /// The census counts, from both engines, with the canary pool of the file.
+    /// The census counts, from both engines, with the canary pool of the file and what it turns on.
     Census {
         clickhouse: String,
         pools: Pools,
+        outward: Outward,
     },
 }
 
@@ -1007,6 +1009,7 @@ impl Source {
                 Ok(Source::Census {
                     clickhouse,
                     pools: crate::census::pools(&config),
+                    outward: crate::census::outward(&config),
                 })
             }
             Some(StatusPart::Relay { relay }) => {
@@ -1055,15 +1058,17 @@ impl Source {
             } => relay(postgres_url, url, *cold_per_relay)
                 .await
                 .map(|doc| Reading::Relay(Box::new(doc))),
-            Source::Census { clickhouse, pools } => {
-                crate::census::document(clickhouse, postgres_url, pools)
-                    .await
-                    .map(|doc| Reading::Census(Box::new(doc)))
-                    .map_err(|e| match e {
-                        LookupError::Store(e) => Failed::Store(e),
-                        e => Failed::Counts(e),
-                    })
-            }
+            Source::Census {
+                clickhouse,
+                pools,
+                outward,
+            } => crate::census::document(clickhouse, postgres_url, pools, *outward)
+                .await
+                .map(|doc| Reading::Census(Box::new(doc)))
+                .map_err(|e| match e {
+                    LookupError::Store(e) => Failed::Store(e),
+                    e => Failed::Counts(e),
+                }),
         }
     }
 }
