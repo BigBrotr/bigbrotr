@@ -75,8 +75,7 @@ What a surface does when something stops:
 |---|---|---|---|
 | `relay_map`: the relay map ([data.md#canonical](data.md#canonical)) | daily | no | no |
 | `keep`: the round that removes the announced month and announces the next one ([config.md#keep](config.md#keep)) | daily | no | no: it asks before it removes a month, but not under a disk guard, which only a removal ends |
-| `day_checks`: the invariant checks of the oldest closed insert day with none, one day a run ([data.md#write-chain](data.md#write-chain)) | from 00:15 UTC, every 5 min; at once while another day waits | yes | yes |
-| `statistics`: the day job of the statistics tables ([statistics.md#day-job](statistics.md#day-job)), then the ended days of the census in `relay_health_day` ([data.md#census-derived](data.md#census-derived)) | from 00:15 UTC, every 5 min, while a table lacks a closed insert day, or `relay_health_day` an ended day | yes | yes |
+| `statistics`: one pass of the day job of the statistics tables, with the invariant checks of its days ([statistics.md#day-job](statistics.md#day-job)), then the ended days of the census in `relay_health_day` ([data.md#census-derived](data.md#census-derived)) | from 00:15 UTC, every 5 min, while a table lacks a closed insert day, or `relay_health_day` an ended day | yes | yes |
 | `backup`: the daily backup and its expiry, when there is a target; it has no tag, so it never takes the place of a tagged backup that the expiry keeps ([deploy.md#backup](deploy.md#backup)) | daily | yes | yes |
 | `backup_verify`: one verify step, once there is a backup ([deploy.md#backup-verify](deploy.md#backup-verify)) | daily | yes | yes |
 | `marked_days`: the marked insert days of the locators ([data.md#locators](data.md#locators)) | at once, while a day is marked for a locator that waits for no whole rebuild; a minute after its last run | yes | yes |

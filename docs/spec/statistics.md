@@ -410,20 +410,20 @@ Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_m
 <a id="monthly"></a>
 ## Monthly jobs
 
-Four tables need the whole set of relays of each event of a month, so one job builds them per month, not per day: `overlap` (every pair of relays of an event), `seen_only_here` (the events of exactly one relay, [#seen-only-here](#seen-only-here)), `replication_month` (relays per event counted after removals and over content groups, [#replication-month](#replication-month)) and `holder_month` (each event by a property of its set of relays, [#holder-month](#holder-month)). A fifth needs every event of each author of a month: `author_volume_month` ([#author-volume-month](#author-volume-month)), which reads the month in the order of the `events` key in place of the slices below.
+These tables need the whole set of relays of each event of a month, so one job builds them per month, not per day: `overlap` (every pair of relays of an event), `seen_only_here` (the events of exactly one relay, [#seen-only-here](#seen-only-here)), `replication_month` (relays per event counted after removals and over content groups, [#replication-month](#replication-month)) and `holder_month` (each event by a property of its set of relays, [#holder-month](#holder-month)). A fifth needs every event of each author of a month: `author_volume_month` ([#author-volume-month](#author-volume-month)), which reads the month in the order of the `events` key and not the working table below. The tables of [#v08](#v08) ask what became of each copy, and are made by the same job.
 
 - It runs for month M on the first closed day after M ends: when `relay_day` holds an insert day after the last day of M. The `as_of` of a run is the last insert day that `relay_day` holds (its `done_ins`), so the run and the count of its pairs read the same days. The time before 2020 is one month (0) that has ended; the time from 2040 (1) has no end, so no run takes it.
-- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
+- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the one with the oldest run of a table first, and every table that is due for it. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
-- It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
-- One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)): M is not due for it before `overlap` ran for M, because with no pair every relay would be a group of one. What a run reads beside the record (the stored set of `overlap`, the content groups) it reads once, before the first slice, so every slice counts with the same set. Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
+- <a id="month-events"></a>**One read of the month serves every table.** A run takes one month and every table that is due for it, so all of them have one `as_of`. It first fills the working table `month_events`: one row per event of M, with all that a table asks of an event: its facts, whether a newer version, a request or its expiration covers it ([#removal-causes](#removal-causes)), the write relays of its author at `created_at` ([#write-relay-span](#write-relay-span)), and an array of its copies, one per canonical relay seen holding it, each with the way it came, its first time, whether an audit of that relay asked for it, and the cause of a removal in force. The fill goes in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day). A slice is exact, because all sightings of an event share its `created_at`. Then each table is one statement over `month_events` with no `GROUP BY` per event, so its memory follows its result cells. Two tables join rows of other tables to the events and go slice by slice, `selective_absence` and `deletion_compliance`; the second also reads the requests that it finds by their keys, which can lie in another month. The table is made new at the start of a run and at its end ([#working-new](#working-new)), under the job lock `month_events`. Test `month::one_read_for_all`.
+- One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)): M waits for it only when `overlap` ran for M or is due too, because with no pair every relay would be a group of one. What a run reads beside the record (the stored set of `overlap`, the content groups) it reads once. The fill reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
 - Each table keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 cut-not-kept` ([api.md#cut](api.md#cut)).
 - <a id="monthly-whole"></a>**The whole tables of the month end.** `author_cohort` ([#author-cohort](#author-cohort)) and `author_dist` ([#author-dist](#author-dist)) need every month, or the whole record, of each author. The job computes each of them whole, in chunks, on the first closed day after a month ends, and puts it in place with one exchange ([#in-place](#in-place)); a run that stops starts again from its first chunk. The day is the lowest `done_ins` of the tables that it reads, and it is the `as_of` of the run; the checkpoint of the job row `whole:<table>` has the last month that had ended then, so a new installation computes them on its first closed day, and none runs twice for one month. A run holds the locks `rebuild:<table>` and `day:<table>` of each table that it reads, so no day goes in between two chunks: the day job leaves those tables out until the run ends ([#day-job](#day-job)). It does not start while one of them is `failed` or `rebuilding`: that table can hold a part of a day. It reads their `epoch` before the first chunk and after the last one: when a rebuild began in between, the chunks can be of two states of a table, so nothing goes in place and the table stays due. Between two runs they are up to a month old, and their `as_of` says so. They take no part in the re-run rule above.
 
 <a id="month-replace"></a>**How a run replaces month M.** Each monthly table is a `MergeTree` with `PARTITION BY month`: one partition per `created_at` month. A run writes the month whole into `<table>_next` and puts it in place in one step ([#in-place](#in-place)), so no row of an earlier run of M can stay:
 
 1. Make `<table>_next` new ([#in-place](#in-place)). A run that stops is started again from this step.
-2. One `INSERT … SELECT` per slice, put into `<table>_next` whole ([#slice-cut](#slice-cut)), every row with `month = M` and `as_of` = the last closed insert day. Each slice writes its own counts. Rows of one key from two slices stay apart, and the view sums them by the key ([#reads](#reads)): the slices are disjoint by `created_at` and `id`, so the sum is exact. One table is not summed: `selective_absence_author` counts distinct days and keeps a cell by that count, and a slice can cut a day, so its rows are written once, from `absence_pairs`, after the last slice of the month ([#selective-absence](#selective-absence)).
+2. One `INSERT … SELECT` from `month_events`, or for `deletion_compliance` one per slice, put into `<table>_next` whole ([#slice-cut](#slice-cut)), every row with `month = M` and `as_of` = the last closed insert day. Rows of one key from two slices stay apart, and the view sums them by the key ([#reads](#reads)): the slices are disjoint by `created_at` and `id`, so the sum is exact. One table is not summed: `selective_absence_author` counts distinct days and keeps a cell by that count, and a slice can cut a day, so its rows are written once, from `absence_pairs`, after the last slice of the month ([#selective-absence](#selective-absence)).
 3. `ALTER TABLE <table> REPLACE PARTITION M FROM <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits) (also in step 1). When the run wrote no row for M, `ALTER TABLE <table> DROP PARTITION M` instead: ClickHouse 26.8 refuses `REPLACE PARTITION` from an empty source partition (measured on 26.8.59.11, `BAD_ARGUMENTS`), so an empty month needs its own step. The job names the partition by its id, which is the value of `month` as text: `YYYYMM` for a table that holds the number of `mon` (`0` and `1` for its two overflow values), and `YYYYMMDD`, the first day of the month, for a table that holds the month as a `Date` (`author_volume_month`, `holder_month`). A wrong id finds no row in `<table>_next` and drops a partition that does not exist, which the engine answers with no error: measured on 26.8.59.11, a run of 2026-03 sent with the id `202603` to a table with a `Date` month left the rows of the run before in place, and with `20260301` replaced them.
 
 Only step 3 writes into the table, and a repeated run replaces the month again. A run holds the job lock `rebuild:<table>` of each of its tables from step 1 to step 3, as a rebuild does ([#rebuild](#rebuild)), so a monthly run and a rebuild of one table never fill the same `<table>_next`. Test `month_replace_leaves_no_old_row`: a run for M writes a key that the next run of M does not write; after the second run the key is gone, and a third run that writes nothing for M leaves the partition empty.
@@ -1215,7 +1215,7 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 
 Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The audit writes no `gone` row for a version that the record already knows as replaced ([collect.md#audit](collect.md#audit)), so `superseded` names a copy whose newer version came after the audit. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
-The classification is one view of the database `bigbrotr`, `event_causes` ([data.md#views](data.md#views), "Helper views"): for each event of a range, whether a newer version is stored, whether its author deleted it, when it expires, and the relays that its author vanished from. `selective_absence` reads it for the events that a relay may lack. `gone_causes` puts it on the `gone` rows, and every job that counts a removal reads that view. `bb.presence` says the same rule for its one event, by the keys of `current` and `deletion`: through the view a read cost twice as much, all of it planning (measured on a fixture, ClickHouse 26.8.73.10: 45 subqueries before the causes, 142 with the view, 57 by key; 0.20, 0.60 and 0.21 s of CPU). `removal_causes_equal_direct` holds the two equal, case by case:
+The classification is one view of the database `bigbrotr`, `event_causes` ([data.md#views](data.md#views), "Helper views"): for each event of a range, whether a newer version is stored, whether its author deleted it, when it expires, and the relays that its author vanished from. The fill of `month_events` reads it for every event of the month ([#month-events](#month-events)), and with the sightings that it reads at once it finds the cause of each removal in force. `gone_causes` puts it on the `gone` rows of a day, for `relay_removal_month`. `bb.presence` says the same rule for its one event, by the keys of `current` and `deletion`: through the view a read cost twice as much, all of it planning (measured on a fixture, ClickHouse 26.8.73.10: 45 subqueries before the causes, 142 with the view, 57 by key; 0.20, 0.60 and 0.21 s of CPU). `removal_causes_equal_direct` holds the two equal, case by case:
 
 ```sql
 SELECT created_at, id, relay, at, session, kind, cause       -- relay: canonical; one row per gone row
@@ -1289,7 +1289,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- one row r1 = r2 per relay of the stored set holds its events of the month
 ```
 
-Built by the monthly job ([#monthly](#monthly)). Each slice writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay in the slice. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `shared` the n of the pair, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
+Built by the monthly job ([#monthly](#monthly)). A run writes every pair both ways, and one row per relay of the stored set with `r1 = r2`, where `n` is the events of that relay. `bb.overlap` publishes, per pair and month (rows with `r1 ≠ r2`), the columns `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`: `shared` the n of the pair, `events_a` and `events_b` the events of r1 and of r2, the Jaccard index n / (events(r1) + events(r2) − n), and the containment of r1 in r2, `a_in_b` = n / events(r1), and of r2 in r1, `b_in_a` = n / events(r2). It takes events(r) from the row `r1 = r2 = r` of the same run. Why not from `relay_day`: the pairs are counted as of the `as_of` of the run. After the roll-up, `relay_day` with `ins ≤ as_of` is not exact when `as_of` is not a month end ([#roll-up](#roll-up)), and without the `ins` filter it counts pairs that came after the run. Then a relay could fall under the 0.99 threshold against its own stored pairs. The `r1 = r2` rows also keep the stored set, so a relay of the 1,000 that shares no event is still a group of one. They add at most 1,000 rows per month.
 
 ```sql
 -- once per run of month M: {top}, the stored set: the relays with the most events in M; a tie goes to the lower id
@@ -1297,23 +1297,17 @@ SELECT relay FROM bigbrotr.relay_day FINAL
 WHERE multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day)) = {M} AND ins <= {d}   -- M is a partition value
 GROUP BY relay ORDER BY sum(n) DESC, relay LIMIT {top_relays};      -- 1,000 (#monthly)
 
--- one slice of month M (monthly job): the events that two relays of the stored set share, each pair
--- both ways, and one row per relay of the set with r1 = r2 and n = its events in the slice
+-- month M (monthly job): the events that two relays of the stored set share, each pair both ways, and one row per relay
+-- of the set with r1 = r2 and n = its events
 INSERT INTO bigbrotr.overlap_next
 SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
 FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
-      FROM (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)) AS rs
-            FROM bigbrotr.sightings       -- per event, its canonical relays of the stored set, all sources
-            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-              AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-              AND dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN {top}
-            GROUP BY created_at, id))
+      FROM (SELECT arrayFilter(r -> r IN {top}, copies.relay) AS rs FROM bigbrotr.month_events))
 GROUP BY r1, r2
-SETTINGS optimize_aggregation_in_order = 1,   -- the events stream in the order of the sightings key
-         max_block_size = 8192;               -- an event on k relays makes k x k rows: small blocks bound them
+SETTINGS max_block_size = 8192;               -- an event on k relays makes k x k rows: small blocks bound them
 ```
 
-The pairs come from one array per event, not from a join of the pairs with themselves: the join holds every pair of the slice in memory (12.8 GB for the densest test corpus month, measured), and the array form holds the cells of the result ([#monthly](#monthly)). Both forms gave the same cells and sums on one eighth of a synthetic month (1,000,000 cells, sum 68,546,438, measured).
+The pairs come from one array per event, not from a join of the pairs with themselves: the join holds every pair of the month in memory (12.8 GB for the densest test corpus month, measured), and the array form holds the cells of the result ([#monthly](#monthly)). Both forms gave the same cells and sums on one eighth of a synthetic month (1,000,000 cells, sum 68,546,438, measured).
 
 **Content groups.** Groups are not stored: the grouping is a parameter of the read. Two relays join one group only when each holds at least 0.99 of the other's events of the month (containment in both directions) and they share at least 10,000 events (start values); the groups are the connected components of these pairs, and a relay in no such pair is a group of one. The number of groups is "distinct content groups", and every answer states the parameters it used. One-way containment joins nothing: it is published per pair as "the events of R are also on X" (containment of R in X at least 0.99). Why: a small relay whose users' clients also write to a large relay, the normal case under the outbox model (NIP-65), is contained in that relay without any copy between the two; and one aggregator that contains many relays would join them all into one group through itself. Partial history coverage also makes a relay look contained, so a pair is read with the coverage of both relays. A read for a relay outside the 1,000 of the month runs the direct pair count for that relay and says so ([#monthly](#monthly)). Open: the default thresholds are set on the first months of live data. Questions: q-71, q-72. Needs: provenance `all`. Measured: top 1,000 over all months 27.6 MB one way; top 200 1.5 MB; equal to the bitmap method in every pair; a read is milliseconds. `overlap` keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 cut-not-kept` ([api.md#cut](api.md#cut)).
 
@@ -1373,29 +1367,14 @@ CREATE TABLE bigbrotr.seen_only_here (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- one slice of month M (monthly job): the events with exactly one canonical relay, all sources
+-- month M (monthly job): the events with exactly one canonical relay, all sources
 INSERT INTO bigbrotr.seen_only_here_next
-SELECT one.r AS relay, {M} AS month,
-       multiIf(list.known = 0, 'unknown',          -- no version of its time, or it is at meta
-               has(list.relays, one.r), 'yes', 'no') AS declared, count() AS n, {d} AS as_of
-FROM (SELECT created_at, id, any(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c) AS r
-      FROM bigbrotr.sightings
-      WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-        AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-      GROUP BY created_at, id
-      HAVING uniqExact(c) = 1 AND NOT has({restricted}, any(kind))) AS one      -- restricted kinds: served only to a party
-INNER JOIN (SELECT DISTINCT created_at, id, pubkey FROM bigbrotr.events
-            WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}) AS e
-  ON e.created_at = one.created_at AND e.id = one.id
-ASOF LEFT JOIN (       -- the last version before the event: the spans of an author touch, and an empty one never held
-  SELECT w.pubkey AS pubkey, w.t_from AS t_from, max(w.tags_known) AS known,
-         groupUniqArrayIf(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id), r.id != 0) AS relays
-  FROM bigbrotr.write_relay_span AS w LEFT JOIN bigbrotr.relays AS r ON r.url = w.url
-  WHERE w.t_from < w.t_to AND w.pubkey IN (
-    SELECT pubkey FROM bigbrotr.events WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d})
-  GROUP BY w.pubkey, w.t_from) AS list ON list.pubkey = e.pubkey AND list.t_from <= e.created_at
-GROUP BY relay, declared
-SETTINGS optimize_aggregation_in_order = 1;
+SELECT copies.relay[1] AS r, {M} AS month,
+       multiIf(list_known = 0, 'unknown',          -- no version of its time, or it is at meta
+               has(write_relays, r), 'yes', 'no') AS declared, count() AS n, {d} AS as_of
+FROM bigbrotr.month_events
+WHERE length(copies.relay) = 1 AND NOT restricted      -- restricted kinds: served only to a party
+GROUP BY r, declared;
 ```
 
 The statistic is named "seen only here": events of the month seen on this relay and on no other collected relay of this installation. It says what this installation saw, not what the network holds:
@@ -1423,32 +1402,22 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `replication`, which counts "relays seen holding at any time" ([#replication](#replication)). Per event of month M:
+Built by the monthly job ([#monthly](#monthly)), beside `replication`, which counts "relays seen holding at any time" ([#replication](#replication)). Per event of month M:
 
 - `held_at_last_audit`: the canonical relays that were seen holding it, less the relays with a removal of it in force ([data.md#presence](data.md#presence)). A horizon has no effect on a kind of the `restricted` set ([collect.md#restricted](collect.md#restricted)). A relay that was never audited counts as holding. Release v0.5, with the audit.
 - `content_groups`: the distinct content groups among the relays seen holding it, with the default parameters of [#overlap](#overlap) and the `overlap` rows of M; a relay outside the 1,000 of `overlap` is a group of one. Release v0.4.
 
-The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to each slice as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
+The job runs this after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to the statement as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
 
 ```sql
--- one slice of month M (monthly job): per event, the distinct content groups among its relays, and the relays left
+-- month M (monthly job): per event, the distinct content groups among its relays, and the relays left
 INSERT INTO bigbrotr.replication_month_next
-SELECT {M} AS month, kind, c.1 AS count_by, c.2 AS k, count() AS n, {d} AS as_of
-FROM (
-  SELECT created_at, id, any(kind) AS kind,
-         uniqExact(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon) AS held,
-         uniqExact(transform(canon, {relays}, {groups}, canon)) AS content      -- every other relay stands for itself
-  FROM bigbrotr.sightings
-  WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-    AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-  GROUP BY created_at, id) AS e
-LEFT JOIN (                                     -- the canonical relays with a removal of the event in force
-  SELECT created_at, id, count() AS removed
-  FROM bigbrotr.removals_in_force(a = {a}, b = {b}, i = {i}, j = {j}, d = {d})
-  GROUP BY created_at, id) AS r ON r.created_at = e.created_at AND r.id = e.id
-ARRAY JOIN [('content_groups', e.content), ('held_at_last_audit', toUInt64(e.held - r.removed))] AS c
-GROUP BY kind, count_by, k
-SETTINGS optimize_aggregation_in_order = 1, join_use_nulls = 0;
+SELECT {M} AS month, kind, c.1 AS count_by, toUInt64(c.2) AS k, count() AS n, {d} AS as_of
+FROM bigbrotr.month_events
+ARRAY JOIN [('content_groups',                              -- every other relay stands for itself
+             arrayUniq(arrayMap(r -> transform(r, {relays}, {groups}, r), copies.relay))),
+            ('held_at_last_audit', toUInt64(countEqual(copies.removed, '')))] AS c      -- no removal of the event in force
+GROUP BY kind, count_by, k;
 ```
 
 The two counts are of one pass, so they are of the same events: `held_at_last_audit` takes away the removals in force at the end of the insert day *d* ([data.md#views](data.md#views), "Helper views"). An event that every one of its relays removed is in the row with `k = 0`, so both counts have the same events of M.
@@ -1757,38 +1726,30 @@ CREATE TABLE bigbrotr.holder_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- one slice [{a}, {b}] of month M (monthly job): each event once, by a property of the set of relays seen holding it
--- g: five arrays of equal length, which the statement reads itself from the rank rows of the run and from relays:
--- the canonical relays with an event of M, the place of each, its host id, the number and the name of its network;
--- {m}: the first day of M
+-- month M (monthly job): each event once, by a property of the set of relays seen holding it. g: the relays of the rank rows
+-- of the run, the place of each, its host, and the number and the name of its network
 INSERT INTO bigbrotr.holder_month_next
 WITH (SELECT (groupArray(k.relay), groupArray(k.position), groupArray(r.host),
               groupArray(toUInt8(r.network)), groupArray(toString(r.network)))
       FROM (SELECT toUInt32(key) AS relay, position FROM bigbrotr.holder_month_next
             WHERE month = {m} AND dim = 'rank') AS k
       INNER JOIN (SELECT id, host, network FROM bigbrotr.relays FINAL) AS r ON r.id = k.relay) AS g
-SELECT {m}, d.1 AS dim, d.2 AS key, d.3 AS position, count(), countIf(kind = 1), countIf(k = 1), {d}
+SELECT {m}, d.1 AS dim, d.2 AS key, d.3 AS position, count(), countIf(kind = 1), countIf(length(holders) = 1), {d}
 FROM (
-  SELECT any(kind) AS kind, count() AS k,
-         [('cover', toString(argMin(c, p)), min(p)),
-          ('no_other_host', if(min(h) = max(h), toString(min(h)), ''), 0),
-          ('no_other_network', if(min(n) = max(n), transform(min(n), g.4, g.5, ''), ''), 0)] AS ds
-  FROM (SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
-               any(kind) AS kind,
-               transform(c, g.1, g.2, toUInt32(4294967295)) AS p,
-               transform(c, g.1, g.3, toUInt32(0)) AS h, transform(c, g.1, g.4, toUInt8(0)) AS n
-        FROM bigbrotr.sightings
-        WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
-          AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-        GROUP BY created_at, id, c)                   -- one row per (event, relay)
-  GROUP BY created_at, id
-  HAVING kind NOT IN ({restricted}))                  -- restricted kinds: served only to a party
+  SELECT kind, copies.relay AS holders,
+         arraySort(arrayMap(r -> (transform(r, g.1, g.2, toUInt32(4294967295)), r), holders))[1] AS best,
+         arrayDistinct(arrayMap(r -> transform(r, g.1, g.3, toUInt32(0)), holders)) AS hosts,
+         arrayDistinct(arrayMap(r -> transform(r, g.1, g.4, toUInt8(0)), holders)) AS networks,
+         [('cover', toString(best.2), best.1),
+          ('no_other_host', if(length(hosts) = 1, toString(hosts[1]), ''), 0),
+          ('no_other_network', if(length(networks) = 1, transform(networks[1], g.4, g.5, ''), ''), 0)] AS ds
+  FROM bigbrotr.month_events
+  WHERE NOT restricted)                               -- restricted kinds: served only to a party
 ARRAY JOIN ds AS d
 WHERE d.2 != ''
-GROUP BY dim, key, position
-SETTINGS optimize_aggregation_in_order = 1;
+GROUP BY dim, key, position;
 
--- before the slices, once: the rank rows of M
+-- before it, once: the rank rows of M
 INSERT INTO bigbrotr.holder_month_next
 SELECT {m}, 'rank', toString(relay), toUInt32(row_number() OVER (ORDER BY events DESC, relay)), events, 0, 0, {d}
 FROM (SELECT relay, sum(n) AS events FROM bigbrotr.relay_day FINAL
@@ -1798,24 +1759,24 @@ FROM (SELECT relay, sum(n) AS events FROM bigbrotr.relay_day FINAL
 CREATE TABLE bigbrotr.holder_groups (
   dim   LowCardinality(String), -- no_other_address, no_other_asn, no_other_country, no_other_operator, no_other_software
   relay UInt32,
-  grp   UInt32,                 -- the number of the group in the dim, from 1: what a slice compares
+  grp   UInt32,                 -- the number of the group in the dim, from 1: what the statement compares
   name  String                  -- the group: the key of its holder_month rows
 ) ENGINE = MergeTree ORDER BY (dim, relay)
 SETTINGS storage_policy = 'derived';
 ```
 
-For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim, so the slices add up.
+For each event of a month, one fact about the set of relays that were seen holding it, counted over the events. Each event is counted once per dim.
 
 - `rank`: one row per relay with an event of M: its events, and its place by them (a tie goes to the lower id).
 - `cover`: the events whose best-placed holder is the relay at place *p*. The sum of `events` over the places 1 to *N* is the events of M that a reader of the *N* largest relays sees. So the cumulative sum is the curve "relays read, in the order of size, against events seen", and its three numbers are the smallest *N* that reaches 50%, 90% and 99%. It is the order of size, not the smallest set of relays that covers the events. The denominator is the sum of the `cover` rows: the events of M with a holder.
 - `no_other_host`, `no_other_network`: the events whose every holder has one host name, or is in one network. `on_one_relay` tells the events on one relay from the events on several relays of the group. The key is the host id of `relays.host`, or the name of the network.
 - From v0.5 the census gives more groups, each from the latest census row of the relay at the run: `no_other_address` (the address of the latest answered `open` check), `no_other_asn` and `no_other_country` (`ip_info` of that address), `no_other_operator` (the `pubkey` of the latest NIP-11 document, `docs.facts`) and `no_other_software` (its `software`). An address in the CDN ranges is the group `cdn:<provider>` in the first three: thousands of hosts share such an address ([collect.md#limits](collect.md#limits)). A relay with no value of a dim is a group of its own there, with the key `relay:<id>`. The groups are those of the run, not of the time of the event: a relay that moved to another host or network counts in its new group, and the row says so with its `as_of`. An operator key and a software name are what the relay states.
 
-<a id="holder-groups"></a>**The relays of a run are rows, never parameters** ([#rejected](#rejected)). The slice statement reads the place of each relay from the rank rows of the run and its host and network from `relays`, as arrays in one scalar subquery. A group that is a text has two arrays: its number, which the fixed-size states compare, and its name, which becomes the key. From v0.5 a run writes the group of each relay with a rank row in each census dim, with a number per group, into the working table `holder_groups`: once, after the rank rows, into a table made new ([#working-new](#working-new)). The slices read it as they read the network, so every slice of a run counts with the same groups while the census writes.
+<a id="holder-groups"></a>**The relays of a run are rows, never parameters** ([#rejected](#rejected)). The statement reads the place of each relay from the rank rows of the run and its host and network from `relays`, as arrays in one scalar subquery. A group that is a text has two arrays: its number, which the statement compares, and its name, which becomes the key. From v0.5 a run writes the group of each relay with a rank row in each census dim, with a number per group, into the working table `holder_groups`: once, after the rank rows, into a table made new ([#working-new](#working-new)). The statement reads it as it reads the network, so a run counts with one set of groups while the census writes.
 
 The names say what this installation saw: "seen on no other host", never "would be lost". The limits of "seen only here" hold for every `no_other_*` row ([#seen-only-here](#seen-only-here)). The restricted kinds are left out of every dim but `rank`.
 
-Built by the monthly job from the slices of `seen_only_here` ([#monthly](#monthly)), for the months 2020-01 to 2039-12: the two overflow values of `mon` have no row, as in `author_volume_month` ([#author-volume-month](#author-volume-month)). The inner `GROUP BY`, per (event, relay), follows the order of the `sightings` key; the one per event is a hash table whose states have a fixed size (a count, a minimum, a maximum), so its memory follows the events of the slice, which K bounds ([#slices](#slices)), and not their relays. `bb.holder_month` sums the slices and adds the kind-less coverage of M; `bb.relay_cover` gives the `cover` rows with the relay, the events of the relay and the cumulative share. The table keeps only its latest state per month.
+Built by the monthly job ([#monthly](#monthly)), for the months 2020-01 to 2039-12: the two overflow values of `mon` have no row, as in `author_volume_month` ([#author-volume-month](#author-volume-month)). The statement holds one event at a time and its result cells. `bb.holder_month` adds the kind-less coverage of M; `bb.relay_cover` gives the `cover` rows with the relay, the events of the relay and the cumulative share. The table keeps only its latest state per month.
 
 Questions: q-112 (`cover`), q-114 (`no_other_*`), q-104, q-115 (the share of the largest relays, from the `rank` rows). Needs: provenance `all`; the census of v0.5 for its dims. Measured, month 2026-03 of the whole test corpus (210,230,949 address sightings; own engine, 4 threads, a memory limit of 0.80 GB, one slice, address rows with no relay map, the arrays sent with the statement): 26.3 s, a peak of 584 MiB, 9.40 GiB read; 1,510 rows, 35 KiB. Run with the arrays read by the statement, on a fixture of 3,009 events and 40 relays (ClickHouse 26.8.59.11): the rows of a direct query, in one slice and in two; 56 MiB with 30,037 relays with a rank row. Not measured: this form on a whole month.
 
@@ -2149,7 +2110,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-The month step is the job file `crates/jobs/sql/deletion_compliance.sql`. Its slices are of the targets, so a target is in one slice with every request that names it, and it reads the table above in that order: the targets and their requests, the first sighting of a request on each relay, the relays that held the target then, and the latest evidence after it. The fixture test compares it with a direct computation written apart.
+The month step is the job file `crates/jobs/sql/deletion_compliance.sql`. Its slices are of the targets, from `month_events`, so a target is in one slice with every request that names it, and it reads in this order: the targets and their requests, the first sighting of a request on each relay, the relays that held the target then, and the latest evidence after it. The fixture test compares it with a direct computation written apart.
 
 The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, from v0.5 the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), an audit that skipped the kind (unknown), a target gone before the request (not told), and a kind 1059 target that stays unknown).
 
@@ -2174,7 +2135,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-The month step is the job file `crates/jobs/sql/no_holder_left.sql`: the holders of each event of a slice, the audits (`ok_windows`), and the removals in force with their causes (`removals_in_force`, `gone_causes`; [data.md#views](data.md#views), "Helper views"). A removal of a horizon has the cause `retention`.
+The month step is the job file `crates/jobs/sql/no_holder_left.sql`, one statement over the copies of `month_events` ([#month-events](#month-events)): whether an audit of the relay asked for the event (`audited`), and the cause of a removal in force (`removed`). A removal of a horizon has the cause `retention`.
 
 Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event that one holder gave again by another method after its `gone` with no `back`, an event with an unaudited holder, an event below a horizon, and a superseded version).
 
@@ -2222,7 +2183,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-The month step fills the working table `absence_pairs` slice by slice (made new at the start of each run and at its end, [#working-new](#working-new)): one row per pair of an event and a relay that conditions 3 to 5 keep and that condition 1 could make expected. Condition 1 needs every pair of the author's month, so the view `expected_pairs` applies it over the whole table. Then the step writes both tables from that view, once, after the last slice, so `days` counts each day of the month once:
+The month step fills the working table `absence_pairs` from `month_events` slice by slice (made new at the start of each run and at its end, [#working-new](#working-new)): one row per pair of an event and a relay that conditions 3 to 5 keep and that condition 1 could make expected. Condition 1 needs every pair of the author's month, so the view `expected_pairs` applies it over the whole table. Then the step writes both tables from that view, once, after the last slice, so `days` counts each day of the month once:
 
 ```sql
 CREATE TABLE bigbrotr.absence_pairs (    -- working table of the month step; not read by any surface
@@ -2311,7 +2272,7 @@ arrayConcat(
   if(kind != 7 AND position(content, 'nsec1') > 0 AND match(content, 'nsec1[02-9ac-hj-np-z]{58}'), [('nsec', 'form')], []))
 ```
 
-**The content kinds.** Two facets read `content`: they are the first derived values that do. The pass reads `content` only for the kinds 0, 1, 7, 42, 1111 and 30023 (start value: the kinds whose content is text that a person wrote, and the reactions): the statement that fills `day_new` runs twice per slice, with `{content}` true for these kinds and false for every other kind, where it reads no `content` ([#day-job](#day-job)). One pass serves both facets; no pass over `content` exists for one question alone ([../../DECISIONS.md](../../DECISIONS.md), "The statistics questions q-108 to q-145"). `nsec` is "strings of the form of a private key": the checksum is not checked, the owner is not known, and the table holds counts, never an id. Measured on one test corpus day (own engine, 7 threads): the content of these five text kinds is 1.04 GiB of the 5.09 GiB of the day and holds 1,308 of the 1,518 events with such a string; the test took 0.71 s, and the class of the 2.7 M reactions 0.21 s.
+**The content kinds.** Two facets read `content`: they are the first derived values that do. The pass reads `content` only for the kinds 0, 1, 7, 42, 1111 and 30023 (start value: the kinds whose content is text that a person wrote, and the reactions): the statement that copies the bodies runs twice, with `{content}` true for these kinds and false for every other kind, where it reads no `content` ([#day-job](#day-job)). One pass serves both facets; no pass over `content` exists for one question alone ([../../DECISIONS.md](../../DECISIONS.md), "The statistics questions q-108 to q-145"). `nsec` is "strings of the form of a private key": the checksum is not checked, the owner is not known, and the table holds counts, never an id. Measured on one test corpus day (own engine, 7 threads): the content of these five text kinds is 1.04 GiB of the 5.09 GiB of the day and holds 1,308 of the 1,518 events with such a string; the test took 0.71 s, and the class of the 2.7 M reactions 0.21 s.
 
 ```sql
 -- per key, created day and kind: the new events with each facet value; filled slice by slice from day_new
