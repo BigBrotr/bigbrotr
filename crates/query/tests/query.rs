@@ -18,7 +18,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_query::{
-    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Scope, SessionFilter, Sort,
+    Budget, CheckFilter, Collect, ReadError, RelayFilter, Relays, Scope, SessionFilter, Sort, Word,
 };
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup;
@@ -553,11 +553,12 @@ async fn doors_have_the_budget() {
         .fetch_one()
         .await
         .unwrap();
-    let id = Input::Hex(event_id(&id));
+    let event = event_id(&id);
+    let id = Input::Hex(event);
     let u = &urls[0];
     let doors = async |b: Budget| -> [Option<ReadError>; 5] {
         [
-            q.event(&id, b).await.err(),
+            q.event(&id, None, b).await.err(),
             q.relay(u, b).await.err(),
             q.relays(&RelayFilter::default(), 500, None, b).await.err(),
             q.checks(u, &CheckFilter::default(), 500, None, b)
@@ -583,6 +584,8 @@ async fn doors_have_the_budget() {
             "the time of the request ended; the budget is 200000000 rows or 0 s"
         );
     }
+    let page = q.sightings(&event, None, Word::Seen, 500, None, none).await;
+    too_broad(&page.unwrap_err());
     assert_eq!(statements(&db, &reader, 0).await.len(), before);
 
     let fits = Budget {

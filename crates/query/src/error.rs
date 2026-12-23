@@ -309,7 +309,7 @@ fn field_text(f: &ProblemField) -> String {
 
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01 (the civil calendar of H. Hinnant, "chrono-Compatible
 /// Low-Level Date Algorithms").
-fn date(days: i32) -> String {
+pub(crate) fn date(days: i32) -> String {
     let z = i64::from(days) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

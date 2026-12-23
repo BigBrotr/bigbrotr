@@ -17,8 +17,8 @@ clickhouse.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The one PostgreSQL connection of the marked days, shared by the requests.
-tokio = { workspace = true, features = ["sync"] }
+# The one PostgreSQL connection of the marked days, shared by the requests; the time of a request.
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

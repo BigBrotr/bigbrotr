@@ -2,6 +2,8 @@
 //! checks and the sessions of a relay. Each is a lookup of the store, which holds its statements and its cursor: a
 //! method here gives it the limits of the request and turns its refusal into an error of the core.
 
+use std::time::Instant;
+
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, ProblemField, RelayDoc, RelaysDoc, SessionsDoc, Sought,
@@ -91,6 +93,24 @@ impl Query {
             })
     }
 
+    /// The rows of `sql`, the read of `what`, inside `rest`; with no time left it is not sent.
+    pub(crate) async fn read<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &self,
+        sql: &str,
+        what: &str,
+        rest: Rest,
+    ) -> Result<Vec<T>, LookupError> {
+        let left = rest.ends.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(late(what));
+        }
+        let log = format!("query {what}");
+        self.statement(sql, left, Some(rest.max_rows_to_read), log)
+            .fetch_all()
+            .await
+            .map_err(|source| unread(what, source))
+    }
+
     /// The store of a lookup under `budget`, whose time runs from now.
     pub(crate) fn door(&self, budget: Budget) -> Door<'_> {
         Door::limited(
@@ -103,8 +123,53 @@ impl Query {
     }
 }
 
+/// What is left of a request beside its lookup of the store: each of its statements may read the rows of the budget,
+/// all of them together take its time.
+#[derive(Clone, Copy)]
+pub(crate) struct Rest {
+    max_rows_to_read: u64,
+    ends: Instant,
+}
+
+impl Rest {
+    /// The time of `budget` runs from now.
+    pub(crate) fn of(budget: Budget) -> Rest {
+        Rest {
+            max_rows_to_read: budget.max_rows_to_read,
+            ends: Instant::now() + budget.max_time,
+        }
+    }
+
+    /// What `lookup` gives, or `Limit::Time` at the end of the time; with none left it does not start. For the reads of
+    /// the store that take no `Door` (the finding on #2113): the rows of their statements have only the limits of the
+    /// ClickHouse user.
+    pub(crate) async fn within<T>(
+        self,
+        lookup: impl Future<Output = Result<T, LookupError>>,
+    ) -> Result<T, LookupError> {
+        if self.ends <= Instant::now() {
+            return Err(late("the time of the request"));
+        }
+        tokio::time::timeout_at(self.ends.into(), lookup)
+            .await
+            .unwrap_or_else(|_| Err(late("the time of the request")))
+    }
+}
+
+/// The error of a read that the time of its request ended.
+fn late(what: &str) -> LookupError {
+    unread(what, clickhouse::error::Error::TimedOut)
+}
+
+fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
+    LookupError::Store(bigbrotr_store::Error::ClickHouse {
+        at: format!("read {what}"),
+        source,
+    })
+}
+
 /// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.
-fn rows(limit: u16) -> Result<usize, ReadError> {
+pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
     if (1..=MAX_LIMIT).contains(&limit) {
         Ok(usize::from(limit))
     } else {
