@@ -47,9 +47,9 @@ fn running(release: &Release) -> BTreeSet<String> {
 
 /// Property: with the file of `init --yes --store nothing` `docker compose up -d` of an operator that is not root starts
 /// census and maintain and no collect; both roles run their files, `config check` and `doctor` find no error, and
-/// `status` compares no collect. Not proven here: that the census of this stack stores its first round, which takes up
-/// to 6 minutes by the clock of the host, over the limit of one test. Source of truth: docs/spec/deploy.md#services,
-/// docs/spec/census.md#scope.
+/// `status` compares no collect. The first round takes up to 6 minutes by the clock of the host, over the limit of one
+/// test: `census::tests::first_round_of_an_installation_that_stores_nothing` proves it on a clock of its own. Source of
+/// truth: docs/spec/deploy.md#services, docs/spec/census.md#scope.
 fn monitor_only_stack(release: &Release) {
     let running = running(release);
     for role in ["census", "maintain"] {

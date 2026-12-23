@@ -246,6 +246,13 @@ fn planned(flags: &[&str], host: &Host<'_>) -> String {
     files::plan(&answers, &draft, host, None).unwrap().toml
 }
 
+/// The checked file of `init FLAGS --yes`, for a test of a role.
+pub(crate) fn checked_file(flags: &[&str]) -> crate::config::Checked {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    crate::config::check_text(planned(flags, &host), host.today, &seeds)
+}
+
 /// The answers of question 1 with the golden copy of their file at the defaults of the others.
 const RELAYS: [(&[&str], &str); 3] = [
     (&[], "discovered.toml"),
