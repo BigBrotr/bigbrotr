@@ -589,11 +589,19 @@ async fn tick_never_waits_for_a_job() {
 // test wrote, the objects of the target, docs/spec/deploy.md#install-files.
 #[tokio::test]
 async fn nightly_copies_the_install_files() {
+    const TABLE: &[Job] = &[daily("backup", Work::Backup)];
     let db = TempDb::new().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
     let mut m = working(&db, s3.facts.clone()).await;
-    let mut before: Vec<String> = Vec::new();
+    m.jobs = Jobs::new(
+        TABLE,
+        db.store_as(&name(&db)).await,
+        db.postgres_url(),
+        checked(),
+        s3.facts.clone(),
+        Keep::default(),
+    );
     for (day, since) in [(0, "3d"), (1, "4d")] {
         let files = [
             ("bigbrotr.toml", format!("since = \"{since}\" # mine")),
@@ -604,17 +612,17 @@ async fn nightly_copies_the_install_files() {
             std::fs::write(&new, text).unwrap();
             std::fs::rename(&new, s3.facts.copies.join(name)).unwrap();
         }
-        let (started, _) = with_go_ahead(&db, until_idle(&mut m, NOW + day * DAY_MS)).await;
-        assert!(started.contains(&"backup"), "{started:?}");
-        let mut ids = s3.target.children("backups").await.unwrap();
-        ids.retain(|id| !before.contains(id));
+        let ran = with_go_ahead(&db, step(&mut m, NOW + day * DAY_MS)).await;
+        assert_eq!(ran, Some("backup"));
+        let ids = s3.target.children("backups").await.unwrap();
         assert_eq!(ids.len(), 1, "{ids:?}");
         for (name, text) in files {
             let path = format!("backups/{}/config/{name}", ids[0]);
             let copied = s3.target.get(&path).await.unwrap();
             assert_eq!(copied, Some(text.into_bytes()), "day {day}: {name}");
         }
-        before.append(&mut ids);
+        // The id of a backup is the minute of the real clock, so the next one can have this name.
+        s3.target.remove("backups").await.unwrap();
     }
     m.stop(at(NOW + 2 * DAY_MS)).await;
     s3.clean().await;

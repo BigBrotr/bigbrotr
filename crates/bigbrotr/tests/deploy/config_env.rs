@@ -737,8 +737,8 @@ fn refused_target_writes_nothing() {
 }
 
 // Property: the two files that a backup copies are `bigbrotr.toml` byte for byte, its comments too, and the lines of the
-// operator without the block of config env, also with a run after the block is there, each with mode 0600; a file with
-// only comments added is copied too. Sources of truth: the bytes that the test wrote,
+// operator without the block of config env, with one line end each, also with a run after the block is there, each with
+// mode 0600; a file with only comments added is copied too. Sources of truth: the bytes that the test wrote,
 // docs/spec/deploy.md#install-files.
 #[test]
 fn config_env_writes_the_copy() {
@@ -752,7 +752,7 @@ fn config_env_writes_the_copy() {
         assert_eq!(install.read("deploy/config/bigbrotr.toml"), text);
         let env = install.read("deploy/config/env");
         assert!(!env.contains("bigbrotr config env"), "{env}");
-        assert_eq!(env.trim_end(), own);
+        assert_eq!(env.trim_end(), own.replace("\r\n", "\n"));
         let tree = install.tree();
         for file in ["deploy/config/bigbrotr.toml", "deploy/config/env"] {
             assert_eq!(tree[Path::new(file)].0, 0o600, "{file}");
@@ -1047,8 +1047,11 @@ fn stale_after_each_input() {
         (
             "an edited file of a service",
             |i| {
-                let file = fs::read_dir(i.path("deploy/roles")).unwrap().next();
-                fs::write(file.unwrap().unwrap().path(), "").unwrap();
+                // The folder also holds the files of the earlier runs, which no service has.
+                let compose = i.read("deploy/compose.yaml");
+                let (_, file) = compose.split_once("source: ./deploy/roles/").unwrap();
+                let (file, _) = file.split_once('}').unwrap();
+                i.write(&format!("deploy/roles/{file}"), "");
             },
             "deploy/roles/",
         ),
