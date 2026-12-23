@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
-use bigbrotr_core::doc::{Alert, AlertSeverity, CollectStatus, Delivery, RoleState, StatusDoc};
+use bigbrotr_core::doc::{
+    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, RoleState, StatusDoc,
+};
 use bigbrotr_store::pg::rows::governor::Guard;
 use serde_json::{Value, json};
 
@@ -570,6 +572,41 @@ fn marks_three_ways() {
 /// Every group of facts of `text` that starts with `label`.
 fn lines_of<'a>(text: &'a str, label: &str) -> Vec<&'a str> {
     text.lines().filter(|l| l.starts_with(label)).collect()
+}
+
+// Property: of the six jobs of maintain the line names the next two of `backup`, `verify`, `compaction` and `scrub`, in
+// the order of the document, with a backup target and with none; a job that is due says so; with no job at all none is
+// planned. Source of truth: the line `maintain` of docs/spec/cli.md#status, docs/spec/code.md#maintain-jobs.
+#[test]
+fn the_next_two_jobs_of_maintain() {
+    let line = |jobs: &[(&str, i64)]| {
+        let mut doc = first_screen();
+        let now = doc.as_of_ms;
+        let next = jobs.iter().map(|(job, minutes)| NextJob {
+            job: (*job).to_owned(),
+            at_ms: now + minutes * 60_000,
+        });
+        doc.roles.maintain.as_mut().unwrap().next = next.collect();
+        let text = status(&doc, &TTY);
+        let lines = lines_of(&text, "maintain");
+        lines[0]
+            .split_once("  next: ")
+            .unwrap_or(("", lines[0]))
+            .1
+            .to_owned()
+    };
+    let six = [
+        ("day_checks", 3),
+        ("relay_map", 130),
+        ("backup", 130),
+        ("backup_verify", 160),
+        ("compaction", 160),
+        ("scrub", 160),
+    ];
+    assert_eq!(line(&six), "backup in 2 h 10 min · verify in 2 h 40 min");
+    let no_target = [six[0], ("scrub", -1), six[1], six[4]];
+    assert_eq!(line(&no_target), "scrub due now · compaction in 2 h 40 min");
+    assert!(line(&[]).ends_with("no job is planned"));
 }
 
 // Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it, and
