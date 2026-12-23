@@ -44,7 +44,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | PR, step `train`, `wait`, `check`, `owner` or `blocked` | Nothing (`check`: hosted tests run; `blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
-| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
+| `replan ...` | Start the `planner` with the line: a "Plan restructure" PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P |
 | `ci #N` | Start the `sweeper` with target `ci`, issue N and the word `CI:` |
 | `soak #N` | Start the `sweeper` with target `soak`, issue N and the word `Soak:` |

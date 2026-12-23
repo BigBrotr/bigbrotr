@@ -14,7 +14,7 @@ merged PR. Read `tools/profile` first: stakes say what is critical.
 **A plan** (a milestone and lanes, or "all": every decided
 stage, not one wave). Read `ROADMAP.md`,
 `docs/ARCHITECTURE.md`, `DECISIONS.md`, `tools/next`, the open `later` issues, the comments of the open "Close" and
-"Hardening" issues, then the code at the seams you touch. Write one draft PR
+"Hardening" issues, then the code at the seams you touch. Write one PR
 "Plan <milestones>":
 1. `plan/wave/<slug>.md`, one file per issue: the header of
    `tools/publish-issues`, an empty line, the body of
@@ -62,7 +62,7 @@ issue for a format freeze or the proof of an edge case has
 `Labels: harden` and `Milestone: v1.0`: the milestones v0.2 to v0.10 hold
 only build work, and `tools/publish-issues` refuses it elsewhere.
 
-**A restructure** (a `replan` line). Draft PR "Plan restructure <milestone>:
+**A restructure** (a `replan` line). PR "Plan restructure <milestone>:
 <trigger>": move rows of the train, split the bottleneck issue, rewrite issues
 as files; a replaced issue that open issues wait for stays open: its new
 file starts its body with `Replaces: #N`; the PR body has `Closes #N` for
@@ -70,7 +70,7 @@ each other one; inside `open_issues`. No new train row.
 
 **A spec conflict** (a `replan PR #P <- Spec conflict: <anchor>: <reason>`
 line). Check the reason against the code, the measured facts, the later
-train rows. It holds: a draft PR "Plan decision: <anchor>" with the
+train rows. It holds: a PR "Plan decision: <anchor>" with the
 erratum of the settled or frozen item or the `DECISIONS.md` row, with the
 number behind it; it does not: no PR. Either way one comment on PR P, first line
 `Spec answer: <anchor>: erratum in plan PR #Q` or
