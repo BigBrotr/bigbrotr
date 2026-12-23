@@ -777,10 +777,9 @@ impl Work<'_> {
     /// The sightings of the run that the record holds. The blocks of a dump cannot give the sum: an event that comes
     /// again in a later block has its sighting already.
     async fn in_record(&self) -> Result<u64, Stop> {
-        const SQL: &str = "SELECT count() FROM (SELECT 1 FROM sightings WHERE src = {src:UInt16} \
-             GROUP BY created_at, id, relay, method) SETTINGS optimize_aggregation_in_order = 1";
         let src = [("src", self.number.get().into())];
-        let rows: Vec<u64> = run::rows(self.run.job, SQL, &src, "import.sightings").await?;
+        let sql = include_str!("sql/in_record.sql");
+        let rows: Vec<u64> = run::rows(self.run.job, sql, &src, "import.sightings").await?;
         Ok(rows.first().copied().unwrap_or(0))
     }
 
