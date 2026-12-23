@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""spec_sessions.py: write the sessions that are examples of the specification.
+"""spec_sessions.py: write the sessions that are reference screens or examples of the specification.
 
-Eight sessions of tools/sessions/ are not drawn by hand. Each is an example of docs/spec, so the
-design shows the characters that the specification has:
+Eight sessions of tools/sessions/ are not drawn by hand. Each is a reference screen of the binary
+(crates/bigbrotr/screens, cli.md#reference-screens) or an example of docs/spec, so the design shows
+the characters that the product has:
 
-  status           the first screen of a healthy installation    cli.md#status
-  status-alarm     the first screen at the collection guard      cli.md#errors
-  status-why-disk  `status disk`                                  cli.md#errors
-  init             the default session                            cli.md#init
+  status           the first screen of a healthy installation    status/status.txt
+  status-alarm     the first screen at the collection guard      status/paused.txt
+  status-why-disk  `status disk`                                  status/disk.txt
+  init             the default session                            init/init.txt
   doctor           a healthy run, then a run with a problem       cli.md#doctor
   help             the root help                                  cli.md#command-tree
   config-check     the default file, then a change not applied    config.md#config-check
   status-not-applied  the `config` lines of the first screen      config.md#reload
 
-This script copies each example and adds the markup of tools/term.py: a mark gets its colour, a
+This script copies each of them and adds the markup of tools/term.py: a mark gets its colour, a
 separator is faint, a heading is bold. A character that is not one of the thirteen marks of SPEC.md,
 section 9, becomes its plain form. The other sessions are drawn by hand and stay as they are.
 
-Run it when the specification changes one of these screens, then run the build, which checks the
+Run it when one of these screens changes, then run the build, which checks the
 80 columns and writes the pages.
 
 Command line
 ------------
-  python3 study/tools/spec_sessions.py              from design/: read ../docs/spec
-  python3 study/tools/spec_sessions.py SPEC_DIR     read the specification of another folder
+  python3 study/tools/spec_sessions.py              from design/: read the tree of this folder
+  python3 study/tools/spec_sessions.py ROOT         read another tree of the repository
   python3 study/tools/build.py                      then: write the pages and run every check
 Standard library only.
 """
@@ -55,6 +56,11 @@ def block(sec, first_line, anchor):
     return sec[start + 4: sec.index("\n```", start + 4)]
 
 
+def screen(root, name):
+    """The session of a reference screen: the command, then what it prints."""
+    return (root / "crates/bigbrotr/screens" / (name + ".txt")).read_text(encoding="utf-8").rstrip("\n")
+
+
 def markup(text):
     """The example with the markup of term.py."""
     lines = []
@@ -80,19 +86,15 @@ def write(name, text):
 
 
 def main(argv):
-    spec = Path(argv[0]) if argv else HERE.parents[2] / "docs" / "spec"
+    root = Path(argv[0]) if argv else HERE.parents[2]
+    spec = root / "docs/spec"
     cli = (spec / "cli.md").read_text(encoding="utf-8")
     config = (spec / "config.md").read_text(encoding="utf-8")
 
-    write("status", markup(block(section(cli, "status"), "$ bigbrotr status\nverdict   ok\n", "cli.md#status")))
-
-    alarm = block(section(cli, "errors"), "$ bigbrotr status\nverdict   fail", "cli.md#errors")
-    first_screen, disk = alarm.split("$ bigbrotr status disk\n")
-    write("status-alarm", markup(first_screen + "$ echo $?\n0"))
-    write("status-why-disk", markup("$ bigbrotr status disk\n" + disk))
-
-    session = block(section(cli, "init"), "~/bigbrotr $ docker run", "cli.md#init")
-    write("init", markup("$ bigbrotr init\n" + session.split("\n", 2)[2]))  # without the two lines of docker run
+    write("status", markup(screen(root, "status/status")))
+    write("status-alarm", markup(screen(root, "status/paused") + "\n$ echo $?\n0"))
+    write("status-why-disk", markup(screen(root, "status/disk")))
+    write("init", markup(screen(root, "init/init")))
 
     doctor = section(cli, "doctor")
     healthy = block(doctor, "$ ./bigbrotr doctor\nbigbrotr 0.5.0", "cli.md#doctor")

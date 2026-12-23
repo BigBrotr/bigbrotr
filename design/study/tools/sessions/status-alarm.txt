@@ -8,21 +8,22 @@ census    {ok}●{/} running   last check 4 min ago
                       up 1,640 {dim}·{/} flaky 44 {dim}·{/} down 125 {dim}·{/} refuse 3
 maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
 seen      about 857 M events {dim}·{/} 8.30 billion sightings
-          on 1,702 relays {dim}·{/} yesterday 1.1 M events new
-          today 0.4 M events new
+          on 1,702 relays {dim}·{/} today 401,220 events new {dim}·{/} yesterday 1.1 M
 history   stopped at the history guard {warn}!{/}
 disk      412 GB used {dim}·{/} 41 GB free of 466 GB {err}✗{/}
           history stops below 52 GB {dim}·{/} live below 41 GB {dim}·{/} inserts below 31 GB
 backup    s3 {dim}·{/} last ok 31 h ago {warn}!{/}
+          verified 41 of 112 partitions
 alerts    CollectionPaused {dim}·{/} critical {dim}·{/} since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow {dim}·{/} warn {dim}·{/} since 2027-07-06 11:20 UTC
             fix: bigbrotr status disk
           HistoryCreditZero {dim}·{/} warn {dim}·{/} since 2027-07-08 07:58 UTC
             fix: bigbrotr status history
-          BackupLate {dim}·{/} warn {dim}·{/} since 2027-07-09 04:10 UTC
+          BackupLate {dim}·{/} warn {dim}·{/} since 04:40 UTC
             fix: bigbrotr backup run
 notify    on {dim}·{/} last alert sent 09:12 UTC {dim}·{/} heartbeat stopped at 09:12 UTC
+more      bigbrotr status collect|history|relays|census|disk|backup
 Nothing was deleted. No acknowledged epoch was lost.
 $ echo $?
 0

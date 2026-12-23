@@ -439,23 +439,24 @@ on your own machine.
                collect | history | relays | relay | census | disk | backup
   doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
   health       Exit 0 when the installation, or one role, is ready
+  meta         What this installation is and has: version, access, record
 <b>Configure:</b>
   config       check | env
   key          show | new | import
   open         Print the login link of the web interface
+  token        new | list | remove
   notify       test
   completions  Print shell completions (bash, zsh, fish)
 <b>Relays:</b>
   relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+               discover | normalize
 <b>Read</b> (read-only ClickHouse user):
   event        One event with its provenance (hex, note, nevent, naddr)
   author       An author's summary (hex, npub, nprofile)
   query        Run a NIP-01 filter through the query core
   coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
+  stats        events | replication | authors | delay | deletions
+               overlap | relay | arrival-spread | spot-checks
                deletion-compliance | no-holder-left | selective-absence
                relay-reach | zaps
   rank         The newest ranking run, one key in it, or --from a key
@@ -468,9 +469,8 @@ on your own machine.
   restore      Restore a backup into empty engines
   upgrade      Show the next release, or move this installation to it
   migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
+  prune        Delete data by month, import, provenance, kinds, mark, author, id
+  refetch      Fetch richer bodies of kinds after a level raise
   rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
   scrub        Compute ids and verify signatures of stored events again

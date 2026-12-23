@@ -1,32 +1,31 @@
 $ bigbrotr status disk
-disk      41 GB free of 466 GB on ./data (/dev/sda2)
+disk      41 GB free of 466 GB {err}✗{/}
 used by   clickhouse 412 GB (88 %) {dim}·{/} other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
 guard     disk_free_min = auto: 1.2 x the largest record partition
-          (events/202705, 26 GB) = 31 GB
+          (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                          now
-    below 62 GB        alert DiskLow                       firing
-    below 52 GB        history, audit, import, compaction  stopped
-    below 41 GB        every live subscription             stopped
-    below 31 GB        ClickHouse refuses inserts          10 GB above it
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11   events 22.1 GB {dim}·{/} sightings 4.9 GB
-  2026-12   events 23.4 GB {dim}·{/} sightings 5.2 GB
+  2026-11      events 22 GB {dim}·{/} sightings 4.9 GB
+  2026-12      events 23 GB {dim}·{/} sightings 5.2 GB
+  2027-01      events 23 GB {dim}·{/} sightings 5.1 GB
+  3 more       events 70 GB {dim}·{/} sightings 16 GB
 
 ways forward
     free space on this file system, or grow it
                       collection resumes within 60 s; nothing to restart
-    bigbrotr prune --before 2027-01 --dry-run
-                      what dropping the months before 2027-01 frees
-                      (move since forward first); the other prune forms
-                      free space only above the history guard
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
     a lower level in [collect.kinds], then bigbrotr config check
                       keep less from now on
-    keep = "360GB" in [collect], then bigbrotr config check
-                      bound the disk: the oldest whole months go by
-                      themselves (466 GB - 2 x the 52 GB history guard)
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move
 Nothing was deleted. No acknowledged epoch was lost.
