@@ -20,10 +20,22 @@ FROM read_parquet('sightings/**/*.parquet', hive_partitioning = false)
 WHERE relay NOT IN (SELECT url FROM bb.relay WHERE network = 'import')
 GROUP BY id, created_at, relay;
 
+-- The kind registry of the build that wrote this folder, one row per kind or closed range of kinds.
+CREATE OR REPLACE VIEW folder.kinds AS
+SELECT * FROM (VALUES
+{kinds}
+) AS k(first, last, name, nip, family);
+
+-- The row of one kind comes before the range that holds it.
 CREATE OR REPLACE VIEW bb.kind_day AS
-SELECT folder.day(created_at) AS day, kind, CAST(count(*) AS UBIGINT) AS events,
-       CAST(sum(content_bytes) AS UBIGINT) AS content_bytes, (SELECT as_of FROM folder.cut) AS as_of
-FROM bb.event GROUP BY ALL;
+WITH counted AS (SELECT folder.day(created_at) AS day, kind, CAST(count(*) AS UBIGINT) AS events,
+                        CAST(sum(content_bytes) AS UBIGINT) AS content_bytes FROM bb.event GROUP BY ALL),
+     named AS (SELECT c.kind, k.name, k.nip, k.family FROM (SELECT DISTINCT kind FROM counted) AS c
+               JOIN folder.kinds AS k ON c.kind BETWEEN k.first AND k.last
+               QUALIFY row_number() OVER (PARTITION BY c.kind ORDER BY k.last - k.first) = 1)
+SELECT c.day, c.kind, n.name, n.nip, coalesce(n.family, 'other') AS family, c.events, c.content_bytes,
+       (SELECT as_of FROM folder.cut) AS as_of
+FROM counted AS c LEFT JOIN named AS n ON n.kind = c.kind;
 
 CREATE OR REPLACE VIEW bb.relay_day AS
 SELECT relay, folder.day(created_at) AS day, CAST(count(*) AS UBIGINT) AS events,
@@ -59,12 +71,13 @@ GROUP BY ALL;
 
 CREATE OR REPLACE VIEW bb.author_relay AS
 SELECT e.pubkey[1:16] AS pubkey_prefix, p.relay, CAST(count(*) AS UBIGINT) AS events,
-       (SELECT as_of FROM folder.cut) AS as_of
+       min(p.insert_day) AS first_insert_day, (SELECT as_of FROM folder.cut) AS as_of
 FROM folder.pair AS p JOIN bb.event AS e ON e.id = p.id AND e.created_at = p.created_at
 WHERE e.kind <> 1059 GROUP BY ALL;
 
 -- The months that ended by the cut, as the instance counts them, among the 1,000 relays with the most events of each.
--- The time before 2020 is one month, 1970-01-01, and that from 2040 has no end.
+-- The time before 2020 is one month, 1970-01-01, and that from 2040 has no end. A folder does not say how much of a month
+-- the sessions had to cover, so the covered shares are not known here.
 CREATE OR REPLACE VIEW bb.overlap AS
 WITH held AS (SELECT CASE WHEN p.created_at < 1577836800 THEN DATE '1970-01-01'
                           ELSE folder.month(p.created_at) END AS month, p.id, p.relay, r.relay_id
@@ -77,7 +90,8 @@ WITH held AS (SELECT CASE WHEN p.created_at < 1577836800 THEN DATE '1970-01-01'
                FROM top AS a JOIN top AS b ON b.month = a.month AND b.id = a.id AND b.relay <> a.relay GROUP BY ALL)
 SELECT p.month, p.relay_a, p.relay_b, CAST(p.shared AS UBIGINT) AS shared, CAST(a.events AS UBIGINT) AS events_a,
        CAST(b.events AS UBIGINT) AS events_b, p.shared / (a.events + b.events - p.shared) AS jaccard,
-       p.shared / a.events AS a_in_b, p.shared / b.events AS b_in_a, (SELECT as_of FROM folder.cut) AS as_of
+       p.shared / a.events AS a_in_b, p.shared / b.events AS b_in_a, CAST(NULL AS DOUBLE) AS covered_share_a,
+       CAST(NULL AS DOUBLE) AS covered_share_b, (SELECT as_of FROM folder.cut) AS as_of
 FROM pairs AS p
 JOIN relays AS a ON a.month = p.month AND a.relay = p.relay_a
 JOIN relays AS b ON b.month = p.month AND b.relay = p.relay_b;

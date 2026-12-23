@@ -1403,7 +1403,7 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
       "listen": "127.0.0.1:7070", "access_mode": "private", "requests": 1204 },
     "maintain": { "state": "idle", "since_ms": 1810107600000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1815126720000 }, { "job": "backup_verify", "at_ms": 1815128520000 } ],
-      "keep": null, "text_index": null, "rank": null } },
+      "keep": null, "text_index": null, "rank": null, "migration": null } },
   "seen": { "events": 857204118, "sightings": 8301402211, "relays": 1702, "since_ms": 1801563120000,
             "events_today": 401220, "events_yesterday": 1104871 },
   "traffic": { "month_bytes": 1500000000000, "cap_bytes": 6000000000000, "cap_reached_ms": null },
@@ -1824,7 +1824,7 @@ Rules:
 - **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). `schema docs` prints the same row in the section of the view. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
 - The views are a public interface from v0.3, settled at the tag `0.1.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
 - Every view has a test on real engines, and for each view that a folder has ([data.md#views](data.md#views), "Not in a folder") the same test runs on its DuckDB form over an export ([Export files](#export)).
-- A view that only names and types the columns of its table costs a few milliseconds more than the raw-table query. A view that adds to them costs also what it adds: `bb.event` its marks, when the query names one, and `bb.replication`, `bb.replication_month` and `bb.seen_on_no_other` always their denominators; these three stay under 1 s ([Question → view](#sql-questions)). The times are measured (ClickHouse 26.8, 2 M events) and no test holds them: a bound on time comes with the hardening.
+- A view that only names and types the columns of its table costs a few milliseconds more than the raw-table query. A view that adds to them costs also what it adds: `bb.event` its marks, when the query names one, and `bb.replication`, `bb.replication_month`, `bb.replication_summary`, `bb.seen_on_no_other` and `bb.holder_month` always their denominators; these five stay under 1 s ([Question → view](#sql-questions)). The times are measured (ClickHouse 26.8, 2 M events) and no test holds them: a bound on time comes with the hardening.
 
 The setting inside a view definition works on ClickHouse 26.8: the scan through a view that sets it took 1.1 s and 634 MiB, as without the view (measured, [data.md#exact-counts](data.md#exact-counts)), and the view runs for a `readonly = 1` user ([The reader users](#sql-limits)). What the v0.3 test above still checks is the full-density month under the reader limits.
 
@@ -1837,9 +1837,17 @@ The first page of the SQL reference. A researcher finds the question, then the v
 
 | Question | View | Speed | From |
 |---|---|---|---|
-| Events per day and kind | `bb.kind_day` | ms | v0.4 |
+| Events per day and kind, with the name, the NIP and the family of the kind | `bb.kind_day` | ms | v0.4 |
+| The numbers of the front page as they were on each day | `bb.headline_log` | ms | v0.4 |
+| Of which months are the events that arrived on a day | `bb.seen_day` | ms | v0.4 |
+| The sizes, hours and levels of the events of a month and kind | `bb.facet_month` (`facet`) | ms | v0.4 |
+| Which tag names, clients, media hosts and report types the events use, per month and kind; which hashtags, clients and bridges the notes use, per day | `bb.facet_month`; `bb.facet_day` (`facet`) | ms | v0.8 |
 | On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`; each relay: `bb.coverage_month` | under 1 s | v0.4 |
+| On how many relays an event of a month and kind is, in one row: mean, median, 90th percentile, share on one relay | `bb.replication_summary` | under 1 s | v0.4 |
+| How many relays hold half of the events of a month; which events are on relays of one host or one network only | `bb.relay_cover`; `bb.holder_month` | ms; under 1 s for `bb.holder_month` | v0.4 |
 | Daily, weekly and monthly active authors (no gift-wrap key) | `bb.active_authors` | ms | v0.4 |
+| How the events of a month are spread over their authors; how many authors stay, come and leave; events, kinds, lifetime and relays per author | `bb.author_volume_month`; `bb.author_cohort`; `bb.author_dist` | ms | v0.4 |
+| Which relays the current relay lists name, how long and how old the lists are | `bb.relay_list_stats` | ms | v0.4 |
 | New events per relay and day | `bb.relay_day` | ms | v0.4 |
 | Events seen on only one collected relay, by whether the author declares it | `bb.seen_on_no_other`, which carries its denominator | under 1 s | v0.4 |
 | Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month`; `bb.relay_span` | ms | v0.4 |
@@ -1918,7 +1926,7 @@ FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 
 -- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty
-SELECT month, method, covered_s / window_s AS covered, statuses
+SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses
 FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
 ORDER BY month DESC, method LIMIT 12;
 

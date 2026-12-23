@@ -770,7 +770,7 @@ async fn block_is_an_epoch() {
     ] {
         let missing = format!(
             "SELECT count() FROM events WHERE {bodies} \
-             AND substring(id, 1, {}) NOT IN (SELECT {id}::String FROM {table})",
+             AND substring(id, 1, {}) NOT IN (SELECT {id} FROM {table})",
             &id[2..]
         );
         assert_eq!(ch_count(&db, &missing).await, 0, "{table}");
