@@ -470,6 +470,38 @@ async fn announce_cancels_bulk() {
     s3.clean().await;
 }
 
+// Property: a schema lock whose session ended while no job runs costs no more than its tick: the next one has the lock
+// again and evaluates the rules, also when ClickHouse takes no cancel (the user of this store may send none that finds
+// a statement). Source of truth: docs/spec/code.md#roles (with ClickHouse down the alerts that read PostgreSQL rows still
+// fire), the rows read here.
+#[tokio::test]
+async fn a_lost_lock_holds_back_no_alert() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let store = db.store_as("census").await;
+    assert!(bulk::cancel(&store).await.is_err());
+    m.jobs = Jobs::new(&[], store, url, checked(), no_target());
+    collect(&db, 0, Bulk::MayStart, NOW).await;
+    m.tick(at(NOW)).await;
+    let row = stored_row(&db, "RoleDown").await;
+    assert_eq!(row.state, alert_state::State::Resolved);
+    let end = "SELECT pg_terminate_backend(l.pid, 60000) FROM pg_locks l WHERE l.locktype = 'advisory' \
+               AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND ((l.classid::bigint << 32) | l.objid::bigint) = x'6262736368656d61'::bigint";
+    let ended: bool = db.postgres().query_one(end, &[]).await.unwrap().get(0);
+    assert!(ended);
+    let later = NOW + 60_000;
+    m.tick(at(later)).await;
+    assert!(m.lock.is_none());
+    m.tick(at(later + TICK_MS)).await;
+    assert!(m.lock.is_some());
+    // The 30 s after a take of the lock are over.
+    m.tick(at(later + 5 * TICK_MS)).await;
+    let row = stored_row(&db, "RoleDown").await;
+    assert_eq!(row.state, alert_state::State::Firing);
+}
+
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
 // one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs once, at 03:00 UTC:
 // the part snapshot is replaced in one transaction, and the relay map, which has no change, is not loaded again. The

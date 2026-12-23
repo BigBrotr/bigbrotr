@@ -29,6 +29,14 @@ pub(in crate::maintain) fn checked() -> Checked {
     }
 }
 
+/// A second store on the pair of `db`, as the admin user of the test engine.
+async fn admin(db: &TempDb) -> Store {
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let ch = format!("{}/{}", ch.trim_end_matches('/'), db.name());
+    Store::connect(&ch, &db.postgres_url()).await.unwrap()
+}
+
 /// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
@@ -53,10 +61,9 @@ pub(in crate::maintain) async fn maintain<'a>(
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
-        // With no job, no statement goes through this store.
         jobs: Jobs::new(
             &[],
-            db.store_as("census").await,
+            admin(db).await,
             db.postgres_url(),
             checked(),
             Facts::default(),

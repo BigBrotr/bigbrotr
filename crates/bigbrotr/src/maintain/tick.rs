@@ -166,20 +166,23 @@ impl Maintain<'_> {
             return;
         }
         if let Some(lock) = &self.lock {
-            match lock.announced().await {
+            let announced = match lock.announced().await {
                 Ok(None) => return,
                 Ok(Some(_)) => {
                     tracing::info!(
                         "a migrate is announced: maintain stops its jobs and lets go of the schema lock, and evaluates \
                          no alert rule and sends no post and no heartbeat until it is done"
-                    )
+                    );
+                    true
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, "the schema lock may be lost; the next tick takes it")
+                    tracing::warn!(error = %e, "the schema lock may be lost; the next tick takes it");
+                    false
                 }
-            }
+            };
             if let Some(lock) = self.lock.take() {
-                self.jobs.give_way(lock, now_ms, self.lock_wait).await;
+                let wait = self.lock_wait;
+                self.jobs.give_way(lock, announced, now_ms, wait).await;
             }
             return;
         }

@@ -39,8 +39,10 @@ const SAMPLE: NonZeroU64 = match NonZeroU64::new(100_000) {
 };
 /// The wait after a run that found its lock taken: a job of another maintain runs.
 const TAKEN_MS: i64 = MINUTE_MS;
-/// The wait before the cancel of the bulk statements is sent again after an error.
-const CANCEL_AGAIN: Duration = Duration::from_secs(1);
+/// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
+/// 300 s that a `migrate` waits for the schema lock (docs/spec/deploy.md#upgrade). With the lock no alert is evaluated.
+const CANCEL_AGAIN: Duration = Duration::from_secs(10);
+const CANCEL_TRIES: usize = 30;
 
 /// One row of the table.
 #[derive(Debug)]
@@ -431,15 +433,26 @@ impl Jobs {
         heavy
     }
 
-    /// A `migrate` waits for `lock` (docs/spec/deploy.md#upgrade, step 2), or its session may be lost: the jobs stop,
-    /// and a task cancels the bulk statements of maintain, those of a killed run too, and then lets go of the lock. A
+    /// A `migrate` waits for `lock` (`announced`; docs/spec/deploy.md#upgrade, step 2), or its session may be lost: the
+    /// jobs stop, and a task cancels the bulk statements of maintain, those of a killed run too, and then lets go of the
+    /// lock. A lost lock with no heavy job has nothing to cancel, so it holds back no alert while ClickHouse is down. A
     /// cancel can take minutes, so this waits for it at most `wait`: the tick goes on writing the status row.
-    pub(crate) async fn give_way(&mut self, lock: SchemaLock, now_ms: i64, wait: Duration) {
-        self.halt(now_ms).await;
+    pub(crate) async fn give_way(
+        &mut self,
+        lock: SchemaLock,
+        announced: bool,
+        now_ms: i64,
+        wait: Duration,
+    ) {
+        let heavy = self.halt(now_ms).await;
         let with = Arc::clone(&self.with);
+        let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
-            while let Err(e) = bulk::cancel(&with.store).await {
-                tracing::warn!(error = %e, "the bulk statements were not cancelled; trying again");
+            for _ in 0..tries {
+                let Err(e) = bulk::cancel(&with.store).await else {
+                    break;
+                };
+                tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 tokio::time::sleep(CANCEL_AGAIN).await;
             }
             if let Err(e) = lock.release().await {
