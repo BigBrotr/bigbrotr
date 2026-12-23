@@ -75,9 +75,9 @@ $ ./bigbrotr status
 <a id="root"></a>**Run as root.** On a server where the only login is root, `$(id -u)` is 0, and no service of BigBrotr runs as root. So one rule holds for `init`, for `init --secrets` and for each command that writes into the install folder (`config env`, `key new`, `key import`): with the effective uid 0 the command gives each folder and file that it made to the user of the installation. For a new installation that is uid and gid 65532, the user of the image (`USER` of the `Dockerfile`), which `init` writes as `BIGBROTR_UID` and `BIGBROTR_GID`; for one that is there it is what `.env` says. It is the same under `sudo`: no command reads `SUDO_UID`, so an operator with a login of their own runs `init` as that user.
 
 - A folder or a file that the command did not make keeps its owner. The install folder itself is one, and `./bigbrotr` runs as uid 65532 and writes a new `.env` in it, so the `next:` block of `init` starts with `chown 65532:65532 .`.
-- A new file has its mode (0600 for a secret) from the first byte and gets its owner before it has its name, so no other user can read a secret in between.
+- A new file has its mode (0600 for a secret) from its first byte, so no other user can read a secret before it has its owner.
 - As root a command writes through no symbolic link of the install folder: the user of the installation can make one, and it could name any file of the host. It says which one and writes nothing.
-- A file system that refuses the change of owner ends the command with exit 1, and what it made is taken away again.
+- A file system that refuses the change of owner ends the command with an error, and no file or folder of root stays.
 - A caller with a uid that is neither 0 nor `BIGBROTR_UID` is refused as before.
 - Every other command speaks to the engines and runs in the `cli` service, as the uid of `.env`.
 
