@@ -1,0 +1,238 @@
+//! What a read costs before it runs, held against the budget of its request (docs/spec/api.md#budget), and which path
+//! reads a range for the least (docs/spec/api.md#read-paths, "The cheapest path"). Each number is of rows, and a row that
+//! a merge has not replaced yet is one of them: it says what a read takes, and no answer gives it as a number of events.
+
+use std::collections::HashMap;
+
+use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix};
+use crate::filter::Filter;
+use crate::plan::{self, Path, Table};
+use crate::slice::{Slice, Slicer};
+use crate::{ReadError, TooBroad};
+
+/// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
+const FEW: u64 = 131_072;
+
+/// What a way costs for a range of `created_at`.
+#[derive(Clone, Copy)]
+pub(super) struct Cost {
+    pub(super) way: usize,
+    /// The rows of its tables, which the budget counts. `None`: the engine refused to estimate one of them, or a set has
+    /// more rows than a statement holds.
+    pub(super) rows: Option<u64>,
+    /// The same with the weight of each (`Path::read`).
+    pub(super) read: u64,
+    /// With what the open conditions cost (`Path::follow`), to compare the ways.
+    pub(super) all: u64,
+}
+
+impl Cost {
+    /// `rows`: the estimates of its tables, the main one first. `kin`: as in `Walk`.
+    pub(super) fn of(way: usize, w: &Way, rows: &[Option<u64>], kin: u64) -> Cost {
+        let is_held = |(i, rows): (usize, &Option<u64>)| rows.filter(|n| i == 0 || *n <= SET);
+        let rows: Option<Vec<u64>> = rows.iter().enumerate().map(is_held).collect();
+        let read = rows.as_deref().map_or(u64::MAX, Path::read);
+        // no more events than the smallest of its tables has rows
+        let events = rows.iter().flatten().fold(w.events, |n, rows| n.min(*rows));
+        Cost {
+            way,
+            rows: rows.map(|rows| rows.iter().fold(0, |sum, n| n.saturating_add(sum))),
+            read,
+            all: read.saturating_add(w.path.follow(events, kin)),
+        }
+    }
+
+    /// Whether it is at most twice `other`.
+    pub(super) fn is_near(self, other: Cost) -> bool {
+        self.rows.is_some() && self.all <= other.all.saturating_mul(2)
+    }
+}
+
+impl Reads<'_> {
+    /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
+    /// for the read, refused the estimate itself.
+    pub(super) async fn estimated(&self, sql: &str, f: &Filter) -> Result<Option<u64>, ReadError> {
+        // the columns of the answer: database, table, parts, rows, marks
+        match self
+            .fetch_as::<(String, String, u64, u64, u64)>(
+                &format!("EXPLAIN ESTIMATE {sql}"),
+                f,
+                ESTIMATE,
+            )
+            .await
+        {
+            Ok(rows) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
+            Err(ReadError::QueryTooBroad {
+                cause: TooBroad::RowLimit(_),
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Adds the estimate of `sql` to the request, and gives it; past the budget, `422 query-too-broad`.
+    pub(super) async fn estimate(&mut self, sql: &str, f: &Filter) -> Result<u64, ReadError> {
+        match self.estimated(sql, f).await? {
+            Some(rows) if self.has_room(rows) => {
+                self.spent += rows;
+                Ok(rows)
+            }
+            rows => Err(self.over(rows, fix(f))),
+        }
+    }
+
+    /// The estimates of the reads of `slice`: the main table, then each set.
+    pub(super) async fn rows_of(
+        &self,
+        source: &Source,
+        f: &Filter,
+        slice: &Slice,
+    ) -> Result<Vec<Option<u64>>, ReadError> {
+        let mut rows = Vec::new();
+        for sql in source.reads(slice, &Start::at(slice.to)) {
+            rows.push(self.estimated(&sql, f).await?);
+        }
+        Ok(rows)
+    }
+
+    /// The oldest `since` with which the count is inside the budget, as the estimates of the halves of `slice` say it.
+    pub(super) async fn since_that_fits(
+        &self,
+        source: &Source,
+        f: &Filter,
+        slicer: &Slicer,
+        mut slice: Slice,
+    ) -> Result<Option<u64>, ReadError> {
+        while let Some(half) = slicer.halved(&slice) {
+            let rows = self.rows_of(source, f, &half).await?;
+            if fits(&rows, |rows| self.has_room(rows)) {
+                return Ok(Some(half.from));
+            }
+            slice = half;
+        }
+        Ok(None)
+    }
+
+    /// The one of `paths` that counts `f` for the fewest rows. The estimates of its tables read nothing, so they take only time of
+    /// the budget.
+    pub(super) async fn cheapest(
+        &mut self,
+        f: &Filter,
+        paths: Vec<Path>,
+    ) -> Result<Path, ReadError> {
+        let mut rows: HashMap<Table, u64> = HashMap::new();
+        if paths.len() > 1 {
+            let range = between(f.since.unwrap_or(0), f.until);
+            for table in paths.iter().flat_map(Path::tables) {
+                if rows.contains_key(&table) {
+                    continue;
+                }
+                self.plan = table.plan();
+                let of = Rows::of(table, f, &self.relay);
+                let sql = format!("SELECT DISTINCT created_at {}{range}", of.from);
+                let estimate = self.estimated(&sql, f).await?;
+                rows.insert(table, estimate.unwrap_or(u64::MAX));
+            }
+        }
+        plan::cheapest(paths, |table| rows.get(&table).copied().unwrap_or(0))
+            .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))
+    }
+
+    /// What each way of `w` costs in `slice` from `start`, the least first.
+    pub(super) async fn costs(
+        &mut self,
+        w: &Walk<'_>,
+        slice: &Slice,
+        start: &Start,
+    ) -> Result<Vec<Cost>, ReadError> {
+        let mut known = HashMap::new();
+        let mut costs = Vec::new();
+        for way in 0..w.ways.len() {
+            costs.push(self.cost(w, way, slice, start, &mut known).await?);
+        }
+        costs.sort_by_key(|c| c.all);
+        Ok(costs)
+    }
+
+    /// The same of one way. `known`: the estimates of the statements so far, since the ways share their tables.
+    pub(super) async fn cost(
+        &mut self,
+        w: &Walk<'_>,
+        way: usize,
+        slice: &Slice,
+        start: &Start,
+        known: &mut HashMap<String, Option<u64>>,
+    ) -> Result<Cost, ReadError> {
+        let of = &w.ways[way];
+        self.plan = of.path.main.plan();
+        let mut rows = Vec::new();
+        for sql in of.source.reads(slice, start) {
+            let estimate = match known.get(&sql) {
+                Some(estimate) => *estimate,
+                None => self.estimated(&sql, w.f).await?,
+            };
+            known.insert(sql, estimate);
+            rows.push(estimate);
+        }
+        Ok(Cost::of(way, of, &rows, w.kin))
+    }
+
+    /// The rows of `events` of the kinds of `f`, and of its authors, in `whole`.
+    pub(super) async fn kin(&mut self, f: &Filter, whole: &Slice) -> Result<u64, ReadError> {
+        if f.kinds.is_empty() {
+            return Ok(u64::MAX);
+        }
+        let of = Rows::of(Table::Events, f, &self.relay);
+        let range = between(whole.from, whole.to);
+        let sql = format!("SELECT DISTINCT created_at {}{range}", of.from);
+        Ok(self.estimated(&sql, f).await?.unwrap_or(u64::MAX))
+    }
+
+    /// Counts the events of the ways that open a body or the sightings of each of their events, where they are in few
+    /// rows: an estimate counts whole granules, and each event costs one of another table. The way with the fewest rows
+    /// goes first, and all of it takes at most half of what the best way costs so far.
+    pub(super) async fn count_events(
+        &mut self,
+        w: &mut Walk<'_>,
+        whole: &Slice,
+        start: &Start,
+    ) -> Result<(), ReadError> {
+        if w.ways.len() < 2 {
+            return Ok(());
+        }
+        let mut least = w.rest[0].all;
+        let mut left = FEW.min(self.budget.max_rows_to_read / 16);
+        w.rest.sort_by_key(|c| c.rows.unwrap_or(u64::MAX));
+        for cost in &mut w.rest {
+            let way = &mut w.ways[cost.way];
+            if way.path.holds_all() {
+                continue;
+            }
+            left = left.min(least / 2);
+            let Some(rows) = cost.rows.filter(|rows| *rows <= left) else {
+                break;
+            };
+            left -= rows;
+            self.spent += rows;
+            self.plan = way.path.main.plan();
+            let (id, from) = (way.source.main.id, way.source.rows(whole, start));
+            let sql = format!("SELECT uniqExact(created_at, {id}) {from}");
+            let events: Vec<u64> = self.fetch(&sql, w.f).await?;
+            way.events = events.iter().sum();
+            cost.all = cost.read.saturating_add(way.path.follow(way.events, w.kin));
+            least = least.min(cost.all);
+        }
+        w.rest.sort_by_key(|c| c.all);
+        Ok(())
+    }
+}
+
+/// The rows of a statement; `None` when the engine refused to estimate a part of it.
+pub(super) fn sum(rows: &[Option<u64>]) -> Option<u64> {
+    rows.iter()
+        .try_fold(0u64, |sum, rows| Some(sum.saturating_add((*rows)?)))
+}
+
+pub(super) fn fits(rows: &[Option<u64>], has_room: impl Fn(u64) -> bool) -> bool {
+    sum(rows).is_some_and(has_room)
+}

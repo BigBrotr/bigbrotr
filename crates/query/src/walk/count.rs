@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 
+use super::estimate::{fits, sum};
 use super::{Id, Reads, SET, Source, Start, fix, now};
 use crate::error::date;
 use crate::filter::Filter;
@@ -265,48 +266,6 @@ impl Reads<'_> {
             cut: Some((complete_to, cut)),
         }))
     }
-
-    /// The estimates of the reads of `slice`: the main table, then each set.
-    async fn rows_of(
-        &self,
-        source: &Source,
-        f: &Filter,
-        slice: &Slice,
-    ) -> Result<Vec<Option<u64>>, ReadError> {
-        let mut rows = Vec::new();
-        for sql in source.reads(slice, &Start::at(slice.to)) {
-            rows.push(self.estimated(&sql, f).await?);
-        }
-        Ok(rows)
-    }
-
-    /// The oldest `since` with which the count is inside the budget, as the estimates of the halves of `slice` say it.
-    async fn since_that_fits(
-        &self,
-        source: &Source,
-        f: &Filter,
-        slicer: &Slicer,
-        mut slice: Slice,
-    ) -> Result<Option<u64>, ReadError> {
-        while let Some(half) = slicer.halved(&slice) {
-            let rows = self.rows_of(source, f, &half).await?;
-            if fits(&rows, |rows| self.has_room(rows)) {
-                return Ok(Some(half.from));
-            }
-            slice = half;
-        }
-        Ok(None)
-    }
-}
-
-/// The rows of a statement; `None` when the engine refused to estimate a part of it.
-fn sum(rows: &[Option<u64>]) -> Option<u64> {
-    rows.iter()
-        .try_fold(0u64, |sum, rows| Some(sum.saturating_add((*rows)?)))
-}
-
-fn fits(rows: &[Option<u64>], has_room: impl Fn(u64) -> bool) -> bool {
-    sum(rows).is_some_and(has_room)
 }
 
 /// Whether the memory of one query holds the keys of the main table and the rows of each set.
