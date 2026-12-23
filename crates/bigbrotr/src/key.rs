@@ -9,13 +9,14 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::sign::SecretKey;
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Action, Confirm, Failure, KeyCmd, Out, Style};
+use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, Out, Style};
 use crate::date::{Date, unix_ms};
 use crate::render::form::DOT;
 
@@ -306,6 +307,9 @@ pub(crate) struct WrittenDoc<F> {
     source_mode: Option<String>,
     /// The old file kept beside it; `null` when there was none.
     old_file: Option<String>,
+    /// The files that `config env` wrote after it, so `.env` names the new key; `[]` for a key file outside an install
+    /// folder.
+    generated: Vec<String>,
     notes: Vec<String>,
 }
 
@@ -323,14 +327,14 @@ pub(crate) enum ImportFormat {
 
 /// `bigbrotr key …`: on the files of `BIGBROTR_SECRETS_DIR`, the `secrets/` folder of the install folder in the `cli`
 /// service (docs/spec/deploy.md#cli-secrets).
-pub(crate) fn command(cmd: KeyCmd, out: &Out) -> u8 {
+pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
     let identity = bigbrotr_store::ops::Facts::default()
         .secrets
         .join("identity_key");
     let done = match cmd {
         KeyCmd::Show => show(&identity, out),
-        KeyCmd::New { confirm, .. } => new(&identity, confirm.as_deref(), out),
-        KeyCmd::Import { file, .. } => import(&identity, &file, out),
+        KeyCmd::New { confirm, .. } => new(&identity, confirm.as_deref(), global, out),
+        KeyCmd::Import { file, .. } => import(&identity, &file, global, out),
     };
     crate::ended(done, out)
 }
@@ -360,7 +364,7 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
     Ok(out.document(&doc, |style| show_text(&doc, style)))
 }
 
-fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
+fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u8, Failure> {
     let today = Date::today();
     let action = Action {
         title: "key new identity",
@@ -399,12 +403,13 @@ fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
         form: Form::Nsec.as_str().into(),
         source_mode: None,
         old_file: old.as_deref().map(shown),
+        generated: named(global, path, &key, old.as_deref())?,
         notes,
     };
     Ok(out.document(&doc, |style| written_text(&doc, style)))
 }
 
-fn import(path: &Path, from: &Path, out: &Out) -> Result<u8, Failure> {
+fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Failure> {
     // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
     let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
@@ -419,6 +424,7 @@ fn import(path: &Path, from: &Path, out: &Out) -> Result<u8, Failure> {
         form: form.as_str().into(),
         source_mode: Some(mode(secret.metadata().mode() & 0o777)),
         old_file: old.as_deref().map(shown),
+        generated: named(global, path, &key, old.as_deref())?,
         // The key came from a file off this host: the copy exists.
         notes: Vec::new(),
     };
@@ -518,10 +524,57 @@ fn written_text<F>(doc: &WrittenDoc<F>, style: &Style) -> String {
             doc.mode
         ),
     };
+    for file in &doc.generated {
+        let _ = writeln!(s, "{} wrote {file}", style.ok());
+    }
     if !style.quiet && !doc.notes.is_empty() {
         let _ = writeln!(s, "  {}", doc.notes.join(DOT));
     }
     s
+}
+
+/// Runs `config env` for the new `key`, so `.env` names it: the files that it wrote. The key is in place whatever the
+/// result, which a failure says with what was kept.
+fn named(
+    global: &Global,
+    path: &Path,
+    key: &SecretKey,
+    old: Option<&Path>,
+) -> Result<Vec<String>, Failure> {
+    crate::deploy::after_key(global, path).map_err(|failure| {
+        let problem = *failure.problem;
+        let kept = old.map_or_else(String::new, |old| {
+            format!(", the old one is kept as {}", shown(old))
+        });
+        let mut fix = problem.fix;
+        fix.push("bigbrotr config env".into());
+        Failure::new(
+            Class::Runtime,
+            ProblemType::Config,
+            format!(
+                "the new key is written, but .env does not name it: {}",
+                problem.title
+            ),
+            format!(
+                "{} holds {}{kept}; config env: {}",
+                shown(path),
+                npub(key),
+                problem.detail
+            ),
+            fix,
+        )
+    })
+}
+
+/// The npub of the key file at `path`; `None` when there is none. `Err` says why it cannot be used.
+pub(crate) fn npub_of(path: &Path) -> Result<Option<String>, String> {
+    let secret = match read_secret(path) {
+        Ok(secret) => secret,
+        Err(Refused::Missing) => return Ok(None),
+        Err(why) => return Err(why.to_string()),
+    };
+    let (key, _) = parse_key(secret.bytes()).map_err(|why| why.to_string())?;
+    Ok(Some(npub(&key)))
 }
 
 fn npub(key: &SecretKey) -> String {

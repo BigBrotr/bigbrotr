@@ -29,8 +29,12 @@ const COMPOSE: &str = "deploy/compose.yaml";
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
+/// The public part of the identity key, the name that the read commands give to this installation.
+const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
 const GENERATED: &str = "BIGBROTR_GENERATED";
+/// The identity key of the installation, from the install folder.
+pub(crate) const IDENTITY: &str = "secrets/identity_key";
 
 /// The place of the install folder in the `cli` service.
 const WORK: &str = "/work";
@@ -81,6 +85,8 @@ struct Input {
     memory: u64,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
+    /// The npub of `secrets/identity_key`; `None`: no key file.
+    npub: Option<String>,
     notify: bool,
     heartbeat: bool,
     backup_credentials: bool,
@@ -175,13 +181,20 @@ fn of_this_folder(toml: &str) -> bool {
 /// The state of the install folder that the working folder is, for the file with the hash `toml` and `memory`. `None`:
 /// it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
 pub(crate) fn installed(toml: &str, memory: u64) -> Option<Result<Installed, Refusal>> {
-    let env = String::from_utf8_lossy(&fs::read(ENV).ok()?).into_owned();
+    (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
+}
+
+/// The working folder has a `.env` that sets `BIGBROTR_DATA`.
+pub(crate) fn is_install_folder() -> bool {
+    let Ok(env) = fs::read(ENV) else {
+        return false;
+    };
+    let env = String::from_utf8_lossy(&env).into_owned();
     // A `.env` that cannot be read as one still says that this is an install folder.
-    let sets_data = DotEnv::parse(env.clone()).map_or_else(
+    DotEnv::parse(env.clone()).map_or_else(
         |_| env.contains("BIGBROTR_DATA"),
         |env| env.get("BIGBROTR_DATA") != Ok(""),
-    );
-    (sets_data && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
+    )
 }
 
 fn compare(plan: &Plan) -> Result<Installed, Refusal> {
@@ -326,12 +339,21 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
     };
     let secret = read_secret(admin).map_err(|why| password(why.to_string()))?;
     let line = secret.line().map_err(|why| password(why.to_owned()))?;
+    let key = Path::new(IDENTITY);
+    let npub = crate::key::npub_of(key).map_err(|why| {
+        Refusal::new(
+            format!("the secret file {IDENTITY} cannot be used: {why}"),
+            "bigbrotr key import identity <file>, with your copy of the key; its file rules: \
+             docs/spec/security.md#secrets",
+        )
+    })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
     Ok(Input {
         env,
         toml: toml.to_owned(),
         memory,
         admin: hex(line.as_bytes()),
+        npub,
         notify: there("notify_url"),
         heartbeat: there("heartbeat_url"),
         backup_credentials: there("backup_credentials"),
@@ -470,7 +492,8 @@ impl Machine {
 
 /// What a run writes for `input`.
 fn plan(input: Input) -> Result<Plan, Refusal> {
-    let of_the_block = |key: &str| key == FILES || key == GENERATED || key.starts_with(LIMIT);
+    let of_the_block =
+        |key: &str| [FILES, GENERATED, NPUB].contains(&key) || key.starts_with(LIMIT);
     if let Some((line, key)) = input.env.sets(of_the_block) {
         return Err(Refusal::new(
             format!(
@@ -554,10 +577,13 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
-        "{}\nnotify_url {}\nheartbeat_url {}\n",
-        input.admin, input.notify, input.heartbeat
+        "{}\nnotify_url {}\nheartbeat_url {}\nidentity_key {}\n",
+        input.admin,
+        input.notify,
+        input.heartbeat,
+        input.npub.as_deref().unwrap_or("none")
     ));
-    vec![
+    let mut lines = vec![
         format!("{FILES}={files}"),
         format!(
             "{:<44}# the memory limits in bytes, from memory (config.md#shares)",
@@ -568,12 +594,14 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("CENSUS", CENSUS),
         limit("MAINTAIN", MAINTAIN),
         limit("SERVE", split.serve),
-        format!(
-            "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
-            env!("CARGO_PKG_VERSION"),
-            input.toml
-        ),
-    ]
+    ];
+    lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));
+    lines.push(format!(
+        "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
+        env!("CARGO_PKG_VERSION"),
+        input.toml
+    ));
+    lines
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.
@@ -779,7 +807,7 @@ impl Plan {
             "bigbrotr has another version",
             "bigbrotr.toml changed",
             "your lines of .env changed",
-            "secrets/ch_admin, notify_url or heartbeat_url changed",
+            "secrets/ch_admin, identity_key, notify_url or heartbeat_url changed",
         ];
         let mut changed: Vec<String> = what
             .iter()

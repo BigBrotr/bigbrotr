@@ -328,8 +328,11 @@ fn enter_at_every_question() {
             Vec::new()
         } else {
             let text = String::from_utf8(bytes).unwrap();
-            // The hashes of the passwords, and of all the secrets at the end of the block of `config env`.
-            let hash = |l: &&str| !l.contains("password_sha256_hex");
+            // What the random secrets decide: the hashes of the passwords, the npub, and the hash of all the secrets at
+            // the end of the block of `config env`.
+            let hash = |l: &&str| {
+                !l.contains("password_sha256_hex") && !l.starts_with("BIGBROTR_IDENTITY_NPUB=npub1")
+            };
             let lines = text
                 .lines()
                 .filter(hash)

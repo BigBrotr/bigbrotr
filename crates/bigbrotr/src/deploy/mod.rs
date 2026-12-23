@@ -44,9 +44,8 @@ fn checked(file: &Path) -> Checked {
     crate::config::check(file, crate::date::Date::today(), seeds)
 }
 
-/// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
-pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let written = env::write(env::Run::Again, || {
+fn write(global: &Global) -> Result<env::Written, Failure> {
+    env::write(env::Run::Again, || {
         let file = &global.config;
         let checked = checked(file);
         match (checked.hash, checked.valid) {
@@ -63,7 +62,23 @@ pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
                 )],
             )),
         }
-    })?;
+    })
+}
+
+/// `config env` after a new key at `path`, so `.env` names it: the files that it wrote. None for a key that is not the
+/// one of an install folder that the working folder is: no `.env` names it.
+pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Failure> {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    if env::is_install_folder() && real(path) == real(Path::new(env::IDENTITY)) {
+        write(global).map(|written| written.files)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
+pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
+    let written = write(global)?;
     let doc = ConfigEnvDoc {
         format: ConfigEnvFormat::V1,
         ok: true,

@@ -109,6 +109,7 @@ impl Install {
             .args(args)
             .current_dir(&self.dir)
             .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
+            .env("BIGBROTR_SECRETS_DIR", "secrets")
             .stdin(Stdio::null());
         cmd
     }
@@ -797,6 +798,16 @@ fn stale_after_each_input() {
             "notify_url",
         ),
         (
+            "a new identity_key",
+            |i| i.secret("identity_key", KEYS[0]),
+            "identity_key",
+        ),
+        (
+            "a removed identity_key",
+            |i| fs::remove_file(i.path("secrets/identity_key")).unwrap(),
+            "identity_key",
+        ),
+        (
             "a removed notify_url",
             |i| fs::remove_file(i.path("secrets/notify_url")).unwrap(),
             "notify_url",
@@ -838,6 +849,120 @@ fn stale_after_each_input() {
         install.config_env();
         check(None, case);
     }
+}
+
+/// Two key files: the secret key of BIP-340 test vector 0 in hex, and the one of the NIP-19 examples.
+const KEYS: [&str; 2] = [
+    "0000000000000000000000000000000000000000000000000000000000000003",
+    "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5",
+];
+
+// Property: the one line of `.env` that names the identity key is inside the block and is the npub of the key file: with
+// no key file there is none; after `key new identity` and `key import identity`, which run config env, it is that of the
+// new key; after a key file that is copied in, config check says that the generated files are stale until config env has
+// run. A file that is no key is exit 2 and changes nothing; no line outside the block changes and no output holds the
+// secret. After `init`: `init::wrapper_from_any_folder` and `init::golden_files`. Source of truth: the npub that
+// `key show` prints for the file, and docs/spec/config.md#identity.
+#[test]
+fn writes_identity_npub() {
+    let install = Install::new();
+    install.append_env("# my own line\nBIGBROTR_INSTANCE=attic\n");
+    let own = install.read(".env");
+    let block = || -> Vec<String> {
+        let env = install.read(".env");
+        let (before, after) = env.split_once("# >>> bigbrotr config env").unwrap();
+        let (block, rest) = after.split_once("# <<< bigbrotr config env").unwrap();
+        assert_eq!(before.trim_end(), own.trim_end());
+        assert!(
+            !before.contains("IDENTITY") && !rest.contains("IDENTITY"),
+            "{env}"
+        );
+        block
+            .lines()
+            .filter(|l| l.contains("IDENTITY"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let named = || {
+        let (code, text) = install.run(&["key", "show", "--json"]);
+        assert_eq!(code, 0, "{text}");
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        vec![format!(
+            "BIGBROTR_IDENTITY_NPUB={}",
+            doc["keys"][0]["npub"].as_str().unwrap()
+        )]
+    };
+    let stale = || {
+        let (_, json) = install.run(&["config", "check", "--json"]);
+        let doc: Value = serde_json::from_str(&json).unwrap();
+        doc["files"]["generated_current"] == false
+    };
+    install.config_env();
+    assert_eq!(block(), Vec::<String>::new());
+
+    let (code, text) = install.run(&["key", "new", "identity", "--confirm", "identity"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(block(), named());
+    assert!(!stale());
+    let first = block();
+
+    install.secret("../registered", KEYS[1]);
+    let (code, text) = install.run(&["key", "import", "identity", "registered", "--json"]);
+    assert_eq!(code, 0, "{text}");
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(names(&doc, "generated"), [".env"]);
+    assert_eq!(block(), named());
+    assert_ne!(block(), first);
+    assert!(!stale());
+
+    let second = block();
+    install.secret("identity_key", KEYS[0]);
+    assert!(stale());
+    assert_eq!(block(), second);
+    install.config_env();
+    assert_eq!(block(), named());
+    assert_ne!(block(), second);
+    assert!(!stale());
+
+    let before = install.tree();
+    for (bad, mode) in [("nsec1 no key hunter2", 0o600), (KEYS[0], 0o644)] {
+        install.secret("identity_key", bad);
+        install.mode("secrets/identity_key", mode);
+        let (code, text) = install.run(&["config", "env"]);
+        assert_eq!(code, 2, "{text}");
+        assert!(
+            text.contains("the secret file secrets/identity_key cannot be used"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("hunter2") && !text.contains(KEYS[0]),
+            "{text}"
+        );
+        assert_eq!(install.read(".env").as_bytes(), before[Path::new(".env")].1);
+    }
+
+    // The key goes in although the rest of the folder stops config env, which is said with a code that is not 0. The old
+    // file of today goes first: a day keeps one.
+    let old = fs::read_dir(install.path("secrets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("identity_key.old-"))
+        .unwrap();
+    fs::remove_file(old).unwrap();
+    install.secret("identity_key", KEYS[0]);
+    install.mode("secrets/identity_key", 0o600);
+    install.write("bigbrotr.toml", "[resources]\nmemory = \"1GB\"\n");
+    let (code, text) = install.run(&["key", "new", "identity", "--confirm", "identity"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("the new key is written, but .env does not name it"),
+        "{text}"
+    );
+    let new = named()[0].replace("BIGBROTR_IDENTITY_NPUB=", "");
+    assert!(
+        text.contains(&new) && text.contains("identity_key.old-"),
+        "{text}"
+    );
 }
 
 impl Install {
