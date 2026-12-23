@@ -304,7 +304,7 @@ kind   level  rule                          origin   class
 1      full   default = "full"              default  regular
 4      lean   encrypted = "lean"            default  regular
 20001  skip   ephemeral: skip unless named  default  ephemeral
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 0 errors, 0 warnings
 ```
@@ -339,7 +339,7 @@ Release: v0.3
 ### What the request filters ask relays for
 
 - With `default = "skip"` and at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else. `init --kinds` writes this form.
-- Otherwise the filter asks for all kinds and admission drops the skipped ones. NIP-01 filters have no negation. `config check` says which case applies.
+- Otherwise history asks for all kinds and admission drops the skipped ones: NIP-01 filters have no negation. Live asks for the known kinds, those that a NIP names and those of the record, when the levels keep more than half of the kinds that relays store (the default); else for all kinds, as history does ([collect.md#live-filter](collect.md#live-filter)). `config check` says which case applies.
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
 
@@ -895,7 +895,7 @@ $ bigbrotr config check
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
             no operator contact

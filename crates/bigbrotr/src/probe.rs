@@ -299,6 +299,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
         lists: ListRoom::of_rest(1 << 30),
         policy: Arc::new(KindPolicy::all(Level::Full)),
+        live_lists: None,
         fingerprints: Arc::new(|_| None),
         verify: bigbrotr_net::verify::Verify::per_core(),
         bandwidth: None,

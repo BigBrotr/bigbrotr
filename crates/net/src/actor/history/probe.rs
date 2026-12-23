@@ -52,6 +52,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Some(stored) = stored {
             self.ctx.limit_zero_ignored.store(stored, Ordering::Relaxed);
         }
+        self.ctx.probed.store(true, Ordering::Relaxed);
         let probe = probe::classify(&Answers::of(&steps));
         self.ctx.page.store(probe.page, Ordering::Relaxed);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);

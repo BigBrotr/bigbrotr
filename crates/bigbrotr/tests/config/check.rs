@@ -2875,13 +2875,15 @@ fn level_warnings_and_filters() {
         "{w}"
     );
     assert!(doc["filters"]["live_kinds"].is_null());
+    assert_eq!(doc["filters"]["live_known"], true, "{doc}");
     assert_eq!(doc["notes"], serde_json::json!([]));
 
-    // More than 64 kept kinds: the filter asks for all kinds.
+    // More than 64 kept kinds under `default = "skip"`: the filter asks for all kinds.
     let wide = file("wide", "default = \"skip\"\n", "\"1000-1064\" = \"meta\"\n");
     let (code, doc) = check(&wide, &[]);
     assert_eq!(code, 0, "{doc}");
     assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+    assert_eq!(doc["filters"]["live_known"], false, "{doc}");
 
     // Only ephemeral kinds kept: relays do not keep them, so history sends no request, and the text never shows
     // `kinds []`, which a relay can read as all kinds.

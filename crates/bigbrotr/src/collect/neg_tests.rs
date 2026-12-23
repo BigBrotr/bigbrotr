@@ -237,6 +237,7 @@ impl<'a> Harness<'a> {
                 limits: Limits::start(512 << 10),
                 lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
+                live_lists: None,
                 fingerprints: admit::fingerprints(&self.map),
                 verify: bigbrotr_net::verify::Verify::per_core(),
                 bandwidth: None,

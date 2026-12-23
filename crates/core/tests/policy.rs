@@ -7,13 +7,14 @@
 //! text states it.
 //!
 //! `Kinds`: the kinds that a request asks for and the note of a session row, against runs written here by hand from the
-//! rules of the policy.
+//! rules of the policy. `LiveLists`: the lists of known kinds, against the rules of docs/spec/collect.md#live-filter.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_core::policy::{
-    ENCRYPTED, KindClass, Kinds, PolicyError, RESTRICTED, RUNS_MAX, Selector,
+    ENCRYPTED, KindClass, KindList, Kinds, LISTED_MAX, LiveLists, PolicyError, RESTRICTED,
+    RUNS_MAX, Selector,
 };
 use bigbrotr_core::{Kind, KindPolicy, Level};
 
@@ -577,4 +578,77 @@ fn skipped_is_what_the_request_leaves_out() {
         (joined.len(), joined[0], joined[1]),
         (RUNS_MAX, (0, 6), (8, 9))
     );
+}
+
+/// The kinds of a list as numbers.
+fn numbers(list: &KindList) -> Vec<u16> {
+    list.kinds().iter().map(|k| k.0).collect()
+}
+
+/// The lists of `rules` and `default` over a record that holds `record`.
+fn lists(rules: &[(Selector, Level)], default: Level, record: &[u16]) -> Option<LiveLists> {
+    let policy = KindPolicy::new(rules, default).unwrap();
+    LiveLists::of(&policy, record.iter().map(|k| Kind(*k)))
+}
+
+/// Live lists the kept kinds of the registry and of the record, and each kept ephemeral kind; the public list has none
+/// of the kinds that the relays of the measure refused (4, 13, 14, 15, 444, 445, 1058, 1059, 1060, 10013, 30078). No
+/// list when the rules name what they keep, or keep more than 64 ephemeral kinds. Source of truth: the rules and the
+/// measured kinds of docs/spec/collect.md#live-filter, resolved here by hand.
+#[test]
+fn live_lists_of_a_policy() {
+    let all = lists(&[], Full, &[48_123, 21_421, 7, 6_999]).unwrap();
+    let known = numbers(&all.known);
+    assert!(known.is_sorted_by(|a, b| a < b));
+    for k in [0, 1, 7, 1_984, 6_999, 10_002, 30_023, 48_123] {
+        assert!(known.contains(&k), "{k}");
+        assert!(numbers(&all.public).contains(&k), "{k}");
+    }
+    // 5000 to 6999 are two lines of 1,000 numbers; 21421 is ephemeral, and history can bring such an event.
+    for k in [5_000, 6_998, 21_421, 48_124] {
+        assert!(!known.contains(&k), "{k}");
+    }
+    for k in [4, 13, 14, 15, 444, 445, 1058, 1059, 1060, 10_013, 30_078] {
+        assert!(!numbers(&all.public).contains(&k), "{k}");
+    }
+    assert!(known.contains(&4) && known.contains(&1_059));
+
+    // A kind at `skip` is never in a list, and a kept ephemeral kind always.
+    let rules = [(k(1), Skip), (k(48_123), Skip), (k(24_133), Full)];
+    let some = numbers(&lists(&rules, Full, &[48_123]).unwrap().known);
+    assert!(!some.contains(&1) && !some.contains(&48_123) && some.contains(&24_133));
+    // 64 ephemeral kinds are listed; with 65 live asks for all.
+    assert!(lists(&[(r(20_000, 20_063), Full)], Full, &[]).is_some());
+    assert!(lists(&[(r(20_000, 20_064), Full)], Full, &[]).is_none());
+    // The rules name what they keep: 27,768 of the 55,536 stored kinds are half of them, one more is an open policy.
+    assert!(lists(&[(r(30_000, 57_767), Full)], Skip, &[]).is_none());
+    assert!(lists(&[(r(30_000, 57_768), Full)], Skip, &[]).is_some());
+}
+
+/// The largest list has 2,000 kinds and its `REQ` stays below 16,384 B: the kinds of the registry come first, then those
+/// of the record in the order it gives. One set of kinds has one name, whatever the order of the record; another set has
+/// another. Source of truth: the bound of docs/spec/collect.md#live-filter; the sha256 of `sha256sum`.
+#[test]
+fn live_lists_are_bounded_and_named() {
+    let record: Vec<u16> = (40_000..50_000).rev().collect();
+    let of_registry = numbers(&lists(&[], Full, &[]).unwrap().known);
+    let full = numbers(&lists(&[], Full, &record).unwrap().known);
+    assert_eq!(full.len(), LISTED_MAX);
+    assert!(of_registry.iter().all(|k| full.contains(k)));
+    // The first of the record are in, the last are not.
+    assert!(full.contains(&49_999) && !full.contains(&40_001));
+    let text: Vec<String> = full.iter().map(u16::to_string).collect();
+    assert!(text.join(",").len() + 64 < 16_384);
+
+    let name = |record: &[u16]| {
+        let l = lists(&[], Full, record).unwrap();
+        (l.known.name().to_owned(), l.public.name().to_owned())
+    };
+    assert_eq!(name(&[48_123, 48_124]), name(&[48_124, 48_123, 7]));
+    assert_ne!(name(&[48_123]).0, name(&[48_124]).0);
+    assert_ne!(name(&[48_123]).0, name(&[48_123]).1);
+    // Kept: 30000 to 65535 and 1; the registry gives 1 and its kinds from 30000 on.
+    let one = lists(&[(r(1, 29_999), Skip), (k(0), Skip)], Full, &[48_123]).unwrap();
+    assert!(numbers(&one.known).iter().all(|k| *k >= 30_000));
+    assert_eq!(one.known.name().len(), 16);
 }

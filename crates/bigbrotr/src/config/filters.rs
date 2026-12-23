@@ -1,9 +1,10 @@
 //! What the REQ and NEG-OPEN filters ask relays for (docs/spec/config.md#filters): the listed-kinds form when
-//! `default = "skip"` keeps at most 64 kinds, else all kinds with the skipped ones dropped at admission. Ephemeral
-//! kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
+//! `default = "skip"` keeps at most 64 kinds; else live asks for the known kinds (docs/spec/collect.md#live-filter) and
+//! history for all, with the skipped ones dropped at admission. Ephemeral kinds that a rule stores are asked live only:
+//! relays do not keep them, so history never asks for them.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::EPHEMERAL;
+use bigbrotr_core::policy::{EPHEMERAL, LiveLists};
 
 use super::kinds::Kinds;
 
@@ -12,8 +13,10 @@ pub(crate) const MAX_LISTED: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Filters {
-    /// The kinds that live asks for; `None`: all kinds.
+    /// The kinds that live asks for; `None`: the known kinds with `known`, else all.
     pub(crate) live: Option<Vec<u16>>,
+    /// Live lists the known kinds: those of the registry and of the record.
+    pub(crate) known: bool,
     /// The kinds that history asks for; `None`: all kinds; empty: history sends no request, because a filter with
     /// an empty kind list can read as all kinds to a relay.
     pub(crate) history: Option<Vec<u16>>,
@@ -36,6 +39,7 @@ impl Filters {
                 .collect()
         });
         Filters {
+            known: listed.is_none() && LiveLists::of(kinds.policy(), []).is_some(),
             live: listed,
             history,
             live_only,
@@ -50,6 +54,11 @@ impl Filters {
                 json_list(kinds),
                 kinds.len()
             ),
+            None if self.known => {
+                "the kinds that a NIP names and those of the record; all kinds on a relay that \
+                                   takes no list"
+                    .into()
+            }
             None => "{\"limit\":0}: all kinds; skipped kinds dropped at admission".into(),
         }
     }

@@ -52,6 +52,20 @@ text_enum! {
     }
 }
 
+text_enum! {
+    /// The kinds of the live subscription that the relay took (docs/spec/collect.md#live-filter).
+    LiveFilter {
+        /// The kinds that the configuration names, or all but those that it skips.
+        Kept = "kept",
+        /// The kinds that the kind registry names or the record holds.
+        Known = "known",
+        /// Those with no private kind.
+        Public = "public",
+        /// Every kind: the relay takes no list.
+        All = "all",
+    }
+}
+
 /// The refusal answers of docs/spec/collect.md#limits: the keys of `refusals_day`. Only written: a read gives the
 /// keys back as JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +97,7 @@ impl Refusal {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [&str; 27] = [
+const TICK: [&str; 28] = [
     "socket",
     "class",
     "probed_at",
@@ -101,6 +115,7 @@ const TICK: [&str; 27] = [
     "last_error",
     "live_rate",
     "live_event_at",
+    "live_filter",
     "bucket",
     "read_pause_ms",
     "credit_bytes",
@@ -135,6 +150,7 @@ pub struct Tick {
     pub last_error: Option<String>,
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
+    pub live_filter: Option<LiveFilter>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
@@ -169,6 +185,7 @@ impl Tick {
             last_error: None,
             live_rate: None,
             live_event_at: None,
+            live_filter: None,
             bucket: None,
             read_pause_ms: None,
             credit_bytes: None,
@@ -264,16 +281,17 @@ pub async fn upsert_changed(
     let statement = c.prepare(upsert_sql()).await.map_err(pg_error(step))?;
     let mut written = 0;
     for t in ticks {
-        let (socket, class, outcome) = (
+        let (socket, class, outcome, live_filter) = (
             t.socket.as_str(),
             t.class.map(Class::as_str),
             t.outcome.map(Outcome::as_str),
+            t.live_filter.map(LiveFilter::as_str),
         );
         let (spot, invalid) = (
             json_text(t.spot_checks_day.as_ref()),
             json_text(t.invalid.as_ref()),
         );
-        let params: [&(dyn ToSql + Sync); 29] = [
+        let params: [&(dyn ToSql + Sync); 30] = [
             &t.relay,
             &at,
             &socket,
@@ -293,6 +311,7 @@ pub async fn upsert_changed(
             &t.last_error,
             &t.live_rate,
             &t.live_event_at,
+            &live_filter,
             &t.bucket,
             &t.read_pause_ms,
             &t.credit_bytes,
@@ -357,16 +376,17 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         last_error: get(r, t(14), at)?,
         live_rate: get(r, t(15), at)?,
         live_event_at: get(r, t(16), at)?,
-        bucket: get(r, t(17), at)?,
-        read_pause_ms: get(r, t(18), at)?,
-        credit_bytes: get(r, t(19), at)?,
-        served_today: get(r, t(20), at)?,
-        cold_bytes: get(r, t(21), at)?,
-        pinned: get(r, t(22), at)?,
-        wanted: get(r, t(23), at)?,
-        invalid: json(r, t(24), at)?,
-        silence_closes: get(r, t(25), at)?,
-        seen_on_no_other: get(r, t(26), at)?,
+        live_filter: get(r, t(17), at)?,
+        bucket: get(r, t(18), at)?,
+        read_pause_ms: get(r, t(19), at)?,
+        credit_bytes: get(r, t(20), at)?,
+        served_today: get(r, t(21), at)?,
+        cold_bytes: get(r, t(22), at)?,
+        pinned: get(r, t(23), at)?,
+        wanted: get(r, t(24), at)?,
+        invalid: json(r, t(25), at)?,
+        silence_closes: get(r, t(26), at)?,
+        seen_on_no_other: get(r, t(27), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

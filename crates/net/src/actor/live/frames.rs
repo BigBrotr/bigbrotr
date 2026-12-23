@@ -49,7 +49,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         self.emit(c, report).await;
     }
 
-    /// A new session with the next id of the process; its open row goes to collect through `emit`.
+    /// A new session with the next id of the process, of the kinds of the live subscription; its open row goes to
+    /// collect through `emit`.
     pub(super) async fn open(
         &mut self,
         c: &mut Conn,
@@ -58,7 +59,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         at: i64,
     ) -> Running {
         let id = self.ctx.shared.ids.next().await;
-        let s = self.ctx.running(id, c.access, method, filter, at);
+        let mut s = self.ctx.running(id, c.access, method, filter, at);
+        s.listed = c.live.listed.clone();
         self.announce(c, s).await
     }
 
@@ -89,13 +91,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// (`answered`). Decided when the frame is read, before it waits for its live permit: a wait of ours is no delay
     /// of the relay.
     pub(super) async fn first_answer(&mut self, c: &mut Conn, text: &[u8], read_at: Duration) {
-        if c.live.awaits.is_none() {
+        if !c.live.awaits {
             return;
         }
         let answer = match RelayMsg::parse(text) {
             Ok(RelayMsg::Event { sub, .. }) if sub == c.live.sub => FirstAnswer::Event,
             Ok(RelayMsg::Eose { sub }) if sub == c.live.sub => FirstAnswer::Eose,
             Ok(RelayMsg::Closed { sub, message, .. }) if sub == c.live.sub => {
+                // The next filter goes out (`list_refused`): this is no answer of the relay to a read.
+                let next = match Closed::parse(&message).status() {
+                    Status::Refused => false,
+                    Status::RefusedAuth => self.ctx.shared.auth.is_none(),
+                    _ => true,
+                };
+                if next && c.live.listed.is_some() {
+                    return;
+                }
                 FirstAnswer::Closed(message)
             }
             Ok(RelayMsg::Other) if RelayMsg::kind(text).as_deref() == Some("AUTH") => {
@@ -110,14 +121,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// is known only when the socket was read all the time since the `REQ`. It is taken on the monotonic clock, as
     /// the phases of the dial: the system clock can step between the `REQ` and the answer.
     pub(super) async fn answered(&mut self, c: &mut Conn, answer: FirstAnswer, at: Duration) {
-        let Some(a) = c.live.awaits.take() else {
+        if !std::mem::take(&mut c.live.awaits) {
             return;
-        };
+        }
         let delay = at.saturating_sub(c.live.asked_at);
         let report = Report::Answered {
             relay: self.ctx.relay,
-            asked_ms: a.asked_ms,
-            ms: a
+            asked_ms: c.live.asked_ms,
+            ms: c
+                .live
                 .unread
                 .is_zero()
                 .then(|| i64::try_from(delay.as_millis()).unwrap_or(i64::MAX)),
@@ -223,6 +235,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     // `CLOSED rate-limited:` still counts (docs/spec/collect.md#backoff, rule 4).
                     c.live.refused = true;
                     c.gap_refused = true;
+                } else if c.live.list_waits() {
+                    let now = self.ctx.shared.clock.now();
+                    c.live.noticed.get_or_insert(now);
                 }
                 None
             }
@@ -302,6 +317,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         sub: &str,
         at: i64,
     ) -> Option<&'c mut Running> {
+        if sub == c.live.sub && !c.live.taken {
+            c.live.taken = true;
+            self.took(c.live.asks);
+        }
         match sub {
             _ if sub == c.live.sub && c.live.session.is_some() => c.live.session.as_mut(),
             _ if sub == c.live.sub && c.live.unanswered > 0 => {
@@ -426,6 +445,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             // answer to the new `REQ`.
             _ if sub == c.live.sub && c.live.unanswered > 0 => {
                 self.success();
+                self.took(c.live.asks);
                 c.live.unanswered -= 1;
                 if c.live.session.is_none()
                     && let Some(early) = c.live.early.as_mut()
@@ -503,20 +523,25 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             _ if sub == c.live.sub && c.live.subscribed => {
                 // A refusal for AUTH keeps the socket while its one `AUTH` waits for its `OK` (`answer_auth`).
                 let auth = status == Status::RefusedAuth && self.answer_auth(c, Some(closed)).await;
-                let ends_socket = status != Status::Refused && !auth;
-                if ends_socket {
-                    self.settle(c);
-                }
                 c.live.unanswered = 0;
                 c.live.subscribed = false;
                 unwant_live(c);
+                // A list of kinds that the relay does not take is no refusal of a read: the next filter goes out.
+                let now = self.ctx.shared.clock.now();
+                let next = status != Status::Refused && !auth && self.list_refused(c, now);
+                let ends_socket = status != Status::Refused && !auth && !next;
+                if ends_socket {
+                    self.settle(c);
+                }
                 let live = c.live.session.take();
                 if let Some(early) = c.live.early.take() {
                     self.end(c, early, status, at).await;
                 }
-                let cause = Cause::Closed(closed);
-                self.end_live(c, live, status, at, cause).await;
-                if auth {
+                if live.is_some() || !next {
+                    let cause = Cause::Closed(closed);
+                    self.end_live(c, live, status, at, cause).await;
+                }
+                if auth || next {
                     return None;
                 }
                 if ends_socket {
@@ -598,6 +623,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// dropped message keeps it at any cause.
     pub(super) async fn close(&mut self, c: &mut Conn, at: i64, cause: Cause) -> After {
         self.settle(c);
+        // A relay can end the socket at a message above its limit, and a list of kinds is the longest one it gets.
+        if c.live.waits() && matches!(cause, Cause::CloseFrame | Cause::ReadError) {
+            self.next_filter(c);
+        }
         if let Some(reason) = cause.reason() {
             self.ctx.note(|s| s.last_error = Some(reason));
         }

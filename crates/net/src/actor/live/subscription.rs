@@ -2,18 +2,20 @@
 //! subscription, the 60 s restart after a pause, the 24 h renewal, the recovery `REQ`, and the requests that wait for
 //! their slot or for the end of a pause of the host.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use bigbrotr_core::policy::KindList;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Method, Window};
+use bigbrotr_core::{Kind, Method, Window};
 
 use super::{
-    Actor, Awaits, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
-    THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
+    Actor, Cause, Conn, EOSE_WAIT, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE,
+    THRASH_PASSES, THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
-use crate::actor::status::Socket as SocketState;
+use crate::actor::status::{LiveFilter, Socket as SocketState};
 use crate::actor::{Running, unix_s};
 use crate::addr::RequestSlot;
 use crate::dial::Resolve;
@@ -27,7 +29,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     pub(super) async fn live_state(&mut self, c: &mut Conn, now: Duration) -> Result<(), ()> {
         let quiet = self.quiet_until.is_some_and(|q| now < q);
         if quiet || self.control.borrow().closed {
-            if c.live.subscribed || c.want_live.is_some() || c.want_gap {
+            if c.live.subscribed || c.want_live || c.want_gap {
                 return self.close_live(c).await;
             }
             return Ok(());
@@ -41,7 +43,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             if resumed {
                 self.socket(SocketState::Connected, None);
             }
-            if resumed || (!c.live.subscribed && c.want_live.is_none()) {
+            if resumed || (!c.live.subscribed && !c.want_live) {
                 self.subscribe(c);
             }
         }
@@ -49,9 +51,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.restart(c).await;
         }
         let renew = c.renew_at.is_some_and(|r| r <= now);
-        if renew && !paused && c.live.session.is_some() && c.want_live.is_none() {
+        if renew && !paused && c.live.session.is_some() {
             // The session reads on until the new `REQ` has its slot (`renewal`).
-            c.want_live = Some(c.live.filter.clone());
+            c.want_live = true;
         }
         Ok(())
     }
@@ -164,6 +166,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.ctx.running(id, c.access, Method::Live, filter, at)
             }
         };
+        live.listed = c.live.listed.clone();
         live.cost += std::mem::take(&mut self.held);
         live
     }
@@ -185,7 +188,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// A live or recovery `REQ` that waits for its slot is dropped with the slot, so no `REQ` goes out after the
     /// `CLOSE`; the subscription that opens again asks the gap.
     pub(super) async fn close_live(&mut self, c: &mut Conn) -> Result<(), ()> {
-        c.want_live = None;
+        c.want_live = false;
         c.want_gap = false;
         c.slot = None;
         let at = self.read_until(c);
@@ -232,14 +235,88 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if *self.ctx.broad.borrow() {
             return;
         }
-        if !c.live.subscribed {
-            c.want_live = Some(Filter {
-                kinds: self.ctx.kinds.asked(),
-                limit: Some(0),
-                ..Filter::default()
-            });
-        }
+        c.want_live |= !c.live.subscribed;
         c.want_gap = self.gap_from_ms.is_some();
+    }
+
+    /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live, "The
+    /// filter"): the last one that the relay took, else the next one to try; the known kinds again after a probe.
+    fn filter(&mut self) -> (LiveFilter, Option<KindList>) {
+        let Some(lists) = self.ctx.shared.live_lists.as_ref() else {
+            let asks = match self.ctx.kinds.asked() {
+                Some(_) => LiveFilter::Kept,
+                None => LiveFilter::All,
+            };
+            return (asks, None);
+        };
+        if self.ctx.probed.swap(false, Ordering::Relaxed) {
+            self.step = LiveFilter::Known;
+        }
+        let lists = Arc::clone(&lists.borrow());
+        let list = match self.step {
+            LiveFilter::Known => Some(lists.known.clone()),
+            LiveFilter::Public => Some(lists.public.clone()),
+            LiveFilter::Kept | LiveFilter::All => None,
+        };
+        (self.step, list)
+    }
+
+    /// The relay took the filter of the last live `REQ`: an `EOSE` or an event of it came.
+    pub(super) fn took(&mut self, asks: LiveFilter) {
+        self.taken = Some(asks);
+        self.ctx.note(|s| s.live_filter = Some(asks));
+    }
+
+    /// The relay did not take the filter of the last live `REQ`: the next one has the next filter. Whether there is
+    /// one. After the last one the relay refuses every live `REQ`, whatever kinds it asks: the next connection starts
+    /// at the known kinds again.
+    pub(super) fn next_filter(&mut self, c: &Conn) -> bool {
+        self.step = match c.live.asks {
+            LiveFilter::Known => LiveFilter::Public,
+            LiveFilter::Public => LiveFilter::All,
+            LiveFilter::Kept | LiveFilter::All => LiveFilter::Known,
+        };
+        c.live.listed.is_some()
+    }
+
+    /// The relay refused the live `REQ` at the clock time `at`. When it lists kinds and the refusal answers it (it came
+    /// before `EOSE_WAIT`), the next filter goes out on the same socket, with a recovery from the time of that `REQ`:
+    /// no event between the two is lost. Whether it does.
+    pub(super) fn list_refused(&mut self, c: &mut Conn, at: Duration) -> bool {
+        let answers = at.saturating_sub(c.live.asked_at) < EOSE_WAIT;
+        if !answers || !self.next_filter(c) {
+            return false;
+        }
+        tracing::debug!(
+            relay = self.ctx.relay.0,
+            filter = c.live.asks.as_str(),
+            next = self.step.as_str(),
+            "live filter refused"
+        );
+        // The answer to the next filter says how the relay is (`Report::Answered`), not this one.
+        c.live.awaits = false;
+        self.gap_from_ms = self.gap_from_ms.or(Some(c.live.asked_ms));
+        self.subscribe(c);
+        true
+    }
+
+    /// The relay answered the live `REQ`, which lists kinds, with nothing in time (`list_over`): `CLOSE`, and the next
+    /// filter. `Err` when the `CLOSE` fails.
+    pub(super) async fn list_unanswered(&mut self, c: &mut Conn) -> Result<(), ()> {
+        c.live.unanswered = 0;
+        c.live.subscribed = false;
+        close_live_sub(c).await?;
+        let at = c.live.asked_at;
+        self.list_refused(c, at);
+        Ok(())
+    }
+
+    /// The kinds of the live subscription, which its recovery asks too.
+    fn kinds(&self, listed: Option<&KindList>) -> Option<Arc<[Kind]>> {
+        listed.map_or_else(
+            || self.ctx.kinds.asked(),
+            |list| Some(Arc::clone(list.kinds())),
+        )
     }
 
     /// The slot of the next waiting request came, and the request goes out; or the pause of the host runs, and the
@@ -257,14 +334,20 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if *self.ctx.broad.borrow() {
             return Ok(());
         }
-        if let Some(mut filter) = c.want_live.take() {
+        if std::mem::take(&mut c.want_live) {
             // Only the 24 h renewal asks a live `REQ` while a live session runs.
             if c.live.session.is_some() {
                 self.renewal(c).await?;
             }
             // A relay that ignores `limit:0` would answer with its page again.
             let ignored = self.ctx.limit_zero_ignored.load(Ordering::Relaxed);
-            filter.since = ignored.then(|| unix_s(self.ctx.shared.clock.unix_ms()));
+            let (asks, listed) = self.filter();
+            let filter = Filter {
+                kinds: self.kinds(listed.as_ref()),
+                since: ignored.then(|| unix_s(self.ctx.shared.clock.unix_ms())),
+                until: None,
+                limit: Some(0),
+            };
             // After a `CLOSE` of the actor, an id of its own.
             if std::mem::take(&mut c.live.closed) {
                 let sub = sub_id(LIVE, c.live.subs);
@@ -276,12 +359,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             req(c, slot, &sub, filter.clone()).await?;
             c.live.unanswered = 1;
             c.live.asked_at = self.ctx.shared.clock.now();
+            c.live.asked_ms = self.ctx.shared.clock.unix_ms();
+            c.live.unread = Duration::ZERO;
             c.live.stored = Stored::default();
-            c.live.awaits = self.ctx.shared.evidence.then(|| Awaits {
-                asked_ms: self.ctx.shared.clock.unix_ms(),
-                unread: Duration::ZERO,
-            });
+            c.live.awaits = self.ctx.shared.evidence;
             c.live.filter = filter;
+            c.live.asks = asks;
+            c.live.listed = listed;
+            c.live.taken = false;
+            c.live.noticed = None;
             c.live.refused = false;
             self.live_sub += 1;
             c.live.subscribed = true;
@@ -296,7 +382,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let now_ms = self.ctx.shared.clock.unix_ms();
         let until = unix_s(now_ms);
         let filter = Filter {
-            kinds: self.ctx.kinds.asked(),
+            kinds: self.kinds(c.live.listed.as_ref()),
             since: Some(unix_s(from_ms).saturating_sub(RECOVERY_MARGIN_S)),
             until: Some(until),
             limit: Some(self.ctx.page.load(Ordering::Relaxed)),
@@ -332,7 +418,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// with them: its session reads on.
     pub(super) fn wait_pause(&mut self, c: &mut Conn) {
         c.want_gap = false;
-        c.want_live = None;
+        c.want_live = false;
         self.hold_for_pause(c);
     }
 

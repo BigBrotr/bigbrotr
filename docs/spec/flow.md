@@ -812,6 +812,7 @@ $ bigbrotr status relay wss://relay.example.org
 wss://relay.example.org · relay 912 · paged
   socket    ● connected
   live      412 events/s · bucket 1,840 · read pauses today 41 s
+            asks the known kinds
   history   2.1 MB of credit in flight · 3.40 GB served today
   cold      6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
   wanted    0 ids
@@ -822,7 +823,7 @@ wss://relay.example.org · relay 912 · paged
   written   2027-05-12 08:53:58 UTC
 ```
 
-One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `written` is the last write of the row. The host line and the checks line (#637) stand under `history`:
+One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `asks` is the kinds of the last live subscription that the relay took ([collect.md#live-filter](collect.md#live-filter)): the kinds of the configuration, the known kinds, the known kinds but the private ones, or all kinds. `written` is the last write of the row. The host line and the checks line (#637) stand under `history`:
 
 ```
   host      requests 14 a minute of 20 · new connections this hour 3 of 12
