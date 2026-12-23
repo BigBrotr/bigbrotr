@@ -1134,10 +1134,7 @@ mod tests {
             },
             Case {
                 name: "no room in `wanted`: no NIP-77 credit",
-                relays: vec![
-                    (1, Class::Nip77, 0, false),
-                    (2, Class::Nip77, 50, true),
-                ],
+                relays: vec![(1, Class::Nip77, 0, false), (2, Class::Nip77, 50, true)],
                 credit: 1,
                 slots: 10,
                 want: vec![2],

@@ -489,7 +489,11 @@ async fn runner_rows_with(provenance: bool) {
                     .map(|id| hex::encode(id.0))
                     .collect::<Vec<_>>()
             )),
-            Item::Copy(c, ..) => Some(format!("copy {} {}", c.relay().0, hex::encode(c.event().id.0))),
+            Item::Copy(c, ..) => Some(format!(
+                "copy {} {}",
+                c.relay().0,
+                hex::encode(c.event().id.0)
+            )),
             Item::Session(r, _) if r.status == Status::Open => None,
             Item::Session(r, _) => Some(format!("row {}", r.id.0)),
             Item::Watermark(_) | Item::Check(_) | Item::Sample(_) => None,
@@ -612,6 +616,8 @@ fn neg_end(n: u64, relay: RelayId, status: Status) -> Report {
 
 /// `bodies` came: the stage reads their announcers and sends their rows.
 async fn come(s: &mut Stage, bodies: Vec<Body>) {
+    let hub = s.hub.clone().unwrap();
+    hub.state().leaves(bodies.iter().map(|b| &b.id));
     s.rows(bodies, Vec::new());
     assert!(s.line_out().await.is_ok());
 }

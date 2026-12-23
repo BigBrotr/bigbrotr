@@ -45,8 +45,8 @@ use super::evidence::Evidence;
 use super::flow::Shares;
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
-use super::scheduler::{fetch, share};
 use super::scheduler::unserved::{Tallies, Tally};
+use super::scheduler::{fetch, share};
 use super::spot::{Came, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 use crate::config::WantedRows;
@@ -190,6 +190,8 @@ struct HubState {
     /// Each id whose rows go, from `came` until an acknowledged epoch holds its delete, with the number of bodies that
     /// hold it: the sweep leaves its rows (`Hub::leaving`).
     leaving: HashMap<EventId, u32>,
+    /// The bodies in `leaving` whose deletes the chain does not have yet: they wait for a batch or for PostgreSQL.
+    waiting: usize,
     deletes: Vec<Deletes>,
     /// The ids that left `leaving` while the sweep reads a page (`Hub::page`); `None`: it reads none.
     left: Option<HashSet<EventId>>,
@@ -208,12 +210,15 @@ struct HubState {
 }
 
 impl HubState {
+    /// The rows of `ids` go: a delivery takes each of them once.
     fn leaves<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
         for id in ids {
             *self.leaving.entry(*id).or_default() += 1;
+            self.waiting += 1;
         }
     }
 
+    /// One body of each of `ids` holds its rows no more.
     fn left<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
         for id in ids {
             if let Some(n) = self.leaving.get_mut(id) {
@@ -273,9 +278,15 @@ impl Hub {
         s.sweeps.insert(session);
     }
 
-    /// The sweep reads a page of `wanted` from now on, until it asks `leaving`.
-    pub(super) fn page(&self) {
-        self.state().left = Some(HashSet::new());
+    /// The sweep reads a page of `wanted` from now on, until it asks `leaving`; `false`: `most` bodies or more wait for
+    /// PostgreSQL, and it reads none, so the ones that its pages find (`known`) do not grow the line without a bound.
+    pub(super) fn page(&self, most: usize) -> bool {
+        let mut s = self.state();
+        let may = s.waiting < most;
+        if may {
+            s.left = Some(HashSet::new());
+        }
+        may
     }
 
     /// The ids of the page `ids` whose rows go: their bodies wait for a batch or for PostgreSQL, or no acknowledged epoch
@@ -762,6 +773,9 @@ struct Pending {
     permit: Permit,
     /// How long the map holds its id, chosen when the copy came (`Open::hold`).
     hold: Hold,
+    /// A body fetch asked it, so its rows go: its id is in `HubState::leaving` while it waits. The end of its request can
+    /// reach the runner before the answer, and the sweep would ask the id again.
+    fetched: bool,
 }
 
 /// How the stage reached the verdict of a copy that it writes.
@@ -1178,10 +1192,11 @@ impl Stage {
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
-        let p = Pending {
+        let mut p = Pending {
             hold: open.hold(copy.method()),
             copy,
             permit,
+            fetched: false,
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
@@ -1190,6 +1205,12 @@ impl Stage {
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
+        if let Some(hub) = &self.hub
+            && self.fetches(session)
+        {
+            p.fetched = true;
+            hub.state().leaves(std::iter::once(&p.copy.event().id));
+        }
         self.queue_or_wait(p).await
     }
 
@@ -1638,14 +1659,20 @@ impl Stage {
         self.metrics.count(result, 1);
         // Before the copy goes: the W that covers it goes after it.
         self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
-        let (id, server, at_ms, session) = (
-            p.copy.event().id,
-            Some(p.copy.relay()),
-            p.copy.recv_ms(),
-            p.copy.session(),
-        );
+        let session = p.copy.session();
+        let body = Body {
+            id: p.copy.event().id,
+            server: Some(p.copy.relay()),
+            at_ms: p.copy.recv_ms(),
+        };
         self.send(Item::Copy(p.copy, seen, p.permit)).await?;
-        self.came(Body { id, server, at_ms }, session, fresh);
+        match (&self.hub, p.fetched) {
+            (Some(hub), true) => {
+                hub.state().came.push_back(body);
+                self.came_full();
+            }
+            _ => self.came(body, session, fresh),
+        }
         Ok(())
     }
 
@@ -1658,22 +1685,31 @@ impl Stage {
         let Some(hub) = &self.hub else {
             return;
         };
-        let of_neg = self
-            .sessions
-            .get(&session)
-            .is_some_and(|o| o.claims.is_some());
+        if self.fetches(session) {
+            hub.state().comes(body);
+            self.came_full();
+            return;
+        }
         let mut s = hub.state();
-        if of_neg || s.sweeps.contains(&session) {
-            s.comes(body);
-            if s.came.len() < fetch::IDS_PER_REQUEST {
-                return;
-            }
-            drop(s);
-            self.came_rows();
-        } else if fresh && s.tallies.is_open(&body.id) {
+        if fresh && s.tallies.is_open(&body.id) {
             s.leaves(std::iter::once(&body.id));
             drop(s);
             self.rows(vec![body], Vec::new());
+        }
+    }
+
+    /// Whether the bodies of `session` are those that a body fetch asked: it is a NIP-77 session or one of the sweep.
+    fn fetches(&self, session: SessionId) -> bool {
+        let open = self.sessions.get(&session);
+        let of_sweep = |hub: &Hub| hub.state().sweeps.contains(&session);
+        open.is_some_and(|o| o.claims.is_some()) || self.hub.as_ref().is_some_and(of_sweep)
+    }
+
+    /// `came_rows` once the bodies fill a batch.
+    fn came_full(&mut self) {
+        let came = self.hub.as_ref().map_or(0, |hub| hub.state().came.len());
+        if came >= fetch::IDS_PER_REQUEST {
+            self.came_rows();
         }
     }
 
@@ -1730,7 +1766,9 @@ impl Stage {
             }
         }
         if !lost.is_empty() {
-            self.hub.as_ref()?.state().left(lost.iter());
+            let mut s = self.hub.as_ref()?.state();
+            s.waiting -= lost.len();
+            s.left(lost.iter());
         }
         (d.asks().next().is_some() || !d.cursors.is_empty()).then_some(d)
     }
@@ -1756,6 +1794,7 @@ impl Stage {
         }
         if let Some(hub) = &self.hub {
             let mut s = hub.state();
+            s.waiting -= ids.len();
             if relays.is_empty() {
                 s.left(ids.iter());
             } else {

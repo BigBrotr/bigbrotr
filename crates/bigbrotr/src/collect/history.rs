@@ -1935,7 +1935,9 @@ impl Runner {
     fn waiting(&self) -> BTreeSet<RelayId> {
         let runs = |s| self.runs.get(&s).is_some_and(|r| r.ended.is_none());
         let waits = |relay: RelayId, asked: &Asked| {
-            asked.late || asked.behind.is_some_and(runs) || matches!(self.reach(relay), Some((Reach::Wait, _)))
+            asked.late
+                || asked.behind.is_some_and(runs)
+                || matches!(self.reach(relay), Some((Reach::Wait, _)))
         };
         let asked = self.asked.iter();
         asked
@@ -2059,9 +2061,7 @@ impl Runner {
             e.window = end.window;
             e.missing = end.missing;
             e.unserved = end.unserved;
-            e.found = e
-                .found
-                .saturating_add(run.came);
+            e.found = e.found.saturating_add(run.came);
             if !run.wanted.is_empty() {
                 e.ended_ms = e.ended_ms.max(now_ms());
             }
@@ -2209,7 +2209,7 @@ impl Runner {
         refused: bool,
         budget: bool,
     ) {
-        let Some(Asked { req, .. }) = self.asked.remove(&relay) else {
+        let Some(Asked { req, late, .. }) = self.asked.remove(&relay) else {
             return;
         };
         // An id that came as a copy of a kind at `skip`, whose id the map holds now, is no failed attempt: for `Fetch`
@@ -2224,7 +2224,7 @@ impl Runner {
         let first = came.iter().filter(|id| self.fetch.holds(id)).count();
         let first = u64::try_from(first).unwrap_or(u64::MAX);
         self.fetch.report(req.no, &missed, unsent, refused);
-        if budget && !unsent.is_empty() {
+        if budget && !unsent.is_empty() && !late {
             self.fetch.stop(req.session, fetch::End::NoCredit);
         }
         self.parts
@@ -2238,7 +2238,10 @@ impl Runner {
         }
         // An id of a late request that another request carries now: that one says whether it comes. A count here could be
         // its third and delete the rows before its body comes.
-        let missed: Vec<EventId> = missed.into_iter().filter(|id| !self.fetch.sent(id)).collect();
+        let missed: Vec<EventId> = missed
+            .into_iter()
+            .filter(|id| !self.fetch.sent(id))
+            .collect();
         if !missed.is_empty() {
             match self.parts.store.fetch_failed(&missed).await {
                 // The third failure deleted every row of these ids: it fails in each session that holds one open,
@@ -2300,8 +2303,8 @@ impl Runner {
     }
 
     /// The turn of a relay in the sweep ends, and its place is free, when no pass has rows left for it and none of its
-    /// rows is open; after `Setup::visit`, whatever it has left, when other relays wait for a turn; when a NIP-77 session
-    /// of it starts; when its request is late; and when its next request would wait for a connection or its host is
+    /// rows is open; after `Setup::visit`, whatever it has left, as no page says who waits while every turn is taken and
+    /// full; when a NIP-77 session of it starts; when its request is late; and when its next request would wait for a connection or its host is
     /// paused. The rows that it leaves in no request go out of the fetch, so they hold no room, and a later pass finds
     /// them.
     fn end_turns(&mut self) {
@@ -2312,7 +2315,7 @@ impl Runner {
             let paused = |u: RelayUrl| self.parts.table.paused(&u).is_some();
             let long = self.now.duration_since(*start).unwrap_or_default() >= self.setup.visit;
             let over = (!reads && self.swept(*r) == 0)
-                || (sweep.later && long)
+                || long
                 || busy.contains(r)
                 || self.asked.get(r).is_some_and(|a| a.late)
                 || matches!(self.reach(*r), None | Some((Reach::Wait, _)))
@@ -2390,7 +2393,8 @@ impl Runner {
     }
 
     /// One page of the sweep, when a pass runs that reads on (`Sweep::reads`, `Sweep::looks`), the history credit is above
-    /// 0, the sweep has room and no `wanted` key waits in the writer; returns how many relays found no place in the pool
+    /// 0, the sweep has room, fewer than a page of bodies wait for PostgreSQL in the stage and no `wanted` key waits in the
+    /// writer; returns how many relays found no place in the pool
     /// for their turn, `None` when it read no page. At credit 0 no request goes out (docs/spec/collect.md#scheduler,
     /// "Budget"), so the pass goes on at the first plan step with credit, as the plan starts no session at 0.
     ///
@@ -2426,7 +2430,9 @@ impl Runner {
         }
         // Before the waiting keys: the writer publishes them before the Ack that ends a delete on the way, so a key
         // that a delete left waiting is in one of the two reads.
-        self.parts.hub.page();
+        if !self.parts.hub.page(SWEEP_PAGE) {
+            return None;
+        }
         let limit = u32::try_from(SWEEP_PAGE).unwrap_or(u32::MAX);
         let page = if self.parts.keys.borrow().waiting > 0 {
             None

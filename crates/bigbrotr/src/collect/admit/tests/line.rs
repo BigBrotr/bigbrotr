@@ -169,14 +169,15 @@ async fn need_ids_past_the_room_are_not_kept() {
 
 // Property: the bodies that come while PostgreSQL is slow share the reads of their announcers, 500 ids to a read, and
 // each still gets its rows, in the order in which the bodies came. Race: 1,200 bodies come before the first read
-// starts. Source of truth: 1,200 = 500 + 500 + 200; the size of a batch of docs/spec/collect.md#sweep; the items this
+// starts. They count as waiting until the chain has their deletes, so the sweep reads no page (`Hub::page`), and the
+// sweep leaves their rows until an epoch holds the deletes. Source of truth: 1,200 = 500 + 500 + 200; the size of a batch of docs/spec/collect.md#sweep; the items this
 // test reads off the chain's channel.
 #[tokio::test]
 async fn waiting_bodies_share_a_read() {
     let events = synthetic(1_200);
     let map: SharedMap = Arc::default();
     let (f, server) = (RelayId(3), RelayId(9));
-    let (mut s, mut chain, _hub, _toward) = hub_stage(&map, vec![f]);
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![f]);
     let (items, mut all) = mpsc::unbounded_channel();
     let drain = tokio::spawn(async move {
         while let Some(i) = chain.recv().await {
@@ -191,12 +192,18 @@ async fn waiting_bodies_share_a_read() {
     });
     known(&map, &events);
     for e in &events {
+        hub.state().leaves(std::iter::once(&e.id));
         s.rows(vec![body_of(e, server)], Vec::new());
     }
+    assert!(!hub.page(1_200), "1,200 wait");
+    assert!(hub.page(1_201));
     assert!(s.line_out().await.is_ok());
     drop(s);
     drain.await.unwrap();
     assert_eq!(*reads.lock().unwrap(), [500, 500, 200]);
+    assert!(hub.page(1), "none waits");
+    let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+    assert_eq!(hub.leaving(&ids).len(), 1_200, "no epoch holds the deletes");
     let mut announced = Vec::new();
     while let Some(i) = all.recv().await {
         if let Item::Announced { id, relay, .. } = i {
