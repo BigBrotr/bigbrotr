@@ -804,8 +804,9 @@ fn history_download_lines() {
     );
 }
 
-/// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, and
-/// a machine that is too small. It moves to a folder of its own, as every test of `init`.
+/// The reference screens of `init`: a session with the answers taken, one on a small machine with answers of its own, a
+/// machine that is too small, no questions at all with a backup target, and a folder that is not empty. It moves to a
+/// folder of its own, as every test of `init`.
 pub(crate) fn references() -> Vec<Reference> {
     let seeds = fixture(3_000_000);
     let little = Host {
@@ -817,14 +818,16 @@ pub(crate) fn references() -> Vec<Reference> {
         ..small(&seeds)
     };
     let again = ["", "", "", "", "", "2", "", "", "180d", ""];
+    let s3 = ["--yes", "--backup", "s3://bucket/bigbrotr"];
     let cases = [
-        ("init/init", host(&seeds), &[""; 4][..]),
-        ("init/changed", small(&seeds), &again),
-        ("init/too-small", little, &[]),
+        ("init/init", host(&seeds), &[][..], &[""; 4][..]),
+        ("init/changed", small(&seeds), &[], &again),
+        ("init/too-small", little, &[], &[]),
+        ("init/yes-backup", small(&seeds), &s3, &[]),
     ];
-    let screen = |(name, host, answers): (&'static str, Host<'_>, &[&str])| {
+    let screen = |(name, host, flags, answers): (&'static str, Host<'_>, &[&str], &[&str])| {
         empty("bigbrotr");
-        let shown = session(&[], &host, answers);
+        let shown = session(flags, &host, answers);
         let mut text = shown.text;
         if let Err(failure) = shown.doc {
             text.push_str(&crate::render::problem(&failure.problem, &TTY));
@@ -835,9 +838,18 @@ pub(crate) fn references() -> Vec<Reference> {
         let text = lines
             .collect::<String>()
             .replace(&of_host, "uid 1000 · gid 1000");
-        Reference::dialog(name, "bigbrotr init", text)
+        let typed = [&["bigbrotr", "init"][..], flags].concat().join(" ");
+        Reference::dialog(name, typed, text)
     };
-    cases.into_iter().map(screen).collect()
+    let mut screens: Vec<_> = cases.into_iter().map(screen).collect();
+    let found = ["bigbrotr.toml", ".env", "secrets/"].map(str::to_owned);
+    let refused = files::never_overwrites(&found).problem;
+    screens.push(Reference::fixed(
+        "init/not-empty",
+        "bigbrotr init",
+        move |style| crate::render::problem(&refused, style),
+    ));
+    screens
 }
 
 /// Property: a wrong answer says what is right and asks again, a flag answers its question for the first round, a relay

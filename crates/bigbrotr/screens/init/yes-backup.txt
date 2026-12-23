@@ -1,0 +1,43 @@
+$ bigbrotr init --yes --backup s3://bucket/bigbrotr
+bigbrotr init 0.3.0 · this folder becomes an installation
+this machine   4 cores · 8.0 GB RAM, 6.9 GB available
+data folder    ./data on /dev/sda2 (ext4, SSD) · 466 GB free
+network rate   3.0 M new events a day (seed list of 2027-01-20)
+
+summary
+  relays    discovered · 1,812 now
+  store     full · provenance all · encrypted content not stored
+  history   all · about 673 GB once, then about 44 GB a month
+  disk      too small for this history (estimate)
+            proposed: keep = "360GB"
+  data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
+            elsewhere: --data <dir>
+  traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
+            to cap it: transfer_per_month in [resources]
+  memory    11GB, the computed need · 6.9 GB available
+  setup     backup s3 · notify off · heartbeat off
+            write secrets/backup_credentials before the first start
+            how: https://bigbrotr.com/docs/0.3/setup
+! 11 GB of memory does not fit in 6.9 GB available. With less memory live comes
+  first: the relays beyond the live sockets get one revisit a day. Narrower:
+  --relays seeds:20 needs 5.9 GB (6GB).
+! about 673 GB of history does not fit: 466 GB free, and history stops at 52 GB
+  free. Narrower: --since 180d (about 260 GB).
+✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 3c1195ac
+                        every other key as a comment
+✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
+✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+  keep a copy of secrets/identity_key off this host: no backup holds it
+✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
+✓ made  data/           clickhouse/ · postgres/
+✓ wrote bigbrotr, README
+same result without questions:
+  bigbrotr init --yes --backup s3://bucket/bigbrotr
+next:
+  docker compose up -d
+  ./bigbrotr status
+after an edit of bigbrotr.toml:
+  ./bigbrotr config check
+to type bigbrotr in any folder:
+  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr

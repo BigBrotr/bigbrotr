@@ -310,6 +310,10 @@ A machine below the smallest supported memory (4 GB of RAM), exit 2:
 
 Screen: [init/too-small.txt](../../crates/bigbrotr/screens/init/too-small.txt).
 
+No questions, with a backup target that needs credentials, and a folder that is not empty:
+
+Screens: [init/yes-backup.txt](../../crates/bigbrotr/screens/init/yes-backup.txt), [init/not-empty.txt](../../crates/bigbrotr/screens/init/not-empty.txt).
+
 The head of the file of the default installation; the header form and the key order are those of [config.md#example-default](config.md#example-default), which shows every key:
 
 ```toml
@@ -340,7 +344,7 @@ memory = "11GB"                      # the whole installation; computed need for
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 ```
 
-Tests: the three sessions are [reference screens](#reference-screens), with the machine facts and the clock fixed; `init::existing_files_named`, `init::relays_flag_names_relay`, `init::backup_flag_writes_env`, and the golden files of [config.md#init-tests](config.md#init-tests). They fix the machine facts and the clock; `config check --strict` passes on every golden file except those with `--provenance off`, the one flag whose file carries a warning by design; Enter at every question writes the same files as `init --yes`; a machine with 3.4 GB available writes nothing and exits 2, and `--force` writes the default file. Also: every question has its flag; `init` on a folder with any of its files exits 2 and changes nothing.
+Tests: the sessions are [reference screens](#reference-screens), with the machine facts and the clock fixed; `init::next_block_works_as_pasted`; `init::existing_files_named`, `init::relays_flag_names_relay`, `init::backup_flag_writes_env`, and the golden files of [config.md#init-tests](config.md#init-tests). They fix the machine facts and the clock; `config check --strict` passes on every golden file except those with `--provenance off`, the one flag whose file carries a warning by design; Enter at every question writes the same files as `init --yes`; a machine with 3.4 GB available writes nothing and exits 2, and `--force` writes the default file. Also: every question has its flag; `init` on a folder with any of its files exits 2 and changes nothing.
 
 Release: v0.3 (the `identity_key` written, `--force`, `--backup`, `compose.yaml` written by `init`); `--store nothing` v0.5; the serve token and serve secrets v0.6
 
