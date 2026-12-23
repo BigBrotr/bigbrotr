@@ -5,7 +5,8 @@ use std::time::SystemTime;
 
 use askama::Template;
 use axum::Extension;
-use axum::extract::{RawQuery, Request, State};
+use axum::body::Bytes;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::unix_ms;
@@ -49,10 +50,8 @@ pub(super) async fn log_in(
     State(app): State<Arc<App>>,
     Extension(reader): Extension<Reader>,
     Extension(client): Extension<Client>,
-    request: Request,
+    body: Bytes,
 ) -> Result<Response, Problem> {
-    let (parts, body) = request.into_parts();
-    let body = params::read(&parts.headers, body).await?;
     // Bytes that are no text are no token.
     let form = std::str::from_utf8(&body).unwrap_or_default();
     let secret = token(form)?.unwrap_or_default();

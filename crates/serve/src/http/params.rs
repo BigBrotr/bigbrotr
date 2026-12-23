@@ -45,7 +45,9 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
             if let Some((name, _)) = pairs.first() {
                 return Err(refused(name, "a field of the body, not a parameter").into());
             }
-            Filter::parse(&read(&parts.headers, body).await?, now_ms)?
+            // The front has read it, so it is in memory and under its limit.
+            let body = to_bytes(body, MAX_BODY).await;
+            Filter::parse(&body.map_err(|_| Problem::body_too_large())?, now_ms)?
         } else {
             Filter::of_parameters(&pairs, now_ms)?
         };
@@ -61,7 +63,7 @@ fn refused(field: &str, reason: &str) -> ReadError {
 }
 
 /// The body of a request, whole. A length over the limit is refused before a byte of the body is read.
-pub(crate) async fn read(headers: &HeaderMap, body: Body) -> Result<Bytes, Problem> {
+pub(super) async fn read(headers: &HeaderMap, body: Body) -> Result<Bytes, Problem> {
     let length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())

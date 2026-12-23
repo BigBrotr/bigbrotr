@@ -1082,8 +1082,8 @@ async fn openapi_names_the_routes() {
 
 // Property: a browser keeps an answer to a token and asks again with its tag, for a statistic also when a later day has
 // closed since; a proxy keeps an anonymous answer for a minute, and it says nothing of a quota; nobody keeps an
-// operator resource, a problem or the login; and no answer to a token is for a shared cache. Source of truth:
-// docs/spec/api.md#conventions ("Headers").
+// operator resource, a problem, the login or a page with a session; and no answer to a token is for a shared cache.
+// Source of truth: docs/spec/api.md#conventions ("Headers") and docs/spec/web.md#speed (the table of the headers).
 #[tokio::test]
 async fn cache_rules() {
     static CLOSED: AtomicU64 = AtomicU64::new(9);
@@ -1107,7 +1107,8 @@ async fn cache_rules() {
         .public(__path_cut, cut)
         .public(__path_echo, echo)
         .ops(__path_status, status);
-    let addr = start(bare(&db).await, api, bigbrotr_serve::web::pages()).await;
+    let web = bigbrotr_serve::web::pages().public("/page", axum::routing::get(async || "a page"));
+    let addr = start(bare(&db).await, api, web).await;
     let cache = |answer: &Answer| answer.header("cache-control").unwrap().to_owned();
     let bearer = |secret: &str| format!("authorization: Bearer {secret}");
     let set = get(addr, &format!("/login?token={OPS}")).await;
@@ -1132,12 +1133,18 @@ async fn cache_rules() {
             "/v1/none",
             "/v1/probe/asked?kinds=x",
             "/login",
+            "/page",
         ] {
             let answer = send(addr, "GET", target, &[who], "").await;
             assert_eq!(cache(&answer), "no-store", "{target}");
         }
     }
-    for target in ["/v1/probe/cut", "/v1/probe/asked?kinds=1", "/openapi.json"] {
+    for target in [
+        "/v1/probe/cut",
+        "/v1/probe/asked?kinds=1",
+        "/openapi.json",
+        "/page",
+    ] {
         let answer = get(addr, target).await;
         assert_eq!(
             (answer.status, cache(&answer).as_str()),

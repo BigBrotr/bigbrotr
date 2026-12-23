@@ -110,15 +110,16 @@ pub(super) async fn front(
     let caller = admitted.as_ref().ok().cloned().flatten();
     let token = caller.as_ref().and_then(|c| c.name()).map(str::to_owned);
     let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
+    let api = is_api(request.uri().path());
     let head = Head {
         method: request.method().clone(),
-        api: is_api(request.uri().path()),
+        api,
         headers: conditional(request.headers()),
         reader,
         cache: match (&caller, reader) {
-            (Some(_), Reader::Token { .. }) => "private, no-cache",
-            (Some(_), _) => "public, max-age=60",
-            (None, _) => "no-store",
+            (Some(_), Reader::Token { .. }) if api => "private, no-cache",
+            (Some(_), Reader::Visitor) => "public, max-age=60",
+            _ => "no-store",
         },
         takes_zstd: takes_zstd(request.headers()),
     };
