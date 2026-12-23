@@ -249,9 +249,9 @@ async fn waiting_bodies_share_a_read() {
     });
     let reads: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
     let (role, sizes) = (Arc::clone(&s.announcers), Arc::clone(&reads));
-    s.announcers = Arc::new(move |ids| {
+    s.announcers = Arc::new(move |ids, refetched| {
         sizes.lock().unwrap().push(ids.len());
-        role(ids)
+        role(ids, refetched)
     });
     known(&map, &events);
     for e in &events {

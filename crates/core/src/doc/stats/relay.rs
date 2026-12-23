@@ -20,8 +20,9 @@ pub struct StatsRelayDoc {
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub relay: String,
-    /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
-    /// months; the other parts follow the filter. Null when this installation saw no event on the relay.
+    /// The month, `YYYY-MM`, of the oldest event that the entity table `relay_span` has of the relay; after a rebuild
+    /// with removed months the table covers only the months still in the record. The other parts follow the filter. Null
+    /// when this installation saw no event on the relay.
     pub since: Option<String>,
     /// Null, with its word, when an empty list would read as "none exist" and it is not known
     /// (docs/spec/api.md#res-stats, "An empty answer").

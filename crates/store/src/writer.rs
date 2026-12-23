@@ -38,6 +38,8 @@ pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use level::Rewrite;
+#[cfg(feature = "testkit")]
+pub(crate) use level::lower;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 pub(crate) use stopped::Runs;
@@ -2296,7 +2298,7 @@ fn is_single_letter(name: &str) -> bool {
 }
 
 /// The stored number of a level: meta 10, lean 20, full 30; `skip` stores nothing.
-fn level_value(level: Level) -> Option<i8> {
+pub(crate) fn level_value(level: Level) -> Option<i8> {
     match level {
         Level::Full => Some(30),
         Level::Lean => Some(20),

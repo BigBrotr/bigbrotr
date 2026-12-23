@@ -2357,7 +2357,7 @@ async fn ids_of_a_relay_never_asked_do_not_fail() {
 }
 
 /// `n` signed events of `kind` of 2023-11, one a second from `base`, each with its own content.
-fn of_kind(n: u64, kind: u16, base: u64) -> Vec<Event> {
+pub(super) fn of_kind(n: u64, kind: u16, base: u64) -> Vec<Event> {
     let keys = fixtures::keys();
     (0..n)
         .map(|i| {
@@ -2373,7 +2373,7 @@ fn of_kind(n: u64, kind: u16, base: u64) -> Vec<Event> {
 }
 
 /// The ids of `events`.
-fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
+pub(super) fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
     events.iter().map(|e| e.id).collect()
 }
 

@@ -114,7 +114,7 @@ async fn one_read_a_second() {
     let read = async |s: &mut Stage, last: bool| s.next_read(last).await.ok().unwrap().is_some();
     came(&mut s, &events[0]).await;
     assert!(read(&mut s, false).await);
-    s.answered(Vec::new()).await.ok().unwrap();
+    s.answered(Default::default()).await.ok().unwrap();
     came(&mut s, &events[1]).await;
     assert!(!read(&mut s, false).await);
     tokio::time::advance(Duration::from_millis(999)).await;
@@ -125,8 +125,57 @@ async fn one_read_a_second() {
     tokio::time::advance(Duration::from_millis(1)).await;
     assert!(read(&mut s, false).await);
     assert_eq!(ids_of(&s.asked), [events[1].id, events[2].id]);
-    s.answered(Vec::new()).await.ok().unwrap();
+    s.answered(Default::default()).await.ok().unwrap();
     came(&mut s, &events[3]).await;
     assert!(!read(&mut s, false).await && read(&mut s, true).await);
-    s.answered(Vec::new()).await.ok().unwrap();
+    s.answered(Default::default()).await.ok().unwrap();
+}
+
+// Property: the body of a refetch takes the read of `events` also where the map tells its id with none: in a proven
+// range, where the map calls an id that a prune removed a new event, and in a window whose first load still runs, with no
+// wait for the load. `events` holds neither body, so nothing is written, the map gets no entry, and the rows of both ids
+// go. Source of truth: docs/spec/collect.md#refetch ("An id with no stored body any more, as after a prune, writes
+// nothing"; "The stage reads the stored level of each body that a refetch asked, also when the map knows the id").
+#[tokio::test]
+async fn refetched_body_takes_the_read_in_a_proven_range() {
+    let db = TempDb::new().await;
+    let a = relay(&db, "wss://a.example").await;
+    let store = db.store_as("collect").await;
+    let map: SharedMap = Arc::default();
+    let now = now_ms();
+    let now_s = u64::try_from(now / 1_000).unwrap();
+    load_live(&store, &map, now).await.unwrap();
+    let pruned = synthetic_at(1, now_s).remove(0);
+    let loading = synthetic_at(1, now_s - 30 * 86_400).remove(0);
+    let range = (loading.created_at, loading.created_at + 60);
+    let relays = [a];
+    let load = open_window(&store, &map, range, &relays, true, 8);
+    tokio::pin!(load);
+    // The first poll takes the range and sends the read, whose answer nobody takes yet.
+    tokio::select! {
+        biased;
+        _ = load.as_mut() => panic!("a load with no read"),
+        () = std::future::ready(()) => {}
+    }
+
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    hub.refetch(SessionId(3));
+    for e in [&pruned, &loading] {
+        s.report(copy(e, a, 3, Method::Req, now))
+            .await
+            .ok()
+            .unwrap();
+    }
+    let tells = |e: &Event| read_map(&map).lookup(&e.id, e.created_at);
+    assert_eq!((tells(&pruned), tells(&loading)), (Seen::New, Seen::Unsure));
+    assert!(s.next_read(false).await.ok().unwrap().is_some());
+    assert_eq!(ids_of(&s.asked), [pruned.id, loading.id]);
+    s.answered(Default::default()).await.ok().unwrap();
+    assert_eq!((tells(&pruned), tells(&loading)), (Seen::New, Seen::Unsure));
+    let came: Vec<EventId> = hub.state().came.iter().map(|b| b.id).collect();
+    assert_eq!(came, [pruned.id, loading.id]);
+    while let Ok(item) = chain.try_recv() {
+        assert!(!matches!(item, Item::Copy(..) | Item::Raised(..)));
+    }
+    load.await.unwrap();
 }

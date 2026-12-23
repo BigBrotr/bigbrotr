@@ -246,12 +246,11 @@ impl Epoch {
         let mut richer = 0;
         self.bodies.retain_mut(|b| match stored.get(&b.row.id) {
             None => true,
-            Some(s) if b.row.level > s.level => {
-                b.stored = Some(s.ins);
-                richer += 1;
-                true
+            Some(s) => {
+                b.stored = s.raised_by_value(b.row.level);
+                richer += u64::from(b.stored.is_some());
+                b.stored.is_some()
             }
-            Some(_) => false,
         });
         let at = |(i, b): (usize, &super::Body)| (b.row.id, i);
         self.body_at = self.bodies.iter().enumerate().map(at).collect();
