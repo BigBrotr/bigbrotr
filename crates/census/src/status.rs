@@ -456,7 +456,7 @@ pub struct Dormant {
 
 /// The relays of one network. The first five are its `active` relays, each in one of them: a relay that refuses this
 /// installation is in `refusing`, whatever its health.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkRelays {
     pub network: Network,
     pub up: u64,
@@ -471,7 +471,7 @@ pub struct NetworkRelays {
 }
 
 /// Discovery and the life cycle in the last 24 h.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Last24h {
     /// The relays and the candidates first seen in them.
     pub discovered: u64,
@@ -487,7 +487,7 @@ pub struct Last24h {
 
 /// The write probe (docs/spec/census.md#write-probe): `[census] write_probe`, and the writes of the last 24 h. Each
 /// count is null while it is off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Probe {
     pub on: bool,
     /// The relays with a write.
@@ -502,7 +502,7 @@ pub struct Probe {
 /// The publication of NIP-66 events (docs/spec/nip66.md#own-events): `[census.publish] enabled`, and the events kept
 /// now, which are not those of a time: a newer event replaces the one of its address, and the event of a relay leaves
 /// 3 h after it was made. Each count is null while it is off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Publish {
     pub on: bool,
     /// The events kept, one per address: a relay that is announced each hour counts once.

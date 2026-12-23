@@ -177,6 +177,9 @@ fn refused_relay(words: &str) -> RelayDoc {
     relay["latest"]["open"]["status"] = "fail".into();
     relay["latest"]["open"]["reason"] = "timeout".into();
     relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
+    relay["limited"] = json!({
+        "last": "24h", "count": 1, "answer": { "reason": "timeout", "http_status": null, "retry_after": null }
+    });
     relay["refused"] = json!({
         "last": "7d", "count": 3, "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
@@ -236,11 +239,14 @@ fn event_references() -> Vec<Reference> {
     largest.event.tags = Some((0..40).map(tag).collect());
     largest.event.content = Some("a reason of many words ".repeat(12));
     largest.verified.sig = false;
-    // The counts of a presence add up.
+    // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
-    let counts = json!({ "relays": 6 * n + 5, "served": 4, "announced": 1, "absent": n, "gone": null,
+    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": null,
         "unknown": 5 * n, "gone_by_cause": null,
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
+    let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
+        "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
+    largest.write_relays = serde_json::from_value(write).unwrap();
     largest.presence.as_mut().unwrap().counts = serde_json::from_value(counts).unwrap();
     largest_page.items[0].relay.clone_from(&far);
     let mut largest_proofs = every_relay(&far);

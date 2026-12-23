@@ -82,6 +82,26 @@ fn paused() -> StatusDoc {
     doc
 }
 
+/// The roles gave no tick for an hour, a changed file is not applied, and the verdict names a warning.
+fn stale() -> StatusDoc {
+    let mut doc: StatusDoc = golden("status");
+    let hour = 3_600;
+    let roles = &mut doc.roles;
+    let c = roles.collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Stale, hour);
+    let c = roles.census.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Stale, hour + 60);
+    let m = roles.maintain.as_mut().unwrap();
+    (m.state, m.heartbeat_age_s) = (RoleState::Stale, hour + 120);
+    doc.config_applied = Some(false);
+    let warning = doc.alerts.as_mut().unwrap().remove(1);
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = Some(warning.name.clone());
+    doc.verdict.fix.clone_from(&warning.fix);
+    (doc.alerts, doc.warnings) = (Some(Vec::new()), Some(vec![warning]));
+    doc
+}
+
 /// A working `status collect`.
 pub(in crate::render) fn stages() -> CollectDoc {
     let mut p = part(NOW - 3_000);
@@ -107,6 +127,15 @@ pub(in crate::render) fn stages() -> CollectDoc {
         new_connections_per_s: 20,
         wanted_max: 2_308_752,
     };
+    doc
+}
+
+/// History under way: the credit is half its cap and no input holds it.
+fn history_with_credit() -> HistoryDoc {
+    let mut g = governor(NOW, Some(part(NOW)));
+    g.credit = g.cap / 2;
+    let mut doc = build(&rows(g), &derived(), NOW).unwrap().history_part();
+    doc.cold_quota_bytes = 512_000_000;
     doc
 }
 
@@ -228,6 +257,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/status", &first_screen()),
         first("status/first-start", &first_start()),
         first("status/paused", &paused()),
+        first("status/stale", &stale()),
         first("status/largest", &largest_first_screen()),
     ];
     for (name, doc) in [
@@ -243,6 +273,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     }
     for (name, doc) in [
         ("status/history", slow_history()),
+        ("status/history-with-credit", history_with_credit()),
         ("status/history-largest", largest_history()),
     ] {
         all.push(Reference::new(
@@ -449,6 +480,9 @@ fn largest_stages() -> CollectDoc {
     (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
     doc.collect.as_mut().unwrap().governor.wanted = LARGEST;
     doc.limits.wanted_max = LARGEST;
+    for m in [&mut doc.memory.clickhouse, &mut doc.memory.postgres] {
+        m.used_bytes = Some(m.limit_bytes);
+    }
     doc
 }
 
@@ -463,6 +497,26 @@ fn largest_census() -> CensusStatusDoc {
     (a.addresses, a.addresses_cdn) = (LARGEST, LARGEST);
     (a.limited_rounds_24h, a.limited_relays_24h) = (LARGEST, LARGEST);
     (doc.dormant.addresses, doc.dormant.addresses_cdn) = (LARGEST, LARGEST);
+    for n in &mut doc.networks {
+        (n.up, n.flaky, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST, LARGEST);
+        (n.refusing, n.dormant, n.open_p50_ms) = (LARGEST, LARGEST, Some(u32::MAX));
+    }
+    let day = &mut doc.last_24h;
+    (day.discovered, day.validated, day.aliases_found) = (LARGEST, LARGEST, LARGEST);
+    (day.went_down, day.came_back) = (LARGEST, LARGEST);
+    let most = Some(LARGEST);
+    let p = &mut doc.probe;
+    p.on = true;
+    (
+        p.relays_24h,
+        p.ok_24h,
+        p.fail_24h,
+        p.skip_24h,
+        p.unknown_24h,
+    ) = (most, most, most, most, most);
+    let p = &mut doc.publish;
+    p.on = true;
+    (p.events, p.acknowledged, p.waiting) = (most, most, most);
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
@@ -513,6 +567,7 @@ fn largest_relay() -> RelayDoc {
 
 fn largest_relays() -> RelaysDoc {
     let (mut doc, far) = (out_of_live(), largest_relay());
+    (doc.collect, doc.heartbeat_age_s) = (Some(RoleState::Stale), Some(LARGEST));
     doc.revisit[0].url.clone_from(&far.url);
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);

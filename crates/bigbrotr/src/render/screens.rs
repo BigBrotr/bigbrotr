@@ -359,9 +359,247 @@ fn colour_is_on_the_mark_of_a_terminal() {
     assert!(coloured > 100, "{coloured} marks have a colour");
 }
 
-/// What no text shows: the `format` of the document (`""` for each one), why, and the keys, each with all below it.
-type Silent = (&'static str, &'static str, &'static [&'static str]);
-const SILENT: &[Silent] = &[];
+/// What no text shows: the `format` of the document (`""` for every one), why, and the keys, each with all below it.
+const SILENT: &[(&str, &str, &str)] = &[
+    (
+        "",
+        "the frame of the JSON: a text has its command, the exit code and the next command in their place",
+        "/format /ok /as_of_ms /plan /links /items/*/links /missing /items/*/missing",
+    ),
+    ("bigbrotr.backups/1", "the list has one page", "/next"),
+    (
+        "bigbrotr.relays/1",
+        "`… N more` says that there is a next page",
+        "/next",
+    ),
+    (
+        "bigbrotr.candidates/1",
+        "the row has what comes next, `--json` what was",
+        "/items/*/discovered_ms /items/*/last_mentioned_ms",
+    ),
+    ("bigbrotr.checks/1", "the command names the relay", "/relay"),
+    (
+        "bigbrotr.sessions/1",
+        "the command names the relay",
+        "/relay",
+    ),
+    (
+        "bigbrotr.checks/1",
+        "the row has the result of the check, `--json` its parts",
+        "/items/*/family /items/*/ip /items/*/phases_ms",
+    ),
+    (
+        "bigbrotr.checks/1",
+        "of the checks of v0.5",
+        "/items/*/a /items/*/aaaa /items/*/as_org /items/*/asn /items/*/cdn /items/*/conformance_errors \
+         /items/*/country /items/*/declared_nips /items/*/edge /items/*/events /items/*/http_status \
+         /items/*/issuer /items/*/limitation /items/*/not_after_ms /items/*/prefix /items/*/probe_age_s \
+         /items/*/probe_event /items/*/probe_slot /items/*/retention /items/*/rule_version /items/*/server \
+         /items/*/software /items/*/verify /items/*/version",
+    ),
+    (
+        "bigbrotr.event/1",
+        "`--raw` and `--json` print the row as it is stored",
+        "/event/sig /insert_day",
+    ),
+    (
+        "bigbrotr.event/1",
+        "the rows of the relays have each sighting, and its count of relays is the presence",
+        "/sightings",
+    ),
+    (
+        "bigbrotr.event/1",
+        "the line has the sum of those that served or announced it, of all declared",
+        "/write_relays/served /write_relays/announced /write_relays/absent /write_relays/unknown",
+    ),
+    (
+        "bigbrotr.event/1",
+        "the marks and the citations of v0.4, and the removals of v0.5",
+        "/marks/deletion_requested /marks/expired /marks/vanish_requested /deletion_request /vanish_request \
+         /references /presence/gone /presence/gone_by_cause",
+    ),
+    (
+        "bigbrotr.event_relays/1",
+        "`bigbrotr event` prints the counts and their instant",
+        "/at_ms /presence/gone /presence/gone_by_cause /presence/announced \
+         /presence/unknown_by_reason/not_provable /presence/unknown_by_reason/removed \
+         /presence/unknown_by_reason/restricted_kind",
+    ),
+    (
+        "bigbrotr.event_relays/1",
+        "the proof has the session, the instant and the cause; `--json` what led to it",
+        "/items/*/first_seen_ms /items/*/sightings/*/session /items/*/transitions \
+         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/retention/access \
+         /items/*/proof/retention/t_from",
+    ),
+    (
+        "bigbrotr.migrate/1",
+        "the name of a migration says its tables",
+        "/pending/*/tables",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the statistics of v0.4 and the removals of v0.5",
+        "/collection/events_30d /collection/days /collection/removals /collection/seen_on_no_other",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the checks of v0.5",
+        "/health_days /latest/dns /latest/geo /latest/http /latest/net /latest/nip11 /latest/ssl \
+         /latest/write /latest/open/cdn /tested_nips",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the vantage is that of the installation: `status census` prints it",
+        "/latency/vantage",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line of the check has its result and its family, `--json` its address and what each family gave",
+        "/latest/open/ip /latest/open/tcp_v4 /latest/open/tcp_v6 /latest/read/at_ms /latest/read/events",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `live` says it for a relay that is not collected",
+        "/collected",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `refused` has the words that the refusals give together",
+        "/refused/count /refused/last /refused/last_ms /refused/answer/server /refused/answer/via",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `pace` stands only when it is true",
+        "/pace/stretched",
+    ),
+    (
+        "bigbrotr.relays/1",
+        "`relay show` prints it for one relay",
+        "/items/*/collected /items/*/last_check_ms /items/*/last_check_reason /items/*/network \
+         /items/*/state_reason",
+    ),
+    (
+        "bigbrotr.relays/1",
+        "the parts of a share: the column has the share and what covers it",
+        "/items/*/seen_on_no_other/as_of /items/*/seen_on_no_other/declared /items/*/seen_on_no_other/events \
+         /items/*/seen_on_no_other/relays_collected /items/*/seen_on_no_other/weighted_share",
+    ),
+    (
+        "bigbrotr.relays/1",
+        "of v0.5 and later",
+        "/items/*/cdn /items/*/country /items/*/declared_nips /items/*/history /items/*/reach \
+         /items/*/removals /items/*/software /items/*/tested_nips /items/*/version",
+    ),
+    (
+        "bigbrotr.relays/1",
+        "`status census` prints the addresses of the registry",
+        "/counts/addresses/known /counts/addresses/known_cdn",
+    ),
+    (
+        "bigbrotr.status/1",
+        "a part of `status` prints it",
+        "/lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
+         /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
+         /roles/collect/history/end /roles/collect/ingest/dedupe_hit_share \
+         /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the line `config` is not built: no role writes the hash of the file that it runs",
+        "/generated_current",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the server is of v0.6",
+        "/roles/serve/access_mode /roles/serve/heartbeat_age_s /roles/serve/listen /roles/serve/requests \
+        ",
+    ),
+    (
+        "bigbrotr.status/1",
+        "of v0.4 and later",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/rank /roles/maintain/text_index",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the line `setup` names one page with every step, and an alert has its fix",
+        "/setup/*/fix /alerts/*/doc /warnings/*/doc",
+    ),
+    (
+        "bigbrotr.status/1",
+        "`doctor` prints the schemas",
+        "/schema",
+    ),
+    (
+        "bigbrotr.status/1",
+        "an alert that ended has its times",
+        "/alerts_ended/*/severity",
+    ),
+    (
+        "bigbrotr.status.backup/1",
+        "a run is named by its age, a proof by its partition and its backup",
+        "/cycle/cycle /failed/*/at_ms /run/backup /run/started_ms /running/backup /verify_run/backup \
+         /verify_run/started_ms",
+    ),
+    (
+        "bigbrotr.status.collect/1",
+        "`status` and `status history` print it",
+        "/collect/ingest/events_per_s /collect/ingest/received_per_s /collect/relays /collect/history",
+    ),
+    (
+        "bigbrotr.status.collect/1",
+        "a late tick is in the state of collect",
+        "/governor_tick_ms",
+    ),
+    (
+        "bigbrotr.status.history/1",
+        "a late tick is in the state of collect",
+        "/governor_tick_ms /collect/heartbeat_age_s",
+    ),
+    (
+        "bigbrotr.status.history/1",
+        "each input has its mark, and the one that holds history its sentence",
+        "/reason",
+    ),
+    (
+        "bigbrotr.status.history/1",
+        "`status` prints the month",
+        "/transfer/month_bytes",
+    ),
+    (
+        "bigbrotr.status.relays/1",
+        "it has one value, the sentence of the line",
+        "/revisit/*/reason",
+    ),
+    (
+        "bigbrotr.status.disk/1",
+        "a part prints the state of its role, `status` and `status collect` its work",
+        "/collect/bottleneck /collect/governor /collect/history /collect/ingest /collect/relays \
+         /collect/since_ms",
+    ),
+    (
+        "bigbrotr.status.history/1",
+        "a part prints the state of its role, `status` and `status collect` its work",
+        "/collect/bottleneck /collect/governor /collect/history/days_left /collect/history/end \
+         /collect/ingest /collect/since_ms /collect/relays/backoff /collect/relays/beyond_live_budget \
+         /collect/relays/connecting /collect/relays/live /collect/relays/paused /collect/relays/refusing",
+    ),
+    (
+        "bigbrotr.status.census/1",
+        "the round has its number and its word, and the line `census` the last check",
+        "/round/started_ms /round/finished_ms",
+    ),
+    (
+        "bigbrotr.status.census/1",
+        "the lines of v0.5",
+        "/networks /last_24h /probe /publish",
+    ),
+    (
+        "bigbrotr.status.relays/1",
+        "a name is enough for `status relay`, which prints the rest",
+        "/backoff/*/relay /paused/*/relays /revisit/*/relay",
+    ),
+];
 
 /// The scalar values of `doc`, and each empty list and object, as a JSON pointer and as the path without the numbers.
 fn leaves(value: &Value, at: &str, path: &str, out: &mut Vec<(String, String)>) {
@@ -393,8 +631,8 @@ fn others(value: &Value) -> Vec<Value> {
             let n = n.as_i64().unwrap_or(i64::MAX / 8);
             let far = n.saturating_mul(3).saturating_add(7);
             vec![
-                json!(n + 1),
                 json!(far),
+                json!(n + 1),
                 json!(n / 5),
                 json!(0),
                 json!(n - 90 * 86_400_000),
@@ -432,15 +670,18 @@ fn words(e: &str) -> Vec<Value> {
     quoted.map(|word| json!(word)).collect()
 }
 
-/// `value` as a person or a script reads it: as it is, or a count with its separators.
+/// `value` is a word of `text`: as it is, or a count with its separators. A number of one digit stands everywhere, so it
+/// proves nothing.
 fn stands_in(value: &Value, text: &str) -> bool {
     let word = match value {
+        Value::Number(n) if n.as_u64().is_some_and(|n| n < 10) => return false,
         Value::Number(n) => n.as_u64().map_or(n.to_string(), super::form::thousands),
         Value::String(s) => s.clone(),
         _ => return false,
     };
-    text.split(|c: char| c.is_whitespace() || c == ':')
-        .any(|w| w == word)
+    let ends = |c: char| !c.is_alphanumeric();
+    text.split_whitespace()
+        .any(|w| w.trim_matches(ends) == word)
 }
 
 // Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe,
@@ -450,45 +691,65 @@ fn stands_in(value: &Value, text: &str) -> bool {
 #[test]
 fn no_value_is_lost() {
     let styles = [TTY, WIDE, PIPE];
+    let silent = SILENT
+        .iter()
+        .flat_map(|(format, _, paths)| paths.split_whitespace().map(move |p| (*format, p)));
+    let covers = |(format, prefix): &(&str, &str), (f, path): &(String, String)| {
+        (format.is_empty() || format == f)
+            && path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     let (mut keys, mut empty, mut shown) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for screen in all().iter().filter(|s| s.reads()) {
         let mut found = Vec::new();
         leaves(&screen.doc, "", "", &mut found);
         let own = styles.map(|style| screen.text(&style));
+        let mut tried = BTreeMap::new();
         for (at, path) in found {
             // A screen of two documents has both in a list.
             let (of, path) = match (&screen.doc, at.split('/').nth(1)) {
                 (Value::Array(all), Some(n)) => (&all[n.parse::<usize>().unwrap()], &path[2..]),
                 _ => (&screen.doc, &*path),
             };
-            let key = (of["format"].as_str().unwrap(), path.to_owned());
-            let key = (key.0.to_owned(), key.1);
+            let key = (of["format"].as_str().unwrap().to_owned(), path.to_owned());
             let value = screen.doc.pointer(&at).unwrap();
             if value.is_null() || value.is_array() || value.is_object() {
                 empty.insert(key);
                 continue;
             }
             keys.insert(key.clone());
-            if shown.contains(&key) {
+            // Two items of a list say what a third one would.
+            let tries: &mut u8 = tried.entry(key.clone()).or_default();
+            *tries += 1;
+            if shown.contains(&key) || *tries > 2 {
                 continue;
             }
             let mut read = false;
-            let mut other = |value: Value| {
+            let mut other = |another: Value| {
+                let same = another == *value;
                 let mut doc = screen.doc.clone();
-                *doc.pointer_mut(&at).unwrap() = value;
+                *doc.pointer_mut(&at).unwrap() = another;
                 let texts = styles.iter().map(|style| screen.of(&doc, style));
                 let texts: Result<Vec<String>, String> = texts.collect();
                 texts.map(|texts| {
-                    read = true;
+                    read |= !same;
                     texts != own
                 })
             };
             let mut seen = false;
-            for value in others(value) {
-                match other(value) {
-                    Ok(changed) => seen |= changed,
-                    Err(e) => seen |= words(&e).into_iter().any(|w| other(w) == Ok(true)),
-                }
+            // One other value is enough for a key of the list: it finds an entry that is out of date.
+            let few = if silent.clone().any(|s| covers(&s, &key)) {
+                1
+            } else {
+                usize::MAX
+            };
+            for value in others(value).into_iter().take(few) {
+                seen = seen
+                    || match other(value) {
+                        Ok(changed) => changed,
+                        Err(e) => words(&e).into_iter().any(|w| other(w) == Ok(true)),
+                    };
             }
             if seen || !read && own.iter().any(|text| stands_in(value, text)) {
                 shown.insert(key);
@@ -504,41 +765,29 @@ fn no_value_is_lost() {
     empty.retain(|key| !filled(key));
     let lost: Vec<_> = keys.difference(&shown).chain(&empty).collect();
 
-    let silent = SILENT
+    let new = lost
         .iter()
-        .flat_map(|(format, _, paths)| paths.iter().map(move |p| (*format, *p)));
-    let covers = |(format, prefix): &(&str, &str), (f, path): &(String, String)| {
-        (format.is_empty() || format == f)
-            && path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    let new: Vec<_> = lost
-        .iter()
-        .filter(|key| !silent.clone().any(|s| covers(&s, key)))
-        .collect();
-    assert!(new.is_empty(), "no text shows {}", listed(&new));
-    for entry in silent {
-        let found: Vec<_> = shown.iter().filter(|key| covers(&entry, key)).collect();
-        assert!(
-            found.is_empty(),
-            "{entry:?} is silent, and a text shows {found:?}"
-        );
-        assert!(
-            lost.iter().any(|key| covers(&entry, key)),
-            "{entry:?} is in no document"
-        );
-    }
+        .filter(|key| !silent.clone().any(|s| covers(&s, key)));
+    let no_document = silent
+        .clone()
+        .filter(|s| !lost.iter().any(|key| covers(s, key)));
+    let of_a_text = silent
+        .clone()
+        .filter(|s| !s.0.is_empty() && shown.iter().any(|key| covers(s, key)));
+    let wrong = listed("no text shows", new.map(|(f, p)| (&**f, &**p)))
+        + &listed("silent, and in no document", no_document)
+        + &listed("silent, and a text shows it", of_a_text);
+    assert!(wrong.is_empty(), "{wrong}");
 }
 
-/// One line for each document with its keys.
-fn listed(keys: &[&&(String, String)]) -> String {
+/// `title` and one line for each document with its keys, or nothing.
+fn listed<'a>(title: &str, keys: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     let mut of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (format, path) in keys {
         of.entry(format).or_default().push(path);
     }
     let lines = of
         .iter()
-        .map(|(format, paths)| format!("\n{format}\n  {}", paths.join("\n  ")));
+        .map(|(format, paths)| format!("\n{title}: {format} {}", paths.join(" ")));
     lines.collect()
 }
