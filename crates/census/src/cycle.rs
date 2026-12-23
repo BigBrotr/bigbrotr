@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
@@ -279,6 +280,10 @@ pub async fn rounds<R: Resolve + Sync>(
             wait = (wait * 2).min(RETRY_MAX);
         }
         let (vantage, vantage_asn) = checks.vantage(&probe);
+        let clock_offset_s = net.clock_offset_s();
+        if let Some(s) = clock_offset_s.filter(|_| !may_sign(clock_offset_s)) {
+            tracing::warn!("census round {number}: clock off by {s} s: nothing is signed");
+        }
         let place = vantage.clone();
         let row = RoundRow {
             started_ms: started,
@@ -289,6 +294,7 @@ pub async fn rounds<R: Resolve + Sync>(
             families: probe.families(),
             vantage,
             vantage_asn,
+            clock_offset_s,
         };
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
@@ -612,7 +618,7 @@ async fn stretch<R: Resolve + Sync>(
             metrics,
             ends,
         ));
-        let read = counts(store, clock, metrics, &held.fields);
+        let read = counts(store, clock, net, metrics, &held.fields);
         let pass = passes(store, &held.lock, tester, clock);
         // It never ends, so its branch below only drives it.
         let (ticked, to_discovery) = watch::channel(());
@@ -636,7 +642,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut discovering => {}
                 () = &mut delivering => {}
                 Ok(()) = acked.changed() => {
-                    read.set(counts(store, clock, metrics, &held.fields));
+                    read.set(counts(store, clock, net, metrics, &held.fields));
                     reading = true;
                     if validate && !passing {
                         pass.set(passes(store, &held.lock, tester, clock));
@@ -738,16 +744,18 @@ async fn passes<R: Resolve + Sync>(
 
 /// Reads the registry counts into `bb_census_relays` and the fields of the `role_status` row into `fields`. A read
 /// that fails keeps the last ones: both wait for the read after the next stored epoch.
-async fn counts(
+async fn counts<R>(
     store: &Store,
     clock: &dyn Clock,
+    net: &Net<R>,
     metrics: &CensusMetrics,
     fields: &watch::Sender<Map<String, Value>>,
 ) {
     let read = async {
         let read = store.census_status().await?;
         metrics.set_relays(&read.relays);
-        status::role_fields(store, read.last_check_ms, clock.now_ms()).await
+        let clock_offset_s = net.clock_offset_s();
+        status::role_fields(store, read.last_check_ms, clock_offset_s, clock.now_ms()).await
     };
     match read.await {
         Ok(read) => {

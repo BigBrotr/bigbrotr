@@ -74,6 +74,7 @@ use crate::epochs::Contents;
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
+use crate::offset::Offsets;
 use crate::own::Monitor;
 use crate::places::{Editions, Places};
 use crate::probe::Probes;
@@ -129,6 +130,8 @@ pub struct Net<R> {
     pub(crate) changed: Mutex<HashSet<u32>>,
     /// The places of the connections to Tor relays (`Net::tor_place`).
     tor: Semaphore,
+    /// The times that the hosts of the `nip11` checks say.
+    offsets: Offsets,
     /// The comparisons of the alias test that open their two sockets now: one fewer than the sockets of the census on
     /// an address. As many as the sockets could each hold one and wait for the other without end.
     pub(crate) pairs: Semaphore,
@@ -207,6 +210,7 @@ impl<R> Net<R> {
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             tor: Semaphore::new(TOR_PARALLEL),
+            offsets: Offsets::default(),
             pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
         }
     }
@@ -233,6 +237,11 @@ impl<R> Net<R> {
             Network::Tor => self.tor.acquire().await.ok(),
             _ => None,
         }
+    }
+
+    /// How far the clock of this host is ahead, in seconds; `None`: not known (docs/spec/census.md#clock).
+    pub fn clock_offset_s(&self) -> Option<i64> {
+        self.offsets.seconds(self.clock.now())
     }
 
     /// The key of the write probe, when it is on.
@@ -1156,7 +1165,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     redirect = Some(status);
                     get = to;
                 }
-                Some(Ok(Step::Done(got))) => break (s, Ok(got)),
+                Some(Ok(Step::Done(got))) => {
+                    if let Some(said) = &got.date {
+                        let (now_ms, now) = (clock.now_ms(), self.net.clock.now());
+                        self.net.offsets.heard(url.host(), said, now_ms, now);
+                    }
+                    break (s, Ok(got));
+                }
                 Some(Err(e)) => break (s, Err(e)),
                 None => return none("its connection would wait for the next hour"),
             }

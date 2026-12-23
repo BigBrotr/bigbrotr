@@ -608,6 +608,7 @@ struct RoundWords {
     families: String,
     vantage: String,
     vantage_asn: Option<u32>,
+    clock_offset_s: Option<i64>,
 }
 
 /// The `rounds` row with the highest number, as the test reads it, with the words of each enum.
@@ -617,7 +618,7 @@ async fn newest_round(db: &TempDb) -> Option<StoredRound> {
         .query(
             "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started, \
                toUnixTimestamp64Milli(finished) AS finished, toString(canary) AS canary, toString(status) AS status, \
-               subjects, toString(families) AS families, vantage, vantage_asn \
+               subjects, toString(families) AS families, vantage, vantage_asn, clock_offset_s \
              FROM rounds WHERE round = (SELECT max(round) FROM rounds)",
         )
         .fetch_optional()
@@ -641,6 +642,7 @@ async fn newest_round(db: &TempDb) -> Option<StoredRound> {
             },
             vantage: r.vantage,
             vantage_asn: r.vantage_asn,
+            clock_offset_s: r.clock_offset_s,
         },
     })
 }

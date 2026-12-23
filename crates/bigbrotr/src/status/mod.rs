@@ -201,6 +201,7 @@ fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         last_check_ms: field(row, "last_check_ms"),
+        clock_offset_s: field(row, "clock_offset_s"),
         relays: field(row, "relays").unwrap_or_default(),
     }
 }

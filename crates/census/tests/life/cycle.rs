@@ -283,6 +283,7 @@ async fn epoch_tokens() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     for k in 0..3 {
         w.clock.set(T0 + k * SLICE_MS);

@@ -17,7 +17,7 @@ use std::time::Duration;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::pace::host_interval_s;
 use bigbrotr_core::refusal::Closed;
-use bigbrotr_core::sign::{Signer, Template};
+use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Reach};
@@ -133,7 +133,8 @@ impl Monitor {
         }
     }
 
-    /// Signs what `judged` gives. What fails is made by the next round: the table says what is signed.
+    /// Signs what `judged` gives, and nothing while the clock of this host is wrong. What fails is made by the next round:
+    /// the table says what is signed.
     pub(crate) async fn round<R: Resolve + Sync>(
         &self,
         net: &Net<R>,
@@ -142,6 +143,9 @@ impl Monitor {
         of: Installation,
         judged: Judged<'_>,
     ) {
+        if !may_sign(net.clock_offset_s()) {
+            return;
+        }
         let now_ms = clock.now_ms();
         let made = async {
             let registry = store.census_relays().await?.relays;

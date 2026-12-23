@@ -217,6 +217,9 @@ pub struct CensusStatus {
     pub heartbeat_age_s: u64,
     /// Null before the first check.
     pub last_check_ms: Option<i64>,
+    /// How far the clock of the host is ahead of the hosts that answer the census, in seconds
+    /// (docs/spec/census.md#clock). Null while it is not known.
+    pub clock_offset_s: Option<i64>,
     pub relays: CensusRelays,
 }
 

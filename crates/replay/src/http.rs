@@ -113,14 +113,80 @@ pub(crate) fn unavailable() -> Vec<u8> {
     answer(503, &[], b"")
 }
 
-pub(crate) fn document(doc: &serde_json::Value) -> Vec<u8> {
-    let headers = [
+/// `date_s`: the Unix seconds of its `Date`.
+pub(crate) fn document(doc: &serde_json::Value, date_s: Option<u64>) -> Vec<u8> {
+    let date = date_s.map(date);
+    let mut headers = vec![
         ("content-type", "application/nostr+json"),
         ("access-control-allow-origin", "*"),
     ];
+    headers.extend(date.as_deref().map(|date| ("date", date)));
     answer(200, &headers, doc.to_string().as_bytes())
+}
+
+/// `unix_s` as an HTTP date (RFC 9110, 5.6.7): `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn date(unix_s: u64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (days, s) = (unix_s / 86_400, unix_s % 86_400);
+    let weekday = WEEKDAYS[(days % 7) as usize];
+    let leap =
+        |year: u64| year.is_multiple_of(4) && !year.is_multiple_of(100) || year.is_multiple_of(400);
+    let (mut year, mut day) = (1970, days);
+    while day >= 365 + u64::from(leap(year)) {
+        day -= 365 + u64::from(leap(year));
+        year += 1;
+    }
+    let mut month = 0;
+    for (i, length) in [
+        31,
+        28 + u64::from(leap(year)),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        month = i;
+        if day < length {
+            break;
+        }
+        day -= length;
+    }
+    let (h, m, s) = (s / 3_600, s / 60 % 60, s % 60);
+    let (day, month) = (day + 1, MONTHS[month]);
+    format!("{weekday}, {day:02} {month} {year} {h:02}:{m:02}:{s:02} GMT")
 }
 
 pub(crate) fn redirect(location: &str) -> Vec<u8> {
     answer(302, &[("location", location)], b"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a date names its second, also on a leap day and at the ends of a year. Source of truth: the example of
+    // RFC 9110, 5.6.7, and `date -u -d @<n>`.
+    #[test]
+    fn http_date() {
+        for (unix_s, text) in [
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (784_111_777, "Sun, 06 Nov 1994 08:49:37 GMT"),
+            (1_709_164_800, "Thu, 29 Feb 2024 00:00:00 GMT"),
+            (1_798_761_599, "Thu, 31 Dec 2026 23:59:59 GMT"),
+        ] {
+            assert_eq!(date(unix_s), text);
+        }
+    }
 }

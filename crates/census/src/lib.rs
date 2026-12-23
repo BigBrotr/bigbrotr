@@ -8,7 +8,7 @@
 //! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the addresses up in the databases of the user; the
 //! document of `status census` is `status`, the lines of a relay that refuses `refusal`; the `bb_census_*` metrics are
 //! `metrics`; the NIP-66 events are built by `nip66`, and `own` signs and sends
-//! the own events. `installation` is the value that keeps two installations apart.
+//! the own events, while `offset` finds the clock of this host right. `installation` is the value that keeps two installations apart.
 
 pub mod alias;
 pub mod canary;
@@ -25,6 +25,7 @@ pub mod metrics;
 pub mod monitor;
 pub mod nip11;
 pub mod nip66;
+mod offset;
 pub mod own;
 pub mod places;
 pub mod probe;

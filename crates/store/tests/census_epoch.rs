@@ -133,6 +133,7 @@ fn round(subjects: u32) -> RoundRow {
         families: Some(Families::V4V6),
         vantage: "u0".to_owned(),
         vantage_asn: Some(64_496),
+        clock_offset_s: None,
     }
 }
 

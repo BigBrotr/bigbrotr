@@ -1944,6 +1944,7 @@ async fn round_subjects_unknown() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     round.send(row, |_| Health::Unknown).await.unwrap();
     db.census_writer()

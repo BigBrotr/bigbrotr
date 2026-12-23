@@ -155,7 +155,7 @@ const PROBES: [(&str, usize, Set); 11] = [
     }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
-    ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
+    ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v as i64)),
     ("SeenOnNoOtherHigh", 0, |i, v| {
         i.shares = BTreeMap::from([(7, Some(v))])
     }),
@@ -431,15 +431,15 @@ fn conditions_at_start_values() {
         ),
         (
             "ClockOffset",
-            |i| i.clock_offset_s = Some(0.101),
-            |i| i.clock_offset_s = Some(0.1),
-            "clock offset 101 ms",
+            |i| i.clock_offset_s = Some(61),
+            |i| i.clock_offset_s = Some(60),
+            "clock offset 61 s",
         ),
         (
             "ClockOffset",
-            |i| i.clock_offset_s = Some(-0.101),
-            |i| i.clock_offset_s = Some(-0.1),
-            "clock offset -101 ms",
+            |i| i.clock_offset_s = Some(-61),
+            |i| i.clock_offset_s = Some(-60),
+            "clock offset -61 s",
         ),
         (
             "SeenOnNoOtherHigh",

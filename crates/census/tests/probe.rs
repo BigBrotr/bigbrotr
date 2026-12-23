@@ -177,6 +177,7 @@ mod probe {
                     families: None,
                     vantage: String::new(),
                     vantage_asn: None,
+                    clock_offset_s: None,
                 };
                 round.send(row, |_| Health::Unknown).await.unwrap();
                 let mut epoch = sent.try_recv().unwrap();

@@ -358,7 +358,8 @@ impl Store {
             .query(
                 "SELECT round AS number, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, canary = 'ok' AS canary_ok, \
-                   status = 'unknown' AS unknown, subjects, toInt8(families) AS families_value, vantage, vantage_asn \
+                   status = 'unknown' AS unknown, subjects, toInt8(families) AS families_value, vantage, vantage_asn, \
+                   clock_offset_s \
                  FROM rounds ORDER BY round DESC LIMIT 1",
             )
             .fetch_optional()
@@ -532,6 +533,7 @@ struct RoundRecord {
     families_value: i8,
     vantage: String,
     vantage_asn: Option<u32>,
+    clock_offset_s: Option<i64>,
 }
 
 impl From<RoundRecord> for StoredRound {
@@ -554,6 +556,7 @@ impl From<RoundRecord> for StoredRound {
                 },
                 vantage: r.vantage,
                 vantage_asn: r.vantage_asn,
+                clock_offset_s: r.clock_offset_s,
             },
         }
     }

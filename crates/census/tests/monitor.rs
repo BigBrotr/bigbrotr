@@ -183,6 +183,7 @@ mod monitor {
                 families: None,
                 vantage: String::new(),
                 vantage_asn: None,
+                clock_offset_s: None,
             };
             round.send(row, |_| Health::Up).await.unwrap();
             let mut writer = self.db.census_writer().await;
