@@ -4,10 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod addresses;
+mod checks;
 mod fixture;
 mod names;
 mod presence;
 mod relays;
+#[path = "../../../bigbrotr/tests/common/schema.rs"]
+mod schema;
 mod versions;
 mod world;
 

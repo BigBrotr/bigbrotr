@@ -2095,25 +2095,26 @@ async fn checks_page() {
     assert_eq!(walked, seen);
 
     // hostile cursors: SQL in the key with the right hash, a key of another form, another relay's cursor
+    let open_t1 = format!("[{t1},\"open\",1,1,\"::ffff:192.0.2.9\"]");
     for c in [
         cursor_of(
             "wss://k.example",
-            &format!("[{t1},\"open' OR 1=1 --\",1,1]"),
+            &format!("[{t1},\"open' OR 1=1 --\",1,1,\"::\"]"),
+        ),
+        cursor_of(
+            "wss://k.example",
+            &format!("[{t1},\"open\",1,1,\"::') OR 1=1 --\"]"),
         ),
         cursor_of("wss://k.example", "[\"x\"]"),
-        cursor_of("wss://k.example/other", &format!("[{t1},\"open\",1,1]")),
+        cursor_of("wss://k.example/other", &open_t1),
     ] {
         let got = page(CheckFilter::default(), 2, Some(c.clone())).await;
         assert!(matches!(got, Err(LookupError::Cursor)), "{c}: {got:?}");
     }
-    assert!(!cursor_of("wss://k.example", &format!("[{t1},\"open\",1,1]")).is_empty());
     let got = page(
         CheckFilter::default(),
         2,
-        Some(cursor_of(
-            "wss://k.example",
-            &format!("[{t1},\"open\",1,1]"),
-        )),
+        Some(cursor_of("wss://k.example", &open_t1)),
     )
     .await;
     assert_eq!(

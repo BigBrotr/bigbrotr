@@ -15,6 +15,7 @@ use bigbrotr_core::retry;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
+use super::check;
 use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -57,7 +58,16 @@ pub(super) async fn relay(
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
-        Measured::read(&reads, &r, collect, vantage, host_active, now_ms).await?
+        Measured::read(
+            &reads,
+            &r,
+            url.port(),
+            collect,
+            vantage,
+            host_active,
+            now_ms,
+        )
+        .await?
     };
     Ok(RelayDoc {
         format: RelayFormat::V1,
@@ -152,7 +162,7 @@ impl Measured {
             })
             .map_err(rule)?,
             pace: None,
-            latest: latest(None, None),
+            latest: Latest::default(),
             tested_nips: Vec::new(),
             latency: latency(None, vantage),
             open_success: OpenSuccess {
@@ -170,6 +180,7 @@ impl Measured {
     async fn read(
         reads: &Reads<'_>,
         r: &Registered,
+        port: u16,
         collect: &Collect,
         vantage: Vantage,
         host_active: u64,
@@ -179,7 +190,7 @@ impl Measured {
         let facts = evidence::facts(reads, &Rows::Relay(r.id, r.host.0), now_ms)
             .await?
             .pop();
-        let (open, read) = evidence::latest(reads, key).await?;
+        let latest = check::latest(reads, key, port).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
         let lines = evidence::lines(reads, key, from, now_ms).await?;
@@ -205,10 +216,7 @@ impl Measured {
             },
             limited: Limited::try_from(judged.limited).map_err(rule)?,
             pace,
-            latest: latest(
-                open.map(|l| l.open_check()).transpose()?,
-                read.map(|l| l.read_check()).transpose()?,
-            ),
+            latest,
             tested_nips: evidence::tested_nips(facts.as_ref(), r.class),
             latency: latency(facts.as_ref(), vantage),
             open_success: judged.open_success,
@@ -221,23 +229,6 @@ fn rule(e: RuleError) -> LookupError {
     LookupError::Row {
         view: "checks",
         detail: e.to_string(),
-    }
-}
-
-fn latest(
-    open: Option<bigbrotr_core::doc::OpenCheck>,
-    read: Option<bigbrotr_core::doc::ReadCheck>,
-) -> Latest {
-    Latest {
-        open,
-        read,
-        write: None,
-        nip11: None,
-        ssl: None,
-        dns: None,
-        http: None,
-        net: None,
-        geo: None,
     }
 }
 

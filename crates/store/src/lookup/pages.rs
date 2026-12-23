@@ -2,6 +2,8 @@
 //! newest first. Each page reads the rows after its cursor from ClickHouse, in the order of its key, so a walk gives
 //! every row once whatever the size of the history.
 
+use std::net::Ipv6Addr;
+
 use bigbrotr_core::doc::{
     CheckItem, CheckType, ChecksDoc, ChecksFormat, SessionItem, SessionsDoc, SessionsFormat,
 };
@@ -10,7 +12,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use serde::{Deserialize, Serialize};
 
-use super::evidence::{LINE, Line};
+use super::check::{self, ADDRESS, Check};
 use super::registry::{self, Registered};
 use super::{Door, LookupError, Reads, cursor};
 use crate::census_reads::word;
@@ -69,11 +71,12 @@ fn window_fields(f: &mut cursor::Fields, since_ms: Option<u64>, until_ms: Option
     }
 }
 
-/// The key of a check row: `at`, then the type, the method and the monitor of the rows of one instant.
-type CheckKey = (i64, String, u8, u16);
+/// The key of a check row: `at`, then the type, the method, the monitor and the address of the rows of one instant (a
+/// new edition of the address database is looked up for every address of a host at once).
+type CheckKey = (i64, String, u8, u16, Ipv6Addr);
 
-/// The checks of the relay of `url`, of both writers: its own rows and those of its host (`relay` 0), with no `live`
-/// row (a bucket of collect's socket, never a check).
+/// The checks of the relay of `url`, of both writers: its own rows and those of its host (`relay` 0), of them the `ssl`
+/// rows of the port of the URL, with no `live` row (a bucket of collect's socket, never a check).
 pub(super) async fn checks(
     door: Door<'_>,
     url: &RelayUrl,
@@ -92,7 +95,7 @@ pub(super) async fn checks(
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
         .transpose()?;
     // the type of a cursor is a word of the enum, never text of the client in the statement
-    if let Some((_, t, _, _)) = &after {
+    if let Some((_, t, ..)) = &after {
         word::<CheckType>(t, "read a cursor of checks").map_err(|_| LookupError::Cursor)?;
     }
     let reads = Reads::of(door).await?;
@@ -101,36 +104,47 @@ pub(super) async fn checks(
         None => " AND type != 'live'".to_owned(),
     };
     let after_sql = if after.is_some() {
-        " AND (at < fromUnixTimestamp64Milli(?) OR (at = fromUnixTimestamp64Milli(?) \
-           AND (toString(type), method, monitor) > (?, ?, ?)))"
+        format!(
+            " AND (at < fromUnixTimestamp64Milli(?) OR (at = fromUnixTimestamp64Milli(?) \
+               AND (toString(type), method, monitor, {ADDRESS}) > (?, ?, ?, toIPv6(?))))"
+        )
     } else {
-        ""
+        String::new()
     };
     let mut query = reads
-        .query(&format!(
-            "SELECT {LINE} FROM checks \
-             WHERE host = ? AND (relay = ? OR relay = 0){kind}{}{after_sql} \
-             ORDER BY at DESC, toString(type), method, monitor LIMIT ?",
+        .query(&check::select(&format!(
+            "WHERE host = ? AND (relay = ? OR relay = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
+             ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
             window("at", filter.since_ms, filter.until_ms)
-        ))
+        )))
         .bind(r.host.0)
-        .bind(r.id);
-    if let Some((at, t, method, monitor)) = &after {
-        query = query.bind(at).bind(at).bind(t).bind(method).bind(monitor);
+        .bind(r.id)
+        .bind(url.port());
+    if let Some((at, t, method, monitor, ip)) = &after {
+        query = query
+            .bind(at)
+            .bind(at)
+            .bind(t)
+            .bind(method)
+            .bind(monitor)
+            .bind(ip.to_string());
     }
-    let rows: Vec<Line> = query
+    let rows: Vec<Check> = query
         .bind(limit.saturating_add(1))
         .fetch_all()
         .await
         .map_err(ch_error("read a page of checks"))?;
-    let key = |l: &Line| (l.at_ms, l.kind.clone(), l.method, l.monitor);
+    let key = |c: &Check| -> CheckKey {
+        let ip = c.ip.map_or(Ipv6Addr::UNSPECIFIED, Ipv6Addr::from);
+        (c.at_ms, c.kind.clone(), c.method, c.monitor, ip)
+    };
     let next = (rows.len() > limit)
-        .then(|| rows.get(limit - 1).map(|l| cursor::next(key(l), &hash)))
+        .then(|| rows.get(limit - 1).map(|c| cursor::next(key(c), &hash)))
         .flatten();
     let items: Vec<CheckItem> = rows
         .iter()
         .take(limit)
-        .map(Line::item)
+        .map(Check::item)
         .collect::<Result<_, _>>()?;
     Ok(ChecksDoc {
         format: ChecksFormat::V1,

@@ -3510,12 +3510,28 @@ fn v05_check_fields() {
     );
     let value: Value = serde_json::from_str(&latest).unwrap();
     assert_eq!(valid("Latest", &value), Vec::<String>::new());
+    // The facts of an address and of a certificate that are not stored yet are null, never false or 0.
+    let mut unknown = value.clone();
+    for path in [
+        "/net/asn",
+        "/net/as_org",
+        "/net/prefix",
+        "/net/edge",
+        "/ssl/verify",
+        "/ssl/not_after_ms",
+        "/ssl/issuer",
+    ] {
+        *unknown.pointer_mut(path).unwrap() = Value::Null;
+    }
+    let read: bigbrotr_core::doc::Latest = serde_json::from_value(unknown.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), unknown);
+    assert_eq!(valid("Latest", &unknown), Vec::<String>::new());
     // The relay document with these entries reads too, and the probe off gives `write` null.
     let mut relay: Value = serde_json::from_str(&golden("relay")).unwrap();
     relay["latest"] = value.clone();
     assert!(round_trip("relay", &relay.to_string()).is_ok());
     for (path, bad) in [
-        ("/net/edge", Value::Null),
+        ("/net/edge", json!("cloudflare")),
         ("/net/asn", json!(-1)),
         ("/geo/country", json!(49)),
         ("/write/retained/probe_slot", json!("w")),

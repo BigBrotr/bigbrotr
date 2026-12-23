@@ -8,6 +8,7 @@
 
 mod addresses;
 mod candidates;
+mod check;
 pub(crate) mod cursor;
 mod door;
 mod event;
