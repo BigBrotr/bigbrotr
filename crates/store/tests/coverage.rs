@@ -1660,7 +1660,7 @@ impl Record {
             _ => None,
         };
         let coordinate = d.map(|d| format!("{}:{}:{d}", event.kind, hex::encode(event.author)));
-        (event.kind != 5 && values("e").any(|id| id == hex::encode(event.id)))
+        (![5, 62].contains(&event.kind) && values("e").any(|id| id == hex::encode(event.id)))
             || (event.created_at <= request.created_at
                 && values("a").any(|text| coordinate.as_deref() == Some(text)))
     }
@@ -1739,9 +1739,9 @@ async fn write_relays(db: &TempDb) {
 // request that it names and that the relay held then: the `e` targets, the versions of an `a` coordinate at or before
 // the request, and the events of the author of a kind 62 that names the relay, an alias address of it or `ALL_RELAYS`.
 // Not an event of another author, one that the relay first gave with or after the request, one that it had lost before
-// it, one of a restricted kind, nor a kind 5 by an `e` tag. Read as the SQL user `collect`, with its real grants. Source
-// of truth: `Record::targets`, a second computation over the same events from docs/spec/data.md#current-state and
-// #presence, and the list by hand.
+// it, one of a restricted kind, nor a kind 5 or a kind 62 by an `e` tag. Read as the SQL user `collect`, with its real
+// grants. Source of truth: `Record::targets`, a second computation over the same events from
+// docs/spec/data.md#current-state and #presence and from NIP-62, and the list by hand.
 #[tokio::test]
 async fn deletion_targets_due() {
     let db = TempDb::new().await;
@@ -1750,8 +1750,8 @@ async fn deletion_targets_due() {
     let q = FROM + H / 2;
     let bad = hex::encode(event_id(1)).to_uppercase();
 
-    // Ann's kind 5 names 1 to 13 and the event 20 of Bob, and tags that are no id.
-    let mut names: Vec<Vec<String>> = (1..=13).chain([20, 21, 1_000_014]).map(e).collect();
+    // Ann's kind 5 names 1 to 13, 15 and the event 20 of Bob, and tags that are no id.
+    let mut names: Vec<Vec<String>> = (1..=13).chain([15, 20, 21, 1_000_014]).map(e).collect();
     names.extend([
         tag("e", ""),
         tag("e", &bad),
@@ -1774,10 +1774,17 @@ async fn deletion_targets_due() {
     r.fact(6, ALIAS, FROM - DAY, Fact::Seen("live", 0));
     r.event(7, ANN, 1, WROTE, vec![]);
     r.fact(7, ASKED, FROM - DAY, Fact::Seen("neg", 0));
-    // 8 and 9: restricted kinds. 10: a kind 5, which no request deletes.
+    // 8 and 9: restricted kinds. 10 and 15: a kind 5 and a kind 62 (for another relay), which no kind 5 deletes.
     r.held(8, ANN, 4, WROTE, vec![]);
     r.held(9, ANN, 1059, WROTE, vec![]);
     r.held(10, ANN, 5, WROTE, vec![]);
+    r.held(
+        15,
+        ANN,
+        62,
+        WROTE,
+        vec![tag("relay", "wss://other.example")],
+    );
     // 11: an `e` tag has no time cut. 12: a kind of no class. 13: not stored.
     r.held(11, ANN, 1, ASKS + 5, vec![]);
     r.held(12, ANN, 65_000, WROTE, vec![]);

@@ -69,14 +69,14 @@ struct Addresses {
 
 /// The events that the requests of the first parameter name and that the relay held at their first sighting there.
 ///
-/// Each read is by a key: a request by the kinds 5 and 62 in the months of `asked`; an `e` target through `id_index` and
-/// the whole key of `events`, with the author of the request; the versions of an `a` target by the kind and the author;
-/// the events of the author of a kind 62 through `by_author`; the sightings and the transitions of a target by
-/// `(created_at, id)`. `requests` and `targets` are arrays, so that the engine reads each once: it runs a subquery with a
-/// name again at each use. `marks` and the last two conditions of `HAVING` are the removal in force of docs/spec/data.md#presence at the
-/// first sighting `at` of the request: of two marks at one time, a sighting is after a removal and a removal after a
-/// `back`. The statement needs about 12 MB for each thread, and is not faster with one for each core of a host of 28
-/// (measured: 1 M events, 10 M sightings), so it takes 4.
+/// Each read is by a key: a request by the kinds 5 and 62 in the months of `asked`; an `e` target through `id_index`
+/// and the whole key of `events`, with the author of the request; the versions of an `a` target by the kind and the
+/// author; the events of the author of a kind 62 through `by_author`; the sightings and the transitions of a target by
+/// `(created_at, id)`. `requests` and `targets` are arrays, so that the engine reads each once: it runs a subquery with
+/// a name again at each use. `marks` and the last two conditions of `HAVING` are the removal in force of
+/// docs/spec/data.md#presence at the first sighting `at` of the request: of two marks at one time, a sighting is after
+/// a removal and a removal after a `back`. The statement needs about 12 MB for each thread, and is not faster with one
+/// for each core of a host of 28 (measured: 1 M events, 10 M sightings), so it takes 4.
 const TARGETS: &str = "
 WITH
   ? AS asked,
@@ -103,7 +103,7 @@ WITH
     FROM by_id AS n
     INNER JOIN (SELECT DISTINCT id8, kind, created_at FROM id_index WHERE id8 IN (SELECT id8 FROM by_id)) AS i
             ON i.id8 = n.id8
-    WHERE i.kind != 5),
+    WHERE i.kind NOT IN (5, 62)),
   by_coordinate AS (
     SELECT DISTINCT r.1 AS author, r.2 AS until, r.3 AS at, arrayJoin(r.6) AS coordinate,
            toUInt16OrNull(substringIndex(coordinate, ':', 1)) AS kind
@@ -168,9 +168,9 @@ impl Store {
     ///
     /// Only events of the author of the request: the event of an `e` tag, the versions of an `a` coordinate at or
     /// before the request, and, for a kind 62 that names an address of the relay or `ALL_RELAYS`, the events of the
-    /// author at or before it. No kind 5 by an `e` tag: a deletion of a deletion has no effect
-    /// (docs/spec/data.md#current-state). No kind of the restricted set, which no sample asks
-    /// (docs/spec/collect.md#restricted, rule 1).
+    /// author at or before it. No kind 5 and no kind 62 by an `e` tag: a kind 5 has no effect on a deletion
+    /// (docs/spec/data.md#current-state) nor on a request to vanish (NIP-62). No kind of the restricted set, which no
+    /// sample asks (docs/spec/collect.md#restricted, rule 1).
     ///
     /// The requests are found by their insert day (the skip index `ins_mm` of `sightings`), so a span costs the
     /// sightings of its days, and a caller gives the time since its last read, not 1970. The rest is read by key
