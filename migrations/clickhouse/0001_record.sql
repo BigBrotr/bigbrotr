@@ -283,7 +283,9 @@ CREATE TABLE IF NOT EXISTS imports (
   events    UInt64 COMMENT 'Events written.' CODEC(LZ4),
   sightings UInt64 COMMENT 'Sightings written.' CODEC(LZ4),
   not_verifiable UInt64 COMMENT 'lean and meta rows imported as the source states them: no id or signature check.' CODEC(LZ4),
-  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4)
+  rejected  UInt64 COMMENT 'Rows that failed admission, written to rejects/.' CODEC(LZ4),
+  meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL]
+    COMMENT 'Kinds of which the run stored an event at the level meta, written before the first one; NULL in it: not known.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 

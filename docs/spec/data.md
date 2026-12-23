@@ -700,7 +700,8 @@ CREATE TABLE bigbrotr.imports (
   events    UInt64 CODEC(LZ4),
   sightings UInt64 CODEC(LZ4),
   not_verifiable UInt64 CODEC(LZ4),        -- lean and meta rows imported as the source states them (no id or signature check)
-  rejected  UInt64 CODEC(LZ4)              -- rows that failed admission, written to rejects/
+  rejected  UInt64 CODEC(LZ4),             -- rows that failed admission, written to rejects/
+  meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL] CODEC(LZ4) -- kinds of which the run stored an event at meta; NULL in it: not known
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
