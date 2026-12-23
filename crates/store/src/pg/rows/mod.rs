@@ -26,6 +26,7 @@ pub mod migration_announce;
 pub mod open_epoch;
 pub mod own_events;
 pub mod part_snapshot;
+pub mod rank_run;
 pub mod registry;
 pub mod relay_state;
 pub mod relay_status;

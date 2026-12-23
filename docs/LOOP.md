@@ -39,16 +39,17 @@ A `model=` on a line is the model and effort to pass to that agent
 | Line | Action |
 |---|---|
 | PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
-| PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, the open box, or "pr-tests red: <jobs>" (the hosted tests of the crates it touches failed) |
-| PR, step `train`, `wait`, `check`, `owner` or `blocked` | Nothing (`check`: its hosted tests run, at most 20 minutes; `blocked` by "spec conflict": the `replan PR` line acts) |
+| PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, the open box, or "pr-tests red: <jobs>" |
+| `join #A #B` | One `implementer` joins them (`DECISIONS.md`); no other `fix` for them; an agent at work on one ends first |
+| PR, step `train`, `wait`, `check`, `owner` or `blocked` | Nothing (`check`: hosted tests run; `blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
-| `replan ...` | Start the `planner` with the line: a "Plan restructure" draft PR |
+| `replan ...` | Start the `planner` with the line: a "Plan restructure" PR |
 | `replan PR #P #N <- Spec conflict: ...` | Start the `planner` with the line: a plan PR with the erratum or the `DECISIONS.md` row if the reason holds, and a `Spec answer:` comment on P |
 | `ci #N` | Start the `sweeper` with target `ci`, issue N and the word `CI:` |
 | `soak #N` | Start the `sweeper` with target `soak`, issue N and the word `Soak:` |
 | `sweep T #N` | Start the `sweeper` with target T, issue N and the word `Sweep T:` |
-| `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | Dead worker: `gh issue edit N --remove-assignee @me` at once; the next implementer goes on with its pushed branch |
+| `FLIGHT ... stale`; `FLIGHT ... assigned` on a session's first turn; an implementer ended with no PR | `gh issue edit N --remove-assignee @me`; the next implementer goes on with its branch |
 | `fixes`, `OWNER`, `blocked`, `held`, `parked`, `LOOSE`, `dry`, `inversion`, `later`, `lint`, `lanes` | Nothing |
 
 Your judgement: the reason you give a fix, and the first

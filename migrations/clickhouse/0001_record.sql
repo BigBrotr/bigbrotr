@@ -919,6 +919,226 @@ CREATE TABLE IF NOT EXISTS relay_list_stats (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first two have ins in the key, so a
+-- step again writes the same row; the four month tables have the partition of their month, which a run replaces whole.
+
+-- Events by the time between their first and last local live arrival on distinct relays within 7 days, once per event
+CREATE TABLE IF NOT EXISTS arrival_spread (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind  UInt16 COMMENT 'Event kind.',
+  kb    UInt8  COMMENT 'Band of the relays with a live arrival within the 7 days, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more).',
+  b     Int8   COMMENT 'Bucket of the spread: 0 under 1 ms; i: 2^(i-1) <= spread < 2^i ms.',
+  ins   UInt16 COMMENT 'Insert day of the step: 8 days after the first live arrival.',
+  n     UInt64 COMMENT 'Events of the bucket.'
+) ENGINE = ReplacingMergeTree ORDER BY (month, kind, kb, b, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- What a relay did when a spot check asked it for an id by id
+CREATE TABLE IF NOT EXISTS id_checks (
+  relay UInt32 COMMENT 'The canonical relay.',
+  month UInt32 COMMENT 'Month of asked_at, YYYYMM.',
+  claim Enum8('known' = 1, 'announced' = 2, 'elsewhere' = 3, 'deleted_target' = 4) COMMENT 'Why the id was asked.',
+  ins   UInt16 COMMENT 'Insert day.',
+  served        UInt64 COMMENT 'Ids that the relay gave.',
+  not_served    UInt64 COMMENT 'Ids that it did not give.',
+  not_checkable UInt64 COMMENT 'Ids with no answer that says either.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, claim, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The targets of a deletion request that a relay held before the request reached it, by what it did after
+CREATE TABLE IF NOT EXISTS deletion_compliance (
+  month UInt32 COMMENT 'Month of created_at of the target, YYYYMM.',
+  relay UInt32 COMMENT 'The canonical relay.',
+  kind  UInt16 COMMENT 'Kind of the target.',
+  told  UInt64 COMMENT 'Targets that the relay held before it had the request.',
+  still_served    UInt64 COMMENT 'Of them, those that it served to a later spot check.',
+  still_announced UInt64 COMMENT 'Of them, those that a later audit found in its NIP-77 set.',
+  removed         UInt64 COMMENT 'Of them, those that it no longer has; the rest of told is unknown.',
+  as_of UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- Events whose copy is gone from every relay that was seen holding them. No restricted kind
+CREATE TABLE IF NOT EXISTS no_holder_left (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind  UInt16 COMMENT 'Event kind.',
+  events      UInt64 COMMENT 'Events with at least one holder.',
+  not_audited UInt64 COMMENT 'Of them, those with a holder that no ok audit covered after its first sighting: unknown.',
+  caused      UInt64 COMMENT 'Of them, those with a holder whose copy is gone for a stated cause.',
+  none_left   UInt64 COMMENT 'Of them, those gone from every holder, each audited, with the cause unexplained.',
+  as_of UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, kind)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The events that a relay was expected to hold, and those missing on it
+CREATE TABLE IF NOT EXISTS selective_absence (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  relay UInt32 COMMENT 'The canonical relay.',
+  kind  UInt16 COMMENT 'Event kind.',
+  expected UInt64 COMMENT 'Events that the relay was expected to hold.',
+  refused_or_never UInt64 COMMENT 'Of them, those that it never served.',
+  removed  UInt64 COMMENT 'Of them, those that it served before and an audit found gone, with the cause unexplained.',
+  audited  UInt64 COMMENT 'Of them, those inside an ok audit of the relay: the denominator of removed.',
+  as_of UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, kind)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The same per author, for the cells with 20 expected events or more on 5 days or more. Written once per month, after
+-- its last slice, because the days of two slices do not add
+CREATE TABLE IF NOT EXISTS selective_absence_author (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  relay UInt32 COMMENT 'The canonical relay.',
+  author FixedString(32) COMMENT 'The author.',
+  kind  UInt16 COMMENT 'Event kind.',
+  expected UInt64 COMMENT 'Events of the author that the relay was expected to hold.',
+  days     UInt16 COMMENT 'Distinct created_at days of the expected events.',
+  refused_or_never UInt64 COMMENT 'Of the expected events, those that it never served.',
+  removed  UInt64 COMMENT 'Of the expected events, those that it served before and an audit found gone, with the cause unexplained.',
+  audited  UInt64 COMMENT 'Of the expected events, those inside an ok audit of the relay: the denominator of removed.',
+  as_of UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, author, kind)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The working table of the month step of the two above, made new at each run: no fsync, and no view reads it
+CREATE TABLE IF NOT EXISTS absence_pairs (
+  relay UInt32 COMMENT 'The canonical relay.',
+  author FixedString(32) COMMENT 'The author.',
+  kind  UInt16 COMMENT 'Event kind.',
+  created_at UInt64 COMMENT 'created_at of the event.',
+  id    FixedString(32) COMMENT 'Event id.',
+  class Enum8('present' = 1, 'refused_or_never' = 2, 'removed' = 3, 'out' = 4) COMMENT 'What the relay did with the event; out: not expected.',
+  audited UInt8 COMMENT '1: inside an ok audit of the relay.'
+) ENGINE = MergeTree ORDER BY (relay, author, kind)
+SETTINGS storage_policy = 'derived';
+
+-- The graph tables of v0.10 (docs/spec/statistics.md#v010): the follow history, the mutes, the counts per key and the
+-- ranking. follow_span and mutes are built again whole after each step of current and swapped in.
+
+-- One row per (kind 3 version, followed key), and one for the version itself. The key order reads the followers of a key
+CREATE TABLE IF NOT EXISTS follow_span (
+  author     FixedString(32) COMMENT 'The author of the list.',
+  target     FixedString(32) COMMENT 'A followed key; 32 zero bytes: the row of the version itself.',
+  t_from     UInt64 COMMENT 'created_at of the version.',
+  t_to       UInt64 COMMENT 'created_at of the next competing version of the author; 18446744073709551615: none.',
+  list       FixedString(32) COMMENT 'Id of the version.',
+  ins        UInt16 COMMENT 'Insert day of the version.',
+  tags_known UInt8  COMMENT '0: the version is stored at meta, so its follows are not known.'
+) ENGINE = MergeTree ORDER BY (target, author, t_from)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The public p tags of each current kind 10000 list
+CREATE TABLE IF NOT EXISTS mutes (
+  dst FixedString(32) COMMENT 'The muted key.',
+  src FixedString(32) COMMENT 'The author of the mute list.'
+) ENGINE = MergeTree ORDER BY (dst, src)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- What the author document and the NIP-85 assertions count per key: one row per key and insert day
+CREATE TABLE IF NOT EXISTS author_counts (
+  pubkey         FixedString(32) COMMENT 'The key.',
+  ins            UInt16 COMMENT 'Insert day.',
+  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, kind 1059 left out; 18446744073709551615: none.',
+  posts          UInt64 COMMENT 'New kind 1 events of the key that are no reply.',
+  replies        UInt64 COMMENT 'New kind 1 events of the key that are a reply.',
+  reactions_recd UInt64 COMMENT 'New kind 7 events of other authors whose last p tag is the key.',
+  reports_recd   UInt64 COMMENT 'New kind 1984 events of other authors that name the key.',
+  reports_sent   UInt64 COMMENT 'New kind 1984 events of the key.'
+) ENGINE = ReplacingMergeTree ORDER BY (pubkey, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- One row per computation of the ranking, kept for ever: never truncated, never built again. run comes from the
+-- PostgreSQL sequence rank_run
+CREATE TABLE IF NOT EXISTS rank_runs (
+  run          UInt32 COMMENT 'Number of the run; a larger one is newer.',
+  as_of        UInt16 COMMENT 'The cut of the graph: an insert day.',
+  started      DateTime64(3) COMMENT 'Start of the computation.',
+  ended        DateTime64(3) COMMENT 'Its end; the latest replaces the others.',
+  seeds        Array(FixedString(32)) COMMENT 'The seed keys, in byte order, none twice.',
+  seeds_hash   FixedString(32) COMMENT 'SHA-256 of the seeds one after the other.',
+  algorithm    UInt16 COMMENT '1: docs/spec/statistics.md#rank.',
+  nodes        UInt32 COMMENT 'Keys of an edge and the seeds.',
+  listed       UInt32 COMMENT 'Nodes whose follow list at the cut has known tags.',
+  dangling     UInt32 COMMENT 'Nodes that follow nobody.',
+  edges        UInt64 COMMENT 'Follows at the cut.',
+  aged_lists   UInt32 COMMENT 'Listed nodes whose list is older than 365 days at the cut.',
+  passes       UInt16 COMMENT 'Passes of the computation.',
+  l1           Float64 COMMENT 'Change of the scores in the last pass.',
+  converged    UInt8 COMMENT '0: the run stopped at its limit of passes and has no row in rank.',
+  floor        UInt32 COMMENT 'Keys with a score above 1 / nodes.',
+  max_score    Float64 COMMENT 'The largest score.',
+  service_key  FixedString(32) COMMENT 'NIP-85 service key of the run; 32 zero bytes: publication is off.'
+) ENGINE = ReplacingMergeTree(ended) ORDER BY run
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The keys of the two newest converged runs, one partition each
+CREATE TABLE IF NOT EXISTS rank (
+  run            UInt32 COMMENT 'The run (rank_runs).',
+  pubkey         FixedString(32) COMMENT 'The key.',
+  node           UInt32 COMMENT 'Place of the key in byte order, from 0.',
+  score          Float64 COMMENT 'Score of the key; the scores of a run sum to 1.',
+  rank           UInt8 COMMENT 'The scaled rank, 0 to 100.',
+  position       UInt32 COMMENT '1: the largest score; equal scores by key.',
+  followers      UInt32 COMMENT 'Followers in the graph of the run.',
+  first_ca       UInt64 COMMENT 'The columns of author_counts at the cut; 18446744073709551615: no event.',
+  posts          UInt64 COMMENT 'Notes that are no reply.',
+  replies        UInt64 COMMENT 'Replies.',
+  reactions_recd UInt64 COMMENT 'Reactions of other authors.',
+  reports_recd   UInt64 COMMENT 'Reports by other authors.',
+  reports_sent   UInt64 COMMENT 'Reports of the key.'
+) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- The zap tables of v0.10 (docs/spec/statistics.md#zap-month): the amounts that kind 9735 receipts state. A receipt is
+-- a claim of its publisher: nothing here is verified.
+
+-- The first receipt of each invoice, so that an invoice counts once. No view reads it
+CREATE TABLE IF NOT EXISTS zap_invoice (
+  h         FixedString(32) COMMENT 'SHA-256 of the bolt11 string in lower case.',
+  first     SimpleAggregateFunction(min, Tuple(UInt64, FixedString(32))) COMMENT 'created_at and id of the first receipt.',
+  first_ins SimpleAggregateFunction(min, UInt16) COMMENT 'The first insert day of a receipt of the invoice.'
+) ENGINE = AggregatingMergeTree ORDER BY h
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS zap_month (
+  month       UInt32 COMMENT 'Month of created_at of the receipt, YYYYMM.',
+  target_type Enum8('p' = 1, 'e' = 2, 'P' = 3) COMMENT 'What target is: the receiver, the zapped event or the stated sender.',
+  target      FixedString(32) COMMENT 'The key or the event id.',
+  ins         UInt16 COMMENT 'Insert day.',
+  receipts    UInt64 COMMENT 'Receipts that count: valid, not repeated, and in no class below.',
+  msat        UInt64 COMMENT 'The sum of their amounts.',
+  amounts     Array(UInt64) COMMENT 'Their amounts, for the median.',
+  invalid     UInt64 COMMENT 'Receipts with no valid amount or with a request that does not match.',
+  repeated    UInt64 COMMENT 'Receipts of an invoice that counted before.',
+  implausible UInt64 COMMENT 'Receipts above 1,000,000 sats.',
+  self_n      UInt64 COMMENT 'Receipts whose stated sender is the receiver.',
+  self_msat   UInt64 COMMENT 'The sum of their amounts.',
+  recv_n      UInt64 COMMENT 'Receipts that the receiver signed.',
+  recv_msat   UInt64 COMMENT 'The sum of their amounts.'
+) ENGINE = ReplacingMergeTree ORDER BY (month, target_type, target, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS zap_signer_month (
+  month    UInt32 COMMENT 'Month of created_at of the receipt, YYYYMM.',
+  signer   FixedString(32) COMMENT 'The key that signed the receipts.',
+  ins      UInt16 COMMENT 'Insert day.',
+  receipts UInt64 COMMENT 'Receipts of the signer that count.'
+) ENGINE = ReplacingMergeTree ORDER BY (month, signer, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
@@ -1346,15 +1566,16 @@ SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch,
 FROM bigbrotr.derived_state AS d FINAL
 COMMENT 'Freshness of each derived table and the relay map version it was built with.';
 
--- The statistics views of v0.4: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
+-- The statistics views: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
 -- the documents. A table with ins in its key is summed over it up to as_of, the checkpoint of its job: the rows of a
 -- step are in the table before the checkpoint names their day. A monthly table is summed over its slices and has the
 -- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted: a
 -- table takes a new relay map at its rebuild, which counts its pairs again, and two sums of the old map never add up
 -- to one of the new.
 -- A month of a table is the number YYYYMM. toDateOrZero(toString(month * 100 + 1)) never fails, and the engine takes a
--- filter on it to the key and the partition, which it does not do for a multiIf. The monthly tables hold 0 for every
--- month before 2020, which that expression gives as 1970-01-01, and no time from 2040 on: it has no end.
+-- filter on it to the partition of a monthly table, which it does not do for a multiIf; it takes neither to the key.
+-- The monthly tables hold 0 for every month before 2020, which that expression gives as 1970-01-01, and no time from
+-- 2040 on: it has no end.
 
 -- The relays that collect read, per month of created_at, for the denominators of the counts by month
 -- (docs/spec/statistics.md#coverage): Store::denominators gives those of one month at any cut, this view those of each
@@ -1810,6 +2031,308 @@ LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            GROUP BY a.url) AS r ON r.url = w.url
 SETTINGS join_use_nulls = 0
 COMMENT 'Which relays each author declared for writes (NIP-65), from when to when: one row per relay of each stored kind 10002, and one for the list.';
+
+-- v0.8: what relays give and keep.
+
+CREATE OR REPLACE VIEW bb.arrival_spread (
+  month   Date           COMMENT 'Month of created_at, UTC, as its first day.',
+  kind    UInt16         COMMENT 'Event kind.',
+  k_band  UInt8          COMMENT 'Band of the relays with a live arrival, by its lower bound: 2, 3 (3-4), 5 (5-9), 10 (10-19), 20 (20-49), 50 (50 and more). The spread grows with it: never add two bands.',
+  from_ms UInt64         COMMENT 'Start of the bucket of the spread, included, milliseconds.',
+  to_ms   UInt64         COMMENT 'End of the bucket, excluded.',
+  events  UInt64         COMMENT 'Events of the bucket.',
+  as_of   Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'arrival_spread') AS done
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, t.kind AS kind, t.kb AS k_band,
+       intDiv(to_ms, 2) AS from_ms, bitShiftLeft(toUInt64(1), t.b) AS to_ms,   -- b = 0: from 0 to 1
+       sum(t.n) AS events, toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.arrival_spread AS t FINAL
+WHERE t.ins <= done
+GROUP BY t.month, t.kind, t.kb, t.b
+COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
+
+-- An answer is of one address, so the answers of two addresses add: the relay is that of the loaded map.
+CREATE OR REPLACE VIEW bb.id_checks (
+  relay                        String            COMMENT 'The canonical relay (relay map).',
+  month                        Date              COMMENT 'Month in which the ids were asked, UTC, as its first day.',
+  announced_served             UInt64            COMMENT 'Ids that the relay listed in its NIP-77 set and gave.',
+  announced_not_served         UInt64            COMMENT 'Ids that it listed and did not give.',
+  announced_not_checkable      UInt64            COMMENT 'Ids that it listed, with no answer that says either.',
+  announced_not_served_share   Nullable(Float64) COMMENT 'announced_not_served over announced_served + announced_not_served, 0 to 1; NULL when both are 0.',
+  claimed_absent_served        UInt64            COMMENT 'Ids that its set or its answers left out, and that it gave when asked by id.',
+  claimed_absent_not_served    UInt64            COMMENT 'Ids left out that it did not give: the expected outcome.',
+  claimed_absent_not_checkable UInt64            COMMENT 'Ids left out, with no answer that says either.',
+  claimed_absent_served_share  Nullable(Float64) COMMENT 'claimed_absent_served over claimed_absent_served + claimed_absent_not_served, 0 to 1; NULL when both are 0.',
+  as_of                        Nullable(Date)    COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'id_checks') AS done
+SELECT r.url AS relay, toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       sumIf(t.served, t.claim = 'announced') AS announced_served,
+       sumIf(t.not_served, t.claim = 'announced') AS announced_not_served,
+       sumIf(t.not_checkable, t.claim = 'announced') AS announced_not_checkable,
+       announced_not_served / nullIf(announced_served + announced_not_served, 0) AS announced_not_served_share,
+       sumIf(t.served, t.claim != 'announced') AS claimed_absent_served,
+       sumIf(t.not_served, t.claim != 'announced') AS claimed_absent_not_served,
+       sumIf(t.not_checkable, t.claim != 'announced') AS claimed_absent_not_checkable,
+       claimed_absent_served / nullIf(claimed_absent_served + claimed_absent_not_served, 0) AS claimed_absent_served_share,
+       toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.id_checks AS t FINAL
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
+        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay)
+WHERE t.ins <= done AND t.claim != 'deleted_target'
+GROUP BY r.url, t.month
+COMMENT 'What a relay did with the ids that spot checks asked it, per month: two rates that never add, because the two claims select different ids. The ids of a deletion request are in bb.deletion_compliance.';
+
+-- The monthly tables: each view reads the newest run of a month.
+
+CREATE OR REPLACE VIEW bb.deletion_compliance (
+  month           Date           COMMENT 'Month of created_at of the target, UTC, as its first day; 1970-01-01: every month before 2020.',
+  relay           String         COMMENT 'The canonical relay, by the relay map of the run.',
+  kind            UInt16         COMMENT 'Kind of the target.',
+  told            UInt64         COMMENT 'Targets that the relay held before the deletion request reached it: the denominator of the four below, which add up to it.',
+  still_served    UInt64         COMMENT 'Targets that it served to a spot check after the request.',
+  still_announced UInt64         COMMENT 'Targets that an audit after the request found in its NIP-77 set.',
+  removed         UInt64         COMMENT 'Targets that it no longer has.',
+  unknown         UInt64         COMMENT 'The rest of told: no check and no audit after the request says what the relay did. Every target of a restricted kind is here.',
+  as_of           Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       r.url AS relay, t.kind AS kind, sum(t.told) AS told, sum(t.still_served) AS still_served,
+       sum(t.still_announced) AS still_announced, sum(t.removed) AS removed,
+       toUInt64(told - still_served - still_announced - removed) AS unknown, toDate(any(t.as_of)) AS as_of
+FROM bigbrotr.deletion_compliance AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
+GROUP BY t.month, r.url, t.kind
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here.';
+
+CREATE OR REPLACE VIEW bb.no_holder_left (
+  month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
+  kind        UInt16         COMMENT 'Event kind.',
+  events      UInt64         COMMENT 'Events that at least one relay was seen holding: the denominator of the three below.',
+  none_left   UInt64         COMMENT 'Events that no holder still has, each holder audited, with no known cause for the loss.',
+  caused      UInt64         COMMENT 'Events that a holder lost for a cause: its retention, a newer version, a deletion request or the expiration.',
+  not_audited UInt64         COMMENT 'Events with a holder that no audit covered: unknown.',
+  as_of       Nullable(Date) COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       t.kind AS kind, sum(t.events) AS events, sum(t.none_left) AS none_left, sum(t.caused) AS caused,
+       sum(t.not_audited) AS not_audited, toDate(any(t.as_of)) AS as_of
+FROM bigbrotr.no_holder_left AS t
+WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.no_holder_left GROUP BY month)
+GROUP BY t.month, t.kind
+COMMENT 'Events that no audited holder still has, per month and kind. A relay that this installation does not read may still have them.';
+
+CREATE OR REPLACE VIEW bb.selective_absence (
+  month            Date              COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
+  relay            String            COMMENT 'The canonical relay, by the relay map of the run.',
+  kind             UInt16            COMMENT 'Event kind.',
+  expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
+  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       r.url AS relay, t.kind AS kind, sum(t.expected) AS expected, sum(t.refused_or_never) AS refused_or_never,
+       sum(t.removed) AS removed, sum(t.audited) AS audited,
+       (refused_or_never + removed) / nullIf(expected, 0) AS missing_share, toDate(any(t.as_of)) AS as_of
+FROM bigbrotr.selective_absence AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence GROUP BY month)
+GROUP BY t.month, r.url, t.kind
+COMMENT 'Events that a relay was expected to hold and does not, per month and kind. It does not say why: the client may not have sent them, the relay may admit writes per author, or a removal can have a cause that no event records.';
+
+CREATE OR REPLACE VIEW bb.selective_absence_author (
+  month            Date              COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
+  relay            String            COMMENT 'The canonical relay, by the relay map of the run.',
+  author           String            COMMENT 'Public key of the author, lower-case hex.',
+  kind             UInt16            COMMENT 'Event kind.',
+  expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
+  days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
+  refused_or_never UInt64            COMMENT 'Expected events that it never served.',
+  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
+) AS
+-- one row per key, never summed: the days of two slices do not add
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       r.url AS relay, lower(hex(t.author)) AS author, t.kind AS kind, t.expected AS expected, t.days AS days,
+       t.refused_or_never AS refused_or_never, t.removed AS removed, t.audited AS audited,
+       (t.refused_or_never + t.removed) / nullIf(t.expected, 0) AS missing_share, toDate(t.as_of) AS as_of
+FROM bigbrotr.selective_absence_author AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence_author GROUP BY month)
+COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
+
+-- v0.10: the graph.
+
+CREATE OR REPLACE VIEW bb.follow_span (
+  followed   Nullable(String) COMMENT 'The followed key, lower-case hex; NULL: the row of the list itself, one per list, also of an empty one.',
+  follower   String           COMMENT 'The author of the list, lower-case hex.',
+  t_from     UInt64           COMMENT 'created_at of the list, Unix seconds.',
+  t_to       Nullable(UInt64) COMMENT 'created_at of the next list of the follower; NULL: this is the newest.',
+  list_id    String           COMMENT 'Id of the list, a kind 3 event, lower-case hex.',
+  insert_day Date             COMMENT 'The UTC day the list entered.',
+  tags_known Bool             COMMENT 'false: the list is stored at meta, so its follows are not known.',
+  as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
+) AS
+SELECT nullIf(lower(hex(t.target)), repeat('0', 64)) AS followed, lower(hex(t.author)) AS follower,
+       t.t_from AS t_from, nullIf(t.t_to, 18446744073709551615) AS t_to, lower(hex(t.list)) AS list_id,
+       toDate(t.ins) AS insert_day, toBool(t.tags_known) AS tags_known,
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'follow_span') AS as_of
+FROM bigbrotr.follow_span AS t
+COMMENT 'Which list of an author named which key, and from when to when. Only the lists that this installation stored: the follows before a list that it missed hold longer here. A row with t_to = t_from never held.';
+
+CREATE OR REPLACE VIEW bb.mutes (
+  muted String         COMMENT 'The muted key, lower-case hex.',
+  muter String         COMMENT 'The author of the mute list, lower-case hex.',
+  as_of Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
+) AS
+SELECT lower(hex(t.dst)) AS muted, lower(hex(t.src)) AS muter,
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'mutes') AS as_of
+FROM bigbrotr.mutes AS t
+COMMENT 'The keys that the current public mute list of an author names (kind 10000). The encrypted part of a list is never read.';
+
+CREATE OR REPLACE VIEW bb.author_counts (
+  pubkey           String           COMMENT 'The key, lower-case hex.',
+  notes            UInt64           COMMENT 'Kind 1 events of the key, the replies too.',
+  replies          UInt64           COMMENT 'Of them, the replies: an e tag whose marker is not mention.',
+  reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
+  reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
+  reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, kind 1059 left out; NULL when none is stored.',
+  as_of            Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_counts') AS done
+SELECT lower(hex(t.pubkey)) AS pubkey, sum(t.posts + t.replies) AS notes, sum(t.replies) AS replies,
+       sum(t.reactions_recd) AS reactions_recd, sum(t.reports_recd) AS reports_recd,
+       sum(t.reports_sent) AS reports_sent, nullIf(min(t.first_ca), 18446744073709551615) AS first_created_at,
+       toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.author_counts AS t FINAL
+WHERE t.ins <= done
+GROUP BY t.pubkey
+COMMENT 'What the record counts for each key: its notes and replies, the reactions and reports of others, its reports. A kind stored at meta counts only in first_created_at.';
+
+CREATE OR REPLACE VIEW bb.rank_runs (
+  run         UInt32           COMMENT 'Number of the run; a larger one is newer.',
+  as_of       Nullable(Date)   COMMENT 'The cut of the graph: the last insert day in it, UTC.',
+  started     DateTime64(3)    COMMENT 'Start of the computation, UTC milliseconds.',
+  ended       DateTime64(3)    COMMENT 'End of the computation, UTC milliseconds.',
+  seeds       Array(String)    COMMENT 'The keys that the ranking starts from, lower-case hex, in order.',
+  seeds_hash  String           COMMENT 'SHA-256 of the seeds one after the other as bytes, lower-case hex.',
+  algorithm   UInt16           COMMENT 'Version of the computation.',
+  nodes       UInt32           COMMENT 'Keys in the graph: each key of a follow, and the seeds.',
+  listed      UInt32           COMMENT 'Keys with a follow list whose follows are known.',
+  dangling    UInt32           COMMENT 'Keys that follow nobody.',
+  edges       UInt64           COMMENT 'Follows in the graph.',
+  aged_lists  UInt32           COMMENT 'Follow lists older than 365 days at the cut.',
+  passes      UInt16           COMMENT 'Passes of the computation.',
+  l1          Float64          COMMENT 'Change of the scores in the last pass.',
+  converged   Bool             COMMENT 'false: the run stopped at its limit of passes and ranked no key.',
+  floor       UInt32           COMMENT 'Keys with a score above 1 / nodes.',
+  max_score   Float64          COMMENT 'The largest score.',
+  service_key Nullable(String) COMMENT 'NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off.'
+) AS
+SELECT t.run AS run, toDate(t.as_of) AS as_of, t.started AS started, t.ended AS ended,
+       arrayMap(s -> lower(hex(s)), t.seeds) AS seeds, lower(hex(t.seeds_hash)) AS seeds_hash,
+       t.algorithm AS algorithm, t.nodes AS nodes, t.listed AS listed, t.dangling AS dangling, t.edges AS edges,
+       t.aged_lists AS aged_lists, t.passes AS passes, t.l1 AS l1, toBool(t.converged) AS converged,
+       t.floor AS floor, t.max_score AS max_score, nullIf(lower(hex(t.service_key)), repeat('0', 64)) AS service_key
+FROM bigbrotr.rank_runs AS t FINAL
+COMMENT 'Every computation of the ranking, with its seeds, its cut and its graph, also those that did not converge. A rank is an opinion of its seeds: cite both with it.';
+
+CREATE OR REPLACE VIEW bb.rank (
+  pubkey           String           COMMENT 'The key, lower-case hex.',
+  position         UInt32           COMMENT 'Place of the key by its score, from 1; equal scores by key.',
+  rank             UInt8            COMMENT 'The scaled rank: 100 the closest key to the seeds, 0 no closer than a key picked at random.',
+  score            Float64          COMMENT 'Score of the key; the scores of a run sum to 1.',
+  followers        UInt32           COMMENT 'Followers of the key in the graph of the run.',
+  notes            UInt64           COMMENT 'The next six are those of bb.author_counts at the cut: kind 1 events of the key, the replies too.',
+  replies          UInt64           COMMENT 'Of them, the replies.',
+  reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
+  reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
+  reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key; NULL when none is stored.',
+  run              UInt32           COMMENT 'The run, and with the columns after it what bb.rank_runs says of it.',
+  as_of            Nullable(Date)   COMMENT 'The cut of the graph and of the counts: the last insert day in them, UTC.',
+  started          DateTime64(3)    COMMENT 'Start of the computation, UTC milliseconds.',
+  ended            DateTime64(3)    COMMENT 'End of the computation, UTC milliseconds.',
+  seeds            Array(String)    COMMENT 'The keys whose opinion the rank is, lower-case hex, in order.',
+  seeds_hash       String           COMMENT 'SHA-256 of the seeds one after the other as bytes, lower-case hex.',
+  algorithm        UInt16           COMMENT 'Version of the computation.',
+  nodes            UInt32           COMMENT 'Keys in the graph.',
+  listed           UInt32           COMMENT 'Keys with a follow list whose follows are known.',
+  dangling         UInt32           COMMENT 'Keys that follow nobody.',
+  edges            UInt64           COMMENT 'Follows in the graph.',
+  aged_lists       UInt32           COMMENT 'Follow lists older than 365 days at the cut.',
+  passes           UInt16           COMMENT 'Passes of the computation.',
+  l1               Float64          COMMENT 'Change of the scores in the last pass.',
+  converged        Bool             COMMENT 'true: a run that did not converge ranks no key.',
+  floor            UInt32           COMMENT 'Keys with a score above 1 / nodes.',
+  max_score        Float64          COMMENT 'The largest score.',
+  service_key      Nullable(String) COMMENT 'NIP-85 service key that publishes the run, lower-case hex; NULL: publication was off.'
+) AS
+SELECT lower(hex(k.pubkey)) AS pubkey, k.position AS position, k.rank AS rank, k.score AS score,
+       k.followers AS followers, k.posts + k.replies AS notes, k.replies AS replies,
+       k.reactions_recd AS reactions_recd, k.reports_recd AS reports_recd, k.reports_sent AS reports_sent,
+       nullIf(k.first_ca, 18446744073709551615) AS first_created_at,
+       r.run AS run, r.as_of AS as_of, r.started AS started, r.ended AS ended, r.seeds AS seeds,
+       r.seeds_hash AS seeds_hash, r.algorithm AS algorithm, r.nodes AS nodes, r.listed AS listed,
+       r.dangling AS dangling, r.edges AS edges, r.aged_lists AS aged_lists, r.passes AS passes, r.l1 AS l1,
+       r.converged AS converged, r.floor AS floor, r.max_score AS max_score, r.service_key AS service_key
+FROM bigbrotr.rank AS k
+INNER JOIN bb.rank_runs AS r ON r.run = k.run
+-- the number alone, so that the read opens the one partition of the run
+WHERE k.run = (SELECT max(run) FROM bigbrotr.rank_runs FINAL WHERE converged = 1)
+COMMENT 'The keys of the newest run of the ranking that converged, from the point of view of its seeds. Every run: bb.rank_runs.';
+
+-- v0.10: the zap receipts.
+
+CREATE OR REPLACE VIEW bb.zap_month (
+  month                 Date             COMMENT 'Month of created_at of the receipts, UTC, as its first day.',
+  target_type           Enum8('p' = 1, 'e' = 2, 'P' = 3) COMMENT 'What target is: p the receiver, e the zapped event, P the stated sender. A receipt has a row under each that it names: never add two types.',
+  target                String           COMMENT 'The key or the event id, lower-case hex.',
+  receipts              UInt64           COMMENT 'Receipts that count: a valid amount, a request that matches, an invoice not seen before, and none of the classes below.',
+  msat                  UInt64           COMMENT 'The sum of the amounts that they state, millisatoshi.',
+  p50_msat              Nullable(UInt64) COMMENT 'Median of these amounts (nearest rank); NULL when no receipt counts.',
+  invalid               UInt64           COMMENT 'Receipts with no valid amount or with a request that does not match.',
+  repeated              UInt64           COMMENT 'Receipts of an invoice that counted before.',
+  implausible           UInt64           COMMENT 'Receipts above 1,000,000 sats.',
+  self_count            UInt64           COMMENT 'Receipts whose stated sender is the receiver.',
+  self_msat             UInt64           COMMENT 'The sum of their amounts, in no other sum.',
+  receiver_signed_count UInt64           COMMENT 'Receipts that the receiver signed.',
+  receiver_signed_msat  UInt64           COMMENT 'The sum of their amounts, in no other sum.',
+  as_of                 Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'zap_month') AS done
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
+       t.target_type AS target_type, lower(hex(t.target)) AS target, sum(t.receipts) AS receipts, sum(t.msat) AS msat,
+       if(sum(length(t.amounts)) = 0, NULL, quantileExactLowArray(0.5)(t.amounts)) AS p50_msat,
+       sum(t.invalid) AS invalid, sum(t.repeated) AS repeated, sum(t.implausible) AS implausible,
+       sum(t.self_n) AS self_count, sum(t.self_msat) AS self_msat, sum(t.recv_n) AS receiver_signed_count,
+       sum(t.recv_msat) AS receiver_signed_msat, toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.zap_month AS t FINAL
+WHERE t.ins <= done
+GROUP BY t.month, t.target_type, t.target
+COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.';
+
+CREATE OR REPLACE VIEW bb.zap_signer_month (
+  month    Date           COMMENT 'Month of created_at of the receipts, UTC, as its first day.',
+  signer   String         COMMENT 'The key that signed the receipts, lower-case hex.',
+  receipts UInt64         COMMENT 'Receipts of the signer that count, as in bb.zap_month.',
+  as_of    Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'zap_signer_month') AS done
+SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, lower(hex(t.signer)) AS signer,
+       sum(t.receipts) AS receipts, toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.zap_signer_month AS t FINAL
+WHERE t.ins <= done
+GROUP BY t.month, t.signer
+COMMENT 'The zap receipts that count, by the key that signed them: a few servers sign most of them, so read the share of the largest signers beside every sum of bb.zap_month.';
 
 -- Lookup views: parametric, each hits a key. The id, author and value parameters are hex.
 
@@ -2453,6 +2976,58 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What is the current relay list of each author, as signed?',
    'seconds: it reads the events of kind 10002; the relays are in bb.relay_list',
    'SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.current_relay_list'),
+  ('bb.arrival_spread', 'statistics', NULL,
+   'How far apart did the live arrivals of one event on several relays come?',
+   'ms: a few rows per month, kind and band',
+   'SELECT k_band, from_ms, to_ms, sum(events) AS events FROM bb.arrival_spread WHERE month = ''2026-11-01'' AND kind = 1 GROUP BY k_band, from_ms, to_ms ORDER BY k_band, from_ms'),
+  ('bb.id_checks', 'statistics', NULL,
+   'Does a relay give the ids that it lists, and those that it leaves out?',
+   'ms: a few rows per relay and month',
+   'SELECT relay, announced_not_served_share, announced_served + announced_not_served AS answers FROM bb.id_checks WHERE month = ''2026-11-01'' AND answers >= 20 ORDER BY announced_not_served_share DESC'),
+  ('bb.deletion_compliance', 'statistics', NULL,
+   'What did the relays that received a deletion request do with its targets?',
+   'ms: one row per month, relay and kind',
+   'SELECT relay, kind, told, still_served, still_announced, removed, unknown FROM bb.deletion_compliance WHERE month = ''2026-11-01'' ORDER BY told DESC'),
+  ('bb.no_holder_left', 'statistics', NULL,
+   'How many events does no audited holder still have?',
+   'ms: one row per month and kind',
+   'SELECT month, events, none_left, caused, not_audited FROM bb.no_holder_left WHERE kind = 1 ORDER BY month'),
+  ('bb.selective_absence', 'statistics', NULL,
+   'Which share of the events that a relay was expected to hold is missing on it?',
+   'ms: one row per month, relay and kind',
+   'SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE month = ''2026-11-01'' ORDER BY expected DESC'),
+  ('bb.selective_absence_author', 'statistics', NULL,
+   'Which authors miss most of their events on a relay?',
+   'ms: the authors with 20 expected events or more on a relay in a month',
+   'SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_absence_author WHERE month = ''2026-11-01'' AND missing_share >= 0.9 ORDER BY relay, author, kind'),
+  ('bb.follow_span', 'statistics', NULL,
+   'Who followed a key, and from when to when?',
+   'seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target',
+   'SELECT count() AS followers FROM bb.follow_span WHERE followed = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'' AND t_to IS NULL'),
+  ('bb.mutes', 'statistics', NULL,
+   'Who mutes a key in public?',
+   'ms: the public mutes of the current lists',
+   'SELECT count() AS muted_by FROM bb.mutes WHERE muted = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'''),
+  ('bb.author_counts', 'statistics', NULL,
+   'How many notes and replies did a key sign, and how many reactions and reports did it get?',
+   'seconds on a large record: a filter on a key reads every row; bigbrotr.author_counts is sorted by pubkey',
+   'SELECT notes, replies, reactions_recd, reports_recd, reports_sent, first_created_at, as_of FROM bb.author_counts WHERE pubkey = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'''),
+  ('bb.rank', 'statistics', NULL,
+   'Which keys are closest to the seeds of this installation?',
+   'under 1 s: one row per key of the newest converged run',
+   'SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE position <= 20 ORDER BY position'),
+  ('bb.rank_runs', 'statistics', NULL,
+   'From which seeds and which graph was each ranking computed, and did it converge?',
+   'ms: one row per run',
+   'SELECT run, as_of, length(seeds) AS seeds, nodes, edges, passes, converged FROM bb.rank_runs ORDER BY run DESC LIMIT 10'),
+  ('bb.zap_month', 'statistics', NULL,
+   'Which amounts do the zap receipts of a key or an event state? No amount is verified.',
+   'under 1 s: one row per month, type and target',
+   'SELECT target, receipts, msat, p50_msat FROM bb.zap_month WHERE month = ''2026-11-01'' AND target_type = ''p'' ORDER BY receipts DESC, target LIMIT 50'),
+  ('bb.zap_signer_month', 'statistics', NULL,
+   'Which servers signed the zap receipts of a month?',
+   'ms: one row per month and signer',
+   'SELECT signer, receipts FROM bb.zap_signer_month WHERE month = ''2026-11-01'' ORDER BY receipts DESC LIMIT 10'),
   ('bb.relay', 'scan', NULL,
    'Which relays does the registry hold, and in which state is each?',
    'ms: one row per relay address',
