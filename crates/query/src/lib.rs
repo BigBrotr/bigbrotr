@@ -3,6 +3,7 @@
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 mod author;
+mod coverage;
 pub mod cursor;
 pub mod denominator;
 mod doors;
@@ -32,6 +33,7 @@ use tokio::sync::Mutex;
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
 };
+pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};

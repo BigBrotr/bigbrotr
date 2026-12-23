@@ -2,11 +2,14 @@
 //! item>, <its id>], "f": <the filter hash>}`. The server keeps no state: the cursor binds a position to one filter,
 //! and the filter always comes from the request, so a cursor made by hand can move the position and nothing else.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::ProblemField;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::ReadError;
 use crate::filter::{Filter, invalid};
@@ -89,6 +92,37 @@ impl fmt::Display for Cursor {
         let json = serde_json::to_vec(&wire).unwrap_or_default();
         f.write_str(&b64url(&json))
     }
+}
+
+/// The filter of a list that is no `Filter`: each field that the caller gave, by name.
+pub(crate) type Fields = BTreeMap<&'static str, Value>;
+
+/// The JSON of a cursor of such a list, whose key is a `K`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Of<K> {
+    k: K,
+    f: String,
+}
+
+/// `next` after the item of key `k` on a page of `filter`.
+pub(crate) fn next<K: Serialize>(k: &K, filter: &Fields) -> String {
+    let f = hash(filter);
+    // strings, numbers and arrays of them: serde_json has no error to give for them
+    b64url(&serde_json::to_vec(&Of { k, f }).unwrap_or_default())
+}
+
+/// The key of `text`, a `next` of a page of `filter`; `400 cursor-filter-mismatch` for any other text.
+pub(crate) fn read<K: DeserializeOwned>(text: &str, filter: &Fields) -> Result<K, ReadError> {
+    let cursor = from_b64url(text).and_then(|json| serde_json::from_slice::<Of<K>>(&json).ok());
+    let cursor = cursor.filter(|c| c.f == hash(filter));
+    cursor.map(|c| c.k).ok_or(ReadError::CursorFilterMismatch)
+}
+
+/// The hash of `filter`, as `Filter::hash` makes its own.
+fn hash(filter: &Fields) -> String {
+    let json = serde_json::to_vec(filter).unwrap_or_default();
+    hex::encode(blake3::hash(&json).as_bytes().get(..8).unwrap_or_default())
 }
 
 /// 64 lower-case hex characters.

@@ -209,7 +209,12 @@ pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
 }
 
 /// `refused` for a read under the relay of `url`.
-fn of_relay(e: LookupError, url: &RelayUrl, budget: Budget, fix: Vec<String>) -> ReadError {
+pub(crate) fn of_relay(
+    e: LookupError,
+    url: &RelayUrl,
+    budget: Budget,
+    fix: Vec<String>,
+) -> ReadError {
     match e {
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),

@@ -115,7 +115,7 @@ async fn read<T>(
 }
 
 /// The month (YYYYMM) of the insert day `day`.
-fn month_of(day: u16) -> u32 {
+pub(crate) fn month_of(day: u16) -> u32 {
     let digits: String = date(day.into()).split('-').take(2).collect();
     digits.parse().unwrap_or(0)
 }
