@@ -8,6 +8,7 @@ use bigbrotr_jobs::stats::sql;
 
 use crate::authors::three_days;
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::run::sent;
 
 /// 2026-11, with the first second of it.
 pub(crate) const MONTH: u32 = 202_611;
@@ -240,27 +241,25 @@ async fn overlap_equals_pair_join() {
     assert_eq!(rig.read(OVERLAP).await, direct);
 }
 
-// Property: as `overlap_equals_pair_join`, for the slices. Source of truth: the same month in one slice, and the number
-// of the rows of one relay with itself, one per slice.
+// Property: as `overlap_equals_pair_join`, for the slices. Source of truth: the same month in one slice, and the statements
+// of the slices in `system.query_log`.
 #[tokio::test]
 async fn monthly_slices_exact() {
     let rig = Rig::new().await;
     mixed(&rig).await;
     relay_day(&rig).await;
-    let slices = "SELECT count() FROM overlap WHERE r1 = 1 AND r2 = 1";
     for table in ["overlap", "replication_month"] {
         let summed = format!("SELECT * EXCEPT n, sum(n) FROM {table} GROUP BY ALL ORDER BY ALL");
         run(&rig, table, MONTH, ONE).await.unwrap();
         let one = rig.read(&summed).await;
         assert!(one.len() > 10, "{table}: {one:?}");
-        if table == "overlap" {
-            assert_eq!(rig.read(slices).await, ["1"]);
-        }
-        run(&rig, table, MONTH, 1_000).await.unwrap();
+        // A slice of a month has 8 times fewer events than K.
+        run(&rig, table, MONTH, 8 * 1_000).await.unwrap();
         assert_eq!(rig.read(&summed).await, one, "{table}");
     }
-    let slices: u64 = rig.read(slices).await[0].parse().unwrap();
-    assert!(slices >= 5, "{slices} slices of 4,998 events");
+    // One and at least five for 4,998 events, for each table.
+    let slices = sent(&rig, "month_events", 12).await;
+    assert!(slices.len() >= 12, "{}", slices.len());
 }
 
 // Property: `overlap` covers the 1,000 relays with the most events of the month, and a tie goes to the lower id: the

@@ -1198,7 +1198,7 @@ CREATE TABLE IF NOT EXISTS month_events (
   created_at UInt64 COMMENT 'created_at of the event.',
   id         FixedString(32) COMMENT 'Event id.',
   kind       UInt16 COMMENT 'Event kind.',
-  pubkey     FixedString(32) COMMENT 'The author.',
+  pubkey     FixedString(32) COMMENT 'The author; 32 zero bytes: no body row.',
   size       UInt32 COMMENT 'Bytes of the content.',
   d          String COMMENT 'The d tag of an addressable event.',
   named      Array(FixedString(32)) COMMENT 'The keys in the p tags of a gift wrap.',

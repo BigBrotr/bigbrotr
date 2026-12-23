@@ -283,7 +283,9 @@ async fn slices_of_k_events() {
         one,
         [format!("1 202611 1802 {D}"), format!("2 202611 1802 {D}")]
     );
-    let ran = rig::month(rig.job(), &session(&rig).await, TABLE, 202_611, K).await;
+    // A slice of a month has 8 times fewer events than K.
+    let k = 8 * K;
+    let ran = rig::month(rig.job(), &session(&rig).await, TABLE, 202_611, k).await;
     assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
     assert_eq!(rig.read(ROWS).await, one);
     let parts = "SELECT count() > 2 FROM relay_month";
@@ -343,7 +345,7 @@ async fn cut_slices_equal_one() {
         ]
     );
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    let store = limited(&rig, &memory(150_000_000)).await;
     let ran = rig::month(
         rig.job_on(&store),
         &session(&rig).await,

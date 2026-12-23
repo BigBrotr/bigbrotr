@@ -48,6 +48,10 @@ const EVENTS: &str = "month_events";
 const BODIES: &str = "month_bodies";
 /// What the slices of a month count.
 const SLICED_BY: &[&str] = &[BODIES];
+/// A row of `month_events` is made of an event, its copies, about 5, and the facts that are joined to it, about 2.8 KB in
+/// all (measured on a month of the corpus): so a slice of a month has this many times fewer events than a slice of a day
+/// has rows (docs/spec/statistics.md#slices).
+const ROWS_OF_AN_EVENT: u64 = 8;
 /// The job lock of `month_events`.
 pub(super) const LOCK: &str = "month_events";
 /// Two tables of one run: the counts of one set of pairs, per kind and per author.
@@ -363,13 +367,13 @@ async fn due_since(
 struct Pass {
     /// The last insert day that they are read up to: the `as_of` of every table of the run.
     d: u16,
-    /// The parts of at most K events.
+    /// The parts of at most K ÷ `ROWS_OF_AN_EVENT` events.
     slices: Vec<Slice>,
 }
 
 /// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day that
 /// `Table::grows_in` holds, and puts it in place of the month before. It reads the events of the month once for all of
-/// them, one part of at most `k` events at a time. A table that fails holds back no other one; an error of the events
+/// them, one part of at most `k` rows at a time. A table that fails holds back no other one; an error of the events
 /// themselves is the error of the call.
 pub async fn run(
     job: Job<'_>,
@@ -468,13 +472,14 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     let copy = Sliced {
         target: Target::Working(BODIES),
         sql: sql::load(BODIES)?,
-        params: &[],
+        params: &[("d", d.into())],
         tables: &["events"],
-        days: (0, u16::MAX),
+        days: (0, d),
     };
     let of_month = seconds(month)?;
     let whole = Slice::new(*of_month.start(), *of_month.end());
     sliced(job, session, copy, whole).await?;
+    let k = (k / ROWS_OF_AN_EVENT).max(1);
     let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
     let pass = Pass {
         d,

@@ -186,7 +186,7 @@ async fn answered() -> Rig {
     rig
 }
 
-// Property: slices of seven events, which cut the days of an author, give the rows of one slice in each of the four
+// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in each of the four
 // tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one slice, whose cells
 // are counted by hand here, and which each table's own test compares with a direct query.
 #[tokio::test]
@@ -201,7 +201,7 @@ async fn slices_sum() {
     let told = "SELECT relay, sum(told), sum(still_served), sum(still_announced), sum(removed) FROM deletion_compliance GROUP BY relay ORDER BY relay";
     assert_eq!(rig.read(told).await, ["11 1 0 1 0", "12 1 0 0 1"]);
     for table in &TABLES[..3] {
-        run(&rig, table, MONTH, 7).await.unwrap();
+        run(&rig, table, MONTH, 8 * 7).await.unwrap();
     }
     assert_eq!(rows_of(&rig).await, one);
 }
@@ -228,7 +228,7 @@ async fn one_read_for_all() {
     };
     let mut months = Vec::new();
     for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
-        let ran = monthly::run(rig.job(), &session, &tables, month, 7)
+        let ran = monthly::run(rig.job(), &session, &tables, month, 8 * 7)
             .await
             .unwrap();
         assert!(ran.failed.is_empty() && ran.busy.is_empty(), "{ran:?}");

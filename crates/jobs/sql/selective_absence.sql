@@ -24,6 +24,8 @@ WITH
            if(reached, toString(copies.removed[place]), '') AS cause
     FROM month_events
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+      -- an event with no body has no author
+      AND pubkey != toFixedString('', 32)
       AND NOT restricted AND NOT superseded AND NOT deleted AND (expires = 0 OR expires >= toUnixTimestamp(cut)))
 SELECT p.r, p.author, p.kind, p.created_at, p.id,
        multiIf(p.givers - p.given < 3, 'out', NOT p.reached, 'refused_or_never',
