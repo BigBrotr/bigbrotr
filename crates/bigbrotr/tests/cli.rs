@@ -864,7 +864,7 @@ async fn exit_codes() {
 
 /// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
-/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
+/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 2) for work
 /// that another issue builds.
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
@@ -875,7 +875,7 @@ fn reads_its_arguments(args: &[&str]) {
         Some(kind) => assert!(
             matches!(
                 (kind, out.status.code()),
-                ("/docs/problems#unbuilt", Some(1))
+                ("/docs/problems#unbuilt", Some(2))
                     | (
                         "/docs/problems#engine-url" | "/docs/problems#config",
                         Some(2)
@@ -941,8 +941,8 @@ fn v03_tree() {
             "500",
             "--cursor",
             "abc",
-            "--candidates",
         ],
+        &["relay", "list", "--candidates", "--limit", "500", "--all"],
         &["relay", "list", "--aliases", "--sort", "events_30d"],
         &[
             "relay",
@@ -1040,7 +1040,8 @@ fn v03_tree() {
         &["event", id, "--at", "2027-05-14T09:41:12+02:00"],
         &["event", "npub1x"],
         &["key", "import", "identity"],
-        &["upgrade"],
+        &["upgrade", "--dry-run"],
+        &["upgrade", "--confirm=0.5.0"],
         &["upgrade", "0.5"],
         &["upgrade", "0.5.0", "--from", &file],
         &["rebuild"],
@@ -1171,16 +1172,29 @@ fn v04_tree() {
         "",
         "--sort created_at --limit 4 --cursor abc",
         "--sort arrived_ms --cursor abc",
-        "--sort arrived_ms --arrived-since now",
-        "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
-        "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
-        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
-        "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
         "--count",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
     }
+    for flags in [
+        "--sort arrived_ms --arrived-since now",
+        "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
+        "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
+        "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
+        "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        reads_its_arguments(&[&["query"][..], &flags].concat());
+    }
+    reads_its_arguments(
+        &"query --ids HEX --coordinates 30023:HEX:a --authors HEX --kinds 1,6 --kinds 7 --tag t=nostr --tag e= \
+          --since 30d --until 24h --relay wss://relay.example.com --sort created_at --limit 4"
+            .replace("HEX", hex)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+    );
+    reads_its_arguments(&["query", "--month", "2026-11", "--count"]);
 
     for line in [
         "author",
@@ -1217,6 +1231,9 @@ fn v04_tree() {
         "stats relay wss://relay.example.com --limit 3",
         "rank",
         "query",
+        "query --limit 2",
+        "query --month 2026-11 --since 2026-11-01",
+        "query --tag nostr",
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }
@@ -1225,17 +1242,29 @@ fn v04_tree() {
     for flags in [
         "--sort created",
         "--order arrival",
-        "--arrived-since now",
-        "--sort created_at --arrived-until 2026-11",
-        "--sort arrived_ms --arrived-until now",
-        "--sort arrived_ms --arrived-since 1795874591000",
-        "--sort arrived_ms --arrived-since 2026-11-31",
+        "--sort arrived_ms --arrived-since now",
         "--count --cursor abc",
         "--count --sort arrived_ms",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses(&[&["query", FILTER][..], &flags].concat(), "usage");
+    }
+    for (flags, field) in [
+        ("--arrived-since now", "arrived_since"),
+        ("--sort created_at --arrived-until 2026-11", "arrived_until"),
+        ("--sort arrived_ms --arrived-until now", "arrived_until"),
+        (
+            "--sort arrived_ms --arrived-since 1795874591000",
+            "arrived_since",
+        ),
+        (
+            "--sort arrived_ms --arrived-since 2026-11-31",
+            "arrived_since",
+        ),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query"][..], &flags].concat(), field);
     }
     for line in [
         "coverage --since 2026-12 --until 2026-11",
@@ -1251,7 +1280,6 @@ fn v04_tree() {
     ] {
         let walk = [
             "query",
-            FILTER,
             "--sort",
             "arrived_ms",
             "--arrived-since",
@@ -1417,7 +1445,7 @@ fn problem_on_stdout() {
             ][..],
             2,
         ),
-        (&["relay", "list", "--socket", "refused"], 1),
+        (&["relay", "list", "--socket", "refused"], 2),
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
@@ -1795,8 +1823,8 @@ fn v02_commands_print_their_flags() {
         "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
-        // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
-        assert_eq!(out.status.code(), Some(1), "{window}");
+        // The arguments are read; the work comes with the scheduler, so the command says so and exits 2.
+        assert_eq!(out.status.code(), Some(2), "{window}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
     }
@@ -2328,7 +2356,8 @@ async fn prune_reads_the_file() {
     let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(
-        text.contains("--confirm=5 does not name the kinds 4"),
+        text.contains("the confirmation of prune does not name the object")
+            && text.contains("prune --kinds 4 --to lean --confirm=4"),
         "{text}"
     );
     assert_eq!(forms(&db).await, dropped);

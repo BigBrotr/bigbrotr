@@ -127,6 +127,8 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::doc::Network;
+
     use super::*;
 
     // Property: a scrape lists the three v0.3 metrics of the census with a HELP line each, the relay counts with the
@@ -173,6 +175,7 @@ mod tests {
         let pair = |state, health, relays| RelayCount {
             state,
             health,
+            network: Network::Clearnet,
             relays,
         };
         let scrape = |registry: &Registry| {

@@ -1,28 +1,34 @@
 //! `bigbrotr.status.census/1` (docs/spec/census.md#reading, docs/spec/cli.md#status): the census loop, the registry
-//! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
-//! vantage and the canary: the v0.3 lines of `status census`. The lines of v0.5 (networks, the last 24 h, the write
-//! probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
-//! (`role_fields`), which the role keeps in its `role_status` row.
+//! counts by state, health and network, the addresses of the latest `open` of the `active` and the `dormant` relays,
+//! the vantage, the canary, over 24 h discovery, the life cycle and the write probe, and publication. And the fields
+//! of the census in `bigbrotr.status/1` (`role_fields`), which the role keeps in its `role_status` row.
 
-use std::time::SystemTime;
+use std::time::Duration;
 
-use bigbrotr_core::doc::{CensusRelays, Health, RelayState, Vantage};
+use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage};
 use bigbrotr_core::pace::OPEN_READ_S;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
-use bigbrotr_store::census::CensusStatus;
+use bigbrotr_store::census::day::{Life, Writes};
+use bigbrotr_store::census::{CensusStatus, Refused, RelayCount};
 use bigbrotr_store::lookup::{
     AddressCount, LimitedCount, LookupError, address_counts, limited_rounds,
 };
+use bigbrotr_store::pg::rows::own_events::Counts;
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::canary::{Pool, Pools};
+use crate::checks::system_time;
 use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
+
+const DAY: Duration = Duration::from_secs(86_400);
+/// The networks in the order of the document (docs/spec/census.md#networks).
+const NETWORKS: [Network; 4] = [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki];
 
 /// The distinct addresses of the newest census `open` of the `active` and of the `dormant` relays, the CDN addresses
 /// apart (`lookup::address_counts`).
@@ -32,7 +38,17 @@ pub struct Addresses {
     pub dormant: AddressCount,
 }
 
-/// What `status census` reads beside `Store::census_status`, which `health census` reads too, every few seconds.
+/// What the file of this installation turns on (docs/spec/config.md#census).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outward {
+    /// `[census] write_probe`.
+    pub probe: bool,
+    /// `[census.publish] enabled`.
+    pub publish: bool,
+}
+
+/// What `status census` reads beside `Store::census_status`, which `health census` reads too, every few seconds. The
+/// counts of 24 h are those from exactly 24 h before the read on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Beside {
     pub addresses: Addresses,
@@ -40,15 +56,23 @@ pub struct Beside {
     pub limited: LimitedCount,
     /// The canary pool at the end of the newest stored round, or now before the first.
     pub canary: Pool,
+    /// The median open of 24 h of the `active` and `dormant` relays of each of `NETWORKS`; `None`: no `ok` open.
+    pub open_p50: [Option<u32>; NETWORKS.len()],
+    pub life: Life,
+    /// `None` when the probe is off, also with rows of a time when it was on.
+    pub writes: Option<Writes>,
+    /// `None` when publication is off, also with events of a time when it was on.
+    pub own_events: Option<Counts>,
 }
 
-/// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state, then
-/// `checks`. `pools` are those of the census (`[census] canary`, the seed list of its release), so the pool is the one
-/// that its probe had.
+/// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state and by
+/// network, then `checks`, the state log and what `outward` has on. `pools` are those of the census (`[census]
+/// canary`, the seed list of its release), so the pool is the one that its probe had.
 pub async fn beside(
     store: &Store,
     s: &CensusStatus,
     pools: &mut Pools,
+    outward: Outward,
     as_of_ms: i64,
 ) -> Result<Beside, LookupError> {
     let registry = store.census_relays().await?.relays;
@@ -67,6 +91,21 @@ pub async fn beside(
     let canary = pools
         .at(store, &registry, of, ended.unwrap_or(as_of_ms))
         .await?;
+    let now = system_time(as_of_ms);
+    let since = now - DAY;
+    let sets = NETWORKS.map(|n| {
+        let of = registry.iter().filter(|r| Network::from(r.network) == n);
+        of.map(|r| r.id).collect::<Vec<RelayId>>()
+    });
+    let open_p50 = store.open_p50_since(&sets, since).await?;
+    let writes = match outward.probe {
+        true => Some(store.writes_since(since).await?),
+        false => None,
+    };
+    let own_events = match outward.publish {
+        true => Some(store.own_events(now).await?),
+        false => None,
+    };
     Ok(Beside {
         addresses: Addresses {
             active: counts.first().copied().unwrap_or_default(),
@@ -74,6 +113,11 @@ pub async fn beside(
         },
         limited,
         canary,
+        // One of each set.
+        open_p50: open_p50.try_into().unwrap_or_default(),
+        life: store.life_since(since).await?,
+        writes,
+        own_events,
     })
 }
 
@@ -88,15 +132,7 @@ pub async fn role_fields(
     now_ms: i64,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
     let registry = store.census_relays().await?;
-    let mut relays = CensusRelays {
-        up: 0,
-        flaky: 0,
-        down: 0,
-        unknown: 0,
-        refusing: 0,
-        addresses: 0,
-        addresses_cdn: 0,
-    };
+    let (mut up, mut flaky, mut down, mut unknown, mut refusing) = (0, 0, 0, 0, 0);
     let mut active: Vec<RelayId> = Vec::new();
     for r in registry
         .relays
@@ -104,13 +140,11 @@ pub async fn role_fields(
         .filter(|r| r.state == RelayState::Active)
     {
         let n = match r.health {
-            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => {
-                &mut relays.refusing
-            }
-            Health::Up => &mut relays.up,
-            Health::Flaky => &mut relays.flaky,
-            Health::Down => &mut relays.down,
-            Health::Unknown => &mut relays.unknown,
+            _ if r.refused_since.is_some_and(|t| refuses(unix_ms(t), now_ms)) => &mut refusing,
+            Health::Up => &mut up,
+            Health::Flaky => &mut flaky,
+            Health::Down => &mut down,
+            Health::Unknown => &mut unknown,
         };
         *n += 1;
         active.push(r.id);
@@ -120,8 +154,16 @@ pub async fn role_fields(
         .first()
         .copied()
         .unwrap_or_default();
-    relays.addresses = u32::try_from(on.addresses).unwrap_or(u32::MAX);
-    relays.addresses_cdn = u32::try_from(on.cdn).unwrap_or(u32::MAX);
+    let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
+    let relays = CensusRelays {
+        up: whole(up),
+        flaky: whole(flaky),
+        down: whole(down),
+        unknown: whole(unknown),
+        refusing: whole(refusing),
+        addresses: whole(on.addresses),
+        addresses_cdn: whole(on.cdn),
+    };
     Ok(Map::from_iter([
         ("last_check_ms".to_owned(), json!(last_check_ms)),
         ("relays".to_owned(), json!(relays)),
@@ -134,18 +176,21 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         addresses,
         limited,
         canary,
+        open_p50,
+        life,
+        writes,
+        own_events,
     } = beside;
-    let refusing = |(_, since): &&(Health, SystemTime)| refuses(unix_ms(*since), as_of_ms);
     let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
     // The words of a run of 7 days take the place of the health word (docs/spec/census.md#refusals).
-    let refusing_in = |state: RelayState, health: Health| {
-        let runs = s.refused.iter().filter(refusing);
-        match state {
-            RelayState::Active => count(runs.filter(|(h, _)| *h == health).count()),
-            _ => 0,
-        }
-    };
-    let refuse = s.refused.iter().filter(refusing).count();
+    let refusing: Vec<&Refused> = s
+        .refused
+        .iter()
+        .filter(|r| refuses(unix_ms(r.since), as_of_ms))
+        .collect();
+    let refusing_in =
+        |of: &dyn Fn(&Refused) -> bool| count(refusing.iter().filter(|r| of(r)).count());
+    let refuse = refusing.len();
     let sum = |alias: bool| {
         s.relays
             .iter()
@@ -180,11 +225,22 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
         },
         relays: s
             .relays
-            .iter()
-            .map(|c| StateHealth {
-                state: c.state,
-                health: c.health,
-                relays: c.relays.saturating_sub(refusing_in(c.state, c.health)),
+            .chunk_by(|a, b| (a.state, a.health) == (b.state, b.health))
+            .filter_map(|of| {
+                let RelayCount { state, health, .. } = *of.first()?;
+                let refusing = match state {
+                    RelayState::Active => refusing_in(&|r| r.health == health),
+                    _ => 0,
+                };
+                Some(StateHealth {
+                    state,
+                    health,
+                    relays: of
+                        .iter()
+                        .map(|c| c.relays)
+                        .sum::<u64>()
+                        .saturating_sub(refusing),
+                })
             })
             .filter(|c| c.relays > 0)
             .collect(),
@@ -201,6 +257,37 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
             addresses_cdn: addresses.dormant.cdn,
             refused: s.dormant_refused,
         },
+        networks: NETWORKS
+            .into_iter()
+            .zip(open_p50)
+            .filter_map(|(network, open_p50_ms)| {
+                let of = |state| {
+                    let of = s.relays.iter().filter(move |c| c.network == network);
+                    of.filter(move |c| c.state == state)
+                };
+                let relays = |state| of(state).map(|c| c.relays).sum::<u64>();
+                let active = |health| {
+                    let all = of(RelayState::Active).filter(|c| c.health == health);
+                    all.map(|c| c.relays)
+                        .sum::<u64>()
+                        .saturating_sub(refusing_in(&|r| {
+                            r.network == network && r.health == health
+                        }))
+                };
+                let dormant = relays(RelayState::Dormant);
+                let some = relays(RelayState::Active) + dormant + relays(RelayState::Blocked);
+                (some > 0).then(|| NetworkRelays {
+                    network,
+                    up: active(Health::Up),
+                    flaky: active(Health::Flaky),
+                    down: active(Health::Down),
+                    unknown: active(Health::Unknown),
+                    refusing: refusing_in(&|r| r.network == network),
+                    dormant,
+                    open_p50_ms: *open_p50_ms,
+                })
+            })
+            .collect(),
         vantage: Vantage {
             families: match newest.and_then(|r| r.row.families) {
                 None => Vec::new(),
@@ -221,6 +308,27 @@ pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatu
                 None => Vec::new(),
                 Some(_) => canary.now().iter().map(|u| u.as_str().to_owned()).collect(),
             },
+        },
+        last_24h: Last24h {
+            discovered: life.discovered,
+            validated: life.validated,
+            aliases_found: life.aliases_found,
+            went_down: life.went_down,
+            came_back: life.came_back,
+        },
+        probe: Probe {
+            on: writes.is_some(),
+            relays_24h: writes.map(|w| w.relays),
+            ok_24h: writes.map(|w| w.ok),
+            fail_24h: writes.map(|w| w.fail),
+            skip_24h: writes.map(|w| w.skip),
+            unknown_24h: writes.map(|w| w.unknown),
+        },
+        publish: Publish {
+            on: own_events.is_some(),
+            events: own_events.map(|c| c.events),
+            acknowledged: own_events.map(|c| c.acknowledged),
+            waiting: own_events.map(|c| c.waiting),
         },
     }
 }
@@ -274,9 +382,14 @@ pub struct CensusStatusDoc {
     pub relays: Vec<StateHealth>,
     pub active: Active,
     pub dormant: Dormant,
+    /// One item per network that has relays, aliases not counted: clearnet, tor, i2p, loki.
+    pub networks: Vec<NetworkRelays>,
     /// From the newest `rounds` row; empty families before the first.
     pub vantage: Vantage,
     pub checks: Checks,
+    pub last_24h: Last24h,
+    pub probe: Probe,
+    pub publish: Publish,
 }
 
 /// One `rounds` row.
@@ -341,6 +454,65 @@ pub struct Dormant {
     pub refused: u64,
 }
 
+/// The relays of one network. The first five are its `active` relays, each in one of them: a relay that refuses this
+/// installation is in `refusing`, whatever its health.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NetworkRelays {
+    pub network: Network,
+    pub up: u64,
+    pub flaky: u64,
+    pub down: u64,
+    pub unknown: u64,
+    pub refusing: u64,
+    pub dormant: u64,
+    /// The median time of the answered census `open` checks of its relays in the last 24 h, TCP connect to upgrade;
+    /// null when none was answered.
+    pub open_p50_ms: Option<u32>,
+}
+
+/// Discovery and the life cycle in the last 24 h.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Last24h {
+    /// The relays and the candidates first seen in them.
+    pub discovered: u64,
+    /// The relays that passed validation.
+    pub validated: u64,
+    /// The verdicts of an alias test or a re-test that made a relay an alias.
+    pub aliases_found: u64,
+    /// The changes of health to `down`: a relay that went down twice counts twice.
+    pub went_down: u64,
+    /// The changes of health from `down` to `up`.
+    pub came_back: u64,
+}
+
+/// The write probe (docs/spec/census.md#write-probe): `[census] write_probe`, and the writes of the last 24 h. Each
+/// count is null while it is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Probe {
+    pub on: bool,
+    /// The relays with a write.
+    pub relays_24h: Option<u64>,
+    /// The writes by the status of their row (docs/spec/census.md#check-result).
+    pub ok_24h: Option<u64>,
+    pub fail_24h: Option<u64>,
+    pub skip_24h: Option<u64>,
+    pub unknown_24h: Option<u64>,
+}
+
+/// The publication of NIP-66 events (docs/spec/nip66.md#own-events): `[census.publish] enabled`, and the events kept
+/// now, which are not those of a time: a newer event replaces the one of its address, and the event of a relay leaves
+/// 3 h after it was made. Each count is null while it is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Publish {
+    pub on: bool,
+    /// The events kept, one per address: a relay that is announced each hour counts once.
+    pub events: Option<u64>,
+    /// Their sends that a relay answered with `OK true`.
+    pub acknowledged: Option<u64>,
+    /// Their sends that wait for a first try or a retry.
+    pub waiting: Option<u64>,
+}
+
 /// The `checks` line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Checks {
@@ -361,7 +533,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use bigbrotr_core::url::{RelayUrl, canonical};
-    use bigbrotr_store::census::{Holder, RelayCount, StoredRound};
+    use bigbrotr_store::census::{Holder, StoredRound};
     use bigbrotr_store::writer::RoundRow;
 
     use super::*;
@@ -394,7 +566,13 @@ mod tests {
         let pair = |state, health, relays| RelayCount {
             state,
             health,
+            network: Network::Clearnet,
             relays,
+        };
+        let refused = |ms| Refused {
+            health: Health::Up,
+            network: Network::Clearnet,
+            since: at(ms),
         };
         CensusStatus {
             relays: vec![
@@ -403,10 +581,7 @@ mod tests {
                 pair(RelayState::Blocked, Health::Unknown, 2),
                 pair(RelayState::Dormant, Health::Down, 7),
             ],
-            refused: vec![
-                (Health::Up, at(T0 + 5 - WEEK)),
-                (Health::Up, at(T0 + 6 - WEEK)),
-            ],
+            refused: vec![refused(T0 + 5 - WEEK), refused(T0 + 6 - WEEK)],
             dormant_refused: 3,
             candidates_waiting: 11,
             candidates_expired: 13,
@@ -445,6 +620,7 @@ mod tests {
                 relays: 2,
             },
             canary: Pool::new(pool, SLICE_MS),
+            ..Beside::default()
         };
         let doc = document(
             &read(

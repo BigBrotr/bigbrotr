@@ -2,6 +2,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// 2026-12-01T10:00:00Z.
+const NOW_MS: i64 = 1_796_119_200_000;
+
 fn hex64(n: usize) -> String {
     format!("{n:064x}")
 }
@@ -15,7 +18,7 @@ fn last_byte(n: u8) -> [u8; 32] {
 
 /// The fields of a refused filter, with the status.
 fn refused(json: &Value) -> (u16, Vec<String>) {
-    match Filter::parse(json.to_string().as_bytes()) {
+    match Filter::parse(json.to_string().as_bytes(), NOW_MS) {
         Err(e @ ReadError::InvalidFilter { .. }) => {
             let problem = e.problem();
             (
@@ -28,7 +31,7 @@ fn refused(json: &Value) -> (u16, Vec<String>) {
 }
 
 fn parsed(json: &Value) -> Filter {
-    match Filter::parse(json.to_string().as_bytes()) {
+    match Filter::parse(json.to_string().as_bytes(), NOW_MS) {
         Ok(f) => f,
         Err(e) => panic!("{json} gave {e:?}"),
     }
@@ -49,16 +52,16 @@ fn limits() {
         let f = parsed(&json!({ field: ids(1_000) }));
         assert_eq!(f.ids.len() + f.authors.len(), 1_000);
     }
-    let addresses: Vec<String> = (0..1_001)
+    let coordinates: Vec<String> = (0..1_001)
         .map(|n| format!("30023:{}:{n}", hex64(1)))
         .collect();
     assert_eq!(
-        refused(&json!({ "addresses": addresses })),
-        (400, vec!["addresses".to_owned()])
+        refused(&json!({ "coordinates": coordinates })),
+        (400, vec!["coordinates".to_owned()])
     );
     assert_eq!(
-        parsed(&json!({ "addresses": addresses[..1_000] }))
-            .addresses
+        parsed(&json!({ "coordinates": coordinates[..1_000] }))
+            .coordinates
             .len(),
         1_000
     );
@@ -102,7 +105,7 @@ fn limits() {
     assert_eq!(parsed(&json!({ "limit": 500 })).limit, 500);
     assert_eq!(parsed(&json!({ "limit": 0 })).limit, 0);
     // the read of a page refuses it, not the parser: a count takes the same filter and has no page
-    let page = |limit: u16| parsed(&json!({ "limit": limit, "order": "arrival" }));
+    let page = |limit: u16| parsed(&json!({ "limit": limit, "sort": "arrived_ms" }));
     let problem = page(0).check().unwrap_err().problem();
     assert_eq!((problem.status, &*problem.errors[0].field), (400, "limit"));
     assert!(page(1).check().is_ok());
@@ -135,13 +138,13 @@ fn every_field_named() {
         "authors": [],
         "since": -5,
         "relay": "http://example.com",
-        "order": "random",
+        "sort": "random",
         "kinds": [70_000],
     }));
     assert_eq!(status, 400);
     assert_eq!(
         fields,
-        ["authors", "ids", "kinds", "order", "relay", "since"]
+        ["authors", "ids", "kinds", "relay", "since", "sort"]
     );
 
     let long = format!("#{}", "a".repeat(10_000));
@@ -170,7 +173,7 @@ fn every_field_named() {
             vec![("tags", "an unknown field; a tag is # and one letter")],
         ),
     ] {
-        match Filter::parse(body.as_bytes()) {
+        match Filter::parse(body.as_bytes(), NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
                 let got: Vec<(&str, &str)> = errors
                     .iter()
@@ -203,7 +206,7 @@ fn not_an_object() {
         b"\xff\xfe",
         b"{} {}",
     ] {
-        match Filter::parse(body) {
+        match Filter::parse(body, NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1, "{body:?}");
                 assert_eq!(errors[0].field, "", "{body:?}");
@@ -247,7 +250,7 @@ fn canonical_json() {
     assert_eq!(
         a.canonical(),
         format!(
-            r##"{{"#t":["bitcoin","nostr"],"authors":["{}","{}"],"kinds":[1,7],"order":"created","relay":"wss://relay.example.com"}}"##,
+            r##"{{"#t":["bitcoin","nostr"],"authors":["{}","{}"],"kinds":[1,7],"relay":"wss://relay.example.com","sort":"created_at"}}"##,
             hex64(1),
             hex64(2)
         )
@@ -261,25 +264,25 @@ fn canonical_json() {
         }
     );
 
-    // the page size is no part of the filter, the order is
-    let page = |limit: u16, order: &str| {
+    // the page size is no part of the filter, the sort is
+    let page = |limit: u16, sort: &str| {
         parsed(
             &json!({ "kinds": [1, 7], "authors": [hex64(1), hex64(2)], "#t": ["bitcoin", "nostr"],
-            "relay": "wss://relay.example.com", "limit": limit, "order": order }),
+            "relay": "wss://relay.example.com", "limit": limit, "sort": sort }),
         )
     };
-    assert_eq!(a.hash(), page(500, "created").hash());
-    assert_eq!(a.canonical(), page(0, "created").canonical());
-    assert_ne!(a.hash(), page(20, "arrival").hash());
+    assert_eq!(a.hash(), page(500, "created_at").hash());
+    assert_eq!(a.canonical(), page(0, "created_at").canonical());
+    assert_ne!(a.hash(), page(20, "arrived_ms").hash());
 
     let addr = parsed(
-        &json!({ "addresses": [format!("30023:{}:a:b", hex64(3))], "since": 5, "until": 9,
-        "search": "x", "order": "arrival" }),
+        &json!({ "coordinates": [format!("30023:{}:a:b", hex64(3))], "since": 5, "until": 9,
+        "search": "x", "sort": "arrived_ms" }),
     );
     assert_eq!(
         addr.canonical(),
         format!(
-            r#"{{"addresses":["30023:{}:a:b"],"order":"arrival","search":"x","since":5,"until":9}}"#,
+            r#"{{"coordinates":["30023:{}:a:b"],"search":"x","since":5,"sort":"arrived_ms","until":9}}"#,
             hex64(3)
         )
     );
@@ -287,4 +290,184 @@ fn canonical_json() {
         parsed(&serde_json::from_str(&addr.canonical()).unwrap_or_default()),
         addr
     );
+}
+
+// Property: the filter has the keys of the vocabulary, and an earlier key is refused as every unknown one; `month` is
+// short for the first and the last second of the month; each time value of docs/spec/api.md#time-values, as a string,
+// is the instant that the table says, and a number is that number of seconds. Source of truth: docs/spec/api.md
+// #query-encoding and #names, and `date -u -d <time> +%s` of GNU coreutils (2026-11-01T00:00:00Z is 1793491200,
+// 2026-11-30T23:59:59Z 1796083199, 2026-02-28T23:59:59Z 1772323199).
+#[test]
+fn keys_of_the_vocabulary() {
+    let coordinate = format!("30023:{}:a", hex64(3));
+    let f = parsed(&json!({ "coordinates": [coordinate], "sort": "arrived_ms" }));
+    assert_eq!(
+        f.canonical(),
+        format!(r#"{{"coordinates":["{coordinate}"],"sort":"arrived_ms"}}"#)
+    );
+    for (key, value) in [
+        ("addresses", json!([coordinate])),
+        ("order", json!("created")),
+        ("order", json!("created_at")),
+    ] {
+        let (status, fields) = refused(&json!({ key: value }));
+        assert_eq!((status, fields), (400, vec![key.to_owned()]));
+    }
+
+    let november = r#"{"since":1793491200,"sort":"created_at","until":1796083199}"#;
+    let month = parsed(&json!({ "month": "2026-11" }));
+    let days = parsed(&json!({ "since": "2026-11-01", "until": "2026-11-30" }));
+    let seconds = parsed(&json!({ "since": 1_793_491_200, "until": 1_796_083_199 }));
+    assert_eq!(month.canonical(), november);
+    assert_eq!((&month, month.hash()), (&days, seconds.hash()));
+    let short = parsed(&json!({ "month": "2026-02" }));
+    assert_eq!(short.until, Some(1_772_323_199));
+
+    // a list of names keeps the order of the request, each once
+    let named = parsed(&json!({ "ids": [hex64(2), hex64(1), hex64(2)],
+        "coordinates": [format!("10002:{}:", hex64(2)), format!("0:{}:", hex64(2)), format!("10002:{}:", hex64(2))] }));
+    let ids = [EventId(last_byte(2)), EventId(last_byte(1))];
+    let kinds: Vec<u16> = named.coordinates.iter().map(|c| c.kind.0).collect();
+    assert_eq!((&named.ids[..], &kinds[..]), (&ids[..], &[10_002, 0][..]));
+    let sorted = parsed(&json!({ "ids": [hex64(1), hex64(2)],
+        "coordinates": [format!("0:{}:", hex64(2)), format!("10002:{}:", hex64(2))] }));
+    assert_eq!(named.hash(), sorted.hash());
+
+    // a span goes back from the request
+    let span = parsed(&json!({ "since": "24h", "until": "1h" }));
+    assert_eq!(
+        (span.since, span.until),
+        (Some(1_796_032_800), Some(1_796_115_600))
+    );
+    let instant = parsed(&json!({ "since": "2026-11-30T23:59:59Z", "until": "1796083199" }));
+    assert_eq!(
+        (instant.since, instant.until),
+        (Some(1_796_083_199), Some(1_796_083_199))
+    );
+
+    for (json, fields) in [
+        // beside since or until, in any order of the keys, the short form asks twice
+        (json!({ "month": "2026-11", "since": 5 }), &["month"][..]),
+        (
+            json!({ "month": "2026-11", "until": "2026-12" }),
+            &["month"],
+        ),
+        (
+            json!({ "month": "2026-11", "since": "x" }),
+            &["month", "since"],
+        ),
+        (json!({ "month": "2026-13" }), &["month"]),
+        (json!({ "month": 202_611 }), &["month"]),
+        // an empty range is no page of no events
+        (json!({ "since": 10, "until": 9 }), &["since"]),
+        (json!({ "since": "1h", "until": "2h" }), &["since"]),
+        (json!({ "since": "2026-11-28T14:03:11.250Z" }), &["since"]),
+        (json!({ "since": "now" }), &["since"]),
+        (json!({ "since": 1.5, "until": [1] }), &["since", "until"]),
+    ] {
+        let (status, mut got) = refused(&json);
+        got.sort();
+        assert_eq!(
+            (status, &got[..]),
+            (
+                400,
+                &fields.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>()[..]
+            ),
+            "{json}"
+        );
+    }
+    assert!(parsed(&json!({ "since": 9, "until": 9 })).since.is_some());
+}
+
+// Property: a bound of the arrival is an instant of the clock in milliseconds, a second, a day and a month as the end
+// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk and ends none. The hash takes a span and
+// `now` as written, so it is the same at each request, and every other form as its instant. A range that no request can
+// read is refused by `parse`; one that a span moves against a date is judged with the window of its page. Source of
+// truth: docs/spec/api.md#time-values and #pagination ("one window"), with the epoch seconds computed by hand.
+#[test]
+fn bounds_of_the_arrival() {
+    let arrival = |fields: Value| {
+        let mut json = json!({ "sort": "arrived_ms" });
+        for (k, v) in fields.as_object().unwrap() {
+            json[k] = v.clone();
+        }
+        json
+    };
+    for (value, first, last) in [
+        (json!(1_795_874_591), 1_795_874_591_000, 1_795_874_591_999),
+        (
+            json!("2026-11-28T14:03:11.250Z"),
+            1_795_874_591_250,
+            1_795_874_591_250,
+        ),
+        (json!("2026-11-30"), 1_795_996_800_000, 1_796_083_199_999),
+        (json!("2026-11"), 1_793_491_200_000, 1_796_083_199_999),
+    ] {
+        let f = parsed(&arrival(
+            json!({ "arrived_since": value, "arrived_until": value }),
+        ));
+        assert_eq!(
+            (f.arrived_since, f.arrived_until),
+            (Some(first), Some(last)),
+            "{value}"
+        );
+        assert!(f.written.is_empty() && f.check().is_ok(), "{value}");
+    }
+
+    let at =
+        |now_ms: i64, json: &Value| Filter::parse(json.to_string().as_bytes(), now_ms).unwrap();
+    for written in [
+        json!({ "since": "24h", "kinds": [1] }),
+        arrival(json!({ "arrived_since": "now", "arrived_until": "2026-12-31" })),
+        arrival(json!({ "arrived_since": "30d", "arrived_until": "1h" })),
+    ] {
+        let (one, later) = (at(NOW_MS, &written), at(NOW_MS + 3_600_000, &written));
+        assert_ne!(one.written, BTreeMap::new());
+        assert_eq!(
+            (one.canonical(), one.hash()),
+            (later.canonical(), later.hash())
+        );
+    }
+    let hour = at(NOW_MS, &json!({ "since": "1h" }));
+    let canonical = serde_json::from_str(&hour.canonical()).unwrap();
+    assert_eq!(at(NOW_MS, &canonical), hour);
+    assert_eq!(
+        hour.since,
+        Some(u64::try_from(NOW_MS / 1000).unwrap() - 3_600)
+    );
+    let instant = at(NOW_MS, &json!({ "since": hour.since }));
+    assert_ne!(instant.hash(), hour.hash());
+
+    let field = |name: &str| (400, vec![name.to_owned()]);
+    for (bad, name) in [
+        (
+            json!({ "arrived_since": "1h", "arrived_until": "24h" }),
+            "arrived_since",
+        ),
+        (
+            json!({ "arrived_since": "2026-12", "arrived_until": "2026-11" }),
+            "arrived_since",
+        ),
+        (json!({ "arrived_until": "now" }), "arrived_until"),
+        (
+            json!({ "arrived_since": 1_795_874_591_250_u64 }),
+            "arrived_since",
+        ),
+        (json!({ "arrived_since": -1 }), "arrived_since"),
+        (json!({ "since": "now" }), "since"),
+    ] {
+        assert_eq!(refused(&arrival(bad.clone())), field(name), "{bad}");
+    }
+    let judged = |f: &Filter| -> Vec<String> {
+        match f.check() {
+            Err(ReadError::InvalidFilter { errors }) => {
+                errors.into_iter().map(|e| e.field).collect()
+            }
+            other => panic!("{f:?} gave {other:?}"),
+        }
+    };
+    let moved = parsed(&json!({ "since": "1h", "until": "2026-11" }));
+    assert_eq!(judged(&moved), ["since"]);
+    let by_created_at = parsed(&json!({ "arrived_since": "now", "arrived_until": "2026-11" }));
+    assert_eq!(judged(&by_created_at), ["arrived_since", "arrived_until"]);
 }

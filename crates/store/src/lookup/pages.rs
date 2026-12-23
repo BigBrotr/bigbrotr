@@ -2,107 +2,90 @@
 //! newest first. Each page reads the rows after its cursor from ClickHouse, in the order of its key, so a walk gives
 //! every row once whatever the size of the history.
 
+use std::net::Ipv6Addr;
+
 use bigbrotr_core::doc::{
     CheckItem, CheckType, ChecksDoc, ChecksFormat, SessionItem, SessionsDoc, SessionsFormat,
 };
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use serde::{Deserialize, Serialize};
 
-use super::evidence::{LINE, Line};
+use super::check::{self, ADDRESS, Check};
+use super::cursor::{self, Place};
 use super::registry::{self, Registered};
-use super::{Door, LookupError, Reads, cursor};
+use super::{Door, LookupError, Reads};
 use crate::census_reads::word;
 use crate::{Store, ch_error};
 
-/// The filters of `-/checks`: the check type, and `since` and `until` on `at` in Unix seconds, both included.
+/// The filters of `-/checks`: the check type, and the window of `at`, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckFilter {
     pub kind: Option<CheckType>,
-    pub since: Option<u64>,
-    pub until: Option<u64>,
+    pub since: Option<Time>,
+    pub until: Option<Time>,
 }
 
-/// The filters of `-/sessions`: the method, the status, and `since` and `until` on `started` in Unix seconds, both
-/// included.
+/// The filters of `-/sessions`: the method, the status, and the window of `started`, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFilter {
     pub method: Option<Method>,
     pub status: Option<Status>,
-    pub since: Option<u64>,
-    pub until: Option<u64>,
+    pub since: Option<Time>,
+    pub until: Option<Time>,
 }
 
-/// The relay of a page, and the hash that binds its cursors to the relay and the filter.
+/// The relay of a page; the filter `fields` gains it, so a cursor of the page holds for no other relay.
 async fn subject(
     store: &Store,
     url: &RelayUrl,
-    mut fields: cursor::Fields,
-) -> Result<(Registered, String), LookupError> {
+    fields: &mut cursor::Fields,
+) -> Result<Registered, LookupError> {
     let r = registry::one(store, url.as_str())
         .await?
         .ok_or(LookupError::NoRelay)?;
     fields.insert("relay", r.url.as_str().into());
-    Ok((r, cursor::hash(&fields)))
+    Ok(r)
 }
 
-/// `since` and `until` in seconds as a condition on a column of milliseconds.
-fn window(column: &str, since: Option<u64>, until: Option<u64>) -> String {
-    let mut out = String::new();
-    if let Some(s) = since {
-        out.push_str(&format!(
-            " AND {column} >= fromUnixTimestamp64Milli({})",
-            millis(s)
-        ));
-    }
-    if let Some(u) = until {
-        // the whole second `until` is included
-        out.push_str(&format!(
-            " AND {column} < fromUnixTimestamp64Milli({})",
-            millis(u.saturating_add(1))
-        ));
-    }
-    out
+/// The window from `since_ms` to `until_ms` as a condition on a column of milliseconds. A bound past `i64::MAX` is
+/// held to it: ClickHouse reads a larger literal as a negative time, and up to it holds the time at 9999-12-31.
+fn window(column: &str, [since_ms, until_ms]: [Option<u64>; 2]) -> String {
+    let bound = |op: &str, at: Option<u64>| {
+        at.map_or_else(String::new, |at| {
+            let at = i64::try_from(at).unwrap_or(i64::MAX);
+            format!(" AND {column} {op} fromUnixTimestamp64Milli({at})")
+        })
+    };
+    bound(">=", since_ms) + &bound("<=", until_ms)
 }
 
-/// Seconds as milliseconds, held to `i64::MAX`: ClickHouse reads a larger literal as a
-/// negative time, and up to `i64::MAX` it holds the time at 9999-12-31.
-fn millis(s: u64) -> i64 {
-    i64::try_from(s).unwrap_or(i64::MAX).saturating_mul(1000)
-}
+/// The key of a check row: `at`, then the type, the method, the monitor and the address of the rows of one instant (a
+/// new edition of the address database is looked up for every address of a host at once).
+type CheckKey = (i64, String, u8, u16, Ipv6Addr);
 
-fn window_fields(f: &mut cursor::Fields, since: Option<u64>, until: Option<u64>) {
-    if let Some(s) = since {
-        f.insert("since", s.into());
-    }
-    if let Some(u) = until {
-        f.insert("until", u.into());
-    }
-}
-
-/// The key of a check row: `at`, then the type, the method and the monitor of the rows of one instant.
-type CheckKey = (i64, String, u8, u16);
-
-/// The checks of the relay of `url`, of both writers: its own rows and those of its host (`relay` 0), with no `live`
-/// row (a bucket of collect's socket, never a check).
+/// The checks of the relay of `url`, of both writers: its own rows and those of its host (`relay` 0), of them the `ssl`
+/// rows of the port of the URL, with no `live` row (a bucket of collect's socket, never a check).
 pub(super) async fn checks(
     door: Door<'_>,
     url: &RelayUrl,
     filter: &CheckFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<ChecksDoc, LookupError> {
     let limit = limit.max(1);
     let mut fields = cursor::Fields::new();
     if let Some(k) = filter.kind {
         fields.insert("type", serde_word(&k).into());
     }
-    window_fields(&mut fields, filter.since, filter.until);
-    let (r, hash) = subject(door.store, url, fields).await?;
-    let after: Option<CheckKey> = after.map(|c| cursor::key(c, &hash)).transpose()?;
+    let r = subject(door.store, url, &mut fields).await?;
+    let times = [("since", filter.since), ("until", filter.until)];
+    let place = Place::<CheckKey, 2>::of(fields, times, after, now_ms)?;
     // the type of a cursor is a word of the enum, never text of the client in the statement
-    if let Some((_, t, _, _)) = &after {
+    if let Some((_, t, ..)) = &place.after {
         word::<CheckType>(t, "read a cursor of checks").map_err(|_| LookupError::Cursor)?;
     }
     let reads = Reads::of(door).await?;
@@ -110,37 +93,48 @@ pub(super) async fn checks(
         Some(k) => format!(" AND type = '{}'", serde_word(&k)),
         None => " AND type != 'live'".to_owned(),
     };
-    let after_sql = if after.is_some() {
-        " AND (at < fromUnixTimestamp64Milli(?) OR (at = fromUnixTimestamp64Milli(?) \
-           AND (toString(type), method, monitor) > (?, ?, ?)))"
+    let after_sql = if place.after.is_some() {
+        format!(
+            " AND (at < fromUnixTimestamp64Milli(?) OR (at = fromUnixTimestamp64Milli(?) \
+               AND (toString(type), method, monitor, {ADDRESS}) > (?, ?, ?, toIPv6(?))))"
+        )
     } else {
-        ""
+        String::new()
     };
     let mut query = reads
-        .query(&format!(
-            "SELECT {LINE} FROM checks \
-             WHERE host = ? AND (relay = ? OR relay = 0){kind}{}{after_sql} \
-             ORDER BY at DESC, toString(type), method, monitor LIMIT ?",
-            window("at", filter.since, filter.until)
-        ))
+        .query(&check::select(&format!(
+            "WHERE host = ? AND (relay = ? OR relay = 0) AND (type != 'ssl' OR port = ?){kind}{}{after_sql} \
+             ORDER BY at DESC, toString(type), method, monitor, {ADDRESS} LIMIT ?",
+            window("at", place.at)
+        )))
         .bind(r.host.0)
-        .bind(r.id);
-    if let Some((at, t, method, monitor)) = &after {
-        query = query.bind(at).bind(at).bind(t).bind(method).bind(monitor);
+        .bind(r.id)
+        .bind(url.port());
+    if let Some((at, t, method, monitor, ip)) = &place.after {
+        query = query
+            .bind(at)
+            .bind(at)
+            .bind(t)
+            .bind(method)
+            .bind(monitor)
+            .bind(ip.to_string());
     }
-    let rows: Vec<Line> = query
+    let rows: Vec<Check> = query
         .bind(limit.saturating_add(1))
         .fetch_all()
         .await
         .map_err(ch_error("read a page of checks"))?;
-    let key = |l: &Line| (l.at_ms, l.kind.clone(), l.method, l.monitor);
+    let key = |c: &Check| -> CheckKey {
+        let ip = c.ip.map_or(Ipv6Addr::UNSPECIFIED, Ipv6Addr::from);
+        (c.at_ms, c.kind.clone(), c.method, c.monitor, ip)
+    };
     let next = (rows.len() > limit)
-        .then(|| rows.get(limit - 1).map(|l| cursor::next(key(l), &hash)))
+        .then(|| rows.get(limit - 1).map(|c| place.next(key(c))))
         .flatten();
     let items: Vec<CheckItem> = rows
         .iter()
         .take(limit)
-        .map(Line::item)
+        .map(Check::item)
         .collect::<Result<_, _>>()?;
     Ok(ChecksDoc {
         format: ChecksFormat::V1,
@@ -182,6 +176,7 @@ pub(super) async fn sessions(
     filter: &SessionFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<SessionsDoc, LookupError> {
     let limit = limit.max(1);
     let mut fields = cursor::Fields::new();
@@ -191,18 +186,18 @@ pub(super) async fn sessions(
     if let Some(s) = filter.status {
         fields.insert("status", serde_word(&s).into());
     }
-    window_fields(&mut fields, filter.since, filter.until);
-    let (r, hash) = subject(door.store, url, fields).await?;
-    let after: Option<(i64, u64)> = after.map(|c| cursor::key(c, &hash)).transpose()?;
+    let r = subject(door.store, url, &mut fields).await?;
+    let times = [("since", filter.since), ("until", filter.until)];
+    let place = Place::<(i64, u64), 2>::of(fields, times, after, now_ms)?;
     let reads = Reads::of(door).await?;
-    let mut cond = window("started", filter.since, filter.until);
+    let mut cond = window("started", place.at);
     if let Some(m) = filter.method {
         cond.push_str(&format!(" AND method = '{}'", m.as_str()));
     }
     if let Some(s) = filter.status {
         cond.push_str(&format!(" AND status = '{}'", serde_word(&s)));
     }
-    if let Some((started, id)) = after {
+    if let Some((started, id)) = place.after {
         cond.push_str(&format!(
             " AND (toUnixTimestamp64Milli(started), id) < ({started}, {id})"
         ));
@@ -223,7 +218,7 @@ pub(super) async fn sessions(
     let next = (rows.len() > limit)
         .then(|| {
             rows.get(limit - 1)
-                .map(|s| cursor::next((s.started_ms, s.id), &hash))
+                .map(|s| place.next((s.started_ms, s.id)))
         })
         .flatten();
     let at = "read a page of sessions";

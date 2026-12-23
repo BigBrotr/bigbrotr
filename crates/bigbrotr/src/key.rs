@@ -421,7 +421,7 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
 }
 
 fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u8, Failure> {
-    let today = Date::today();
+    let today = crate::date::today();
     let owner = crate::deploy::owner_of_key(path)?;
     let action = Action {
         title: "key new identity",
@@ -429,13 +429,10 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
         command: "bigbrotr key new identity",
         name: "identity",
         also: None,
+        asks: "\"identity\"",
     };
     if action.confirm(given)? == Confirm::Ask {
-        action.ask(
-            out,
-            |_| question(path, today, owner),
-            "Type \"identity\" to confirm: ",
-        )?;
+        action.ask(out, |_| question(path, today, owner))?;
     }
     let key = random_key().map_err(|e| {
         Failure::internal(
@@ -472,8 +469,8 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
     let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
     let owner = crate::deploy::owner_of_key(path)?;
-    let old =
-        install(path, secret.bytes(), Date::today(), owner).map_err(|e| not_written(path, e))?;
+    let old = install(path, secret.bytes(), crate::date::today(), owner)
+        .map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,

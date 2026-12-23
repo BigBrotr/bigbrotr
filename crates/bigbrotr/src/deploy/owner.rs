@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::fchown;
 use std::path::{Path, PathBuf};
@@ -139,12 +139,30 @@ impl Owner {
             Ok(at)
         };
         walk().map_err(|e: io::Error| match self.link(path) {
-            Some(link) => io::Error::other(format!(
-                "{} is a symbolic link, which root does not follow here",
-                link.display()
-            )),
+            Some(link) => not_followed(&link),
             None => e,
         })
+    }
+
+    /// The bytes of a file of the installation, of which this process then gives a copy to its user.
+    pub(crate) fn bytes(self, path: &Path) -> io::Result<Vec<u8>> {
+        let Some(link) = self.link(path) else {
+            let how = if self.is_another() {
+                OFlags::NOFOLLOW
+            } else {
+                OFlags::empty()
+            };
+            let mut bytes = Vec::new();
+            File::from(openat(
+                CWD,
+                self.place(path)?.path(),
+                how | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?)
+            .read_to_end(&mut bytes)?;
+            return Ok(bytes);
+        };
+        Err(not_followed(&link))
     }
 
     /// A secret file of the installation: it belongs to the user that reads it, or that root works for.
@@ -154,6 +172,13 @@ impl Owner {
             None => read_secret(path),
         }
     }
+}
+
+fn not_followed(link: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} is a symbolic link, which root does not follow here",
+        link.display()
+    ))
 }
 
 /// Where a file of the installation is made. Its folder is held open where root works for another user, so a link that

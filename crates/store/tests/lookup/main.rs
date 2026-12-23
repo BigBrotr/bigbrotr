@@ -4,10 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod addresses;
+mod checks;
 mod fixture;
 mod names;
 mod presence;
 mod relays;
+#[path = "../../../bigbrotr/tests/common/schema.rs"]
+mod schema;
 mod versions;
 mod world;
 
@@ -16,6 +19,7 @@ use bigbrotr_core::doc::{
     WriteRelayCounts,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::time::{Axis, End};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError, Plan};
@@ -25,7 +29,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of};
+use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
 
 /// `sql` with the names of the views of `db`, as migrate names them.
 fn views(db: &TempDb, sql: &str) -> String {
@@ -201,7 +205,7 @@ async fn miss_is_index_incomplete() {
     assert_eq!(err(got), Some(1));
     let seen = EventRelayFilter::default();
     let no_id = id(&hex_of(9, 9));
-    let got = lookup::event_relays(&store, &no_id, Some(S0), NOW_MS, &seen, 10, None);
+    let got = lookup::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
     assert!(matches!(got.await, Err(LookupError::IndexIncomplete(_))));
     db.postgres()
         .execute("DELETE FROM marked_day", &[])
@@ -250,7 +254,7 @@ async fn miss_is_index_incomplete() {
         let page = lookup::event_relays(
             &store,
             &id(&off.id),
-            Some(S0 + DAY),
+            instant(S0 + DAY),
             NOW_MS,
             &filter,
             10,
@@ -355,8 +359,9 @@ async fn presence_defaults_to_now_before_collect() {
             .await
             .unwrap()
             .doc;
+        let at = at_ms.and_then(instant);
         let seen = EventRelayFilter::default();
-        let page = lookup::event_relays(&store, &id(&e.id), at_ms, now_ms, &seen, 10, None)
+        let page = lookup::event_relays(&store, &id(&e.id), at, now_ms, &seen, 10, None)
             .await
             .unwrap();
         let on = fixture::on_relay(&store, &id(&e.id), "wss://w1.example", at_ms, now_ms).await;
@@ -763,7 +768,7 @@ async fn event_relays_items() {
     let seen = EventRelayFilter::default();
     let page = async |filter: &EventRelayFilter, limit: usize, after: Option<String>| {
         let after = after.as_deref();
-        lookup::event_relays(&store, &id, Some(at), NOW_MS, filter, limit, after)
+        lookup::event_relays(&store, &id, instant(at), NOW_MS, filter, limit, after)
             .await
             .unwrap()
     };
@@ -1002,11 +1007,13 @@ async fn cursor_is_bound_to_its_page() {
         EventRelayFilter::default(),
         fixture::words(&[PresenceWord::Absent]),
     );
-    let page = async |e: EventId, at, filter: &EventRelayFilter, after: Option<String>| {
-        lookup::event_relays(&store, &e, at, NOW_MS, filter, 1, after.as_deref())
-            .await
-            .map(|p| (p.items.len(), p.next))
-    };
+    let page =
+        async |e: EventId, at: Option<i64>, filter: &EventRelayFilter, after: Option<String>| {
+            let at = at.and_then(instant);
+            lookup::event_relays(&store, &e, at, NOW_MS, filter, 1, after.as_deref())
+                .await
+                .map(|p| (p.items.len(), p.next))
+        };
     let next = page(ia, Some(at), &seen, None).await.unwrap().1.unwrap();
     let filter = format!(
         "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":[\"served\",\"announced\"]}}",
@@ -1060,4 +1067,107 @@ async fn cursor_is_bound_to_its_page() {
     let (n, next) = page(ib, None, &seen, next).await.unwrap();
     assert_eq!(n, 1);
     assert_eq!(page(ib, None, &seen, next).await.unwrap(), (1, None));
+}
+
+// Property: a walk of the relays of an event at a span back from now has on every page the instant of page 1: page 2,
+// asked one hour later, neither gains the relay that was read after that instant nor drops one. A cursor holds for the
+// span as page 1 had it: not for the instant that the span meant, for another span, or with no instant or two of them;
+// one with another instant only moves the instant of its own walk. Source of truth: docs/spec/api.md#pagination ("All
+// pages of a walk have one window"), and the sessions written here.
+#[tokio::test]
+async fn one_instant_of_a_span() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let read = |id, relay, ended| Ss::ok(id, relay, "req", C0 - 10, C0 + 10, ended);
+    let late = NOW_MS - 12 * HOUR + HOUR / 2;
+    Rec {
+        relays: (1..=4)
+            .map(|r| (r, format!("wss://w{r}.example")))
+            .collect(),
+        events: vec![e.clone()],
+        sessions: vec![
+            read(2001, 1, NOW_MS - DAY),
+            read(2002, 2, late),
+            read(2003, 3, NOW_MS - DAY),
+            read(2004, 4, NOW_MS - DAY),
+        ],
+        ..Rec::default()
+    }
+    .write(&db)
+    .await;
+    let store = db.store_as(&db.reader().await).await;
+    let id = id(&e.id);
+    let absent = fixture::words(&[PresenceWord::Absent]);
+    let page = async |at: &str, now_ms: i64, after: Option<&str>| {
+        let at = bigbrotr_core::time::parse(at, Axis::Clock, End::First).unwrap();
+        lookup::event_relays(&store, &id, Some(at), now_ms, &absent, 1, after)
+            .await
+            .map(|p| {
+                let relays: Vec<String> = p.items.into_iter().map(|i| i.relay).collect();
+                (p.at_ms, relays, p.next)
+            })
+    };
+    let first = page("12h", NOW_MS, None).await.unwrap();
+    let at_ms = NOW_MS - 12 * HOUR;
+    assert_eq!(
+        (first.0, &first.1[..]),
+        (at_ms, &["wss://w1.example".to_owned()][..])
+    );
+    let next = first.2.unwrap();
+    let second = page("12h", NOW_MS + HOUR, Some(&next)).await.unwrap();
+    assert_eq!(
+        (second.0, &second.1[..]),
+        (at_ms, &["wss://w3.example".to_owned()][..])
+    );
+    let third = page("12h", NOW_MS + DAY, second.2.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(third, (at_ms, vec!["wss://w4.example".to_owned()], None));
+    // a walk that starts one hour later has the relay
+    let fresh = page("12h", NOW_MS + HOUR, None).await.unwrap();
+    let fresh = page("12h", NOW_MS + HOUR, fresh.2.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(fresh.1, ["wss://w2.example"]);
+
+    let f = |at: &str| {
+        let filter = format!(
+            "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":[\"absent\"]}}",
+            e.id
+        );
+        hex::encode(&blake3::hash(filter.as_bytes()).as_bytes()[..8])
+    };
+    let cursor = |f: &str, b: &str| {
+        b64_bits(format!("{{\"k\":[null,\"wss://w1.example\"],\"f\":\"{f}\"{b}}}").as_bytes())
+    };
+    let span = f("\"12h\"");
+    assert_eq!(next, cursor(&span, &format!(",\"b\":[{at_ms}]")));
+    let seconds = (at_ms / 1000).to_string();
+    for (at, cursor) in [
+        ("11h", next.clone()),
+        (&seconds, next.clone()),
+        ("12h", cursor(&f(&at_ms.to_string()), "")),
+        ("12h", cursor(&span, "")),
+        ("12h", cursor(&span, ",\"b\":[]")),
+        ("12h", cursor(&span, ",\"b\":[1,2]")),
+        (&seconds, cursor(&f(&at_ms.to_string()), ",\"b\":[1]")),
+    ] {
+        let got = page(at, NOW_MS, Some(&cursor)).await;
+        assert!(matches!(got, Err(LookupError::Cursor)), "{at}: {got:?}");
+    }
+    // What holds no instants is no cursor.
+    for b in ["[-1]", "\"' OR 1=1\""] {
+        let cursor = cursor(&span, &format!(",\"b\":{b}"));
+        let got = page("12h", NOW_MS, Some(&cursor)).await;
+        assert!(matches!(got, Err(LookupError::NoCursor)), "{b}: {got:?}");
+    }
+    for (b, relays) in [("0", 0), ("18446744073709551615", 1)] {
+        let got = page(
+            "12h",
+            NOW_MS,
+            Some(&cursor(&span, &format!(",\"b\":[{b}]"))),
+        )
+        .await;
+        assert_eq!(got.unwrap().1.len(), relays, "{b}");
+    }
 }

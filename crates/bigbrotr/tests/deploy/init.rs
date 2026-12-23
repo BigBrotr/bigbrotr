@@ -290,10 +290,19 @@ impl Drop for Machine {
     }
 }
 
+const UPGRADE: [&str; 5] = [BIN, "upgrade", "--from", "/srv/next", "--confirm=1.0.0"];
+
+/// Puts the files of a newer release into `/srv/next`.
+fn next_release(machine: &Machine) {
+    let make = "mkdir /srv/next && cd /srv/next && echo '# compose.yaml · BigBrotr 1.0.0 · of a test' > compose.yaml \
+                && sha256sum compose.yaml > SHA256SUMS";
+    machine.done("0:0", &["sh", "-c", make]);
+}
+
 /// Property: `init` as root makes an installation of the user of the image: every folder and file that it made belongs to
 /// uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner, every service
-/// runs as that uid, and the screen says it. As root `config env`, `key new` and `init --secrets` then write files of that
-/// uid too, the old key among them; that uid reads all of it, and writes there after the printed `chown`. Any other uid is
+/// runs as that uid, and the screen says it. As root `config env`, `key new`, `init --secrets` and `upgrade` then write
+/// files of that uid too, the old key and the old `compose.yaml` among them; that uid reads all of it, and writes there after the printed `chown`. Any other uid is
 /// refused as before. Where the owner cannot be changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the Dockerfile, `find` in the
 /// container, and `docker compose config`.
 #[test]
@@ -407,6 +416,11 @@ fn as_root() {
         "{paths:?}"
     );
     assert!(paths.iter().any(|p| p == "secrets/ch_reader"), "{paths:?}");
+    next_release(&machine);
+    machine.done("0:0", &UPGRADE);
+    let paths = all_given();
+    let kept = concat!("compose.yaml.", env!("CARGO_PKG_VERSION"));
+    assert!(paths.iter().any(|p| p == kept), "{paths:?}");
 
     // The user of the services.
     machine.done(IMAGE, &[BIN, "-c", "bigbrotr.toml", "config", "check"]);
@@ -437,7 +451,7 @@ fn as_root() {
 /// through no symbolic link: it names the link, ends with an error, and makes, changes and gives away nothing, in the
 /// install folder and in the folder of root that the link names. One case for each kind of path that root writes: the
 /// data folder and one of its folders, the folder of your own rules, the backup folder, `deploy` and one of its folders,
-/// `.env`, and `secrets` for each command that writes it. Source of truth: `find` in the container, before and after.
+/// `.env`, `secrets` for each command that writes it, and `compose.yaml`, of which `upgrade` keeps a copy. Source of truth: `find` in the container, before and after.
 #[test]
 fn root_follows_no_link() {
     const USER: &str = "65532:65532";
@@ -474,6 +488,7 @@ fn root_follows_no_link() {
     user("rm data");
 
     machine.done("0:0", &init);
+    next_release(&machine);
     user(
         "printf 'COMPOSE_PROFILES=observe\\nBIGBROTR_BACKUP_URL=file:///work/backups/own\\n' >> .env && mkdir backups",
     );
@@ -492,6 +507,12 @@ fn root_follows_no_link() {
         (".env", "/srv/root/env", "cp -p old /srv/root/env", &env),
         ("secrets", ROOT, "true", &secrets),
         ("secrets", ROOT, "cp -p old/* /srv/root/", &new),
+        (
+            "compose.yaml",
+            "/srv/root/own",
+            "umask 77; echo of root > /srv/root/own",
+            &UPGRADE,
+        ),
     ];
     for (path, target, first, command) in cases {
         user(&format!("mv {path} old && ln -s {target} {path}"));

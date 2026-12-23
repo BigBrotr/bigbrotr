@@ -125,7 +125,6 @@ async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
         db.store_as(&reader).await,
-        db.clickhouse_as(&reader),
         coordination,
         collect,
         kinds,
@@ -136,7 +135,7 @@ async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
 }
 
 pub(crate) fn filter(json: &str) -> Filter {
-    Filter::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{json}: {e:?}"))
+    Filter::parse(json.as_bytes(), 0).unwrap_or_else(|e| panic!("{json}: {e:?}"))
 }
 
 /// The ids of a direct query over `events` with `cond`, in the order of a page.

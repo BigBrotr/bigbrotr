@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::{CheckReason, Words};
 use bigbrotr_core::session::Status as SessionStatus;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{
@@ -21,7 +22,7 @@ use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 
-use crate::fixture;
+use crate::fixture::{self, instant};
 use crate::world::{
     self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, role,
     rounds, status, url,
@@ -35,8 +36,8 @@ fn ids(set: &[u32]) -> Vec<RelayId> {
     set.iter().copied().map(RelayId).collect()
 }
 
-/// The last second whose milliseconds fit in an i64: `i64::MAX / 1000`.
-const FAR_S: u64 = 9_223_372_036_854_775;
+/// `i64::MAX`, the last millisecond of a literal that ClickHouse reads as a time after 1970.
+const FAR_MS: u64 = 9_223_372_036_854_775_807;
 
 // Property: `twin` of wss://h is ws://h while ws://h is a relay of the registry that is not an alias; `twin` of
 // wss://a is null when ws://a is an alias of it, and ws://a is then in `aliases` beside every other address that the
@@ -1676,13 +1677,17 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "s.class = 'nip77'").await,
         ),
-        // a relay with no status row of collect is `probe`, the state it starts in
+        // a collected relay with no status row is `probe`, the state it starts in; one that collect never asked has none
         (
             known(RelayFilter {
                 socket: vec![Socket::Probe, Socket::Backoff, Socket::Probe],
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "s.socket IS NULL OR s.socket IN ('probe', 'backoff')").await,
+            urls_of(
+                &db,
+                "s.socket IN ('probe', 'backoff') OR (s.socket IS NULL AND r.state = 'active')",
+            )
+            .await,
         ),
         (
             RelayFilter {
@@ -1956,7 +1961,7 @@ async fn checks_page() {
     let k = url("wss://k.example");
     let page = |filter: CheckFilter, limit, after: Option<String>| {
         let (store, k) = (&store, &k);
-        async move { lookup::checks(store, k, &filter, limit, after.as_deref()).await }
+        async move { lookup::checks(store, k, &filter, limit, after.as_deref(), NOW).await }
     };
     let all = page(CheckFilter::default(), 100, None).await.unwrap();
     assert_eq!(
@@ -2047,8 +2052,8 @@ async fn checks_page() {
         [t1, t2, t3]
     );
     let window = CheckFilter {
-        since: Some(u64::try_from(t2 / 1000).unwrap()),
-        until: Some(u64::try_from(t1 / 1000).unwrap()),
+        since: instant(t2),
+        until: instant(t1),
         ..CheckFilter::default()
     };
     let inside = page(window, 100, None).await.unwrap();
@@ -2056,17 +2061,24 @@ async fn checks_page() {
         inside.items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
         [t1, t1, t2, t2]
     );
-    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    // both ends are included to the millisecond, and a millisecond inside them drops the row
+    let inner = CheckFilter {
+        since: instant(t2 + 1),
+        until: instant(t1 - 1),
+        ..CheckFilter::default()
+    };
+    assert!(page(inner, 100, None).await.unwrap().items.is_empty());
+    // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
     for (since, until, want) in [
         (Some(u64::MAX), None, &[][..]),
-        (Some(FAR_S + 1), None, &[]),
+        (Some(FAR_MS + 1), None, &[]),
         (None, Some(u64::MAX), &seen[..]),
-        (None, Some(FAR_S), &seen[..]),
+        (None, Some(FAR_MS), &seen[..]),
         (Some(0), Some(u64::MAX), &seen[..]),
     ] {
         let filter = CheckFilter {
-            since,
-            until,
+            since: since.map(Time::At),
+            until: until.map(Time::At),
             ..CheckFilter::default()
         };
         let got = page(filter, 100, None).await.unwrap();
@@ -2087,25 +2099,26 @@ async fn checks_page() {
     assert_eq!(walked, seen);
 
     // hostile cursors: SQL in the key with the right hash, a key of another form, another relay's cursor
+    let open_t1 = format!("[{t1},\"open\",1,1,\"::ffff:192.0.2.9\"]");
     for c in [
         cursor_of(
             "wss://k.example",
-            &format!("[{t1},\"open' OR 1=1 --\",1,1]"),
+            &format!("[{t1},\"open' OR 1=1 --\",1,1,\"::\"]"),
+        ),
+        cursor_of(
+            "wss://k.example",
+            &format!("[{t1},\"open\",1,1,\"::') OR 1=1 --\"]"),
         ),
         cursor_of("wss://k.example", "[\"x\"]"),
-        cursor_of("wss://k.example/other", &format!("[{t1},\"open\",1,1]")),
+        cursor_of("wss://k.example/other", &open_t1),
     ] {
         let got = page(CheckFilter::default(), 2, Some(c.clone())).await;
         assert!(matches!(got, Err(LookupError::Cursor)), "{c}: {got:?}");
     }
-    assert!(!cursor_of("wss://k.example", &format!("[{t1},\"open\",1,1]")).is_empty());
     let got = page(
         CheckFilter::default(),
         2,
-        Some(cursor_of(
-            "wss://k.example",
-            &format!("[{t1},\"open\",1,1]"),
-        )),
+        Some(cursor_of("wss://k.example", &open_t1)),
     )
     .await;
     assert_eq!(
@@ -2122,6 +2135,7 @@ async fn checks_page() {
         &CheckFilter::default(),
         2,
         None,
+        NOW,
     )
     .await;
     assert!(matches!(got, Err(LookupError::NoRelay)), "{got:?}");
@@ -2173,7 +2187,7 @@ async fn sessions_page() {
     let page = |filter: SessionFilter, limit, after: Option<String>| {
         let (store, s) = (&store, &s);
         async move {
-            lookup::sessions(store, s, &filter, limit, after.as_deref())
+            lookup::sessions(store, s, &filter, limit, after.as_deref(), NOW)
                 .await
                 .unwrap()
         }
@@ -2231,21 +2245,21 @@ async fn sessions_page() {
         [15, 12, 11, 10]
     );
     let window = SessionFilter {
-        since: Some(u64::try_from((NOW - DAY) / 1000).unwrap()),
-        until: Some(u64::try_from((NOW - 2 * HOUR) / 1000).unwrap()),
+        since: instant(NOW - DAY),
+        until: instant(NOW - 2 * HOUR),
         ..SessionFilter::default()
     };
     assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
-    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
     for (since, until, want) in [
         (Some(u64::MAX), None, &[][..]),
-        (Some(FAR_S + 1), None, &[]),
+        (Some(FAR_MS + 1), None, &[]),
         (None, Some(u64::MAX), &[14, 13, 15, 12, 11, 10]),
-        (None, Some(FAR_S), &[14, 13, 15, 12, 11, 10]),
+        (None, Some(FAR_MS), &[14, 13, 15, 12, 11, 10]),
     ] {
         let filter = SessionFilter {
-            since,
-            until,
+            since: since.map(Time::At),
+            until: until.map(Time::At),
             ..SessionFilter::default()
         };
         assert_eq!(

@@ -178,7 +178,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
-        today: Date::today(),
+        today: crate::date::today(),
         cores: machine::cores(),
         memory: machine::memory(Path::new("/")).ok_or_else(|| {
             Failure::internal(
