@@ -9,7 +9,7 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::RankSurface;
+use super::{RankSurface, SearchSurface};
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -320,7 +320,7 @@ pub struct NextJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TextIndex {
     /// The word of `surfaces.search` of `bigbrotr.meta/1`.
-    pub state: String,
+    pub state: SearchSurface,
     /// The share built, 0 to 100.
     pub progress: u8,
     pub stop: Option<TextIndexStop>,

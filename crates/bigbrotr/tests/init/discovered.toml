@@ -41,6 +41,9 @@ relays = "discovered"                # every active relay; the census adds new o
 # extended = false                   # also publish the extended facts as extra tags
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
+[search]
+# enabled = true                     # the text index of the search; false: no index, no search
+
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3

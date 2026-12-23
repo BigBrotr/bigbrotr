@@ -67,6 +67,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         "census.publish",
         &["enabled", "relays", "key_file", "extended", "vantage"],
     ),
+    ("search", &["enabled"]),
     (
         "resources",
         &[
@@ -353,6 +354,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
         ),
+        "search.enabled" => of_default("the text index of the search; false: no index, no search"),
         _ => String::new(),
     }
 }
@@ -620,9 +622,9 @@ fn install(
     // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
     made.tree(Path::new("deploy"));
     let hash = config::hash(files.toml.as_bytes());
-    let shares = (draft.derived.memory, draft.derived.split);
+    let values = env::Values::of(&draft.config, &draft.derived);
     let deployed =
-        env::write(env::Run::First, || Ok((hash.clone(), shares))).map_err(|mut f| {
+        env::write(env::Run::First, || Ok((hash.clone(), values))).map_err(|mut f| {
             f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
             f
         })?;

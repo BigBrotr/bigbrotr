@@ -60,6 +60,7 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
         checked(),
         facts,
         Keep::default(),
+        false,
     );
     m
 }
@@ -636,7 +637,15 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Keep::default());
+    m.jobs = Jobs::new(
+        &[],
+        store,
+        url,
+        checked(),
+        no_target(),
+        Keep::default(),
+        false,
+    );
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -1551,6 +1560,7 @@ async fn slice_size_from_shares() {
             config,
             no_target(),
             Keep::default(),
+            false,
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -1597,6 +1607,7 @@ async fn keep_removes_a_month_a_day() {
         checked(),
         no_target(),
         keep,
+        false,
     );
     let hour = june + DAY_MS + HEAVY_FROM_MS;
     for (now, left) in [
@@ -2039,4 +2050,63 @@ async fn migration_stays_with_clickhouse_down() {
     assert_eq!(still, Some(waits));
     assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
     m.stop(at(NOW + 3 * MINUTE_MS)).await;
+}
+
+// Property: with `[search] enabled` on, a maintain over an empty archive is `ready` at its first tick; over an archive
+// it says `building` until the job `text_index`, which waits for the go-ahead of the governor, has built each
+// partition, then `ready` with 100, and the job is none of the status row; with the key off the row has no text index
+// and the engine no data of it. Source of truth: docs/spec/config.md#search, docs/spec/code.md#maintain-jobs, the
+// status row and the sizes of the engine.
+#[tokio::test]
+async fn text_index_follows_the_key() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let with_key = async |m: &mut Maintain<'_>, search: bool| {
+        let store = db.store_as(&name(&db)).await;
+        let keep = Keep::default();
+        let url = db.postgres_url();
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+    };
+    let shown = async || status(&db).await.fields["text_index"].clone();
+    let bytes = async || -> u64 {
+        let sql = "SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices \
+                   WHERE database = currentDatabase() AND name = 'content_text'";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    let state =
+        |state: &str, progress: u8| json!({ "state": state, "progress": progress, "stop": null });
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (_, now) = until_idle(&mut m, NOW).await;
+    assert_eq!(shown().await, Value::Null);
+    with_key(&mut m, true).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(!started.contains(&"text_index"), "{started:?}");
+    assert_eq!(shown().await, state("ready", 100));
+
+    with_key(&mut m, false).await;
+    let (_, now) = until_idle(&mut m, now).await;
+    events(&db, JANUARY, 20).await;
+    events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
+    assert_eq!(bytes().await, 0);
+    with_key(&mut m, true).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(started.contains(&"text_index"), "{started:?}");
+    assert_eq!(shown().await, state("building", 0), "the governor pauses");
+    assert_eq!(bytes().await, 0);
+    let (_, now) = with_go_ahead(&db, until_idle(&mut m, now + MINUTE_MS)).await;
+    assert_eq!(shown().await, state("ready", 100));
+    assert!(bytes().await > 0);
+    assert!(next(&db).await.iter().all(|(job, _)| job != "text_index"));
+
+    with_key(&mut m, false).await;
+    until_idle(&mut m, now).await;
+    assert_eq!(shown().await, Value::Null);
+    within("the data of the index goes", async {
+        while bytes().await > 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
 }

@@ -220,9 +220,14 @@ impl TempDb {
             database: Some(name.clone()),
             ..ch_admin.clone()
         };
-        let store = Store::open(&ch_db, &pg_db)
+        let mut store = Store::open(&ch_db, &pg_db)
             .await
             .expect("connect to the test pair");
+        // As `admin` of an installation with search off (docs/spec/config.md#search): the inserts of a test build no
+        // text index, which costs more than the insert. A test of the search asks for it.
+        store.ch = store
+            .ch
+            .with_setting("exclude_materialize_skip_indexes_on_insert", "content_text");
         TempDb {
             name,
             store,
@@ -460,7 +465,13 @@ impl TempDb {
             {
                 continue;
             }
-            let sql = target.statement(&named);
+            let mut sql = target.statement(&named);
+            // As maintain leaves `collect` with search off (docs/spec/config.md#search).
+            if role == "collect" && sql.starts_with("CREATE USER") {
+                sql.push_str(
+                    " SETTINGS exclude_materialize_skip_indexes_on_insert = 'content_text'",
+                );
+            }
             let before = sqls.last_mut().filter(|s| s.starts_with("GRANT "));
             match (before, sql.strip_prefix("GRANT ")) {
                 (Some(grants), Some(grant)) if grants.ends_with(&to) && grant.ends_with(&to) => {

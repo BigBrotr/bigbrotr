@@ -104,6 +104,8 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+    /// `[search] enabled`: maintain builds and keeps the text index (docs/spec/config.md#search).
+    pub(crate) search: bool,
 }
 
 impl Default for Config {
@@ -126,6 +128,7 @@ impl Default for Config {
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+            search: true,
         }
     }
 }

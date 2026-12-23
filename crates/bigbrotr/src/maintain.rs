@@ -4,6 +4,7 @@
 
 mod health;
 mod jobs;
+mod search;
 mod tick;
 
 use std::time::{Duration, SystemTime};
@@ -160,6 +161,7 @@ async fn run(
             checked,
             facts,
             config.keep.clone(),
+            config.search,
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

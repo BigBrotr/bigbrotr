@@ -24,7 +24,7 @@ const SERVICES: [(Service, &str); 4] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 30] = [
+const SET: [(&str, &str); 31] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -64,6 +64,7 @@ const SET: [(&str, &str); 30] = [
     ("census.publish.key_file", "\"secrets/monitor_key\""),
     ("census.publish.extended", "true"),
     ("census.publish.vantage", "\"u0\""),
+    ("search.enabled", "false"),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -108,6 +109,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         transfer_per_month,
         connections,
         new_connections_per_second,
+        search,
     } = config;
     // The line of a rule is where it stands, not what it says.
     let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
@@ -147,6 +149,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
             "new_connections_per_second",
             format!("{new_connections_per_second:?}"),
         ),
+        ("search", format!("{search:?}")),
     ])
 }
 

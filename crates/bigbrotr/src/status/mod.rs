@@ -141,6 +141,8 @@ pub(crate) const SETUP: &str = "setup";
 pub(crate) const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub(crate) const MIGRATION: &str = "migration";
+/// The key of the text index, in the same `fields`; null while search is off.
+pub(crate) const TEXT_INDEX: &str = "text_index";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 
@@ -213,7 +215,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
         heartbeat_age_s,
         next: field(row, "next").unwrap_or_default(),
         keep: None,
-        text_index: None,
+        text_index: field(row, TEXT_INDEX),
         rank: None,
         migration: field(row, MIGRATION),
     }

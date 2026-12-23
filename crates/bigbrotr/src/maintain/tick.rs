@@ -23,7 +23,7 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
-use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, TEXT_INDEX, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -97,7 +97,7 @@ impl Maintain<'_> {
     async fn steps(&mut self, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.jobs.reap(now_ms).await;
-        self.last_migration().await;
+        self.last_row().await;
         self.status(now, self.state()).await;
         self.schema(now_ms).await;
         self.answers();
@@ -383,17 +383,19 @@ impl Maintain<'_> {
         Ok(Some(alerts::evaluate(&inputs, &self.previous, now_ms)))
     }
 
-    /// The `migration` of the last status row, once: until ClickHouse answers, the row of this maintain keeps it
-    /// (docs/spec/cli.md#migrate).
-    async fn last_migration(&mut self) {
+    /// The `migration` and the `text_index` of the last status row, once: until ClickHouse answers, the row of this
+    /// maintain keeps them (docs/spec/cli.md#migrate).
+    async fn last_row(&mut self) {
         if self.jobs.migration().is_some() {
             return;
         }
         match self.coordination.role_statuses().await {
             Ok(rows) => {
                 let last = rows.iter().find(|r| r.role == Role::Maintain);
-                let last = last.and_then(|r| status::field(r, MIGRATION));
-                self.jobs.restore_migration(last);
+                let migration = last.and_then(|r| status::field(r, MIGRATION));
+                self.jobs.restore_migration(migration);
+                let index = last.and_then(|r| status::field(r, TEXT_INDEX));
+                self.jobs.restore_text_index(index);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");
@@ -401,7 +403,7 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs and the heavy migration that is not done. A
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the heavy migration that is not done and the text index. A
     /// write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         let mut fields = serde_json::Map::new();
@@ -413,6 +415,8 @@ impl Maintain<'_> {
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        let index = self.jobs.text_index().flatten();
+        fields.insert(TEXT_INDEX.into(), serde_json::json!(index));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         let row = RoleStatus {
             role: Role::Maintain,

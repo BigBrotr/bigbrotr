@@ -72,7 +72,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
-pub use meta::{Nip85Surface, RankSurface};
+pub use meta::{Nip85Surface, RankSurface, SearchSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,

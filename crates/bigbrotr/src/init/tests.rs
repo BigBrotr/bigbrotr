@@ -420,7 +420,11 @@ fn enter_at_every_question() {
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
         Ok((
             hash.clone(),
-            (11 * GB, crate::config::Split::of(11 * GB, false)),
+            crate::deploy::env::Values {
+                memory: 11 * GB,
+                split: crate::config::Split::of(11 * GB, false),
+                search: true,
+            },
         ))
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());

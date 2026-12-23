@@ -15,6 +15,7 @@ pub mod repair;
 pub mod restore;
 pub mod scrub;
 pub mod stop;
+pub mod text_index;
 
 use std::future::Future;
 use std::path::PathBuf;

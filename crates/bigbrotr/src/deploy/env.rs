@@ -20,7 +20,7 @@ use super::dotenv::{Broken, DotEnv};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
-use crate::config::{CENSUS, GB, MAINTAIN, Split};
+use crate::config::{CENSUS, Config, Derived, GB, MAINTAIN, Split};
 
 const ENV: &str = ".env";
 const DEPLOY: &str = "deploy";
@@ -77,16 +77,33 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// `memory` of `bigbrotr.toml` and its parts.
-pub(crate) type Shares = (u64, Split);
+/// The setting of the profile of `admin` with `[search] enabled = false` (docs/spec/config.md#search).
+const SEARCH_OFF: &str = "<exclude_materialize_skip_indexes_on_insert>content_text</exclude_materialize_skip_indexes_on_insert>";
+
+/// What the files take from a valid `bigbrotr.toml`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Values {
+    pub(crate) memory: u64,
+    pub(crate) split: Split,
+    pub(crate) search: bool,
+}
+
+impl Values {
+    pub(crate) fn of(config: &Config, derived: &Derived) -> Values {
+        Values {
+            memory: derived.memory,
+            split: derived.split,
+            search: config.search,
+        }
+    }
+}
 
 /// What a run reads, each file once.
 struct Input {
     env: DotEnv,
     /// The hash of `bigbrotr.toml`, as `config check` prints it.
     toml: String,
-    memory: u64,
-    split: Split,
+    values: Values,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
     /// The npub of `secrets/identity_key`; `None`: no key file.
@@ -182,11 +199,10 @@ fn of_this_folder(toml: &str) -> bool {
     fs::read("bigbrotr.toml").map_or(true, |bytes| crate::config::hash(&bytes) == toml)
 }
 
-/// The state of the install folder that the working folder is, for the file with the hash `toml` and the shares
-/// `memory`. `None`:
-/// it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
-pub(crate) fn installed(toml: &str, memory: Shares) -> Option<Result<Installed, Refusal>> {
-    (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
+/// The state of the install folder that the working folder is, for the file with the hash `toml` and its `values`.
+/// `None`: it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
+pub(crate) fn installed(toml: &str, values: Values) -> Option<Result<Installed, Refusal>> {
+    (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, values)?)?))
 }
 
 /// The working folder has a `.env` that sets `BIGBROTR_DATA`.
@@ -291,7 +307,7 @@ fn followed(path: &Path) -> Option<PathBuf> {
 }
 
 /// One read of each input of the working folder.
-fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
+fn read(toml: &str, values: Values) -> Result<Input, Refusal> {
     let env = match fs::metadata(ENV).and_then(|m| {
         if m.is_file() {
             fs::read_to_string(ENV)
@@ -356,8 +372,7 @@ fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     Ok(Input {
         env,
         toml: toml.to_owned(),
-        memory,
-        split,
+        values,
         admin: sha256(line.as_bytes()),
         npub,
         notify: there("notify_url"),
@@ -524,7 +539,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         text: text.to_owned(),
         mode: PUBLIC,
     };
-    let small = input.memory < SMALL;
+    let small = input.values.memory < SMALL;
     let files = vec![
         file(
             "deploy/clickhouse/config.d/listen.xml",
@@ -548,7 +563,12 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         ),
         Planned {
             path: "deploy/clickhouse/users.d/users.xml",
-            text: include_str!("clickhouse/users.xml").replace("{admin}", &input.admin),
+            text: include_str!("clickhouse/users.xml")
+                .replace("{admin}", &input.admin)
+                .replace(
+                    "{search_off}",
+                    if input.values.search { "" } else { SEARCH_OFF },
+                ),
             mode: PRIVATE,
         },
         file(
@@ -580,7 +600,7 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     if input.own_compose {
         let _ = write!(files, ":{OVERRIDE}");
     }
-    let split = input.split;
+    let split = input.values.split;
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
@@ -864,13 +884,13 @@ pub(crate) enum Run {
 }
 
 /// `config env`: every check first, then the folders, the files of `deploy/`, and the block of `.env` last. `file` reads
-/// and checks `bigbrotr.toml` and gives its hash and its shares: under the lock, as every other read.
+/// and checks `bigbrotr.toml` and gives its hash and its values: under the lock, as every other read.
 pub(crate) fn write(
     run: Run,
-    file: impl Fn() -> Result<(String, Shares), Failure>,
+    file: impl Fn() -> Result<(String, Values), Failure>,
 ) -> Result<Written, Failure> {
     let ready = || -> Result<(Plan, PathBuf, Written), Failure> {
-        let (toml, memory) = file()?;
+        let (toml, values) = file()?;
         if !of_this_folder(&toml) {
             return Err(Refusal::new(
                 "the file of -c is not the bigbrotr.toml of this folder, which the services read",
@@ -878,7 +898,7 @@ pub(crate) fn write(
             )
             .into());
         }
-        let mut input = read(&toml, memory)?;
+        let mut input = read(&toml, values)?;
         input.backup_credentials |= run == Run::First;
         let plan = plan(input)?;
         let (env, folders) = plan.check()?;

@@ -504,6 +504,7 @@ fn example_file_passes_with_origins() {
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
         ("census.publish.enabled", "default".to_owned()),
+        ("search.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",

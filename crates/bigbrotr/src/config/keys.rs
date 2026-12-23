@@ -371,6 +371,17 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(string(c.publish.vantage.text())),
     },
+    Key {
+        table: "search",
+        name: "enabled",
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("search.enabled", item) {
+                config.search = flag;
+            }
+        },
+        write: |c| Some(c.search.to_string()),
+    },
 ];
 
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
@@ -380,7 +391,6 @@ pub(super) const LATER: &[(&str, &str)] = &[
     ("collect.marked", "v0.5"),
     ("[rank]", "v0.10"),
     ("[serve]", "v0.6"),
-    ("[search]", "v0.9"),
 ];
 
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.

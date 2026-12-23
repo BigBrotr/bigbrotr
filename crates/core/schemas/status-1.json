@@ -672,21 +672,21 @@
     "HeavyState": {
       "oneOf": [
         {
+          "type": "string",
           "enum": [
             "queued",
             "running"
-          ],
-          "type": "string"
+          ]
         },
         {
           "description": "It asks for `bigbrotr migrate --confirm`.",
-          "const": "waiting",
-          "type": "string"
+          "type": "string",
+          "const": "waiting"
         },
         {
           "description": "The engine refused a statement: the same command queues it again.",
-          "const": "failed",
-          "type": "string"
+          "type": "string",
+          "const": "failed"
         }
       ]
     },
@@ -1097,6 +1097,27 @@
         "postgres"
       ]
     },
+    "SearchSurface": {
+      "description": "`surfaces.search`: whether a search runs (docs/spec/config.md#search).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ready"
+          ]
+        },
+        {
+          "description": "`[search] enabled = false`, or maintain stopped the text index for memory.",
+          "type": "string",
+          "const": "disabled"
+        },
+        {
+          "description": "A part of the archive has no text index yet: no search runs.",
+          "type": "string",
+          "const": "building"
+        }
+      ]
+    },
     "Seen": {
       "description": "The counts that the writer keeps at each acknowledged epoch; an import is not in them.",
       "type": "object",
@@ -1255,7 +1276,7 @@
         },
         "state": {
           "description": "The word of `surfaces.search` of `bigbrotr.meta/1`.",
-          "type": "string"
+          "$ref": "#/$defs/SearchSurface"
         },
         "stop": {
           "anyOf": [

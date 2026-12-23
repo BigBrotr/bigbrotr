@@ -58,6 +58,24 @@ fn status_of_cli_md() {
     assert_eq!(status(&doc, &quiet), "verdict   ok\n");
 }
 
+// Property: the build of the text index is a fact of the line of maintain, and a ready index is none. Source of truth: the
+// line `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn text_index_build_on_the_maintain_line() {
+    let of = |state: &str, progress: u8| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["text_index"] =
+            serde_json::json!({ "state": state, "progress": progress, "stop": null });
+        status(&serde_json::from_value(doc).unwrap(), &TTY)
+    };
+    let building = of("building", 41);
+    assert!(building.contains("text index build (41 %)"), "{building}");
+    assert_eq!(
+        of("ready", 100),
+        status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
+    );
+}
+
 /// The lines of `relay show` whose fields come at v0.4 or v0.5 (docs/spec/cli.md#relay, the table of lines), with
 /// the lines that continue them; and the write check of the `checks` lines (v0.5).
 fn without_later_lines(text: &str) -> String {

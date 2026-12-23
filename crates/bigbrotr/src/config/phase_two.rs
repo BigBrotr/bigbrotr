@@ -495,6 +495,7 @@ impl File {
             }
         }
         values.extend([
+            plain("search.enabled", json!(config.search)),
             plain("resources.memory", json!(derived.memory)),
             setting(
                 "resources.connections",
