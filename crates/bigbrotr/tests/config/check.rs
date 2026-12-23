@@ -13,9 +13,10 @@ use serde_json::Value;
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
+use crate::doc::ConfigCheckDoc;
 
 #[path = "../common/seed_list.rs"]
-mod seed_list;
+pub(super) mod seed_list;
 
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
@@ -45,7 +46,12 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
         Ok(cli) => cli,
         Err(e) => return (2, e.to_string()),
     };
-    let Command::Config(ConfigCmd::Check { file, strict, kind }) = cli.command else {
+    let Command::Config(ConfigCmd::Check {
+        file,
+        strict,
+        kinds,
+    }) = cli.command
+    else {
         panic!("not config check");
     };
     let seeds = match host.list {
@@ -56,18 +62,34 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
         let set = host.env.iter().find(|(key, _)| *key == name);
         set.map(|(_, value)| value.display().to_string())
     };
-    let doc = crate::config_check(&file.unwrap(), seeds, env, strict, &kind);
+    let doc = crate::config_check(&file.unwrap(), seeds, env, strict, &kinds);
     let shown = if json {
         serde_json::to_string(&doc).unwrap()
     } else {
-        let pipe = Style {
-            tty: false,
-            color: false,
-            quiet: false,
-        };
-        crate::render::config_check(&doc, &pipe)
+        text(&doc, false)
     };
     (doc.exit(), shown)
+}
+
+/// The text of `doc` for people, on a terminal or in a pipe.
+fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
+    let style = Style {
+        tty,
+        color: false,
+        quiet: false,
+    };
+    crate::render::config_check(doc, &style)
+}
+
+/// The document and the exit code of `config check PATH` with the kinds `kinds` on the host `PLAIN`, and its text on a
+/// terminal, whose lines have at most the 80 columns of docs/spec/cli.md#first-screen.
+fn on_terminal(path: &Path, kinds: &[u16]) -> (ConfigCheckDoc, String) {
+    let doc = crate::config_check(path, Some(Ok(fixture(3_000_000))), |_| None, false, kinds);
+    let text = text(&doc, true);
+    for line in text.lines() {
+        assert!(line.chars().count() <= 80, "{path:?}: {line}");
+    }
+    (doc, text)
 }
 
 /// The seed list fixture at `rate` events a day, parsed once per rate.
@@ -327,35 +349,9 @@ fn pace_gaps_match_spec() {
             .unwrap_or_else(|| panic!("no row of the key: {shown}"));
         assert!(
             line.contains(&format!(
-                "\t{written}/s → collect {collect} ms · census {census} ms between opens\t"
+                "\t{written} → collect {collect} ms · census {census} ms between opens\t"
             )),
             "{line}"
-        );
-    }
-    // On a terminal each value starts in the column of the header `value`, also after the longest key.
-    let path = file(
-        "pace-gaps-tty",
-        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"6GB\"\n",
-    );
-    let doc = crate::config_check(&path, Some(Ok(fixture(3_000_000))), |_| None, false, &[]);
-    let tty = Style {
-        tty: true,
-        color: false,
-        quiet: false,
-    };
-    let text = crate::render::config_check(&doc, &tty);
-    let mut table = text.lines().skip_while(|l| !l.starts_with("key "));
-    let column = table.next().unwrap().find("value").unwrap();
-    let rows: Vec<&str> = table.take_while(|l| !l.starts_with("memory ")).collect();
-    assert!(
-        rows.iter()
-            .any(|l| l.starts_with("resources.new_connections_per_second  ")),
-        "{text}"
-    );
-    for l in rows {
-        assert!(
-            l[..column].ends_with("  ") && !l[column..].starts_with(' '),
-            "{l}"
         );
     }
 }
@@ -472,9 +468,9 @@ fn example_file_passes_with_origins() {
         ("collect.since", "default".to_owned()),
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
+        ("collect.max_event_size", "default".to_owned()),
         ("collect.kinds.encrypted", "default".to_owned()),
         ("ephemeral kinds", "default".to_owned()),
-        ("collect.max_event_size", "default".to_owned()),
         ("census.canary", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
@@ -1005,70 +1001,55 @@ fn block(text: &str, anchor: &str, fence: &str) -> String {
     body[..body.find("\n```").unwrap() + 1].to_owned()
 }
 
-/// Property: every row of the `--kind` example gets its level, its rule, its origin and its class, and the two filter
-/// lines are those of the example; partly overlapping ranges and `lean` for kind 20001 exit 2. Source of truth: the
-/// `--kind` example of docs/spec/config.md#filters, read from the spec text; the three rules sit on lines 14 to 16 of
-/// the file written here, the lines its origin column names.
+/// Property: each kind gets the level, the rule, the origin and the class of the most specific rule, and a kept
+/// ephemeral kind is asked from live only; partly overlapping ranges and `lean` for kind 20001 exit 2. Source of truth:
+/// the precedence of docs/spec/config.md#kinds and the group of #encrypted, by hand; the rules sit on lines 4 to 8 of
+/// the file written here.
 #[test]
 fn kind_precedence() {
-    let example = block(&spec("config.md"), "filters", "```");
-    let mut lines = example.lines();
-    let command = lines.next().unwrap();
-    let asked: Vec<&str> = command.split("--kind ").skip(1).map(|k| k.trim()).collect();
-    let header = lines.by_ref().find(|l| l.starts_with("kind ")).unwrap();
-    let at = |word: &str| header.find(word).unwrap();
-    let columns = [0, at("level"), at("rule"), at("origin"), at("NIP-01")];
-    let mut rows = Vec::new();
-    let mut filters = Vec::new();
-    for l in lines {
-        if let Some(rest) = l.strip_prefix("live filter") {
-            filters.push(rest.trim().to_owned());
-        } else if let Some(rest) = l.strip_prefix("history filter") {
-            filters.push(rest.trim().to_owned());
-        } else {
-            let cell = |i: usize| {
-                let end = columns.get(i + 1).copied().unwrap_or(l.len()).min(l.len());
-                l[columns[i]..end].trim().to_owned()
-            };
-            rows.push([cell(0), cell(1), cell(2), cell(3), cell(4)]);
-        }
-    }
-    assert_eq!(rows.len(), asked.len(), "{rows:?}");
-    let mut text = "[collect]\nrelays = [\"wss://relay.example.com\"]\n".to_owned();
-    while text.lines().count() < 12 {
-        text.push_str("# a line so the rules sit where the example says\n");
-    }
-    text.push_str(
-        "[collect.kinds]\n\"7\" = \"meta\"\naddressable = \"lean\"\n\"24133\" = \"full\"\n[resources]\nmemory = \"6GB\"\n",
+    let path = named(
+        "kind-precedence",
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n\"7\" = \"meta\"\n\
+         addressable = \"lean\"\n\"24133\" = \"full\"\n\"31000-31099\" = \"skip\"\n\"31000-31009\" = \"full\"\n\
+         [resources]\nmemory = \"6GB\"\n",
     );
-    let path = named("kind-precedence", &text);
-    let mut args = Vec::new();
-    for k in &asked {
-        args.extend(["--kind", k]);
-    }
-    let (code, doc) = check(&path, &args);
+    let (code, doc) = check(
+        &path,
+        &["--kinds", "1,4,7,30023,30024,31005,31050,20001,24133,45000"],
+    );
     assert_eq!(code, 0, "{doc}");
-    let got: Vec<[String; 5]> = doc["kinds"]
+    let got: Vec<String> = doc["kinds"]
         .as_array()
         .unwrap()
         .iter()
         .map(|k| {
-            [
-                k["kind"].to_string(),
-                k["level"].as_str().unwrap().to_owned(),
-                k["rule"].as_str().unwrap().to_owned(),
-                k["origin"].as_str().unwrap().to_owned(),
-                k["class"].as_str().unwrap().to_owned(),
-            ]
+            let cell = |key: &str| k[key].as_str().unwrap().to_owned();
+            let [level, rule, origin, class] = ["level", "rule", "origin", "class"].map(cell);
+            format!("{} | {level} | {rule} | {origin} | {class}", k["kind"])
         })
         .collect();
-    assert_eq!(got, rows);
     assert_eq!(
+        got,
         [
-            doc["filters"]["live"].clone(),
-            doc["filters"]["history"].clone()
-        ],
-        [filters[0].as_str(), filters[1].as_str()]
+            "1 | full | default = \"full\" | default | regular",
+            "4 | lean | encrypted = \"lean\" | default | regular",
+            "7 | meta | \"7\" = \"meta\" | bigbrotr.toml:4 | regular",
+            "30023 | lean | addressable = \"lean\" | bigbrotr.toml:5 | addressable",
+            "30024 | lean | encrypted = \"lean\" | default | addressable",
+            "31005 | full | \"31000-31009\" = \"full\" | bigbrotr.toml:8 | addressable",
+            "31050 | skip | \"31000-31099\" = \"skip\" | bigbrotr.toml:7 | addressable",
+            "20001 | skip | ephemeral: skip unless named | default | ephemeral",
+            "24133 | full | \"24133\" = \"full\" (live only) | bigbrotr.toml:6 | ephemeral",
+            "45000 | full | default = \"full\" | default | (none)",
+        ]
+    );
+    assert_eq!(doc["filters"]["live_only"], serde_json::json!([24133]));
+    let (_, text) = on_terminal(&path, &[24133]);
+    // The words of docs/spec/config.md#filters.
+    let words = "24133 is ephemeral: only live asks for it, history does not";
+    assert!(
+        spec("config.md").contains(words) && text.contains(words),
+        "{text}"
     );
 
     for (name, rules, rule) in [
@@ -1085,7 +1066,7 @@ fn kind_precedence() {
                 "[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n{rules}[resources]\nmemory = \"6GB\"\n"
             ),
         );
-        let (code, doc) = check(&path, &["--kind", "20001"]);
+        let (code, doc) = check(&path, &["--kinds", "20001"]);
         assert_eq!(code, 2, "{name}: {doc}");
         assert_eq!(doc["errors"][0]["rule"], rule, "{name}");
         assert_eq!(doc["errors"][0]["line"], 4, "{name}");
@@ -1349,85 +1330,389 @@ fn identity_keys_of_v04() {
     }
 }
 
-/// Property: on the default file every value has the origin of the example, the `setup` line names only the open
-/// gaps and none when all are closed, `--strict` exits 0, and with `provenance = "off"` `--strict` exits 3; its
-/// `relays = "discovered"` is the one error, `this-build`, as collect of this build reads only a list (#1410), so the
-/// exit codes are read on the same file with one listed relay. Source of truth: the default file of
-/// docs/spec/config.md#example-default and the output of the example of docs/spec/config.md#config-check, read from
-/// the spec text; keys of later releases in the example (`keep`, `auth`, `[census.publish]`, `[rank]`) are named here
-/// and must be the only ones missing. `relays_see` is the `User-Agent` constant of net, and names no operator contact.
-#[test]
-fn check_origins() {
-    let text = spec("config.md");
-    let file_text = block(&text, "example-default", "```toml");
-    let output = block(&text, "config-check", "```");
-    let mut rows = Vec::new();
-    let mut setup_line = None;
-    for l in output
+/// The example of docs/spec/config.md#config-check without the lines of its table "Lines of the example": a table of
+/// the file or a label goes with the lines under it, a text alone. The version is the one of this binary, and `hash`
+/// the one of the file.
+fn example_of_this_build(hash: &str) -> String {
+    let spec = spec("config.md");
+    let part = spec.split("<a id=\"config-check\"></a>").nth(1).unwrap();
+    let table = part
+        .split("| Lines of the example | From |")
+        .nth(1)
+        .unwrap();
+    let later: Vec<&str> = table
         .lines()
-        .skip_while(|l| !l.starts_with("key "))
-        .skip(1)
-    {
-        if l.starts_with("filters") {
-            break;
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
+        .collect();
+    assert!(later.len() >= 12, "{later:?}");
+    let example = block(&spec, "config-check", "```");
+    let mut found = Vec::new();
+    let mut kept = Vec::new();
+    // The indent of a group that goes; its lines are deeper, and the keys of a table have the indent 2.
+    let mut group: Option<usize> = None;
+    for line in example.lines().skip(1) {
+        let indent = line.len() - line.trim_start().len();
+        let table = line.starts_with('[');
+        if group.is_some_and(|g| indent > g && !table) {
+            continue;
         }
-        let cells: Vec<&str> = l
-            .split("  ")
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .collect();
-        rows.push((cells[0].to_owned(), (*cells.last().unwrap()).to_owned()));
-    }
-    for l in output.lines() {
-        if let Some(rest) = l.strip_prefix("setup") {
-            setup_line = Some(rest.trim().to_owned());
+        group = None;
+        let first = line.trim().split("  ").next().unwrap();
+        // A key can stand one space from its value: `  disk_free_min 10GB`.
+        let name = later.iter().find(|l| **l == line.trim() || **l == first);
+        match name {
+            Some(name) => {
+                found.push(*name);
+                // A text of a summary line has no lines of its own under it.
+                group = (indent < 12).then_some(indent);
+            }
+            None => kept.push(line),
         }
     }
-    assert!(rows.len() >= 15, "{rows:?}");
-    let path = named("default", &file_text);
+    found.sort_unstable();
+    let mut listed = later.clone();
+    listed.sort_unstable();
+    assert_eq!(found, listed, "each line of the table is in the example");
+    let version = env!("CARGO_PKG_VERSION");
+    let minor = version.rsplit_once('.').unwrap().0;
+    format!("{}\n", kept.join("\n"))
+        .replace("hash 5e1d07c2", &format!("hash {hash}"))
+        .replace("bigbrotr/0.6.0", &format!("bigbrotr/{version}"))
+        .replace("docs/0.6/", &format!("docs/{minor}/"))
+}
+
+/// The default file of docs/spec/config.md#example-default.
+fn default_file() -> String {
+    block(&spec("config.md"), "example-default", "```toml")
+}
+
+/// Property: the default file prints the example of the specification, line by line. Collect of this build refuses its
+/// `relays = "discovered"` (`this-build`, the one error, and all that the command prints) and does not apply each value
+/// yet, so the text compared is the one of the same document without that error and those marks. Source of truth: the
+/// example of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is
+/// the SHA-256 of the file, computed here.
+#[test]
+fn default_example() {
+    use sha2::{Digest, Sha256};
+    let text = default_file();
+    let path = named("default", &text);
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 2, "{doc}");
-    let rules: Vec<&Value> = doc["errors"].as_array().unwrap().iter().collect();
-    assert_eq!(rules.len(), 1, "{doc}");
-    assert_eq!(rules[0]["rule"], "this-build");
-    assert_eq!(rules[0]["line"], 9);
+    assert_eq!(doc["errors"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["errors"][0]["rule"], "this-build");
+    assert_eq!(doc["errors"][0]["line"], 9);
     assert_eq!(doc["warnings"], serde_json::json!([]));
-    let listed_text = file_text.replace(
+    let (mut doc, shown) = on_terminal(&path, &[]);
+    assert!(shown.starts_with("error: bigbrotr.toml:9:10: "), "{shown}");
+    assert!(!shown.contains("\n[collect]\n"), "{shown}");
+
+    doc.errors.clear();
+    for value in &mut doc.values {
+        value.not_applied = None;
+    }
+    let digest = Sha256::digest(text.as_bytes());
+    let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
+}
+
+/// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its
+/// count and its first three items, and `--json` and a pipe hold every relay; so do a relay URL and a file name that
+/// are longer than their columns, whose line number stays, and a refused URL and a missing path that are longer than a
+/// line, whole on the lines that hold them. Source of truth: rule 1 of docs/spec/cli.md#first-screen
+/// and the files of docs/spec/config.md#examples, read from the spec text without the lines of later releases.
+#[test]
+fn text_fits_80_columns() {
+    let spec = spec("config.md");
+    let mut examples = 0;
+    for anchor in [
+        "examples",
+        "example-default",
+        "example-small-disk",
+        "example-kinds",
+        "example-shared",
+        "example-relay",
+    ] {
+        let text: String = block(&spec, anchor, "```toml")
+            .lines()
+            .filter(|l| !l.starts_with("keep = ")) // from v0.4
+            .map(|l| format!("{l}\n"))
+            .collect();
+        for text in [
+            text.clone(),
+            text.replace("\"discovered\"", "[\"wss://relay.example.com\"]"),
+        ] {
+            let (doc, shown) = on_terminal(&named(anchor, &text), &[]);
+            assert!(
+                doc.errors.iter().all(|e| e.rule == "this-build"),
+                "{anchor}: {shown}"
+            );
+            examples += usize::from(doc.errors.is_empty());
+        }
+    }
+    assert!(examples >= 6, "{examples} files print their values");
+
+    let many = relays_file("many", 200, "16GB", None);
+    let (_, shown) = on_terminal(&many, &[]);
+    let url = |i: usize| format!("wss://r{i}.example.com");
+    let row = shown
+        .split("\n[")
+        .nth(1)
+        .unwrap()
+        .replace("\n                ", " ");
+    for part in ["200 relays: ", &url(0), &url(1), &url(2), "… 197 more"] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    assert!(!row.contains(&url(3)), "{row}");
+    let (_, doc) = check(&many, &[]);
+    assert_eq!(value(&doc, "collect.relays").as_array().unwrap().len(), 200);
+    let (_, pipe) = self::shown(&many, &[]);
+    assert!((0..200).all(|i| pipe.contains(&url(i))), "{pipe}");
+
+    let long = format!("wss://relay.example.com/{}", "a".repeat(200));
+    let path = file(
+        "a-file-name-that-is-longer-than-the-column-of-the-origins",
+        &format!(
+            "[collect]\nrelays = [\"{long}\"]\nsince = \"180 days\"\n[resources]\nmemory = \"6GB\"\n"
+        ),
+    );
+    let (doc, shown) = on_terminal(&path, &[1]);
+    assert!(doc.errors.is_empty(), "{shown}");
+    let (_, shown) = on_terminal(&path, &[]);
+    let since = shown.lines().find(|l| l.starts_with("  since")).unwrap();
+    assert!(
+        since.contains("180 days → from ") && since.ends_with(".toml:3"),
+        "{since}"
+    );
+
+    // A finding is cut nowhere: the pieces of a word that is wider than a line are the word.
+    let refused = format!("wss://10.0.0.1/{}", "a".repeat(180));
+    let wide = named(
+        "wide",
+        &format!("[collect]\nrelays = [\"{refused}\"]\n[resources]\nmemory = \"6GB\"\n"),
+    );
+    let missing = PathBuf::from(format!("/nonexistent/{}/bigbrotr.toml", "b".repeat(148)));
+    for (path, word) in [
+        (&wide, refused.as_str()),
+        (&missing, missing.to_str().unwrap()),
+    ] {
+        let (doc, tty) = on_terminal(path, &[]);
+        assert_eq!(doc.exit(), 2);
+        assert!(tty.replace("\n  ", "").contains(word), "{tty}");
+        let (_, pipe) = self::shown(path, &[]);
+        assert!(pipe.lines().next().unwrap().contains(word), "{pipe}");
+    }
+}
+
+/// Property: a refused file prints its findings and their count and nothing that the file would have decided, exit 2.
+/// Source of truth: the first example of docs/spec/config.md#errors, whose file is written here so that each key sits
+/// on the line and column of its message; the messages of this build differ in words, so the places, the rules and the
+/// last lines are compared.
+#[test]
+fn refused_file_prints_only_errors() {
+    let path = named(
+        "refused",
+        "[collect]\nrelays = [\"wss://relay.example.com\", \"wss://user:pw@relay.example.com\"]\nrelay = 1\n\
+         since = \"2999-01-01\"\n[resources]\nmemory = \"32G\"\nbandwidth = 60\n",
+    );
+    let (doc, tty) = on_terminal(&path, &[]);
+    assert_eq!(doc.exit(), 2);
+    let (_, pipe) = shown(&path, &[]);
+    for (text, file) in [
+        (&tty, "bigbrotr.toml".to_owned()),
+        (&pipe, path.display().to_string()),
+    ] {
+        let places: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.starts_with(' '))
+            .map(|l| {
+                l.strip_prefix("error: ")
+                    .map_or(l, |l| l.split(": ").next().unwrap())
+            })
+            .collect();
+        let want = ["2:38", "3:1", "4:9", "6:10", "7:13"].map(|at| format!("{file}:{at}"));
+        assert_eq!(places[..5], want, "{text}");
+        let count = text[text.find("5 errors").unwrap()..].replace('\n', " ");
+        assert_eq!(
+            count.trim_end(),
+            format!(
+                "5 errors, 0 warnings in {file}. Checks across keys did not run. Nothing was started."
+            )
+        );
+        assert!(!text.contains("user") && !text.contains("pw@"), "{text}");
+    }
+    assert!(!doc_json(&doc).contains("pw@"));
+
+    // An error of the checks across keys: phase two ran, so the count does not say that it did not.
+    let small = named("refused-share", "[resources]\nmemory = \"6GB\"\n");
+    let (_, tty) = on_terminal(&small, &[]);
+    assert!(
+        tty.starts_with("error: bigbrotr.toml:2:10: memory = \"6GB\" gives"),
+        "{tty}"
+    );
+    assert!(
+        tty.ends_with("\n1 error, 0 warnings in bigbrotr.toml. Nothing was started.\n"),
+        "{tty}"
+    );
+
+    // A secret file that breaks a file rule beside a valid file: the checks ran. Beside an error of a key they did not.
+    use std::os::unix::fs::PermissionsExt;
+    let open = file("refused-secret", "https://example.com/hook\n");
+    std::fs::set_permissions(&open, PermissionsExt::from_mode(0o644)).unwrap();
+    let env: &[(&str, &Path)] = &[("BIGBROTR_NOTIFY_URL_FILE", &open)];
+    let valid = "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = ";
+    for (case, memory, count) in [
+        ("valid", "\"6GB\"", "1 error, 0 warnings"),
+        ("type", "6", "2 errors, 0 warnings"),
+    ] {
+        let path = named(
+            &format!("refused-secret-{case}"),
+            &format!("{valid}{memory}\n"),
+        );
+        let (code, text) = run(&path, &[], false, &Host { env, ..PLAIN });
+        let skipped = if case == "valid" {
+            ""
+        } else {
+            " Checks across keys did not run."
+        };
+        let last = format!(
+            "{count} in {}.{skipped} Nothing was started.",
+            path.display()
+        );
+        assert_eq!(
+            (code, text.lines().last()),
+            (2, Some(last.as_str())),
+            "{text}"
+        );
+    }
+}
+
+fn doc_json(doc: &ConfigCheckDoc) -> String {
+    serde_json::to_string(doc).unwrap()
+}
+
+/// Property: a path with no file is one error, exit 2, with the two ways to name a file and no count, on a terminal and
+/// in a pipe, also when a secret file is broken; a folder at the path is an error that says why it cannot be read.
+/// Source of truth: the example of docs/spec/config.md#config-check, read from the spec text.
+#[test]
+fn missing_file_is_one_error() {
+    let text = spec("config.md");
+    let part = text
+        .split("A file that is not there is one error")
+        .nth(1)
+        .unwrap();
+    let example = part.split("```\n").nth(1).unwrap();
+    let want: String = example
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with('$'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(want.lines().count(), 3, "{want}");
+    let missing = Path::new("/etc/bigbrotr/bigbrotr.toml");
+    assert!(!missing.exists(), "this host has an installation");
+    let (doc, tty) = on_terminal(missing, &[]);
+    assert_eq!((doc.exit(), doc.errors.len()), (2, 1));
+    assert_eq!(tty, want);
+    let env: &[(&str, &Path)] = &[("BIGBROTR_NOTIFY_URL_FILE", Path::new("/dev/null"))];
+    let (code, pipe) = run(missing, &[], false, &Host { env, ..PLAIN });
+    assert_eq!((code, pipe), (2, want));
+
+    let folder = named("folder", "").parent().unwrap().to_owned();
+    let (code, doc) = check(&folder, &[]);
+    assert_eq!(code, 2);
+    assert_eq!(doc["errors"][0]["rule"], "file");
+    let message = doc["errors"][0]["message"].as_str().unwrap();
+    assert!(message.starts_with("cannot read "), "{message}");
+}
+
+/// Property: a size, a rate, a duration and a percent print as the file writes them, on a terminal and in a pipe, a
+/// limit of 0 as `no limit`, and an estimate with two digits. Source of truth: the values written here and
+/// docs/spec/cli.md#first-screen ("in the unit that the configuration file writes for it", `about 2.2 TB`): one listed
+/// relay outside the seed list takes the rate of its first line, 0.178 of 3.0 M events a day, and 2,500 B a copy over
+/// 30.4 days are 41 GB (docs/spec/deploy.md#sizing).
+#[test]
+fn values_print_as_written() {
+    let path = named(
+        "as-written",
+        "[collect]\nrelays = [\"wss://outside.example.org\"]\nmax_event_size = \"512KiB\"\nsince = \"none\"\n\
+         [resources]\nmemory = \"6GB\"\nbandwidth = \"5MB/s\"\ntransfer_per_month = \"10TB\"\n\
+         disk_free_min = \"15%\"\nconnections = 30\n",
+    );
+    let (doc, tty) = on_terminal(&path, &[]);
+    assert!(doc.errors.is_empty(), "{tty}");
+    let (_, pipe) = shown(&path, &[]);
+    for (key, written, line) in [
+        ("collect.max_event_size", "512KiB", 3),
+        ("collect.since", "none", 4),
+        ("resources.memory", "6GB", 6),
+        ("resources.bandwidth", "5MB/s", 7),
+        ("resources.transfer_per_month", "10TB", 8),
+        ("resources.disk_free_min", "15%", 9),
+    ] {
+        let row = format!("{key}\t{written}\tbigbrotr.toml:{line}");
+        assert!(pipe.lines().any(|l| l == row), "{row}: {pipe}");
+        let value = format!("{:16}{written:42}bigbrotr.toml:{line}", "");
+        let on_key = tty.lines().any(|l| l.get(16..) == value.get(16..));
+        assert!(on_key, "{key}: {tty}");
+    }
+    assert!(
+        tty.contains("  connections   2 → 1 live + 1 history "),
+        "{tty}"
+    );
+    let live = "traffic     live about 41 GB a month (estimate)\n";
+    assert!(tty.contains(live), "{tty}");
+    assert!(
+        tty.contains("history at most 5MB/s, in what live leaves of 10TB a month"),
+        "{tty}"
+    );
+    let unlimited = named(
+        "unlimited",
+        "[collect]\nrelays = [\"wss://outside.example.org\"]\n[resources]\nmemory = \"6GB\"\nbandwidth = \"0\"\n",
+    );
+    let (_, tty) = on_terminal(&unlimited, &[]);
+    assert!(
+        tty.contains("  bandwidth     no limit                                  bigbrotr.toml:5\n"),
+        "{tty}"
+    );
+}
+
+/// Property: `--kinds 1,4,20001` prints the example of the specification, line by line; `--kind 1` is a usage error.
+/// Source of truth: the example of docs/spec/config.md#kinds, read from the spec text; the file is the default one
+/// with a listed relay, as collect of this build refuses `"discovered"`.
+#[test]
+fn kinds_flag() {
+    let example = block(&spec("config.md"), "kinds", "```");
+    let (command, want) = example.split_once('\n').unwrap();
+    assert_eq!(command, "$ bigbrotr config check --kinds 1,4,20001");
+    let path = named(
+        "kinds-flag",
+        &default_file().replace("\"discovered\"", "[\"wss://relay.example.com\"]"),
+    );
+    let (doc, text) = on_terminal(&path, &[1, 4, 20001]);
+    let hash = doc.hash.as_deref().unwrap();
+    assert_eq!(text, want.replace("5e1d07c2", hash));
+    let (code, doc) = check(&path, &["--kinds", "1,4,20001"]);
+    assert_eq!((code, doc["kinds"].as_array().unwrap().len()), (0, 3));
+    let (code, usage) = run(&path, &["--kind", "1"], false, &PLAIN);
+    assert_eq!(code, 2);
+    assert!(usage.contains("--kinds"), "{usage}");
+}
+
+/// Property: the `setup` line names only the open gaps and is not there when all are closed; `relays_see` is the
+/// `User-Agent` of net with no operator contact; the default file with a listed relay passes `--strict` (exit 0), and
+/// with `provenance = "off"` it exits 3. Source of truth: docs/spec/config.md#setup-gaps and #config-check (`--strict`),
+/// the default file of #example-default, `bigbrotr_net::USER_AGENT`.
+#[test]
+fn setup_line_names_the_open_gaps() {
+    let listed_text = default_file().replace(
         "relays = \"discovered\"",
         "relays = [\"wss://relay.example.com\"]",
     );
     let listed = named("default-listed", &listed_text);
-    let (code, doc_listed) = check(&listed, &["--strict"]);
-    assert_eq!(code, 0, "{doc_listed}");
-    let got: Vec<(String, String)> = doc["values"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| {
-            (
-                v["key"].as_str().unwrap().to_owned(),
-                v["origin"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    let mut later = Vec::new();
-    for (key, origin) in &rows {
-        match got.iter().find(|(k, _)| k == key) {
-            Some((_, o)) => assert_eq!(o, origin, "{key}"),
-            None => later.push(key.as_str()),
-        }
-    }
-    assert_eq!(
-        later,
-        [
-            "collect.keep",
-            "collect.auth",
-            "census.publish.enabled",
-            "rank.seeds",
-            "rank.publish.enabled"
-        ]
-    );
-    // Every gap open: the line of the example.
+    let (code, doc) = check(&listed, &["--strict"]);
+    assert_eq!(code, 0, "{doc}");
     assert_eq!(
         doc["setup"],
         serde_json::json!(["backup none", "notify off", "heartbeat off"])
@@ -1436,9 +1721,6 @@ fn check_origins() {
         doc["relays_see"],
         format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
     );
-    let (_, shown) = shown(&path, &[]);
-    let setup_line = setup_line.unwrap();
-    assert!(shown.contains(&format!("setup\t{setup_line}")), "{shown}");
 
     // A backup target and notify_url set: only the heartbeat is named; all three set: no setup line.
     let secret = dir().join("config-named/notify_url");
@@ -1464,9 +1746,9 @@ fn check_origins() {
     let (setup, shown) = run(false);
     assert_eq!(setup, serde_json::json!(["heartbeat off"]));
     let line = shown.lines().find(|l| l.starts_with("setup")).unwrap();
-    assert_eq!(
-        line,
-        "setup\theartbeat off (secret file heartbeat_url: deploy.md#monitoring)"
+    assert!(
+        line.starts_with("setup\theartbeat off · how: https://bigbrotr.com/docs/"),
+        "{line}"
     );
     assert!(!shown.contains("secret-path"), "{shown}");
     let (setup, shown) = run(true);
@@ -1896,7 +2178,7 @@ fn alert_target_in_any_table_is_never_printed() {
     }
 }
 
-/// Property: `--kind` gives one line per kind asked, in the order asked and a kind asked twice twice, at each end of 0
+/// Property: `--kinds` gives one line per kind asked, in the order asked and a kind asked twice twice, at each end of 0
 /// to 65535 and of the ephemeral range, with the level of the most specific rule; a kind past 65535 is a usage error
 /// (exit 2); a rule written twice is refused by the TOML reader (exit 2); the same path rewritten between two checks
 /// gives the level of the file at each check. Source of truth: the rules of each file by hand and the precedence of
@@ -1924,12 +2206,8 @@ fn kind_lines_at_the_edges() {
         (13, "lean"),
         (0, "meta"),
     ];
-    let args: Vec<String> = asked
-        .iter()
-        .flat_map(|(k, _)| ["--kind".to_owned(), k.to_string()])
-        .collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (code, doc) = check(&path, &args);
+    let list: Vec<String> = asked.iter().map(|(k, _)| k.to_string()).collect();
+    let (code, doc) = check(&path, &["--kinds", &list.join(",")]);
     assert_eq!(code, 0, "{doc}");
     let got: Vec<(u64, &str)> = doc["kinds"]
         .as_array()
@@ -1939,7 +2217,7 @@ fn kind_lines_at_the_edges() {
         .collect();
     let want: Vec<(u64, &str)> = asked.iter().map(|&(k, l)| (u64::from(k), l)).collect();
     assert_eq!(got, want, "{doc}");
-    let (code, _) = run(&path, &["--kind", "65536"], true, &PLAIN);
+    let (code, _) = run(&path, &["--kinds", "65536"], true, &PLAIN);
     assert_eq!(code, 2, "a kind past 65535");
 
     let twice = named(
@@ -1956,7 +2234,7 @@ fn kind_lines_at_the_edges() {
         ("", "meta"),
     ] {
         std::fs::write(&path, format!("{head}{rules}")).unwrap();
-        let (code, doc) = check(&path, &["--kind", "30000"]);
+        let (code, doc) = check(&path, &["--kinds", "30000"]);
         assert_eq!(code, 0, "{rules}: {doc}");
         assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }

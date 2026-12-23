@@ -250,7 +250,7 @@ mod msg {
             }),
             r#"["REQ","live-3",{"since":10,"until":20}]"#
         );
-        // The live `REQ` that lists the kept kinds (docs/spec/config.md#filters, the `live filter` line).
+        // The live `REQ` that lists the kept kinds (docs/spec/config.md#filters, "the REQ and NEG-OPEN filters list the kept kinds").
         assert_eq!(
             req(Filter {
                 kinds: Some(vec![Kind(1), Kind(30023)].into()),
