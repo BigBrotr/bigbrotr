@@ -1110,33 +1110,34 @@ Release: v0.3; `--dry-run` v0.4
 <a id="import"></a>
 ## import
 
-One command, `import <path>`, and the path says the form: a folder with a `MANIFEST.json` is an export folder; a file is JSONL (plain or `.zst`) and needs `--source <name>`; any other path exits 2 and names both forms. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). Rejected lines go to `rejects/`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams start only when the governor has credit, so live collection never slows down, and each block is on disk before it counts.
+One command, `import <path>`, and the path says the form: a folder with a `MANIFEST.json` is an export folder; a file is JSONL (plain or `.zst`) and needs `--source <name>`; any other path exits 2 and names both forms. Every imported event goes through the same admission as collection: levels from `[collect.kinds]`, dedupe, and for every `full` row the id computed again and the signature verified. A `lean` or `meta` row of an export folder cannot be verified (its content or its tags are not there, so its id cannot be computed again): it is imported as the source states it, and the output and the `imports` row count it as "not verifiable" ([data.md#import](data.md#import)). A rejected row goes to `rejects/<N>.jsonl`, never to the record. Each import gets a number N in `imports` ([data.md#import](data.md#import)), and every sighting it writes carries `src = N`: an import is never counted as a local observation, never changes a local `first_seen`, and is shown as "imported". `prune --import N` removes one import in one step ([prune](#prune)). Import streams start only when the governor has credit, so live collection never slows down, and each block is on disk before it counts.
 
 | Path | Source | Sightings | From |
 |---|---|---|---|
 | a folder with `MANIFEST.json` | a folder written by `export` on another installation | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
-| a file, with `--source <name>` | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
+| a file, with `--source <name>` (1 to 64 lower-case letters, digits, `.`, `_` and `-`, a letter or a digit first) | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
 
 ```
 /srv/bigbrotr $ ./bigbrotr import ./export-staging
-source    export folder · 27 GB · MANIFEST.json ✓
+source    export folder · 27.0 GB · MANIFEST.json ✓
           written by bigbrotr 0.4.0 (3f9c2ab)
           events 41,220,318 · sightings 402,881,940 · relay URLs 2,310
-import    number 1 · every row gets src = 1 · shown as imported, never as local
-relays    2,310 URLs through the URL rules: 2,071 new here, 239 known here
-          2 conflicts: the registry here wins, both listed in the report
+import    number 1 · every row gets src = 1 · shown as imported, never
+          as local
+relays    2,310 URLs through the URL rules:
+          2,071 new here, 239 known here
+          2 conflicts: the registry here wins, the report lists them
 checks    every full event: id computed again, signature verified
           failures go to rejects/
           lean and meta rows: imported as the source states them,
           counted as not verifiable
 pace      starts only when governor credit is high;
           live collection is never slowed
-disk      needs about 0.03 TB in ClickHouse · free 2.31 TB
-          (estimate: record 0.02, indexes and statistics 0.01)
+disk      needs about 30.5 GB in ClickHouse · free 2.3 TB
+          (estimate: record 25.7 GB, indexes and statistics 4.8 GB)
 stop      safe: the same command goes on and writes only missing rows
-relays    ████████████████  2,310 rows                                 1 s
-events    ███████▁▁▁▁▁▁▁▁▁  17,312,534 / 41,220,318 · 42 %
-          credit 61 % · live p95 2.2 s
+relays    2,310 rows
+events    17,312,534 / 41,220,318 · 42 %
 ```
 
 ```
@@ -1153,44 +1154,62 @@ events    ███████▁▁▁▁▁▁▁▁▁  17,312,534 / 41,220,
 
 ```
 /srv/bigbrotr $ ./bigbrotr import ./archive-2024.jsonl.zst --source archive-2024
-source    archive-2024.jsonl.zst · 2.1 GB compressed · one NIP-01 event per line
+source    archive-2024.jsonl.zst · 2.1 GB compressed
+          one NIP-01 event per line
 import    number 2 · sightings go to import:archive-2024
           (network import), method import, src = 2
-events    ████████████████  9,882,410 lines read                     14 min 2 s
-✓ archive-2024 imported
-  new       3,103,208 stored · full 2,211,090 · lean 640,118 · meta 252,000
-            (per [collect.kinds])
+checks    every event: id computed again, signature verified
+          failures go to rejects/
+pace      starts only when governor credit is high;
+          live collection is never slowed
+disk      needs about 2.7 GB in ClickHouse · free 2.3 TB
+          (estimate: record 2.1 GB, indexes and statistics 674.9 MB)
+stop      safe: the same command goes on and writes only missing rows
+events    9,882,410 lines
+✓ jsonl:archive-2024 is import 2 · 14 min 2 s
+  new       3,103,208 stored
+            full 2,211,090 · lean 640,118 · meta 252,000
+  known     6,776,751 already in the record
   skipped   1,018 of a skip kind: counted, not stored
-  known     6,776,751 already in the record: one import sighting each,
-            bodies untouched
-  invalid   1,433 · id mismatch 1,201 · bad signature 232
-            → rejects/archive-2024.jsonl
+  invalid   1,433
+            id mismatch 1,201
+            bad signature 232
+            → rejects/2.jsonl
+  sightings 9,879,959 with src = 2
+  report    imports/2.json
+  to undo it: bigbrotr prune --import 2
 $ echo $?
 3
 ```
 
 Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410). A command that cannot finish does not start: the disk check runs before the first row.
 
-**Which path.** In the `cli` service `import` and `export --out` check the place of the path before they read or write anything. They follow its links and take the nearest folder of it that exists. When that folder is on a file system of the container itself (the device of `/`, `/tmp`, `/dev` or `/dev/shm`), the command exits 2: the container ends with the command, and its files go with it. So `/tmp/may`, a disk that is not mounted, and a link of the install folder whose target is outside are refused; `./exports/new` is not. A path inside the install folder with nothing at it is `not found`, exit 2. The service is known by its working folder `/work`: outside it (the static binary, a CI runner) no path is refused for its place.
+**A stop and a repeat.** Ctrl-C ends the command after the block that it writes at that moment, and a second Ctrl-C ends it at once. A stop, or an error on the way, leaves the blocks that were written whole. The same command goes on after the last of them, under the same number, and adds its counts to those of the first part; one with `--again` too, which starts at the first row only when the run before it has ended. A source is known by the SHA-256 of its manifest, or by that of the file with its `--source`: when the run of that source has ended, the same command reads nothing and prints `nothing to do`, with the exit code of the run. A line of progress comes at the end of each phase, and each 10 s within one.
+
+**Rejected rows.** A line of `rejects/<N>.jsonl` is a JSON object: `row`, the number of the row or of the line, from 1; `reason`, a word of [collect.md#verification](collect.md#verification); `raw`, the row as it was read; and `file` for a folder. A line of a file is at most `max_event_size` + 1 KiB, as a message of a relay ([config.md#event-size](config.md#event-size)): of a longer one, and of one that is no UTF-8, the file has no `raw`. It is the one place that holds a byte of a rejected event: no message, no report and no log line repeats one. A run with a rejected row exits 3.
+
+**A folder from a stranger** is checked whole before a number is taken: each file of its manifest is in the folder, at a path that `export` can write, once, is no link, and has its bytes and its SHA-256; the rows of a table are the sum of its files. Else exit 2, and nothing is written.
+
+**Which path.** In the `cli` service `import` and `export --out` check the place of the path before they read or write anything. They follow its links and take the nearest folder of it that exists. When that folder is on a file system of the container itself (the device of `/`, `/tmp`, `/dev` or `/dev/shm`), the command exits 2: the container ends with the command, and its files go with it. So `/tmp/may`, a disk that is not mounted, and a link of the install folder whose target is outside are refused; `./exports/new` is not. A path inside the install folder with nothing at it is `not found`, exit 2. On every machine a word of the command that is no UTF-8 is exit 2: the steps that the command prints could not name it. The service is known by its working folder `/work`: outside it (the static binary, a CI runner) no path is refused for its place.
 
 ```
 /srv/bigbrotr $ ./bigbrotr import /mnt/big/archive
 error: /mnt/big/archive is not on a disk that this command sees
-  this command runs in a container that sees only the install folder
-  put the folder there, or open its disk: in compose.override.yaml
-    services: {cli: {volumes: ["/mnt/big:/mnt/big"]}}
-  then:
-    bigbrotr config env
-    bigbrotr import /mnt/big/archive
+this command runs in a container that sees only the install folder
+put the folder there, or open its disk: in compose.override.yaml
+  services: {cli: {volumes: ["/mnt/big:/mnt/big"]}}
+then:
+  bigbrotr config env
+  bigbrotr import /mnt/big/archive
 $ echo $?
 2
 ```
 
-The volume is the folder that holds the path, after its links. `config env` stands in the steps because it adds the file to `COMPOSE_FILE` ([deploy.md#compose-override](deploy.md#compose-override)); a file that is there already needs only its new line. For a path in `/tmp`, `/dev` or directly in `/` the text gives the first way only.
+The volume is the folder that holds the path, after its links. `config env` stands in the steps because it adds the file to `COMPOSE_FILE` ([deploy.md#compose-override](deploy.md#compose-override)); a file that is there already needs only its new line. For a path in `/tmp`, `/dev` or directly in `/` the text gives the first way only (`put the folder there`).
 
 A file whose first line is no JSON object exits 2 with the text that names both forms, with no import number and no file in `rejects/`; an empty file reads 0 events and exits 0. An import writes `events`, `sightings` and the registry rows of addresses new here; the other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)).
 
-**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`), `relays` (`new`, `known`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names).
+**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`, those of the source that the record holds with `src = N`: one that the source has twice counts once; `left_out`, those of no stored event or of an address that the URL rules refuse; `placeholder`, those that the import gave to the events of a folder with no sighting, also in an earlier run of N; the sum of `written` and `placeholder` is exact, but each repeat of a sighting on `import:unnamed` in the folder itself, as from two imports into its installation, moves one from `placeholder` to `written`), `relays` (`new`, `known`, `refused`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names). `stop` is the line `stop` of the plan ([#output](#output)), `rejects` the file of the rejected rows, `null` with none.
 
 Release: v0.4
 
@@ -1242,7 +1261,7 @@ next time:
       --out <DIR> --relay wss://nos.lol --format jsonl
 ```
 
-`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
+`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. `--json` prints the manifest with the key `stop`; with `--dry-run` it prints the plan, `bigbrotr.export.plan/1`. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
 
 An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export: exit 2, with the first day and from when it can be exported. A folder that is not empty or cannot be made is exit 2 too. A relay that the registry does not hold is exit 4, and the text does not repeat the URL, which can hold a secret. An export that stops after its start (a full disk, an engine that is down) is exit 1: the folder has no `MANIFEST.json`; delete it and run again. So is a `prune` or `keep` action that begins while the export runs, and one that has not ended when it starts, before a folder is made: the text names the action and the command to run again ([data.md#export-prune](data.md#export-prune)).
 
@@ -1361,7 +1380,7 @@ From v0.3 `doctor` warns when the file is not applied to a running role, or when
 
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
 
-While the `state` of a locator is not `ok`, after a restore or while a whole rebuild runs or has stopped before its end, `doctor` warns `derived` and names each such locator: a search that misses in it answers "index incomplete", never "not found". The fix has `bigbrotr rebuild <locator>` for each ([statistics.md#rebuild](statistics.md#rebuild)). A warning, not a problem: the record is whole, and the locator is rebuilt from it.
+While the `state` of a locator is not `ok`, after a restore or a broken part, or while a whole rebuild runs or has stopped before its end, `doctor` warns `derived` and names each such locator: a search that misses in it answers "index incomplete", never "not found". Maintain rebuilds each one with no command ([code.md#maintain-jobs](code.md#maintain-jobs)), so the first fix is `docker compose up -d maintain`, which starts a maintain that does not run and changes nothing for one that does. The second is `docker compose logs maintain --tail 50`, which has the error of a rebuild that fails each time. A warning, not a problem: the record is whole, and the locator is rebuilt from it.
 
 While an epoch of collect has its events written and not yet its sightings, `doctor` waits before it counts `events_without_sighting`: until collect acknowledges that epoch, or until no session holds the collect lock ([data.md#write-chain](data.md#write-chain)). Beside a healthy collect the wait is seconds. When the epoch is still in flight after 300 s (start value), `doctor` exits 1 with the problem `epoch-in-flight` (status 503): `collect acknowledged no epoch after epoch <n> in 300 s`, and the way forward: run `bigbrotr doctor` again, then `docker compose logs collect --tail 50` if the same epoch stays in flight. It prints no `doctor/1` document then, so no invariant shows 0 for a check that was not done ([Output conventions](#output)). A slow or stuck chain is a state of collect and not a finding about the record, and a run later can succeed ([Exit codes](#exit-codes)).
 
@@ -1463,12 +1482,10 @@ cursors    3,604 rebuilt from sessions · newest acknowledged 2027-05-16T09:11:0
 scrub      sample of 100,000 events: id ✓ signature ✓
 orphans    1,204 events without a restored sighting removed (written after sightings was copied); collect fetches them again
 config     wrote bigbrotr.toml.restored (the file of the backup); compare, then: mv bigbrotr.toml.restored bigbrotr.toml
-derived    no backup holds the locators: a search that misses answers "index
-           incomplete", never "not found", until each is rebuilt whole, by
-             bigbrotr rebuild id_index
-             bigbrotr rebuild tags
-             bigbrotr rebuild by_time
-             bigbrotr rebuild by_author
+derived    no backup holds the locators: maintain rebuilds each one whole,
+           id_index first; until then a search that misses answers "index
+           incomplete", never "not found"
+           to rebuild one now: bigbrotr rebuild <locator>
            statistics: maintain rebuilds them after start
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
@@ -1663,8 +1680,8 @@ stop     safe: the old table answers until the last step; the same command
 daily job continues at 2027-05-12
 $ ./bigbrotr rebuild id_index
 id_index · from events, one created_at month at a time
-stop     safe: the same command starts the table again; until it ends, a read
-         can miss a stored event
+stop     safe: the same command, or maintain, starts the table again; until it
+         ends, a read can miss a stored event
   ✓ before 2020  0.4 s
   ✓ 2023-01      1.2 s
   …
@@ -1689,7 +1706,7 @@ cannot be computed again
 dry run: nothing was changed
 ```
 
-A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run. It is emptied first and filled in place, so a stopped rebuild leaves the months that it had read, and a miss in it answers "index incomplete" until the same command has ended; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. A statistics table that is made in one step, from other tables or from the sessions, has no line per month: its first line ends with `in one step`. A table of the monthly job (`overlap`, `seen_only_here`) is replaced month by month, so its line `stop` says that the old rows of a month answer until its new ones are made. A stop at the last step says that the new table is in place, or that removed months of a monthly table can be gone. A table made from one whose rebuild never ended is refused with exit 2 and the command that rebuilds that one; before the first insert day is closed every statistics table is refused with exit 2. A whole table of the month end ([statistics.md#monthly-whole](statistics.md#monthly-whole)) exits 1 while a table that it reads is `failed`, rebuilt or worked on. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `dry_run`, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table, and `not_counted`, the removed months that it counts no more; `null` for a locator and with `dry_run`), `drop` (with `--drop-removed` the plan, else `null`: the `months` and their `rows`, the `tables` that lose them too; of a table with no month in its rows, `not_counted`, the removed months, or `made_from`, the tables that it counts; `made_from` also names a table that still has the `months`), each month with `took_s`, and `elapsed_s`.
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run. It is emptied first and filled in place, so a stopped rebuild leaves the months that it had read, and a miss in it answers "index incomplete" until a rebuild of it has ended: the same command, or maintain, which starts it again with no command ([code.md#maintain-jobs](code.md#maintain-jobs)); `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. A statistics table that is made in one step, from other tables or from the sessions, has no line per month: its first line ends with `in one step`. A table of the monthly job (`overlap`, `seen_only_here`) is replaced month by month, so its line `stop` says that the old rows of a month answer until its new ones are made. A stop at the last step says that the new table is in place, or that removed months of a monthly table can be gone. A table made from one whose rebuild never ended is refused with exit 2 and the command that rebuilds that one; before the first insert day is closed every statistics table is refused with exit 2. A whole table of the month end ([statistics.md#monthly-whole](statistics.md#monthly-whole)) exits 1 while a table that it reads is `failed`, rebuilt or worked on. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `dry_run`, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table, and `not_counted`, the removed months that it counts no more; `null` for a locator and with `dry_run`), `drop` (with `--drop-removed` the plan, else `null`: the `months` and their `rows`, the `tables` that lose them too; of a table with no month in its rows, `not_counted`, the removed months, or `made_from`, the tables that it counts; `made_from` also names a table that still has the `months`), each month with `took_s`, and `elapsed_s`.
 
 Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped; the question of `--drop-removed`)
 

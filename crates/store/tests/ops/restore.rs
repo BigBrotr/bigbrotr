@@ -1861,11 +1861,11 @@ async fn marked_days(db: &TempDb) -> Vec<(Locator, i32)> {
 
 // Property: after a restore, an event that arrived 30 days before the cut of the backup answers "index incomplete", by
 // its id and by its address (its sightings are read through `id_index`), and so does an id that no event has; the
-// rebuild of the marked days changes none of the three, while the event of the cut is then found. After a whole rebuild
-// of each locator the old event is found both ways and the unknown id is "not found". The backup holds the state `ok`
-// of `id_index` and a marked day of `tags`, which say nothing of the empty tables of the new host. Source of truth:
-// docs/spec/deploy.md#restore (step 8), docs/spec/api.md#res-event (an id not in `id_index` while it is incomplete),
-// and the two events written here.
+// rebuild of the marked days takes no day of a locator that waits for its whole rebuild, so it changes no answer and
+// removes no mark. After a whole rebuild of each locator no day is marked, the old event is found both ways and the
+// unknown id is "not found". The backup holds the state `ok` of `id_index` and a marked day of `tags`, which say
+// nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
+// docs/spec/api.md#res-event (an id not in `id_index` while it is incomplete), and the two events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_day_is_never_not_found() {
     let (a, old, new) = old_and_new().await;
@@ -1902,28 +1902,29 @@ async fn old_day_is_never_not_found() {
     onto(&b, &target, &backup.id).await.unwrap();
     canon_loader(&b).await;
     assert_eq!(answers(&b).await, ["incomplete"; 4]);
-    assert!(marked_days(&b).await.contains(&(Locator::Tags, CUT - 3)));
-    repair::rebuild_marked(b.store()).await.unwrap();
-    assert!(marked_days(&b).await.is_empty());
-    assert_eq!(
-        answers(&b).await,
-        ["incomplete", "incomplete", "by id", "incomplete"]
-    );
+    let marked = marked_days(&b).await;
+    assert!(marked.contains(&(Locator::Tags, CUT - 3)));
+    repair::rebuild_marked_with(b.store(), None, Hooks::default())
+        .await
+        .unwrap();
+    assert_eq!(marked_days(&b).await, marked);
+    assert_eq!(answers(&b).await, ["incomplete"; 4]);
     for tbl in LOCATORS {
         rebuilt(&b, tbl).await;
     }
+    assert!(marked_days(&b).await.is_empty());
     assert_eq!(answers(&b).await, whole);
     clean(&target).await;
 }
 
 // Property: after a restore the state of each of the four locators is `rebuilding`, in PostgreSQL and in its copy, and
-// the closing text names the rebuild of each, after the line of the configuration file, in lines of at most 80 columns;
-// `doctor` exits 0 with one warning that names the locators left and their rebuilds. A second restore into the same
-// engines is refused and changes no state. The rebuild of the marked days ends no state. The whole rebuild of a locator
-// ends its own state, closes its marked days and no other, while the others wait; after the last one `doctor` finds
-// nothing. Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/cli.md#backup (the text),
-// docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the SQL of
-// `rebuild::expected`.
+// the closing text says that maintain rebuilds each, after the line of the configuration file, in lines of at most 80
+// columns; `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
+// engines is refused and changes no state. The rebuild of the marked days ends no state and closes no mark. The whole
+// rebuild of a locator ends its own state, closes its marked days and no other, while the others wait; after the last
+// one `doctor` finds nothing. Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/cli.md#backup (the
+// text), docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the
+// SQL of `rebuild::expected`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locators_state_ends_by_whole_rebuild() {
     let (a, _, _) = old_and_new().await;
@@ -1939,10 +1940,13 @@ async fn locators_state_ends_by_whole_rebuild() {
         .collect();
     assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
     let derived = derived.join("\n");
-    assert!(
-        derived.contains("\"index\n           incomplete\""),
-        "{text}"
-    );
+    for words in [
+        "maintain rebuilds each one whole,\n           id_index first",
+        "\"index\n           incomplete\", never \"not found\"",
+        "to rebuild one now: bigbrotr rebuild <locator>",
+    ] {
+        assert!(derived.contains(words), "{text}");
+    }
     let (_, after) = text.split_once("\nconfig ").unwrap();
     assert!(after.contains("\nderived "), "{text}");
 
@@ -1961,45 +1965,43 @@ async fn locators_state_ends_by_whole_rebuild() {
         let args = doctor::Args::waiting(Duration::ZERO);
         let doc = doctor::run_with(b.store(), args).await.unwrap();
         assert!(doc.ok, "{:?}", doc.findings);
-        let mut fixes = Vec::new();
+        let mut named = Vec::new();
         for f in doc.findings {
             assert_eq!(
                 (f.key.as_str(), f.severity),
                 ("derived", doctor::Severity::Warning)
             );
-            assert!(f.detail.contains("\"index incomplete\""), "{}", f.detail);
-            fixes.extend(f.fix);
+            let (locators, rest) = f.detail.split_once(" not complete").unwrap();
+            assert!(rest.contains("\"index incomplete\""), "{rest}");
+            assert!(rest.contains("maintain rebuilds each one whole"), "{rest}");
+            let logs = "docker compose logs maintain --tail 50";
+            assert_eq!(f.fix, ["docker compose up -d maintain", logs]);
+            named.extend(locators.split(", ").map(str::to_owned));
         }
-        fixes
+        named
     };
-    let commands = |left: &[Locator]| -> Vec<String> {
-        let name = |l: &Locator| format!("bigbrotr rebuild {}", l.as_str());
-        left.iter().map(name).collect()
-    };
+    let names =
+        |left: &[Locator]| -> Vec<String> { left.iter().map(|l| l.as_str().to_owned()).collect() };
     assert_eq!(open().await, LOCATORS);
-    assert_eq!(warned().await, commands(&LOCATORS));
-    for command in commands(&LOCATORS) {
-        assert!(derived.contains(&command), "{text}");
-    }
+    assert_eq!(warned().await, names(&LOCATORS));
     let e = onto(&b, &target, &backup.id).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
     assert_eq!(open().await, LOCATORS);
 
-    repair::rebuild_marked(b.store()).await.unwrap();
+    repair::rebuild_marked_with(b.store(), None, Hooks::default())
+        .await
+        .unwrap();
     assert_eq!(open().await, LOCATORS);
-    let now = std::time::SystemTime::now();
-    for tbl in LOCATORS {
-        marked_day::mark(b.postgres(), tbl, CUT, now).await.unwrap();
-    }
     for (i, tbl) in LOCATORS.into_iter().enumerate() {
         rebuilt(&b, tbl).await;
         let left = &LOCATORS[i + 1..];
         assert_eq!(open().await, left, "{tbl:?}");
-        assert_eq!(warned().await, commands(left), "{tbl:?}");
-        let marks = marked_days(&b).await;
-        assert_eq!(marks.len(), left.len(), "{marks:?}");
-        assert!(marks.iter().all(|(l, _)| left.contains(l)), "{marks:?}");
+        assert_eq!(warned().await, names(left), "{tbl:?}");
+        let mut marked: Vec<Locator> = marked_days(&b).await.iter().map(|(l, _)| *l).collect();
+        marked.sort_by_key(|l| LOCATORS.iter().position(|x| x == l));
+        marked.dedup();
+        assert_eq!(marked, left, "{tbl:?}");
         assert_eq!(actual(&b, tbl).await, expected(&b, tbl, "1").await);
     }
     clean(&target).await;

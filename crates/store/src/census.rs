@@ -392,7 +392,8 @@ async fn registry(c: &mut Client) -> Result<Registry, Error> {
         .map_err(pg_error(at))?;
     let relays = tx
         .query(
-            "SELECT state, health, count(*) FROM relay GROUP BY state, health ORDER BY state, health",
+            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' \
+             GROUP BY state, health ORDER BY state, health",
             &[],
         )
         .await

@@ -11,7 +11,7 @@ use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::repair;
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
@@ -44,7 +44,9 @@ pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
             .await
             .unwrap();
     }
-    repair::rebuild_marked(db.store()).await.unwrap();
+    repair::rebuild_marked_with(db.store(), None, Hooks::default())
+        .await
+        .unwrap();
 }
 
 pub(crate) const ALL: [Locator; 4] = [

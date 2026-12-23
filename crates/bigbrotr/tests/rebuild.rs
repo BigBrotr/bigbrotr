@@ -32,7 +32,7 @@ const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// What `rebuild id_index` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
 const FIRST_LINES: &str = "id_index · from events, one created_at month at a time\n\
-     stop\tsafe\tthe same command starts the table again; until it ends, a read can miss a stored event\n";
+     stop\tsafe\tthe same command, or maintain, starts the table again; until it ends, a read can miss a stored event\n";
 
 /// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
 /// check with the seed list of `command`, but for a malformed value.
