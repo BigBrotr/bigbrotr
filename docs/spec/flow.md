@@ -559,7 +559,7 @@ Every read surface (read-only SQL and CLI reads, then the HTTP API, later the ar
 | memory of all reader queries | `max_memory_usage_for_user` = S / 2, at least the memory per query (start value) |
 | concurrent reader queries | `max_concurrent_queries_for_user` = the memory of all reader queries / 256 MiB, from 4 to 16 (start values); more wait in queue |
 | memory of the anonymous queries (v0.6) | of `reader_public`: `max_memory_usage` = min(1 GB, S / 8), at least 256 MiB; `max_memory_usage_for_user` = S / 8, at least the memory per query (start values). With S / 2 of `reader` and S / 3 of a job statement the sum stays below S |
-| CPU share | the `reads` workload gets `max_concurrent_threads` = max(1, cores / 2) CPU slots, and `reads_public` in it half of them, at least 1, with half of the operator's weight ([api.md#public-slots](api.md#public-slots); ClickHouse workload scheduling; start values) |
+| CPU share | the `reads` workload gets `max_concurrent_threads` = max(1, cores / 2) CPU slots, and `reads_public` in it half of them, at least 1, with half of the operator's weight ([api.md#public-slots](api.md#public-slots); ClickHouse workload scheduling; start values); no read of the product is a recursive statement, which can wait for its own slots ([statistics.md#no-recursion](statistics.md#no-recursion)) |
 | budget per request | time, rows, memory ([api.md](api.md)) |
 | feeds | latest of a kind and latest of an author read the lookup tables `by_time` and `by_author`, never a scan of `events` |
 | monthly and weekly active authors | read from a table, never `uniqExact` over the record |
