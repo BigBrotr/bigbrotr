@@ -94,6 +94,16 @@
         }
       ]
     },
+    "pending": {
+      "description": "The conditions that hold and have not fired their rule yet. `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/Pending"
+      }
+    },
     "roles": {
       "$ref": "#/$defs/Roles"
     },
@@ -144,6 +154,16 @@
       "items": {
         "$ref": "#/$defs/Alert"
       }
+    },
+    "wrong_values": {
+      "description": "The values of the row of collect that no collect gives, each named with what is wrong: the document holds the\nnearest value that is possible. `[]`: none; null without a row of collect.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -164,10 +184,12 @@
     "generated_current",
     "heartbeat",
     "notify",
+    "pending",
     "seen",
     "setup",
     "traffic",
-    "warnings"
+    "warnings",
+    "wrong_values"
   ],
   "$defs": {
     "AccessMode": {
@@ -432,6 +454,13 @@
           "format": "uint64",
           "minimum": 0
         },
+        "held_by": {
+          "description": "`chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "history": {
           "$ref": "#/$defs/HistoryLeft"
         },
@@ -457,7 +486,8 @@
         "ingest",
         "governor",
         "history",
-        "bottleneck"
+        "bottleneck",
+        "held_by"
       ]
     },
     "Delivery": {
@@ -672,21 +702,21 @@
     "HeavyState": {
       "oneOf": [
         {
+          "type": "string",
           "enum": [
             "queued",
             "running"
-          ],
-          "type": "string"
+          ]
         },
         {
           "description": "It asks for `bigbrotr migrate --confirm`.",
-          "const": "waiting",
-          "type": "string"
+          "type": "string",
+          "const": "waiting"
         },
         {
           "description": "The engine refused a statement: the same command queues it again.",
-          "const": "failed",
-          "type": "string"
+          "type": "string",
+          "const": "failed"
         }
       ]
     },
@@ -977,6 +1007,29 @@
         "at_ms"
       ]
     },
+    "Pending": {
+      "description": "A rule whose condition holds, and which fires when it has held for the hold time of the rule.",
+      "type": "object",
+      "properties": {
+        "fires_ms": {
+          "description": "When the rule fires, if the condition holds until then.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "type": "string"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "since_ms",
+        "fires_ms"
+      ]
+    },
     "RankRun": {
       "description": "The last run of `rank_runs` (docs/spec/statistics.md#rank).",
       "type": "object",
@@ -1043,13 +1096,14 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
+      "description": "`late`: the heartbeat is older than 3 ticks and the process of the role lives. `stale`: the role gives no sign of\nlife, or it is late for more than 10 min. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
       "type": "string",
       "enum": [
         "running",
         "idle",
         "paused",
         "stopped",
+        "late",
         "stale"
       ]
     },
@@ -1343,7 +1397,7 @@
           }
         },
         "reason": {
-          "description": "The name of the first alert or warning (`RoleDown` for a stale role); null when the verdict is `ok`.",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the\nverdict is `ok` or `unknown`.",
           "type": [
             "string",
             "null"
@@ -1351,6 +1405,13 @@
         },
         "state": {
           "$ref": "#/$defs/VerdictState"
+        },
+        "value": {
+          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1359,12 +1420,13 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: any other alert or warning fires.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;\n`unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well.",
       "type": "string",
       "enum": [
         "ok",
         "warn",
-        "fail"
+        "fail",
+        "unknown"
       ]
     },
     "VerifyCycle": {

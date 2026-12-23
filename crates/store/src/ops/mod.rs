@@ -71,6 +71,8 @@ pub struct Facts {
     /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
     /// `None`: the app did not read them.
     pub setup: Option<Vec<SetupGap>>,
+    /// The bind folders that another uid owns, as findings of `doctor`: the app reads the install folder.
+    pub folders: Vec<doctor::WrongFolder>,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
@@ -93,6 +95,7 @@ impl Default for Facts {
         Facts {
             config: None,
             setup: None,
+            folders: Vec::new(),
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),
             secrets: std::env::var_os("BIGBROTR_SECRETS_DIR")
@@ -318,7 +321,7 @@ impl OpsCmd {
                     if let Some(stop) = &stop {
                         begin(&Plan::Stop(stop.clone()));
                     }
-                    doctor::run(store, full, &facts).await
+                    Box::pin(doctor::run(store, full, &facts)).await
                 })
                 .await?;
                 doc.ok &= !strict || doc.summary.warn == 0;

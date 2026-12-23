@@ -23,7 +23,7 @@ const BODIES: usize = 32;
 /// read ends there at any size of the epoch.
 const NEAR: usize = 4_096;
 /// The time of the whole sample. An epoch that is not read by then is not checked.
-const TIME: Duration = Duration::from_secs(5);
+pub(super) const TIME: Duration = Duration::from_secs(5);
 
 /// The part of the open insert days that this run checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
@@ -83,9 +83,10 @@ pub(super) async fn sample(
     store: &Store,
     after: Option<Day>,
     memory: u64,
+    time: Duration,
 ) -> Result<Sample, Error> {
-    let end = Instant::now() + TIME;
-    let limits = Limits::bounded(memory, ROWS, TIME.as_secs());
+    let end = Instant::now() + time;
+    let limits = Limits::bounded(memory, ROWS, time.as_secs());
     let after = after.unwrap_or(-1);
     let (epochs, chosen) = epochs(store, after).await?;
     let mut sample = Sample::default();

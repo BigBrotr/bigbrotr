@@ -19,7 +19,7 @@ pub(super) async fn part(db: &TempDb) -> Collect {
         .unwrap()
         .expect("no governor row");
     let c: Collect = serde_json::from_value(row.stages["collect"].clone()).unwrap();
-    assert_eq!(c.contradiction(), None, "{c:?}");
+    assert_eq!(c.clone().mend(), Vec::<String>::new(), "{c:?}");
     c
 }
 
@@ -632,7 +632,7 @@ async fn rule_values_from_state() {
     role.stop().await;
 }
 
-/// The `role_status` row of maintain at `at`, of the run that started at `since`.
+/// The `role_status` row of maintain at `at`, where it evaluated the rules, of the run that started at `since`.
 fn maintain_row(
     at: SystemTime,
     since: SystemTime,
@@ -643,14 +643,18 @@ fn maintain_row(
         at,
         state,
         since,
-        fields: serde_json::Map::new(),
+        fields: serde_json::Map::from_iter([(
+            crate::status::EVALUATED.to_owned(),
+            unix_ms(at).into(),
+        )]),
     }
 }
 
 // alerts::collect_judges_maintain. Property: collect evaluates `RoleDown` for maintain at its own tick and carries its
 // value in its part of the `governor` row. With the row of maintain 31 s old the part names it, and `status` gives the
-// verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old or a row `stopped`
-// a day ago the part names nothing and the verdict is `ok`. An old row of census is no row of maintain: the part names
+// verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old the part names
+// nothing and the verdict is `ok`, with a row `stopped` a day ago it names nothing and the verdict is `unknown`: nobody
+// evaluates the rules. An old row of census is no row of maintain: the part names
 // nothing, and the verdict of `status` is that of census. The fourth start of
 // maintain that collect sees in 10 min is down too, also while each row is fresh, and 10 min after the last it is not.
 // The part gives that count once no start can be missing from it, and before that only past the limit. Race: maintain
@@ -730,7 +734,11 @@ async fn collect_judges_maintain() {
             );
             assert_eq!(v.fix, ["docker compose ps", "docker compose logs maintain"]);
         } else {
-            assert_eq!(v.state, VerdictState::Ok, "{age_s} s {state:?}");
+            let want = match state {
+                State::Stopped => (VerdictState::Unknown, Some("maintain does not run")),
+                _ => (VerdictState::Ok, None),
+            };
+            assert_eq!((v.state, v.value.as_deref()), want, "{age_s} s {state:?}");
         }
     }
 

@@ -197,67 +197,83 @@ pub(crate) struct Derived {
 }
 
 impl Collect {
-    /// The first value that no collect can give, so the row is contradictory: a crashed or foreign writer. `None` for
-    /// a whole part.
-    pub(crate) fn contradiction(&self) -> Option<String> {
-        let ratios = [
-            ("ingest.dedupe_hit_share", self.ingest.dedupe_hit_share),
-            (
-                "ingest.repeated_bodies_share",
-                self.ingest.repeated_bodies_share,
-            ),
-            (
-                "stages.admission.new_share",
-                self.stages.admission.new_share,
-            ),
-            (
-                "stages.admission.verify_busy_share",
-                self.stages.admission.verify_busy_share.unwrap_or(0.0),
-            ),
-        ];
-        let rates = [
-            ("ingest.events_per_s", self.ingest.events_per_s),
-            ("ingest.received_per_s", self.ingest.received_per_s),
-            ("lag.admit_s", self.lag.admit_s),
-            ("lag.derived_s", self.lag.derived_s),
-            ("lag.live_p95_s", self.lag.live_p95_s),
-            (
-                "stages.sockets.live_bytes_per_s",
-                self.stages.sockets.live_bytes_per_s,
-            ),
-            (
-                "stages.sockets.read_pause_s",
-                self.stages.sockets.read_pause_s,
-            ),
-            (
-                "stages.sockets.history_bytes_per_s",
-                self.stages.sockets.history_bytes_per_s,
-            ),
-            (
-                "stages.admission.received_per_s",
-                self.stages.admission.received_per_s,
-            ),
-            ("stages.wanted.fetch_per_s", self.stages.wanted.fetch_per_s),
-        ];
+    /// Puts each value that no collect can give at the nearest one that it can, and names it: a crashed or foreign
+    /// writer left the row. The rest of the row still says what a person needs in a bad moment. Empty for a whole part.
+    pub(crate) fn mend(&mut self) -> Vec<String> {
+        let mut wrong = Vec::new();
         if self.since_ms > self.at_ms {
-            return Some(format!(
+            wrong.push(format!(
                 "since_ms {} is after at_ms {}",
                 self.since_ms, self.at_ms
             ));
+            self.since_ms = self.at_ms;
         }
-        if self.relays.history_done > self.relays.history {
-            return Some(format!(
+        let r = &mut self.relays;
+        if r.history_done > r.history {
+            wrong.push(format!(
                 "relays.history_done {} is above relays.history {}",
-                self.relays.history_done, self.relays.history
+                r.history_done, r.history
             ));
+            r.history_done = r.history;
         }
-        if let Some((key, v)) = ratios.iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
-            return Some(format!("{key} {v} is not a share from 0 to 1"));
+        let (ingest, lag, stages) = (&mut self.ingest, &mut self.lag, &mut self.stages);
+        let shares = [
+            (
+                "ingest.dedupe_hit_share",
+                Some(&mut ingest.dedupe_hit_share),
+            ),
+            (
+                "ingest.repeated_bodies_share",
+                Some(&mut ingest.repeated_bodies_share),
+            ),
+            (
+                "stages.admission.new_share",
+                Some(&mut stages.admission.new_share),
+            ),
+            (
+                "stages.admission.verify_busy_share",
+                stages.admission.verify_busy_share.as_mut(),
+            ),
+        ];
+        for (key, v) in shares {
+            let Some(v) = v.filter(|v| !(0.0..=1.0).contains(*v)) else {
+                continue;
+            };
+            wrong.push(format!("{key} {v} is not a share from 0 to 1"));
+            *v = if *v > 1.0 { 1.0 } else { 0.0 };
         }
-        if let Some((key, v)) = rates.iter().find(|(_, v)| !(v.is_finite() && *v >= 0.0)) {
-            return Some(format!("{key} {v} is below 0"));
+        let rates = [
+            ("ingest.events_per_s", &mut ingest.events_per_s),
+            ("ingest.received_per_s", &mut ingest.received_per_s),
+            ("lag.admit_s", &mut lag.admit_s),
+            ("lag.derived_s", &mut lag.derived_s),
+            ("lag.live_p95_s", &mut lag.live_p95_s),
+            (
+                "stages.sockets.live_bytes_per_s",
+                &mut stages.sockets.live_bytes_per_s,
+            ),
+            (
+                "stages.sockets.read_pause_s",
+                &mut stages.sockets.read_pause_s,
+            ),
+            (
+                "stages.sockets.history_bytes_per_s",
+                &mut stages.sockets.history_bytes_per_s,
+            ),
+            (
+                "stages.admission.received_per_s",
+                &mut stages.admission.received_per_s,
+            ),
+            ("stages.wanted.fetch_per_s", &mut stages.wanted.fetch_per_s),
+        ];
+        for (key, v) in rates {
+            // JSON holds no infinity and no NaN.
+            if *v < 0.0 {
+                wrong.push(format!("{key} {v} is below 0"));
+                *v = 0.0;
+            }
         }
-        None
+        wrong
     }
 }
 

@@ -457,8 +457,8 @@ mod tests {
         assert_eq!(
             text,
             "error: the statement failed\nCode: 6. DB::Exception: Cannot parse string \
-             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n  \
-             fix \\u{001b}[31m\n"
+             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n\
+             ways forward:\n    fix \\u{001b}[31m\n"
         );
     }
 }

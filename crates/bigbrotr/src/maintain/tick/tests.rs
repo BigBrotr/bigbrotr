@@ -39,15 +39,18 @@ async fn admin(db: &TempDb) -> Store {
     Store::connect(&ch, &db.postgres_url()).await.unwrap()
 }
 
-/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
+/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job, beside a
+/// census that its operator stopped, so no rule speaks of it.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
     url: &str,
     courier: Courier,
 ) -> Maintain<'a> {
+    let coordination = Coordination::connect(url).await.unwrap();
+    crate::status::tests::stopped(db, Role::Census).await;
     Maintain {
         store: db.store(),
-        coordination: Coordination::connect(url).await.unwrap(),
+        coordination,
         derived: derived(),
         listed: None,
         target: None,
@@ -64,6 +67,8 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        silent_ms: None,
+        evaluated_ms: None,
         jobs: Jobs::new(
             &[],
             admin(db).await,
@@ -261,7 +266,8 @@ async fn tick_writes_its_row() {
             .unwrap();
         m.tick(at(now)).await;
         assert!(m.lock.is_some(), "no schema lock at {now}");
-        let roles = reader.snapshot(0).await.unwrap().roles;
+        let mut roles = reader.snapshot(0).await.unwrap().roles;
+        roles.retain(|r| r.role == Role::Maintain);
         assert_eq!(roles.len(), 1);
         assert_eq!(
             (roles[0].role, roles[0].state, roles[0].at, roles[0].since),
@@ -1044,7 +1050,8 @@ async fn migrate_under(replaced: bool) {
         assert!(idle(&m.courier), "a post at {now}");
         assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
         let mut reader = Coordination::connect(&url).await.unwrap();
-        let own = reader.snapshot(0).await.unwrap().roles.remove(0);
+        let roles = reader.snapshot(0).await.unwrap().roles;
+        let own = roles.iter().find(|r| r.role == Role::Maintain).unwrap();
         assert_eq!((own.at, own.state), (at(now), State::Idle));
     }
     if replaced {

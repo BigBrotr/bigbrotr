@@ -3,6 +3,7 @@
 //! (docs/spec/data.md#postgresql, docs/spec/flow.md#alerts, docs/spec/api.md#res-status). The row of collect is
 //! `governor`.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
@@ -11,7 +12,9 @@ use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;
+use crate::migrations::SCHEMA;
 use crate::pg::Again;
+use crate::pg::lock::holders_sql;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -126,6 +129,29 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
     .collect()
 }
 
+/// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
+/// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
+/// reader may not see it.
+pub type Sessions = BTreeMap<String, Option<SystemTime>>;
+
+pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
+    let at = "read the sessions of the roles";
+    let holders = holders_sql(&SCHEMA.to_string());
+    c.query(
+        &format!(
+            "SELECT substr(a.application_name, 10), max(a.backend_start) FROM pg_stat_activity a \
+             WHERE a.application_name LIKE 'bigbrotr %' AND EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
+             GROUP BY 1"
+        ),
+        &[],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
 impl Coordination {
     /// Every row, in role order. One statement on this table alone: a lock on `batch`, which holds the chain, never
     /// holds this read as it holds `snapshot`, so collect can ask at each of its ticks.
@@ -133,6 +159,16 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = list(&c).await;
             (c, rows)
+        })
+        .await
+    }
+
+    /// `role_statuses`, with the roles whose process lives. The sessions come last: a role that starts between the two
+    /// reads is alive with an old row, never dead with a new one.
+    pub async fn roles_alive(&self) -> Result<(Vec<RoleStatus>, Sessions), Error> {
+        self.run(Again::Always, |c| async move {
+            let read = async { Ok((list(&c).await?, sessions(&c).await?)) }.await;
+            (c, read)
         })
         .await
     }

@@ -504,13 +504,13 @@ fn too_small(host: &Host<'_>) -> Failure {
         format!(
             "{} GB of memory available, and the smallest supported memory is {}GB.\n\
              The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
-             (https://bigbrotr.com/docs/{}/requirements). Nothing was written.\n\
-             To prepare the files here for another host:",
+             (https://bigbrotr.com/docs/{}/requirements). Nothing was written.",
             gb1(host.memory.available),
             gb_short(SMALLEST_MEMORY),
             host.release(),
         ),
-        vec!["bigbrotr init --force".into()],
+        // The host has no `bigbrotr` yet: the command is the `docker run` that the person has just typed.
+        vec!["to make the files here for another host, run it again with --force".into()],
     )
 }
 

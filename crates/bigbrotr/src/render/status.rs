@@ -33,8 +33,10 @@ use crate::config::size;
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
-/// The first hours of an installation have their own form.
-const FIRST_MS: i64 = 86_400_000;
+/// The first hour of an installation has its own form.
+const FIRST_MS: i64 = 3_600_000;
+/// The rule of an installation that asks relays and reads none.
+const NOTHING_LIVE: &str = "NothingLive";
 /// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
 const LIVE_LAG_S: f64 = 5.0;
 /// What a stop at a disk guard and a pause leave as it was.
@@ -49,6 +51,11 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     verdict(&mut s, doc, first);
     setup(&mut s, doc);
     version(&mut s, doc);
+    let wrong = doc.wrong_values.as_deref().unwrap_or_default();
+    if !wrong.is_empty() {
+        let value = |v: &String| vec![format!("{} {}", inert_line(v), style.attention())];
+        s.row("wrong row", &wrong.iter().map(value).collect::<Vec<_>>());
+    }
     roles(&mut s, style, doc);
     seen(&mut s, style, doc, first);
     if let Some(c) = &doc.roles.collect {
@@ -93,24 +100,19 @@ fn collect_state(doc: &StatusDoc) -> Option<RoleState> {
     doc.roles.collect.as_ref().map(|c| c.state)
 }
 
-/// `warn · BackupLate: last backup 31 h ago`: the state, and the reason with the value of the alert or the warning of
-/// that name; its fix is on the lines under it.
+/// `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`: the state, and the reason with its
+/// value; the fix is on the lines under it.
 fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
     let v = &doc.verdict;
     let mut facts = vec![word(&v.state)];
-    if let Some(reason) = &v.reason {
-        let value = doc
-            .alerts
-            .iter()
-            .chain(doc.warnings.iter())
-            .flatten()
-            .find(|a| &a.name == reason)
-            .map(|a| inert_line(&a.value))
-            .filter(|v| !v.is_empty());
-        facts.push(match value {
-            Some(value) => format!("{}: {value}", inert_line(reason)),
-            None => inert_line(reason),
-        });
+    let why: Vec<String> = [&v.reason, &v.value]
+        .into_iter()
+        .flatten()
+        .filter(|t| !t.is_empty())
+        .map(|t| inert_line(t))
+        .collect();
+    if !why.is_empty() {
+        facts.push(why.join(": "));
     }
     if first && v.state == VerdictState::Ok {
         facts.push(match &doc.seen {
@@ -188,7 +190,7 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
 /// The mark of a role: full while it works, a ring while it does not.
 pub(super) fn state_mark(state: RoleState) -> Mark {
     match state {
-        RoleState::Running | RoleState::Idle => Mark::Full,
+        RoleState::Running | RoleState::Idle | RoleState::Late => Mark::Full,
         RoleState::Paused | RoleState::Stopped | RoleState::Stale => Mark::Ring,
     }
 }
@@ -198,15 +200,11 @@ pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }
 
-/// The line of a collect that never gave a tick, and the command that starts it.
-pub(super) fn no_state(s: &mut Screen<'_>) {
-    s.state(
-        "collect",
-        Mark::Dotted,
-        "no state",
-        &[vec!["collect has not given a first tick yet".to_owned()]],
-    );
-    s.fix(LABEL, &start("collect"));
+/// The line of a role that never gave a tick, and the command that starts it.
+pub(super) fn no_state(s: &mut Screen<'_>, role: &str) {
+    let why = format!("{role} has not given a first tick yet");
+    s.state(role, Mark::Dotted, "no state", &[vec![why]]);
+    s.fix(LABEL, &start(role));
 }
 
 /// `last tick 31 s ago`.
@@ -217,37 +215,33 @@ pub(super) fn last_tick(age_s: u64) -> String {
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     match &r.collect {
-        None => no_state(s),
-        Some(c) => role(
-            s,
-            "collect",
-            c.state,
-            c.heartbeat_age_s,
-            &collect_facts(style, doc, c),
-        ),
+        None => no_state(s, "collect"),
+        Some(c) => {
+            let mut facts = collect_facts(style, doc, c);
+            if let Some(by) = c.held_by.as_deref().filter(|_| c.state == RoleState::Late) {
+                facts.insert(0, vec![format!("held by the {}", inert_line(by))]);
+            }
+            role(s, "collect", c.state, c.heartbeat_age_s, &facts);
+        }
     }
-    if let Some(c) = &r.census {
-        role(
-            s,
-            "census",
-            c.state,
-            c.heartbeat_age_s,
-            &census_facts(style, doc, c),
-        );
+    match &r.census {
+        None => no_state(s, "census"),
+        Some(c) => {
+            let facts = census_facts(style, doc, c);
+            role(s, "census", c.state, c.heartbeat_age_s, &facts);
+        }
     }
-    if let Some(m) = &r.maintain {
-        role(
-            s,
-            "maintain",
-            m.state,
-            m.heartbeat_age_s,
-            &maintain_facts(doc, m),
-        );
+    match &r.maintain {
+        None => no_state(s, "maintain"),
+        Some(m) => {
+            let facts = maintain_facts(doc, m);
+            role(s, "maintain", m.state, m.heartbeat_age_s, &facts);
+        }
     }
 }
 
-/// The line of a role: its state, then its numbers. One that does not run says that they are its last, and has the
-/// command that starts it under them.
+/// The line of a role: its state, then its numbers. One that does not tick says that they are its last; one that does
+/// not run has the command that starts it under them.
 fn role(
     s: &mut Screen<'_>,
     label: &str,
@@ -256,7 +250,7 @@ fn role(
     numbers: &[Vec<String>],
 ) {
     let mut groups = numbers.to_vec();
-    if !runs(state) {
+    if !runs(state) || state == RoleState::Late {
         let last = format!("{}, its last numbers:", last_tick(tick_age_s));
         groups.insert(0, vec![last]);
     }
@@ -289,7 +283,12 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     .sum();
     let n = |v: u32| count(style, v.into());
     let some = |v: u32, text: &str| (v > 0).then(|| format!("{} {text}", n(v)));
-    let mut live = vec![format!("{} of {} live", n(r.live), relays(style, all))];
+    let none = pending(style, doc, NOTHING_LIVE);
+    let mut live = vec![format!(
+        "{} of {} live{none}",
+        n(r.live),
+        relays(style, all)
+    )];
     live.extend(some(r.connecting, "connecting"));
     live.extend(some(r.backoff, "in backoff"));
     let out = [
@@ -302,7 +301,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     .collect();
     let lag = doc.lag.live_p95_s.map(|lag| {
         let late = if lag > LIVE_LAG_S {
-            format!(" {}", style.attention())
+            held(style, doc, "LiveLagHigh")
         } else {
             String::new()
         };
@@ -312,6 +311,30 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
         .chain(lag)
         .collect();
     vec![live, out, work]
+}
+
+/// The end of a value that the rule `name` judges: ` for 2 min, an alert after 5 min !` until it fires, then the mark
+/// alone, as the alert has a line of its own with its start.
+fn held(style: &Style, doc: &StatusDoc, name: &str) -> String {
+    let pending = pending(style, doc, name);
+    if pending.is_empty() {
+        format!(" {}", style.attention())
+    } else {
+        pending
+    }
+}
+
+/// `held` until the rule fires; empty while its condition does not hold, and after it fired.
+fn pending(style: &Style, doc: &StatusDoc, name: &str) -> String {
+    let rule = doc.pending.iter().flatten().find(|p| p.name == name);
+    rule.map_or(String::new(), |p| {
+        format!(
+            " for {}, an alert after {} {}",
+            age_between(p.since_ms, doc.as_of_ms),
+            age_between(p.since_ms, p.fires_ms),
+            style.attention()
+        )
+    })
 }
 
 /// `1,812 relays`.
@@ -509,9 +532,9 @@ fn disk_room(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let used = format!("{} used", disk_size(d.used_bytes));
     let free = format!("{} free", disk_size(d.free_bytes));
     let mark = if d.free_bytes < d.collection_guard_bytes {
-        style.fail()
+        format!(" {}", style.fail())
     } else if low || d.free_bytes < d.history_guard_bytes {
-        style.attention()
+        held(style, doc, "DiskLow")
     } else {
         let mut facts = vec![used, free];
         facts.extend(
@@ -527,7 +550,7 @@ fn disk_room(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         &[
             vec![
                 used,
-                format!("{free} of {} {mark}", disk_size(d.volume_bytes)),
+                format!("{free} of {}{mark}", disk_size(d.volume_bytes)),
             ],
             vec![
                 format!("history stops below {}", disk_size(d.history_guard_bytes)),

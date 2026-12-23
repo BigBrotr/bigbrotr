@@ -2322,19 +2322,19 @@ async fn one_second_split_by_ids() {
 }
 
 /// A record of D written by collect with no closed day stored: `epochs` acknowledged epochs 2 s apart, each with `per`
-/// events of 1,000 authors, the half of them of now and the half of three years of history, and one sighting of each.
+/// events of 1,000 authors, the half of them of the minute before the epoch and the half of three years of history, and
+/// one sighting of each.
 /// Event k (from 0) is of epoch k / `per`; the id is SHA-256("open" k).
 async fn open_day(db: &TempDb, epochs: u64, per: u64) {
     let rows = format!(
         "SELECT number AS k, SHA256(concat('open', toString(k))) AS id, \
-           SHA256(concat('author', toString(k % 1000))) AS pubkey, {} + intDiv(k, {per}) AS epoch, \
-           toUInt64({} - if(k % 2 = 0, k % 60, (k * 7919) % 94608000)) AS created_at \
+           SHA256(concat('author', toString(k % 1000))) AS pubkey, {} + 2000 * intDiv(k, {per}) AS epoch, \
+           toUInt64({} + 2 * intDiv(k, {per}) - if(k % 2 = 0, k % 60, (k * 7919) % 94608000)) AS created_at \
          FROM numbers({})",
         epoch_at(0),
-        i64::from(D) * DAY_MS / 1000 + 60,
+        epoch_at(0) / 1000,
         epochs * per
-    )
-    .replace("+ intDiv", "+ 2000 * intDiv");
+    );
     for sql in [
         format!(
             "INSERT INTO by_arrival SELECT epoch, left(id, 8), 1, created_at, left(pubkey, 4) FROM ({rows})"
@@ -2462,7 +2462,7 @@ async fn open_day_is_bounded() {
                 "SELECT number FROM numbers({}, 60) \
                  ORDER BY {} - if(number % 2 = 0, number % 60, (number * 7919) % 94608000) LIMIT 2 OFFSET 29",
                 (epochs - 1) * 60,
-                i64::from(D) * DAY_MS / 1000 + 60,
+                epoch_at(0) / 1000 + i64::try_from(2 * (epochs - 1)).unwrap(),
             ))
             .fetch_all()
             .await

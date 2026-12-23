@@ -12,7 +12,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 use crate::status::read;
-use crate::status::tests::{NOW, at, derived, governor, hostile_relay, part, rows};
+use crate::status::tests::{NOW, at, derived, governor, hostile_relay, part, rows, stopped};
 
 /// A row of the alerts table or of the warnings table of docs/spec/flow.md#alerts, as written; a warning has no
 /// severity cell.
@@ -131,15 +131,26 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     (start, hold_s)
 }
 
-/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old, running since `NOW`.
-fn role(role: &'static str, age_ms: i64) -> RoleRow {
+/// A row of `RoleDown` input: `role` with a heartbeat `age_ms` old and no session, running since `NOW`.
+pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
         age_ms,
+        alive: false,
+        no_row: false,
+        held_by: None,
         stopped: false,
         since_ms: NOW,
         restarts: 0,
         restarts_known: true,
+    }
+}
+
+/// `role`, whose process holds its session.
+pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
+    RoleRow {
+        alive: true,
+        ..self::role(role, age_ms)
     }
 }
 
@@ -197,7 +208,22 @@ pub(super) fn calm() -> Inputs {
 /// The rules of v0.3 whose condition cell names no single start value that the parser reads: the start value of each,
 /// written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 6] = [
+const BY_HAND: [(&str, Edit, Edit); 9] = [
+    (
+        "EngineDown",
+        |i| i.engine_silent_ms = 60_000,
+        |i| i.engine_silent_ms = 60_001,
+    ),
+    (
+        "NothingLive",
+        |i| i.live = Some((1, 3)),
+        |i| i.live = Some((0, 3)),
+    ),
+    (
+        "RoleLate",
+        |i| i.roles = vec![late("collect", 30_000)],
+        |i| i.roles = vec![late("collect", 30_001)],
+    ),
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -260,13 +286,20 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
     ),
 ];
 
-/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", the others at once.
+/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `NothingLive` "for
+/// 10 min", `RoleLate` "for 60 s", the others at once.
 fn hold_by_hand(name: &str) -> u64 {
-    if name == "ListedRelayDown" { 300 } else { 0 }
+    match name {
+        "ListedRelayDown" => 300,
+        "NothingLive" => 600,
+        "RoleLate" => 60,
+        _ => 0,
+    }
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
+// `EngineDown`, `NothingLive`, `RoleLate`), once
 // each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
 // condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
 // `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
@@ -493,6 +526,7 @@ fn conditions_at_start_values() {
         clock_offset_s: None,
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
+        live: None,
         parts: None,
         chain: None,
         commit_limit_ms: None,
@@ -590,6 +624,8 @@ async fn inputs_from_status_rows() {
     g.stages["store"]["rejected_inserts"] = 1.into();
     g.stages["store"]["commit_limit_ms"] = 15_000.into();
     row::upsert(db.postgres(), &g).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://unmeasured.example.org", None).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -625,7 +661,7 @@ async fn inputs_from_status_rows() {
         (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
             Some(f64::from(0.004_f32)),
-            vec![("collect", 2_000)],
+            vec![("collect", 2_000), ("census", DAY_MS), ("maintain", DAY_MS)],
             Some(1)
         )
     );
@@ -677,6 +713,8 @@ async fn inputs_hostile_and_race() {
     .unwrap();
     assert_eq!(i.roles, Vec::new());
     assert_eq!(holding(&i), Vec::<&str>::new());
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
 
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -723,6 +761,8 @@ async fn inputs_hostile_and_race() {
 #[tokio::test]
 async fn seen_on_no_other_fires() {
     let db = TempDb::new().await;
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let alone = relay(&db, "wss://alone.example.net", None).await;
     let other = relay(&db, "wss://other.example.org", None).await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -795,6 +835,8 @@ async fn commit_slow_reads_the_governor_row() {
     let db = TempDb::new().await;
     let d = derived();
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let r = rule("CommitSlow");
     assert_eq!((r.severity, r.hold_s), (Severity::Warn, 600));
 
@@ -975,8 +1017,8 @@ fn rules_file_matches_code() {
         rules.next().is_none(),
         "a rule in the file that the list lacks"
     );
-    // The fix of `RecordPartBroken` holds brackets and parentheses; that of `ClockOffset` a parenthesis and backticks.
-    assert!(file.contains("[deploy.md#restore](deploy.md#restore)"));
+    // The fix of `ClockOffset` holds a parenthesis and backticks.
+    assert!(file.contains("(`timedatectl status`)"));
 }
 
 // Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the

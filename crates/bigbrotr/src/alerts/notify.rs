@@ -179,7 +179,7 @@ impl NotifyDoc {
                 Kind::Firing
             },
             alert: change.rule.name.to_owned(),
-            severity: change.rule.severity.word().to_owned(),
+            severity: row.severity.as_str().to_owned(),
             verdict: verdict.state,
             instance: instance.to_owned(),
             bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
@@ -189,7 +189,7 @@ impl NotifyDoc {
             says: change.rule.says.to_owned(),
             text: String::new(),
             content: String::new(),
-            fix: change.rule.commands(),
+            fix: super::fix(change.rule, row),
             doc: anchor(change.rule.name),
         };
         doc.with_line()

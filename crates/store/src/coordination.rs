@@ -29,7 +29,7 @@ use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
-use crate::pg::rows::role_status::{self, Role, RoleStatus};
+use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
@@ -54,6 +54,10 @@ pub struct Snapshot {
     pub marked_days: Vec<Mark>,
     /// The `role_status` row of each role but collect that ever ran, in role order.
     pub roles: Vec<RoleStatus>,
+    /// The roles whose process lives.
+    pub sessions: Sessions,
+    /// The oldest epoch of collect that is not acknowledged, by its number.
+    pub open_epoch: Option<i64>,
     /// What collect has written since its first epoch, or `None` before it.
     pub seen: Option<Seen>,
 }
@@ -443,6 +447,8 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         epochs: batch::newest(&tx, COLLECT, n).await?,
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
+        sessions: role_status::sessions(&tx).await?,
+        open_epoch: open_epoch::of_collect(&tx).await?,
         seen: seen::read(&tx).await?,
     };
     end(tx).await?;

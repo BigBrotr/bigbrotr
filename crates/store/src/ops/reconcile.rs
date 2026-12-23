@@ -362,10 +362,19 @@ pub struct SequenceMove {
 }
 
 /// The highest number of an import that the record names, as SQL: a run that a restore cut can have sightings and no
-/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left.
-pub(crate) const HIGHEST_IMPORT: &str = "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports \
-     UNION ALL SELECT max(src) FROM sightings UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) \
-     FROM prune_log WHERE what = 'import')))";
+/// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left. It reads every sighting;
+/// without `sightings`, the two small tables alone.
+pub(crate) fn highest_import(sightings: bool) -> String {
+    let sightings = if sightings {
+        "UNION ALL SELECT max(src) FROM sightings "
+    } else {
+        ""
+    };
+    format!(
+        "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports {sightings}\
+         UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) FROM prune_log WHERE what = 'import')))"
+    )
+}
 
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and
@@ -378,7 +387,8 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
         // A scalar subquery is Nullable; max over no row is 0.
         .query(&format!(
             "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(host) FROM relays)), \
-                    assumeNotNull((SELECT max(id) FROM sessions)), {HIGHEST_IMPORT}",
+                    assumeNotNull((SELECT max(id) FROM sessions)), {}",
+            highest_import(true)
         ))
         .fetch_one()
         .await

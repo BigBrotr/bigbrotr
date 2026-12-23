@@ -256,7 +256,7 @@ fn screens(style: &Style) -> Vec<(&'static str, String)> {
     ]
 }
 
-// render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
+// render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
 // has its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. A history with
 // no known end has no days. Source of truth: the first-start example of docs/spec/cli.md#status, and its rule in words.
 #[test]
@@ -271,11 +271,7 @@ fn status_first_start() {
 
     let mut later = doc.clone();
     let hour = 3_600_000;
-    for (age, first) in [
-        (24 * hour - 1, true),
-        (24 * hour, false),
-        (25 * hour, false),
-    ] {
+    for (age, first) in [(hour - 1, true), (hour, false), (25 * hour, false)] {
         later.seen.as_mut().unwrap().since_ms = later.as_of_ms - age;
         let text = status(&later, &TTY);
         assert_eq!(text.contains("\ntry "), first, "{age}: {text}");

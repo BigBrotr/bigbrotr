@@ -540,8 +540,10 @@ impl Rows {
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
         let mut seen = self.write(at, running).await;
-        match self.coordination.role_statuses().await {
-            Ok(rows) => self.maintain = maintain_seen(&rows, &mut self.starts, unix_ms(at)),
+        match self.coordination.roles_alive().await {
+            Ok((rows, sessions)) => {
+                self.maintain = maintain_seen(&rows, &sessions, &mut self.starts, unix_ms(at));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
             }

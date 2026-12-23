@@ -143,6 +143,7 @@ impl Error {
                          (s3://…)"
                             .into(),
                         "bigbrotr config env".into(),
+                        "docker compose up -d".into(),
                     ],
                 );
             }
@@ -184,7 +185,7 @@ impl Error {
             Error::SchemaHeld { .. } => (
                 ProblemType::SchemaLocked,
                 "the old roles still hold the schema lock",
-                "docker compose up -d again in a few minutes",
+                "wait a few minutes, then: docker compose up -d",
             ),
             Error::MigrateRefused { fix, .. } => {
                 (ProblemType::MigrateRefused, "migrate refused", fix)
@@ -749,6 +750,7 @@ mod errors {
                 &[
                     "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)",
                     "bigbrotr config env",
+                    "docker compose up -d",
                 ],
             ),
             (
@@ -848,7 +850,7 @@ mod errors {
                 ("schema-locked", 503, 1),
                 "the old roles still hold the schema lock",
                 own,
-                &["docker compose up -d again in a few minutes"],
+                &["wait a few minutes, then: docker compose up -d"],
             ),
             (
                 Error::MigrateRefused {

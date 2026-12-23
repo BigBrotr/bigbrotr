@@ -19,6 +19,8 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 mod cli;
+#[path = "../common/mod.rs"]
+mod common;
 mod completions;
 mod config_env;
 mod example;

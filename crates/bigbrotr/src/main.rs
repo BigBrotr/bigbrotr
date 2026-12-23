@@ -166,18 +166,11 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
-        Command::Store(cmd) => {
-            if matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }))
-                && let Some(refused) = deploy::foreign_folder(&global.config)
-            {
-                return refused.print(out);
-            }
-            store(
-                with_file(cmd, global, config::seeds::Seeds::load),
-                global,
-                out,
-            )
-        }
+        Command::Store(cmd) => store(
+            with_file(cmd, global, config::seeds::Seeds::load),
+            global,
+            out,
+        ),
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
@@ -313,6 +306,7 @@ fn with_file(
     use bigbrotr_store::ops::backup::BackupCmd;
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
         facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
+        facts.folders = deploy::wrong_folders(&global.config);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
@@ -376,6 +370,10 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = machine(&cmd, global);
+    let wrong_folder = match &cmd {
+        StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
+        _ => None,
+    };
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -412,7 +410,19 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             Ok(code) => code,
             Err(e) => Failure::store(&e).print(out),
         },
-        Err(UserError::Engine(e)) => Failure::store(&e).print(out),
+        Err(UserError::Engine(e)) => match wrong_folder {
+            // An engine that cannot write in its folder does not start: that is what to mend first.
+            Some(folder) => Failure::config(
+                folder.detail,
+                format!(
+                    "a service of this installation cannot write in it, and doctor stopped: {}",
+                    e.problem().title
+                ),
+                folder.fix,
+            ),
+            None => Failure::store(&e),
+        }
+        .print(out),
         // A file that is missing or breaks the file rules: a retry without a change fails again, exit 2. The text
         // names the path and the rule, never a byte of the file (`secret::read_secret`). It claims nothing about the
         // users: the migrations of this run may have created one, or set the password of `reader`, with the password

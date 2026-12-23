@@ -56,7 +56,7 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
 /// The state of collect, the time since its start and its last tick.
 fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let Some(c) = &doc.collect else {
-        no_state(s);
+        no_state(s, "collect");
         return;
     };
     let tick = last_tick(c.heartbeat_age_s);

@@ -617,8 +617,12 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
         let (code, doc) = cli(&of_root, &["config", "env"]);
         let title = format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID {uid}");
         assert_eq!((code, doc["title"].as_str().unwrap()), (2, title.as_str()));
-        let step = doc["fix"][0].as_str().unwrap();
-        assert!(step.starts_with(&fix) && step.ends_with(&folder), "{step}");
+        let step = |n: usize| doc["fix"][n].as_str().unwrap();
+        assert!(step(0).starts_with("is its disk mounted?"), "{doc}");
+        assert!(
+            step(1).starts_with(&fix) && step(1).ends_with(&folder),
+            "{doc}"
+        );
         let (code, doc) = cli(&of_root, &["config", "check"]);
         assert_eq!(
             (code, &doc["errors"][0]["rule"]),

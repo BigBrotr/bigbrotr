@@ -14,7 +14,7 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     match doc.collect {
-        None => no_state(&mut s),
+        None => no_state(&mut s, "collect"),
         Some(state) if !runs(state) => {
             let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
             let last = vec![format!("{tick}, its last sockets:")];

@@ -7,6 +7,7 @@ pub(crate) mod env;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use bigbrotr_store::ops::doctor::WrongFolder;
 use clap::CommandFactory;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -181,18 +182,26 @@ pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
     })
 }
 
-/// What `doctor` refuses before it reads the engines (docs/spec/deploy.md#data-folder): a bind folder of another uid,
-/// in which a service cannot write. `file`: the one of `-c`.
-pub(crate) fn foreign_folder(file: &Path) -> Option<Failure> {
-    let checked = checked(file);
-    let (_, derived) = checked.valid.as_ref()?;
-    let found = env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?.ok()?;
-    let refusal = found.owned_by(found.foreign.first()?);
-    Some(Failure::config(
-        refusal.what,
-        "a service of this installation cannot write in it; doctor read no engine".into(),
-        refusal.fix,
-    ))
+/// The bind folders of another uid, in which a service cannot write, for `doctor` (docs/spec/deploy.md#data-folder).
+/// `file`: the one of `-c`.
+pub(crate) fn wrong_folders(file: &Path) -> Vec<WrongFolder> {
+    let read = || {
+        let checked = checked(file);
+        let (_, derived) = checked.valid.as_ref()?;
+        env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?.ok()
+    };
+    let wrong = |found: env::Installed| -> Vec<WrongFolder> {
+        let of = |folder: &(String, u32)| {
+            let refusal = found.owned_by(folder);
+            WrongFolder {
+                path: folder.0.clone(),
+                detail: refusal.what,
+                fix: refusal.fix,
+            }
+        };
+        found.foreign.iter().map(of).collect()
+    };
+    read().map(wrong).unwrap_or_default()
 }
 
 /// `bigbrotr completions <shell>`: the completion script on stdout, from the command tree of this binary.

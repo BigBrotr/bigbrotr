@@ -519,6 +519,7 @@ mod tests {
             },
             backup: None,
             setup: None,
+            wrong_folders: None,
             prune: None,
             findings,
             summary: Summary {

@@ -102,7 +102,7 @@ impl Failure {
             format!(
                 "this build reads the arguments of {command} but does not run it yet; nothing was done"
             ),
-            vec!["bigbrotr --version".into()],
+            Vec::new(),
         )
     }
 

@@ -165,11 +165,16 @@ impl Installed {
     }
 }
 
+/// Docker makes a bind folder that is missing, as root: a folder of root is first of all the place of a disk that is
+/// away. A running container keeps the folder that it started with.
 fn foreign(folder: &str, owner: u32, uid: u32, gid: u32) -> Refusal {
-    Refusal::new(
-        format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
-        chown(uid, gid, folder),
-    )
+    let mounted =
+        "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain";
+    let away = (owner == 0).then(|| mounted.to_owned());
+    Refusal {
+        what: format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
+        fix: away.into_iter().chain([chown(uid, gid, folder)]).collect(),
+    }
 }
 
 fn chown(uid: u32, gid: u32, path: &str) -> String {
@@ -210,7 +215,14 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         match folder.state(machine.uid)? {
             State::Ready => {}
             State::Missing if stale.is_empty() => {
-                stale.push(format!("the folder {} is missing", folder.path));
+                // `config env` makes it on the disk of the host, which is no backup of itself.
+                let backup = machine.backups() == Some(folder.path.as_str());
+                let ask = if backup {
+                    " (is its disk mounted?)"
+                } else {
+                    ""
+                };
+                stale.push(format!("the folder {} is missing{ask}", folder.path));
             }
             State::Missing => {}
             State::Foreign(owner) => foreign.push((folder.path.clone(), owner)),

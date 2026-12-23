@@ -153,6 +153,8 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answered_ms: None,
+        silent_ms: None,
+        evaluated_ms: None,
         jobs: Jobs::new(
             &jobs::TABLE,
             own,

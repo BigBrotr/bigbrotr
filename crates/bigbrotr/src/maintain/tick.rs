@@ -23,7 +23,9 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
-use crate::status::{self, BACKUP_TARGET, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{
+    self, BACKUP_TARGET, EVALUATED, MIGRATION, PENDING, SETUP, STALE_MS, setup_gaps,
+};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -63,6 +65,11 @@ pub(crate) struct Maintain<'a> {
     pub(crate) lock_wait: Duration,
     /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
     pub(crate) answered_ms: Option<i64>,
+    /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
+    /// over ticks, so the time that maintain itself was held is no silence of the engine.
+    pub(crate) silent_ms: Option<i64>,
+    /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
+    pub(crate) evaluated_ms: Option<i64>,
     pub(crate) jobs: Jobs,
 }
 
@@ -73,10 +80,12 @@ impl Maintain<'_> {
         self.steps(now).await;
         match self.store.clickhouse_answers().await {
             Ok(()) => {
+                self.silent_ms = None;
                 self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;
             }
             Err(e) => {
+                self.silent_ms.get_or_insert(unix_ms(now));
                 tracing::warn!(error = %e, "ClickHouse did not answer at the end of the tick")
             }
         }
@@ -157,12 +166,16 @@ impl Maintain<'_> {
             }
             self.previous = e.next.clone();
             self.courier.metrics.firing.set(&self.previous.firing());
+            self.evaluated_ms = Some(now_ms);
         }
         let verdict = evaluation.as_ref().map(|e| &e.verdict);
         let beat = self.courier.beats(verdict, now_ms);
         // The state goes first: a process that dies between the two sends its posts again after the start, and sends no
         // second heartbeat. A state that PostgreSQL does not take holds back no post: the alert may be about it.
         self.write_alerts().await;
+        if evaluation.is_some() {
+            self.status(now, self.state()).await;
+        }
         let mut changes = Vec::new();
         if let Some(e) = &evaluation {
             changes.append(&mut self.undelivered);
@@ -360,6 +373,7 @@ impl Maintain<'_> {
             .filter_map(|r| i32::try_from(r.id.0).ok())
             .collect();
         let beside = Beside {
+            engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
@@ -414,6 +428,8 @@ impl Maintain<'_> {
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
+        fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
+        fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));
         let row = RoleStatus {
             role: Role::Maintain,
             at: now,

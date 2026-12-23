@@ -141,6 +141,16 @@
     },
     "summary": {
       "$ref": "#/$defs/Summary"
+    },
+    "wrong_folders": {
+      "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [

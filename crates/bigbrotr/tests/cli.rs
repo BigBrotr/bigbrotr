@@ -3,7 +3,6 @@
 //! (docs/spec/deploy.md#secrets).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -18,6 +17,8 @@ use serde_json::Value;
 mod common;
 #[path = "cli/errors.rs"]
 mod errors;
+
+use common::closed_port;
 
 /// Environment variables of one run.
 type Env<'a> = &'a [(&'a str, &'a str)];
@@ -112,12 +113,6 @@ fn urls(db: &TempDb) -> (String, String) {
         format!("{}/{}", ch.trim_end_matches('/'), db.name()),
         format!("{pg_base}/{}", db.name()),
     )
-}
-
-/// A port of 127.0.0.1 where nothing listens: bound, then closed.
-fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 /// The migrations of this checkout, read from the folders: (engine, version, name).
@@ -1760,8 +1755,9 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
         .collect();
     assert_eq!(details.len(), 2, "{doctor}");
     let detail = format!("{}; nothing was changed", details.join("; "));
-    let text =
-        format!("error: the schema is older than this binary\n{detail}\n  bigbrotr migrate\n");
+    let text = format!(
+        "error: the schema is older than this binary\n{detail}\nways forward:\n    bigbrotr migrate\n"
+    );
     for command in [&["scrub"][..], &["scrub", "--sample", "1"], &["reconcile"]] {
         let out = bigbrotr(&[command, &["--json"][..]].concat(), &env);
         assert_eq!(out.status.code(), Some(3), "{command:?}");

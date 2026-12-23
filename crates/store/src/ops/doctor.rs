@@ -81,6 +81,9 @@ pub struct DoctorDoc {
     /// (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<Vec<SetupGap>>,
+    /// The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrong_folders: Option<Vec<String>>,
     /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune: Option<PruneInProgress>,
@@ -234,6 +237,14 @@ pub struct Finding {
     pub fix: Vec<String>,
 }
 
+/// A bind folder that another uid owns, as the app found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrongFolder {
+    pub path: String,
+    pub detail: String,
+    pub fix: Vec<String>,
+}
+
 /// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with
 /// `--strict`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -268,6 +279,8 @@ pub struct Args {
     pub full: bool,
     /// The most rows of a read without `--full` before `doctor` reads less (docs/spec/cli.md#doctor-bound).
     pub rows: u64,
+    /// The time of the sample that the read of part of the open days takes.
+    pub sample: Duration,
     pub disk_free_min: Option<disk::DiskFreeMin>,
     /// The ClickHouse share of `[resources] memory` in bytes, which sets the memory limit of the reads of the record
     /// checks (`day::memory`); `None` with no checked configuration file.
@@ -286,6 +299,7 @@ impl Args {
             today: day::today(),
             full: false,
             rows: day::ROWS,
+            sample: Duration::from_secs(3_600),
             disk_free_min: Some(disk::DiskFreeMin::Auto),
             clickhouse_share: None,
             target: None,
@@ -303,6 +317,7 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             today: day::today(),
             full,
             rows: day::ROWS,
+            sample: open::TIME,
             disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
             clickhouse_share: facts.config.as_ref().map(|c| c.clickhouse_share),
             target: match facts.target() {
@@ -313,6 +328,7 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     )
     .await?;
     doc.setup.clone_from(&facts.setup);
+    doc.folders(&facts.folders);
     Ok(doc)
 }
 
@@ -351,6 +367,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         today,
         full,
         rows,
+        sample,
         disk_free_min,
         clickhouse_share,
         target,
@@ -370,7 +387,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         };
         let data = data(store, limits).await?;
         let (invariants, checked_to, stored_days, found) =
-            invariants(store, wait, today, full, limits).await?;
+            invariants(store, (wait, sample), today, full, limits).await?;
         let kept = kept::count(store).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
@@ -426,6 +443,23 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 }
 
 impl DoctorDoc {
+    /// Adds the wrong bind folders, first: a service that cannot write in its folder can be the cause of the others.
+    fn folders(&mut self, wrong: &[WrongFolder]) {
+        if wrong.is_empty() {
+            return;
+        }
+        self.ok = false;
+        self.summary.fail += u32::try_from(wrong.len()).unwrap_or(u32::MAX);
+        self.wrong_folders = Some(wrong.iter().map(|f| f.path.clone()).collect());
+        let findings = wrong.iter().map(|f| Finding {
+            key: "wrong_folders".to_owned(),
+            severity: Severity::Problem,
+            detail: f.detail.clone(),
+            fix: f.fix.clone(),
+        });
+        self.findings.splice(0..0, findings);
+    }
+
     fn new(
         engines: Engines,
         schema: Schemas,
@@ -587,6 +621,7 @@ impl DoctorDoc {
             disk,
             backup,
             setup: None,
+            wrong_folders: None,
             prune: running.map(|r| PruneInProgress {
                 id: r.id,
                 what: r.form.what().to_owned(),
@@ -876,7 +911,7 @@ struct Found {
 /// in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
-    wait: Duration,
+    (wait, sample): (Duration, Duration),
     today: Day,
     full: bool,
     limits: Limits,
@@ -898,11 +933,11 @@ async fn invariants(
     };
     let found = match every_key(store, wait, checked_to, full, limits).await {
         Err(e) if !full && day::over(&e) => {
-            let sample = open::sample(store, checked_to, limits.memory).await?;
+            let found = open::sample(store, checked_to, limits.memory, sample).await?;
             Found {
-                counts: sample.counts,
-                cuts: sample.cuts,
-                part: Some(sample.part),
+                counts: found.counts,
+                cuts: found.cuts,
+                part: Some(found.part),
             }
         }
         read => read?,
@@ -932,14 +967,15 @@ async fn invariants(
         .fetch_all()
         .await
         .map_err(ch_error("read the sessions after W"))?;
-    let (relay_max, session_max, import_max): (u32, u64, u16) = ch
-        .query(&format!(
-            "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions)), {}",
-            reconcile::HIGHEST_IMPORT
-        ))
+    let (relay_max, session_max): (u32, u64) = ch
+        .query("SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions))")
         .fetch_one()
         .await
         .map_err(ch_error("read the largest ids"))?;
+    let import_max = match import_max(ch, true, limits).await {
+        Err(e) if day::over(&e) => import_max(ch, false, limits).await?,
+        read => read?,
+    };
 
     let progress = Progress::read(store).await?;
     let sessions_beyond_data = ended.iter().filter(|e| **e > progress.w).count();
@@ -964,6 +1000,19 @@ async fn invariants(
     };
     let [(_, sightings_days), (_, events_days)] = stored;
     Ok((invariants, checked_to, [sightings_days, events_days], found))
+}
+
+/// The highest number of an import, with or without the read of every sighting.
+async fn import_max(
+    ch: &clickhouse::Client,
+    sightings: bool,
+    limits: Limits,
+) -> Result<u16, Error> {
+    let highest = reconcile::highest_import(sightings);
+    ch.query(&limits.on(&format!("SELECT {highest}")))
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the highest import"))
 }
 
 /// The two record checks on every key of the insert days after `after`, or of the whole record with `full`.
