@@ -3,9 +3,10 @@
 //! of those events; step 3 deletes the events. The end deletes what step 2 names again, then the `imports` row, and
 //! queues the rebuild of each statistics table: an import is not an observation.
 //!
-//! Every step after the first names the keys that have no sighting left. So an event that collect or another import saw
-//! again, after an action that stopped in the middle, stays with its new sighting. An import of a folder that did not end
-//! counts on events with no sighting of its own yet, so each other one reads its source again from the start (`cut_off`).
+//! Which events go: the table of docs/spec/data.md#prune-import-events. Every step after the first names the keys that
+//! have no sighting left and are not `local` now. So an event that collect or another import saw again, after an action
+//! that stopped in the middle, stays. An import of a folder that did not end counts on events with no sighting of its
+//! own yet, so each other one reads its source again from the start (`cut_off`).
 
 use std::num::NonZeroU16;
 
@@ -37,8 +38,8 @@ pub struct ImportDoc {
     pub day: Option<String>,
     /// Its sightings, each key once: all of them go.
     pub sightings: u64,
-    /// The events with no sighting but its own that stay: they were here with provenance off, or `prune --provenance`
-    /// took their sightings, so collect can have brought them.
+    /// The events with no sighting but its own that stay: since they came, provenance was off or `prune --provenance`
+    /// took their sightings, so collect can have received them too with no trace.
     pub events_kept: u64,
     /// The other imports of a folder that did not end. The prune can take events that they count on, so each of them reads
     /// its source again from the start when it goes on.
@@ -81,8 +82,7 @@ pub(super) async fn hold(store: &Store, run: NonZeroU16) -> Result<Option<JobLoc
 }
 
 /// What the run `run` wrote in the partition `p`, one row per event that it saw: `n` of its sightings; `only`: no other
-/// source saw the event; `local`: of these, one whose body can be of collect, which writes no sighting with provenance
-/// `off`, and whose sightings `prune --provenance` removes.
+/// source has a sighting of the event; `local`: of these, one that collect can have received too (`local`).
 fn by_event(run: NonZeroU16, p: u32) -> String {
     let window = window(p);
     format!(
@@ -94,12 +94,15 @@ fn by_event(run: NonZeroU16, p: u32) -> String {
     )
 }
 
-/// The bodies of the partition `p` that collect can have written with no sighting, or whose sightings a prune removed:
-/// no row says who brought them.
+/// The bodies of the partition `p` that collect can have received with no trace: they were here on a day with
+/// provenance `off`, on which collect writes no sighting of a new event and nothing for a copy of a known one, or
+/// before a prune took the sightings of the month. No row says who else brought them. With no such day the limit is day
+/// 0, on which no body came.
 fn local(p: u32) -> String {
     format!(
-        "(ins IN ({OFF_DAYS}) OR ins <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log \
-           FINAL WHERE what = 'provenance' AND has(JSONExtract(arg, 'Array(UInt32)'), {p})))"
+        "(ins <= (SELECT max(off) FROM ({OFF_DAYS})) \
+           OR ins <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log \
+             FINAL WHERE what = 'provenance' AND has(JSONExtract(arg, 'Array(UInt32)'), {p})))"
     )
 }
 
@@ -316,13 +319,15 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Re
     Ok(())
 }
 
-/// The rows of `table` that belong to a key of `id` with no sighting left.
+/// The rows of `table` that belong to a key of `id` with no sighting left. `local` is asked again: collect can have run
+/// with provenance `off` since step 1, when the action stopped in the middle.
 fn gone(id: u64, months: &[u32], table: Table, key: &'static str) -> Rows {
     Rows::new(table, key, months, |p| {
-        let keys = keys::keys(id, p);
+        let (window, keys) = (window(p), keys::keys(id, p));
         format!(
-            "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {} AND {keys})",
-            window(p)
+            "{keys} AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {window} AND {keys}) \
+             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys} AND {local})",
+            local = local(p),
         )
     })
 }

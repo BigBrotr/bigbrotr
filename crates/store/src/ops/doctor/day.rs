@@ -199,13 +199,29 @@ pub(super) async fn parts(
     Ok(parts)
 }
 
+/// The insert days up to the last one with provenance `off` before the last prune of an import, as a subquery of `ins`
+/// values: such a prune takes the sightings of the import and keeps each event that was here on a day with provenance
+/// `off`, whatever the provenance of its insert day (docs/spec/data.md#prune-import-events).
+fn kept_days() -> String {
+    format!(
+        "SELECT toUInt16(arrayJoin(range(if(count() = 0, 0, max(off) + 1)))) FROM ({OFF_DAYS}) \
+         WHERE off <= (SELECT max(intDiv(toUnixTimestamp64Milli(updated), 86400000)) FROM prune_log FINAL \
+           WHERE what = 'import')"
+    )
+}
+
 /// The rows of `days` whose keys `check` reads, in the table of its keys. `events_without_sighting` leaves out the
-/// insert days with provenance `off` (`OFF_DAYS`): their bodies have no sighting by design. Each read of the check
-/// reads `config_log` again, so a period that collect starts while doctor reads is left out of the second read too.
+/// insert days with provenance `off` (`OFF_DAYS`) and the `kept_days`: their bodies can have no sighting by design. Each
+/// read of the check reads `config_log` again, so a period that collect starts while doctor reads is left out of the
+/// second read too.
 fn read_rows(check: Invariant, days: Days) -> String {
     match check {
         Invariant::SightingsWithoutEvent => days.rows(),
-        Invariant::EventsWithoutSighting => format!("{} AND ins NOT IN ({OFF_DAYS})", days.rows()),
+        Invariant::EventsWithoutSighting => format!(
+            "{} AND ins NOT IN ({OFF_DAYS}) AND ins NOT IN ({})",
+            days.rows(),
+            kept_days()
+        ),
     }
 }
 

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::Duration;
 
+use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, RelayId};
@@ -26,7 +27,7 @@ use bigbrotr_store::writer::{
 };
 use bigbrotr_store::{Error, Store};
 
-use super::doctor::within;
+use super::doctor::{DAY_MS, within};
 use super::{SEAL_MS, W_MS, another_store, copy, end_session, random_rows, record, session};
 
 /// The month of `--before` in these tests.
@@ -1905,7 +1906,7 @@ async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
 
 /// `import` of a source `<form>:<run>`.
 async fn import_of(db: &TempDb, store: &Store, run: NonZeroU16, form: &str) -> ImportWriter {
-    let given = format!("SELECT setval('import_id', {run})");
+    let given = format!("SELECT setval('import_id', greatest(last_value, {run})) FROM import_id");
     db.postgres().batch_execute(&given).await.unwrap();
     let source = serde_json::json!({ "name": format!("{form}:{run}"), "sha256": "ab" });
     let first = Checkpoint::from_iter([("source".to_owned(), source)]);
@@ -2277,7 +2278,7 @@ async fn import_confirm() {
     for line in [
         "plan     import 2 · jsonl:2 · 2026-12-12",
         "         12 sightings go: each one with src = 2",
-        "         7 events go: no other source saw them",
+        "         7 events go: no other source has a sighting of them",
         "dry run: nothing was changed",
     ] {
         assert!(text.lines().any(|l| l == line), "{line}\n{text}");
@@ -2464,6 +2465,9 @@ async fn import_sets_a_stopped_folder_back() {
     imported(&db, ONE, import_block(&all[..4], relays[0])).await;
     let file = another_store(&db).await;
     let writer = import(&db, &file, RUN).await;
+    let seen = import_block(&all[..1], relays[0]);
+    let ack = writer.block(seen, |_| Checkpoint::new()).await.unwrap();
+    assert_eq!((ack.new, ack.known), (0, 1));
     stopped(&db, RUN, writer, file).await;
     let folder = async || {
         let importing = another_store(&db).await;
@@ -2501,7 +2505,7 @@ async fn import_sets_a_stopped_folder_back() {
     );
     assert_eq!(
         (plan.events, plan.import.unwrap().start_over),
-        (Some(4), vec![2])
+        (Some(3), vec![2])
     );
     let running = ["import:1 done", "import:2 running", "import:7 running"];
     assert_eq!(import_jobs(&db).await, running);
@@ -2536,7 +2540,7 @@ async fn import_sets_a_stopped_folder_back() {
             .await
             .intersection(&ids(&all))
             .count(),
-        2
+        3
     );
     stopped(&db, TWO, writer, importing).await;
 
@@ -2544,7 +2548,7 @@ async fn import_sets_a_stopped_folder_back() {
     assert!(!writer.checkpoint().contains_key("done"));
     let block = import_block(&all, relays[1]);
     let ack = writer.block(block, done).await.unwrap();
-    assert_eq!((ack.new, ack.known), (4, 2));
+    assert_eq!((ack.new, ack.known), (3, 3));
     writer.finish().await.unwrap();
     assert_eq!(
         import_jobs(&db).await,
@@ -2553,9 +2557,17 @@ async fn import_sets_a_stopped_folder_back() {
     doctor_clean(&db).await;
 }
 
+/// The lines of the plan of `--import` for `n` events that collect can have received too.
+fn stay(n: u64) -> String {
+    format!(
+        "         {n} events stay: collect can have received them with no trace,\n         \
+         as provenance was off or pruned since they came\n"
+    )
+}
+
 // Property (restricted): the plan counts the events with no sighting that stay: on an insert day with provenance `off`
 // no row says whether import 2, which stopped before its first sighting, or collect brought them. Source of truth:
-// docs/spec/cli.md#prune (`<n> events without provenance stay`), the rows before the prune.
+// docs/spec/cli.md#prune (`<n> events stay`), the rows before the prune.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_counts_the_events_that_stay() {
     let (db, _, relays) = setup().await;
@@ -2571,8 +2583,7 @@ async fn import_counts_the_events_that_stay() {
     let stored = checksums(&db).await;
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, stored);
-    let line = "6 events without provenance stay: collect can have brought them";
-    assert!(doc.render(Marks::PIPE).contains(line));
+    assert!(doc.render(Marks::PIPE).contains(&stay(6)));
     assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 6));
 }
 
@@ -2612,9 +2623,144 @@ async fn import_keeps_local_bodies() {
     let doc = confirmed(db.store(), Action::Import(TWO)).await;
     assert_eq!(checksums(&db).await, before);
     assert_eq!((doc.events, doc.rows), (Some(2), 10));
-    let line = "6 events without provenance stay: collect can have brought them";
-    assert!(doc.render(Marks::PIPE).contains(line));
+    assert!(doc.render(Marks::PIPE).contains(&stay(6)));
     assert_eq!(doc.import.unwrap().events_kept, 6);
+}
+
+// Property (restricted): provenance goes `off` the day after import 2 brought three events, and collect then receives a
+// copy of each from another relay, of which it writes nothing. They stay when import 2 goes, the plan counts them and says
+// why, and `doctor` exits 0, though provenance was `all` on their insert day. Those that import 3 brings on the first day
+// with provenance `all` again go with it. Source of truth: the table of docs/spec/data.md#prune-import-events, the events
+// written here.
+#[tokio::test]
+async fn import_keeps_what_collect_can_have_seen() {
+    let (db, _, relays) = setup().await;
+    let [before, day] = [0, SEAL_MS / DAY_MS].map(|day| day * DAY_MS);
+    for (at, provenance) in [
+        (before, "all"),
+        (day + DAY_MS, "off"),
+        (day + 2 * DAY_MS, "all"),
+    ] {
+        super::doctor::config_start(&db, at, provenance).await;
+    }
+    let december = month("2024-12").start_s();
+    let [two, three] = [70_000, 80_000].map(|at| synthetic_at(3, december + at));
+    const THREE: NonZeroU16 = NonZeroU16::new(3).unwrap();
+    for (run, own, at) in [(TWO, &two, day), (THREE, &three, day + 2 * DAY_MS)] {
+        let clock = std::sync::Arc::new(testkit::Manual::new(at + DAY_MS / 2));
+        let writer = import(&db, db.store(), run).await.with_clock(clock);
+        let block = import_block(own, relays[0]);
+        writer.block(block, |_| Checkpoint::new()).await.unwrap();
+        imports_row(&db, run).await;
+        writer.finish().await.unwrap();
+    }
+
+    let mut writer = db.writer().await.with_provenance(Provenance::Off);
+    let mut epoch = testkit::epoch(3);
+    testkit::provenance_off(&mut epoch);
+    let mut map = Map::new();
+    for e in &two {
+        let (copy, seen) = judge(db.store(), &mut map, e, relays[1]).await;
+        assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
+        epoch.push(copy, seen);
+    }
+    testkit::seal(&mut epoch, day + DAY_MS + 5_000, W_MS + DAY_MS);
+    writer.commit(&epoch).await.unwrap();
+    drop(writer);
+    let collected = ids_in(&db, "sightings", "src = 0").await;
+    assert!(collected.is_disjoint(&ids(&two)));
+
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    let left = ids_in(&db, "events", "1").await;
+    assert!(left.is_superset(&ids(&two)), "events of collect went");
+    assert!(doc.render(Marks::PIPE).contains(&stay(3)));
+    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(0), 3));
+    assert_eq!(ids_in(&db, "sightings", "src = 2").await, BTreeSet::new());
+    doctor_clean(&db).await;
+
+    let doc = confirmed(db.store(), Action::Import(THREE)).await;
+    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(3), 0));
+    let left = &left - &ids(&three);
+    assert_eq!(ids_in(&db, "events", "1").await, left);
+    doctor_clean(&db).await;
+}
+
+// Property (race): the events that collect wrote in an epoch that was cut before its sightings go with import 2, which
+// did not end and has such events too. The next start of collect writes no sighting of them, its `epoch_journal` row is
+// gone, and `doctor` exits 0. The epoch has no `batch` row, so collect asks for its range again. Source of truth: the
+// table of docs/spec/data.md#prune-import-events, `epoch_journal` and `batch` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_takes_what_a_cut_epoch_left() {
+    let (db, _, relays) = setup().await;
+    let count =
+        async |sql: &str| -> i64 { db.postgres().query_one(sql, &[]).await.unwrap().get(0) };
+    let before = ids_in(&db, "events", "1").await;
+    let december = month("2024-12").start_s();
+    let [two, cut] = [70_000, 80_000].map(|at| synthetic_at(3, december + at));
+    let importing = another_store(&db).await;
+    let import = import(&db, &importing, TWO).await;
+    let block = bodies_alone(&two, relays[0]);
+    import.block(block, |_| Checkpoint::new()).await.unwrap();
+    stopped(&db, TWO, import, importing).await;
+
+    let batches = "SELECT count(*) FROM batch";
+    let acknowledged = count(batches).await;
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(3);
+    for e in &cut {
+        epoch.push(copy(e, relays[1], W_MS + 500), Seen::New);
+    }
+    testkit::seal(&mut epoch, now_ms(), W_MS + 2_000);
+    let hold = "ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0";
+    db.clickhouse().query(hold).execute().await.unwrap();
+    writer.commit(&epoch).await.unwrap_err();
+    drop(writer);
+    let release = "ALTER TABLE sightings DROP CONSTRAINT held";
+    db.clickhouse().query(release).execute().await.unwrap();
+    let journal = "SELECT count(*) FROM epoch_journal";
+    assert_eq!(count(journal).await, 1);
+
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!((doc.events, doc.import.unwrap().events_kept), (Some(6), 0));
+    assert_eq!(ids_in(&db, "events", "1").await, before);
+    let done = db.writer().await.complete_journal().await.unwrap();
+    let done: Vec<_> = done.iter().map(|c| (c.sightings, c.not_found)).collect();
+    assert_eq!((done, count(journal).await), (vec![(0, 3)], 0));
+    assert_eq!(count(batches).await, acknowledged);
+    doctor_clean(&db).await;
+}
+
+/// The time of the clock, Unix milliseconds.
+fn now_ms() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap()
+}
+
+// Property (race): provenance goes `off` between the stop of a `prune --import 2` after step 0, 1 or 2 and the next start,
+// which finishes it. Collect can have received a copy of each event of import 2 in between and written nothing, so each
+// one stays, also one whose key step 1 wrote; the sightings of import 2 go. Its transitions stay but where step 2 had
+// taken them. `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
+#[tokio::test]
+async fn import_goes_on_after_provenance_went_off() {
+    for stop in [0u8, 1, 2] {
+        let (db, _, two) = Box::pin(two_imports()).await;
+        let before = checksums(&db).await;
+        prune::apply_with(db.store(), Action::Import(TWO), Hooks::killed(stop))
+            .await
+            .unwrap();
+        super::doctor::config_start(&db, now_ms(), "off").await;
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+        let mut want = without_two(&before, &[]);
+        if stop == 2 {
+            let taken = ids(&two);
+            want.retain(|r| {
+                let mut words = r.split(' ');
+                words.next() != Some("transitions") || !taken.contains(words.next().unwrap())
+            });
+        }
+        assert_eq!(checksums(&db).await, want, "step {stop}");
+        assert_eq!((imports(&db).await, keys_left(&db).await), (vec![1], 0));
+        doctor_clean(&db).await;
+    }
 }
 
 // Property (race): a `prune --import 2` that stopped after step 0, 1 or 2 is finished by the next start, and an event of

@@ -2217,16 +2217,17 @@ impl PruneDoc {
             plural_of(*sightings)
         ));
         lines.push(format!(
-            "{} event{} go: no other source saw them",
+            "{} event{} go: no other source has a sighting of them",
             thousands(events),
             plural_of(events)
         ));
         if *kept > 0 {
             lines.push(format!(
-                "{} event{} without provenance stay: collect can have brought them",
+                "{} event{} stay: collect can have received them with no trace,",
                 thousands(*kept),
                 plural_of(*kept)
             ));
+            lines.push("as provenance was off or pruned since they came".to_owned());
         }
         lines.push("the relays that it added to the registry stay".to_owned());
         for other in start_over {

@@ -530,7 +530,7 @@ async fn room(job: Job<'_>, need: u64) -> Result<u64, Error> {
 enum Step<'a> {
     Events(&'a FileEntry),
     Sightings(&'a FileEntry),
-    /// The events of the file that no sighting names by now.
+    /// The events of the file that have no sighting of this run or of collect by now.
     Unseen(&'a FileEntry),
 }
 
@@ -714,8 +714,10 @@ impl<'s> Work<'s> {
         .await
     }
 
-    /// A sighting on the placeholder relay for each event of `file` that has none: an installation that keeps no
-    /// provenance exports such events, and each event of the record has a sighting (docs/spec/data.md#import).
+    /// A sighting on the placeholder relay for each event of `file` that this run and collect have none of: an
+    /// installation that keeps no provenance exports such events, each event of the record has a sighting, and
+    /// `prune --import` of another run must see that this one brought the event too
+    /// (docs/spec/data.md#import-pseudo-relay).
     async fn unseen(
         &mut self,
         export: &Export,
@@ -725,7 +727,7 @@ impl<'s> Work<'s> {
         n: u64,
     ) -> Result<(), Stop> {
         let turn = self.turn().await?;
-        let events = export.unseen(self.run.job, file).await?;
+        let events = export.unseen(self.run.job, file, self.number).await?;
         let mut block = Block::default();
         if !events.is_empty() {
             let relay = self.placeholder(pg, placeholder).await?;

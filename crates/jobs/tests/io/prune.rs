@@ -226,3 +226,71 @@ async fn a_folder_brings_back_what_a_prune_took() {
     assert_eq!(here.pg(jobs).await, ["import:2 done"]);
     doctor_clean(&here).await;
 }
+
+/// Where an import of a test reads its events.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// A file of events.
+    File,
+    /// A folder of `folder_of`, with this relay for each event.
+    Folder(u32),
+}
+
+// Property: an event that two imports brought has a sighting of each, so it stays when one of them goes, whichever came
+// first: a file of events, or a folder with its sightings on a relay, with none, or on an address that the URL rules
+// refuse. An event that one of them alone brought goes with it, and the import that is left takes the rest. `doctor`
+// exits 0 after each prune. Source of truth: the table of docs/spec/data.md#prune-import-events, the events written here,
+// and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_keeps_what_another_one_holds() {
+    use Source::{File, Folder};
+    let copies: [Stored; 4] = [1, 2, 3, 4].map(|at| stored(1, NOV + at, 1, &[], "text", CUT));
+    // Import 1 brings the events 1 to 3, import 2 the events 2 to 4.
+    let brought = [&copies[..3], &copies[1..]];
+    // The sources of the imports, and the one that goes first.
+    for (sources, first) in [
+        ([File, Folder(0)], 0),
+        ([Folder(1), Folder(0)], 0),
+        ([Folder(0), Folder(9)], 0),
+        ([Folder(0), File], 1),
+    ] {
+        let here = Here::new().await;
+        for (source, events) in sources.into_iter().zip(brought) {
+            let (report, _) = match source {
+                File => {
+                    let dump = here.file("events.jsonl");
+                    write_dump(&dump, &events.iter().map(line).collect::<Vec<_>>());
+                    here.import(&dump, Some("events")).await.unwrap()
+                }
+                Folder(relay) => {
+                    let of: Vec<_> = events.iter().map(|e| (e.clone(), relay)).collect();
+                    let (_dir, folder) = folder_of(&of).await;
+                    here.import(&folder, None).await.unwrap()
+                }
+            };
+            let sightings = report.sightings;
+            assert_eq!(sightings.written + sightings.placeholder, 3, "{sources:?}");
+        }
+        for (n, gone, left) in [(first, 1, brought[1 - first]), (1 - first, 3, &[])] {
+            let run = u16::try_from(n + 1).unwrap();
+            let (action, confirm) = (Action::Import(run.try_into().unwrap()), run.to_string());
+            let doc = Box::pin(prune::apply(here.db.store(), action, Some(&confirm), false))
+                .await
+                .unwrap();
+            assert_eq!(doc.events, Some(gone), "{sources:?}, import {run}");
+            let left: Vec<String> = left
+                .iter()
+                .map(|e| e.event.created_at.to_string())
+                .collect();
+            for table in ["events", "sightings"] {
+                let sql = format!("SELECT DISTINCT toString(created_at) FROM {table} FINAL");
+                assert_eq!(
+                    here.ch(&sql).await,
+                    left,
+                    "{sources:?}, {table}, import {run}"
+                );
+            }
+            doctor_clean(&here).await;
+        }
+    }
+}

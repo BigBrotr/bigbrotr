@@ -1702,13 +1702,15 @@ async fn second_ctrl_c_keeps_the_locators() {
     }
 }
 
-/// The export of `events`, each with its relay of `RELAYS` or 8, the relay `import:unnamed`; 0: it has no sighting.
+/// The export of `events`, each with its relay of `RELAYS`, 8, the relay `import:unnamed`, or 9, an address that the URL
+/// rules refuse; 0: it has no sighting.
 pub(crate) async fn folder_of(events: &[(Stored, u32)]) -> (Dir, PathBuf) {
     let there = fixture::empty().await;
     name_placeholder(&there).await;
     exec(
         &there,
-        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1')",
+        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1'), \
+         (9, 'wss://user@h.example/', 'clearnet', 1, 1, 0, 0, 'seed')",
     )
     .await;
     let dir = Dir::new(&there);
@@ -1741,9 +1743,10 @@ fn seen_on(relay: u32, method: &'static str) -> fixture::Seen {
 }
 
 // Property: `written` and `placeholder` of a folder are the sightings that the record holds with `src` = N, those of the
-// folder and those that the import gave to an event with none; so also when two files of the folder hold the same rows,
-// and after `--again`, when the folder has sightings on `import:unnamed` itself and an event got a live sighting between
-// the two runs. The `imports` row has their sum. Source of truth: the rows written here, and SQL.
+// folder and those that the import gave to an event with none of its own or of collect; so also when two files of the
+// folder hold the same rows, and after `--again`, when the folder has sightings on `import:unnamed` itself and an event
+// got a live sighting between the two runs. The `imports` row has their sum. Source of truth: the rows written here, and
+// SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sightings_of_a_folder() {
     let here = Here::new().await;

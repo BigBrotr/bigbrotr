@@ -747,7 +747,7 @@ async fn json_matches_schema() {
 /// The insert day of the epoch of `record`: 2026-12-09.
 const D: Day = 20_796;
 /// One UTC day in milliseconds.
-const DAY_MS: i64 = 86_400_000;
+pub(super) const DAY_MS: i64 = 86_400_000;
 
 /// `doctor` on the insert day `today` with no bound on the wait, as `--full` when `full`; its exit code and document.
 async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
@@ -1446,7 +1446,9 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
 // with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
 // day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
-// and the rule of the spec (provenance `all` on day d).
+// and the rule of the spec (provenance `all` on day d). A prune of an import keeps events of every day up to the last
+// `off` day before it with no sighting: with one on D doctor counts the same two bodies, with one on D + 2 no longer
+// that of D.
 #[tokio::test]
 async fn provenance_off_days_left_out() {
     let db = TempDb::new().await;
@@ -1479,6 +1481,18 @@ async fn provenance_off_days_left_out() {
     let (exit, doc) = doctor_on(&db, today, false).await;
     assert_eq!((exit, record_checks(&doc)), (3, (0, 2)));
     assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-11"));
+
+    for (id, day, faults) in [(1, D, 2), (2, D + 2, 1)] {
+        let at = i64::from(day) * DAY_MS + hour;
+        let row = format!(
+            "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
+             SELECT {id}, fromUnixTimestamp64Milli({at}), 'import', '{{\"import\":{id}}}', [], 'done', 3, 0, \
+               fromUnixTimestamp64Milli({at})"
+        );
+        db.clickhouse().query(&row).execute().await.unwrap();
+        let (exit, doc) = doctor_on(&db, today, true).await;
+        assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
+    }
 }
 
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
