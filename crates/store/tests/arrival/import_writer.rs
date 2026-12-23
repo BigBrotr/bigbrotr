@@ -1048,9 +1048,6 @@ async fn cut_block_marks_its_days() {
             .block(block(&events, relay), |_| Checkpoint::new())
             .await;
         assert!(matches!(cut, Err(Error::ClickHouse { .. })), "{cut:?}");
-        for locator in LOCATORS {
-            allow(&db, locator.as_str()).await;
-        }
         assert_eq!(
             ch_count(&db, "SELECT count() FROM events FINAL WHERE level = 'full'").await,
             2
@@ -1067,7 +1064,8 @@ async fn cut_block_marks_its_days() {
             };
             assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
         }
-        let run = import(&db, &role).await;
+        // Another user goes on: the role never gets its right back, so a late insert of the cut block is refused too.
+        let run = import(&db, db.store()).await;
         assert_eq!(open_rows(&db).await, []);
         let days = [SEAL_DAY - 1, SEAL_DAY].map(i32::from);
         let marks = db
