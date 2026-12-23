@@ -13,7 +13,7 @@ use super::inert::{inert, wide};
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
-use crate::config::changes::Change;
+use crate::config::edit::Change;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};

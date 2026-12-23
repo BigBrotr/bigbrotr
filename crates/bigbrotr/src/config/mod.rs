@@ -5,8 +5,8 @@
 
 pub(crate) mod build;
 mod census;
-pub(crate) mod changes;
 mod derived;
+pub(crate) mod edit;
 pub(crate) mod estimate;
 pub(crate) mod filters;
 mod identity;
@@ -1706,8 +1706,8 @@ pub(crate) mod check_tests;
 mod role_tests;
 
 #[cfg(test)]
-#[path = "../../tests/config/changes.rs"]
-mod change_tests;
+#[path = "../../tests/config/edit.rs"]
+mod edit_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

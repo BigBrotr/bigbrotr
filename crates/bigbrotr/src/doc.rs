@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::around::Around;
-use crate::config::changes::Change;
+use crate::config::edit::Change;
 use crate::config::{
     self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
 };

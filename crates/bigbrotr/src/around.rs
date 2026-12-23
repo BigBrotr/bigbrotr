@@ -16,7 +16,7 @@ use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::{Store, disk};
 
-use crate::config::changes::{Change, Lowered, Stored, changes};
+use crate::config::edit::{Change, Lowered, Stored, changes};
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
 use crate::date::now_ms;
 use crate::doc::KeepPlan;

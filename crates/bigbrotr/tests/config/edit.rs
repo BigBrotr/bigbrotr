@@ -6,8 +6,8 @@ use bigbrotr_store::applied::Applied;
 use clap::Parser;
 use serde_json::{Value, json};
 
-use super::changes::{Change, Lowered, Stored, changes};
 use super::check_tests::{block, spec};
+use super::edit::{Change, Lowered, Stored, changes};
 use super::{Checked, check_text, seeds::Seeds};
 use crate::around::Around;
 use crate::cli::{Cli, Style};
