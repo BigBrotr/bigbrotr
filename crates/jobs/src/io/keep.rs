@@ -7,11 +7,14 @@
 //! whose time makes no sense is made again, and each round asks again whether `keep` still wants the month that it
 //! announced.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::governor::{self, Bulk, Disk};
+use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::prune::{self, History, Kept, Month};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
 use serde::{Deserialize, Serialize};
 
@@ -72,8 +75,13 @@ pub struct Plan {
     /// The month of `next` goes now, so a round announces it. Else `next` is the day on which the duration will have
     /// passed.
     pub asked: bool,
-    /// With a size: the bytes by which the data stays above it once every month that goes is gone. A person must act.
+    /// With a size: the bytes by which the data stays above it once every month that goes is gone, also from the
+    /// locators, by estimate. A person must act.
     pub above: Option<u64>,
+    /// With a size, and the data above it: the bytes of the locators beyond the events of the record, the rows of removed
+    /// months. They go with the rebuild of the locators and not with a month, so for the months and for `above` they are
+    /// gone already.
+    pub waiting: Option<u64>,
     /// Why no month goes: the bytes of the newest months, which never go, when they alone are above the size.
     pub newest_bytes: Option<u64>,
 }
@@ -291,10 +299,11 @@ async fn by_duration(
 /// The months that go by a size, the first one in front, and the plan without them: the oldest first until the rest
 /// fits, and none while the newest ones alone do not fit. A small month frees nothing that counts, so it stays, whether a
 /// round removed it before or not: with these months first, one a day, the disk fills before a month goes that frees
-/// space.
+/// space. A month takes its rows out of the locators too, with the rebuild that its removal queues.
 async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, Plan), Error> {
     let newest = record.newest_bytes(job.store).await?;
-    let mut left = record.bytes;
+    let locators = Locators::read(job).await?;
+    let mut left = record.bytes.saturating_sub(locators.dead);
     let mut go = Vec::new();
     if left > size && newest <= size {
         let old = record.held.iter().copied().filter(|&m| m < record.newest);
@@ -303,17 +312,80 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
                 break;
             }
             go.push(m);
-            left = left.saturating_sub(bytes);
+            left = left.saturating_sub(bytes).saturating_sub(locators.of(m));
         }
     }
     let first_kept = record.held.iter().find(|&m| go.last() < Some(m));
     let plan = Plan {
         first_kept: first_kept.map(|&m| month(m)).transpose()?,
         above: (left > size).then(|| left - size),
+        waiting: (record.bytes > size && locators.dead > 0).then_some(locators.dead),
         newest_bytes: (newest > size).then_some(newest),
         ..Plan::default()
     };
     Ok((go, plan))
+}
+
+/// The locators beside the events of the record (docs/spec/data.md#locators).
+struct Locators {
+    /// The rows of `events` by month; those of the overflow partitions under 0.
+    events: BTreeMap<u32, u64>,
+    /// The bytes for the events of the record.
+    live: u64,
+    /// The bytes for events that it no longer holds: a removed month stays in a locator until its rebuild.
+    dead: u64,
+}
+
+impl Locators {
+    async fn read(job: Job<'_>) -> Result<Locators, Error> {
+        const SQL: &str = "SELECT table, partition_id, rows, bytes_on_disk FROM system.parts \
+                           WHERE active AND database = currentDatabase() AND has({tables:Array(String)}, table)";
+        let names = LOCATORS.map(Locator::as_str);
+        let tables = [&names[..], &["events"]].concat();
+        let parts: Vec<(String, String, u64, u64)> =
+            run::read(job, SQL, &[("tables", tables.into())], "keep").await?;
+        let mut events = BTreeMap::new();
+        let mut held = names.map(|name| (name, 0, 0));
+        for (table, partition, rows, bytes) in parts {
+            if let Some(locator) = held.iter_mut().find(|l| l.0 == table) {
+                locator.1 += rows;
+                locator.2 += bytes;
+            } else {
+                *events
+                    .entry(number(partition.parse().unwrap_or(0)))
+                    .or_default() += rows;
+            }
+        }
+        // Each locator but `tags` has one row per event, so its rows above those of `events` are dead. `tags` has any
+        // number of rows per event, so it counts as the one of the others with the most dead rows.
+        let tags = Locator::Tags.as_str();
+        let most = held.iter().filter(|l| l.0 != tags).map(|l| l.1).max();
+        let stored = events.values().sum();
+        let (mut live, mut dead) = (0, 0);
+        for (name, rows, bytes) in held {
+            let rows = if name == tags {
+                most.unwrap_or(0)
+            } else {
+                rows
+            };
+            let of_events = part(bytes, stored, rows.max(stored));
+            live += of_events;
+            dead += bytes - of_events;
+        }
+        Ok(Locators { events, live, dead })
+    }
+
+    /// The bytes that the rebuild frees after the removal of `month`: its part of the events.
+    fn of(&self, month: u32) -> u64 {
+        let rows = self.events.get(&month).copied().unwrap_or(0);
+        part(self.live, rows, self.events.values().sum())
+    }
+}
+
+/// `bytes` × `n` / `of`, for an `n` of at most `of`.
+fn part(bytes: u64, n: u64, of: u64) -> u64 {
+    let part = u128::from(bytes) * u128::from(n) / u128::from(of.max(1));
+    u64::try_from(part).unwrap_or(bytes)
 }
 
 /// The months of `months` that are not small beside the bytes of the newest ones, each with its bytes.

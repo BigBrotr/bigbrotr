@@ -21,7 +21,7 @@ use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
 use bigbrotr_store::ops::prune::{self, Month};
-use bigbrotr_store::ops::{Hooks, OpsReport, repair};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
@@ -166,6 +166,38 @@ impl Rig {
         for table in tables {
             self.ch(&format!("OPTIMIZE TABLE `{table}` FINAL")).await;
         }
+    }
+
+    /// Builds the four locators again, as maintain does for the rows that a removal queues, and merges.
+    async fn rebuilt(&self) {
+        for locator in LOCATORS {
+            let free = DiskFreeMin::Bytes(1);
+            rebuild::run(self.db.store(), locator, free, &mut |_| {})
+                .await
+                .unwrap();
+        }
+        self.merged().await;
+    }
+
+    /// The bytes and the rows of each locator, and the rows of `events` in the months `names`.
+    async fn locators(&self, names: &[&str]) -> (Vec<(u64, u64)>, u64) {
+        let mut held = Vec::new();
+        for locator in LOCATORS {
+            let of = format!(
+                "FROM system.parts WHERE active AND database = currentDatabase() AND table = '{}'",
+                locator.as_str()
+            );
+            let bytes = self
+                .number(&format!("SELECT sum(bytes_on_disk) {of}"))
+                .await;
+            held.push((bytes, self.number(&format!("SELECT sum(rows) {of}")).await));
+        }
+        let names = names.join("', '");
+        let events = format!(
+            "SELECT sum(rows) FROM system.parts WHERE active AND database = currentDatabase() AND table = 'events' \
+             AND partition_id IN ('{names}')"
+        );
+        (held, self.number(&events).await)
     }
 
     /// Takes the months `names` out of the record, with no trace of a prune.
@@ -560,6 +592,7 @@ async fn keep_removes_whole_months() {
     assert_eq!(rig.presence(rig.event("202602")).await, served);
 
     // The first removal does not free enough: one month a round, each one announced for its 24 h.
+    rig.rebuilt().await;
     let keep = size(rig.bytes().await - rig.bytes_of(&["202602", "202603"]).await * 3 / 4);
     let plan = rig.quiet(&keep, JULY + 3 * DAY).await;
     assert_eq!(plan.first_kept, Some(month("2026-04")));
@@ -743,6 +776,7 @@ async fn few_rows_stay() {
         assert_eq!(rig.quiet(&four, JULY + day * DAY).await, plan);
         assert_eq!(rig.announced().await, None);
     }
+    rig.rebuilt().await;
     let over = size(rig.bytes().await - 1);
     rig.quiet(&over, JULY + 9 * DAY).await;
     let row = announced("2026-03", JULY + 10 * DAY, &over);
@@ -774,7 +808,7 @@ async fn few_rows_stay() {
 // or not: with four small months of each kind before 2026-01, and the data above the size by half of what the eight hold,
 // the round takes 2026-01, and the next one none. A larger month goes in its order, the oldest first, also when it came
 // back. Once only small months are left before the 3 newest, no round takes one, and the plan gives the bytes that stay
-// above the size, already while the last ones are announced. With a duration the four that no round removed go, one a
+// above the size, already while the last ones are announced: there it takes off the months with their rows in the locators. With a duration the four that no round removed go, one a
 // round, and the others stay. Source of truth: docs/spec/config.md#keep, and the bytes that SQL of the test reads, merged.
 #[tokio::test]
 async fn small_months_free_nothing() {
@@ -788,6 +822,9 @@ async fn small_months_free_nothing() {
         ("202507", "2025-07"),
         ("202508", "2025-08"),
     ];
+    // The events once 2026-01 and the many of 2025-06 are gone: 600 in each of five months, one in each overflow partition
+    // and in each small month but 2025-06.
+    const LEFT: u64 = 5 * 600 + 2 + 7;
     let mut rig = Rig::of(600).await;
     for (_, text) in &OLD[4..] {
         let once = synthetic_at(1, month(text).start_s());
@@ -813,20 +850,25 @@ async fn small_months_free_nothing() {
 
     let many = synthetic_at(100, month("2025-06").start_s() + 2 * DAY);
     rig.arrive("202506", many, SEAL_MS).await;
-    rig.merged().await;
+    rig.rebuilt().await;
     let keep = size(rig.bytes().await - 1);
     rig.quiet(&keep, JULY + 2 * DAY).await;
     rig.removes(&keep, JULY + 3 * DAY, "2025-06").await;
 
     let keep = size(newest);
-    rig.merged().await;
-    let stays = rig.bytes().await - rig.bytes_of(&["202602", "202603"]).await;
+    rig.rebuilt().await;
+    let gone = rig.bytes_of(&["202602", "202603"]).await;
+    // The locators lose the part of the two months, each rounded down.
+    let (locators, events) = rig.locators(&["202602", "202603"]).await;
+    assert_eq!(events, 1_200);
+    let held: u64 = locators.iter().map(|l| l.0).sum();
+    let stays = rig.bytes().await - gone - held * 600 / LEFT - held * 600 / LEFT;
     let plan = rig.quiet(&keep, JULY + 4 * DAY).await;
     assert_eq!(plan.next, removal("2026-02", JULY + 5 * DAY));
-    assert_eq!(plan.above, Some(stays - newest));
+    assert_eq!((plan.above, plan.waiting), (Some(stays - newest), None));
     rig.removes(&keep, JULY + 5 * DAY, "2026-02").await;
     rig.removes(&keep, JULY + 6 * DAY, "2026-03").await;
-    rig.merged().await;
+    rig.rebuilt().await;
     let over = rig.bytes().await - newest;
     let plan = rig.quiet(&keep, JULY + 7 * DAY).await;
     assert_eq!((plan.asked, plan.next), (false, None));
@@ -846,6 +888,75 @@ async fn small_months_free_nothing() {
     assert_eq!((plan.asked, plan.above), (false, None));
     assert_eq!(plan.next, removal("2026-04", JULY + 32 * DAY));
     rig.holds_all_but(&gone).await;
+}
+
+// Property: with a size, a month takes its part of the locators with it, whether their rebuild has run or not. The size is
+// one that two of the three older months reach only with their rows in the locators: the plan of the first day says that
+// they are enough. After both removals, with no rebuild, the data is above the size: the round announces no third month
+// and says no `above`, only the bytes that wait in the locators. A size one byte below the data without these bytes does
+// ask for the third month, so the wait holds no removal back that the rebuild leaves due. The rebuild then brings the data
+// below the first size, and nothing waits. The same with the third month, after which none is left to go: there the plan
+// gives that byte as `above`. Source of truth: the bytes on disk that SQL of the
+// test reads before and after the rebuild of the store, and the rows of each table.
+#[tokio::test]
+async fn locators_go_with_their_month() {
+    let rig = Rig::of(600).await;
+    rig.merged().await;
+    let mut at = JULY;
+    let cases = [
+        (
+            &["202601", "202602"][..],
+            &["2026-01", "2026-02"][..],
+            "2026-03",
+        ),
+        (&["202603"][..], &["2026-03"][..], "2026-04"),
+    ];
+    for (names, texts, kept) in cases {
+        let (locators, rows) = rig.locators(names).await;
+        let events = locators[0].1;
+        let held: u64 = locators.iter().map(|l| l.0).sum();
+        let (parts, part) = (rig.bytes_of(names).await, held * rows / events);
+        let bytes = rig.bytes().await - parts - part / 2;
+        let keep = size(bytes);
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!(plan.first_kept, Some(month(kept)));
+        assert_eq!((plan.above, plan.waiting), (None, None));
+        for text in texts {
+            at += DAY;
+            rig.removes(&keep, at, text).await;
+        }
+        rig.merged().await;
+        assert!(rig.bytes().await > bytes);
+        at += DAY;
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!((plan.asked, plan.next, plan.above), (false, None, None));
+        assert_eq!(rig.announced().await, None);
+        let (locators, _) = rig.locators(names).await;
+        let left = events - rows;
+        let dead = |&(bytes, _): &(u64, u64)| bytes - bytes * left / events;
+        let waiting: u64 = locators.iter().map(dead).sum();
+        assert_eq!(plan.waiting, Some(waiting));
+        let least = rig.bytes().await - waiting;
+        assert!(!rig.plan(&size(least), at).await.asked);
+        let short = rig.plan(&size(least - 1), at).await;
+        let more = kept == "2026-03";
+        assert_eq!((short.asked, short.above), (more, (!more).then_some(1)));
+        let fits = rig.plan(&size(least + waiting), at).await;
+        assert_eq!((fits.above, fits.waiting), (None, None));
+        if more {
+            // The third month takes its part of what the locators hold for the events that are left, not of what waits.
+            let live = locators.iter().map(|l| l.0).sum::<u64>() - waiting;
+            let least = least - rig.bytes_of(&["202603"]).await - live * 600 / left;
+            assert_eq!(rig.plan(&size(least), at).await.above, None);
+            assert_eq!(rig.plan(&size(least - 1), at).await.above, Some(1));
+        }
+
+        rig.rebuilt().await;
+        assert!(rig.bytes().await <= bytes);
+        let plan = rig.quiet(&keep, at).await;
+        assert_eq!((plan.next, plan.above, plan.waiting), (None, None, None));
+    }
+    rig.holds_all_but(&["202601", "202602", "202603"]).await;
 }
 
 // Property: events with a date in the future, which anyone can write, move neither the end of the record nor its 3
