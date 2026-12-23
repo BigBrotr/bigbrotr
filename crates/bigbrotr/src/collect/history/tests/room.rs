@@ -320,7 +320,7 @@ async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running
         relays: relays.collect(),
         open: open.collect(),
         credit: CREDIT,
-        slots: 100,
+        ways: Ways::free(100),
         nip77: true,
         wanted_start: 1_000_000,
         memory: runner.memory_left(),

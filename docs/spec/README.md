@@ -94,7 +94,7 @@ The schema follows the same rule: each engine has one schema file, which a schem
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
-Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/collect/scheduler/mod.rs` (#2281), `crates/bigbrotr/src/config/role.rs` (#2414), `crates/bigbrotr/src/render/status.rs` (#637), `crates/net/src/addr/cdn.rs` (the build script).
+Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/config/role.rs` (#2414), `crates/bigbrotr/src/render/status.rs` (#637), `crates/net/src/addr/cdn.rs` (the build script).
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 

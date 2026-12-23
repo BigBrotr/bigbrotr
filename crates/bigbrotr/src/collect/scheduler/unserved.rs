@@ -296,6 +296,7 @@ mod tests {
     use super::{End, FAILED_KEPT, Tallies, Tally};
     use crate::collect::memory::Charge;
     use crate::collect::scheduler::fetch::{self, Fetch, Wanted};
+    use crate::collect::scheduler::ways::Ways;
 
     const WINDOW: Window = Window {
         t_from: 1_698_796_800,
@@ -635,10 +636,10 @@ mod tests {
             t.need(1);
             t.wanted(e);
         }
-        let actors: BTreeSet<RelayId> = [a, b].into();
         let mut ended = Vec::new();
         for _ in 0..10 {
-            let step = f.step(&BTreeMap::new(), &actors, 16);
+            let mut ways = Ways::open(2, [a, b]);
+            let step = f.step(&BTreeMap::new(), &mut ways, 16);
             for (s, failed) in step.failed {
                 tallies.get_mut(&s).unwrap().failed(failed);
             }

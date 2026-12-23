@@ -24,6 +24,8 @@ mod record;
 mod relay;
 mod render;
 mod status;
+#[cfg(test)]
+mod turns;
 
 use std::process::ExitCode;
 
@@ -277,14 +279,11 @@ fn file_of_store(
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    checked
-        .valid
-        .or(checked.unbuilt)
-        .map(|(c, d)| bigbrotr_store::ops::Checked {
-            path: global.config.clone(),
-            disk_free_min: c.disk_free_min.of_store(),
-            clickhouse_share: d.split.clickhouse,
-        })
+    checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
+        path: global.config.clone(),
+        disk_free_min: c.disk_free_min.of_store(),
+        clickhouse_share: d.split.clickhouse,
+    })
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
@@ -442,7 +441,7 @@ fn checked_file(
 ) -> Result<(config::Config, config::Derived), u8> {
     let seeds = config::seeds::Seeds::load();
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    match checked.valid.or(checked.unbuilt) {
+    match checked.valid {
         Some(file) => Ok(file),
         None => Err(Failure::config(
             format!("{} has an error, so {without}", global.config.display()),

@@ -185,11 +185,11 @@ fn example_says_what_this_build_does_not_apply() {
         ),
         (
             "# new_connections_per_second = 20",
-            "new connections of the whole host: collect opens 3/4 of them, the census 1/4",
+            "not applied in this build (#1918): collect paces new connections per address",
         ),
         (
             "# connections = \"auto\"",
-            "a socket per listed relay, then the history pool, as the collect share holds",
+            "not applied in this build (#645): a live socket per listed relay, no cap",
         ),
     ] {
         let line = text

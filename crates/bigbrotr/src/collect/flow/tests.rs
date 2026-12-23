@@ -15,7 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, KindPolicy, Level, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, status as net_status};
-use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
@@ -119,8 +119,8 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(map),
-        (None, true),
-        net,
+        (None, Duration::ZERO, true),
+        (Arc::new(TokioClock::default()), net),
     )
 }
 
@@ -177,10 +177,13 @@ async fn guard_closes_subscriptions() {
     let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
     let store = Arc::new(db.store_as("collect").await);
     let map = admit::SharedMap::default();
-    let shares = Shares::new(Sample {
-        every: 1,
-        floor: 30,
-    });
+    let shares = Shares::new(
+        Sample {
+            every: 1,
+            floor: 30,
+        },
+        SAMPLE,
+    );
     let mut registry = Registry::default();
     let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
     let admission = Admission {
@@ -206,7 +209,6 @@ async fn guard_closes_subscriptions() {
     let stage = tokio::spawn(admit::stage(
         stage_rx,
         stage_tx.clone(),
-        HashMap::new(),
         items,
         acks.clone(),
         admission,
@@ -259,7 +261,7 @@ async fn guard_closes_subscriptions() {
                     pool.clone(),
                     tap.clone(),
                 );
-                (*id, a)
+                (*id, Acting::with_live(a))
             })
             .collect(),
     ));
@@ -270,6 +272,7 @@ async fn guard_closes_subscriptions() {
         watch::channel(governor::State::START.neg).0,
         Arc::clone(&actors),
         shares.clone(),
+        config::COLD_PER_RELAY,
     );
 
     let mut live_open = HashSet::new();
@@ -291,7 +294,7 @@ async fn guard_closes_subscriptions() {
     tokio::time::timeout(DEADLINE, async {
         loop {
             let all = {
-                let s = shares.0.lock().unwrap();
+                let s = shares.day.lock().unwrap();
                 s.ids.values().filter(|f| others.contains(&f.relay)).count()
             };
             let alone = alone(&shares);
@@ -417,6 +420,7 @@ fn cold_hold_keeps_the_governor_credit() {
         watch::channel(governor::State::START.neg).0,
         Arc::default(),
         Shares::default(),
+        config::COLD_PER_RELAY,
     );
     let mut cold = ColdBytes::default();
     wanted.set(800);
@@ -467,6 +471,7 @@ fn history_is_woken_when_it_may_start_more() {
         neg,
         Arc::default(),
         Shares::default(),
+        config::COLD_PER_RELAY,
     );
     // What comes before the runner looks, each as the governor's credit, whether the cold total holds, and the `neg` of
     // a tick; then whether the runner is woken, and the credit that it finds.
@@ -549,7 +554,7 @@ fn id(n: u64) -> EventId {
 
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
-    let s = shares.0.lock().unwrap();
+    let s = shares.day.lock().unwrap();
     let mut out = HashMap::new();
     for f in s.ids.values().filter(|f| f.alone) {
         *out.entry(f.relay).or_default() += 1;
@@ -569,19 +574,19 @@ fn no_other_counts_only_this_relay() {
     let now = 1_000 * 3_600_000;
     let methods = [Method::Live, Method::Req, Method::Neg];
     for n in 0..60_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
         let by = methods[usize::try_from(n % 3).unwrap()];
-        shares.copy(RelayId(2), &id(n), by, false, now);
+        shares.copy(RelayId(2), &id(n), by, None, now);
     }
     for n in 60_000..100_000 {
-        shares.copy(RelayId(3), &id(n), Method::Live, true, now);
-        shares.copy(RelayId(3), &id(n), Method::Live, false, now);
+        shares.copy(RelayId(3), &id(n), Method::Live, Some(0), now);
+        shares.copy(RelayId(3), &id(n), Method::Live, None, now);
     }
     // History bodies: new, but by `req`, so in no share and not in the sample's total.
     for n in 100_000..200_000 {
-        shares.copy(RelayId(4), &id(n), Method::Req, true, now);
+        shares.copy(RelayId(4), &id(n), Method::Req, Some(0), now);
     }
-    let sampled = shares.0.lock().unwrap().ids.len();
+    let sampled = shares.day.lock().unwrap().ids.len();
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
     assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
     assert_eq!(
@@ -601,28 +606,31 @@ fn no_other_floor_and_key() {
     let shares = Shares::default();
     // 30,000 / 64 = 469 sampled ids, far under 1,000.
     for n in 0..30_000 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, now);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
     assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
-    let few = Shares::new(Sample {
-        every: 1,
-        floor: 10,
-    });
+    let few = Shares::new(
+        Sample {
+            every: 1,
+            floor: 10,
+        },
+        SAMPLE,
+    );
     for n in 0..9 {
-        few.copy(RelayId(1), &id(n), Method::Live, true, now);
+        few.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
     assert!(
         few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
         "9 ids of 10"
     );
-    few.copy(RelayId(1), &id(9), Method::Live, true, now);
+    few.copy(RelayId(1), &id(9), Method::Live, Some(0), now);
     assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
-        other.copy(RelayId(1), &id(n), Method::Live, true, now);
+        other.copy(RelayId(1), &id(n), Method::Live, Some(0), now);
     }
-    let (a, b) = (shares.0.lock().unwrap(), other.0.lock().unwrap());
+    let (a, b) = (shares.day.lock().unwrap(), other.day.lock().unwrap());
     let both = a.ids.keys().filter(|k| b.ids.contains_key(k)).count();
     // Independent samples share about 469 / 64 = 7 ids.
     assert!(both < 60, "{both} ids in both samples");
@@ -634,15 +642,15 @@ fn no_other_floor_and_key() {
 // counts by hand.
 #[test]
 fn no_other_of_the_last_24_hours() {
-    let shares = Shares::new(Sample { every: 1, floor: 1 });
+    let shares = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     let hour = 3_600_000;
     let start = 1_000 * hour;
     for n in 0..6 {
-        shares.copy(RelayId(1), &id(n), Method::Live, true, start);
+        shares.copy(RelayId(1), &id(n), Method::Live, Some(0), start);
     }
     for n in 6..8 {
-        shares.copy(RelayId(2), &id(n), Method::Live, true, start + hour);
-        shares.copy(RelayId(3), &id(n + 2), Method::Live, true, start + hour);
+        shares.copy(RelayId(2), &id(n), Method::Live, Some(0), start + hour);
+        shares.copy(RelayId(3), &id(n + 2), Method::Live, Some(0), start + hour);
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
     assert_eq!(
@@ -662,14 +670,20 @@ fn no_other_of_the_last_24_hours() {
         [RelayId(2), RelayId(3)].into()
     );
     // A live body of the next hour drops the ids of the first one from the sample.
-    shares.copy(RelayId(5), &id(11), Method::Live, true, start + 24 * hour);
-    assert_eq!(shares.0.lock().unwrap().ids.len(), 5);
+    shares.copy(
+        RelayId(5),
+        &id(11),
+        Method::Live,
+        Some(0),
+        start + 24 * hour,
+    );
+    assert_eq!(shares.day.lock().unwrap().ids.len(), 5);
     // No live body for a day: under the floor, and still since the same time.
     assert_eq!(shares.sample(start + 48 * hour), since(false));
     // One of 4 is exactly 25%: not above.
-    let even = Shares::new(Sample { every: 1, floor: 1 });
+    let even = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     for r in 1..=4 {
-        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, true, start);
+        even.copy(RelayId(r), &id(u64::from(r)), Method::Live, Some(0), start);
     }
     assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
     let empty = Shares::default();
@@ -678,6 +692,47 @@ fn no_other_of_the_last_24_hours() {
     for now in [start, start + hour] {
         assert_eq!(empty.sample(now), since(false));
     }
+}
+
+// Property: the share of the 7 days counts the bodies created in those 7 days, by whatever method they came: a relay
+// with no live socket has a share; an older body counts for nobody, so the relay whose history is read first gains
+// nothing; a copy of another relay ends the share of that body; what arrived 7 days ago leaves the sum; and under 1,000
+// sampled ids no relay has a share. Source of truth: docs/spec/collect.md#relays, rule 2 (the copies that no other
+// collected relay sent in the last 7 days); the counts by hand. Hostile: a relay that floods its own history of a year
+// ago.
+#[test]
+fn share_of_the_last_7_days() {
+    let (hour, day) = (3_600_000, 86_400_000);
+    let now = 20_000 * day;
+    let s = |ms: i64| Some(u64::try_from(ms / 1_000).unwrap());
+    let shares = Shares::new(SAMPLE, Sample { every: 1, floor: 1 });
+    for n in 0..6 {
+        shares.copy(RelayId(1), &id(n), Method::Req, s(now - 6 * day), now);
+    }
+    for n in 6..10 {
+        shares.copy(RelayId(2), &id(n), Method::Live, s(now), now);
+    }
+    // Relay 3 gives two of relay 1's; its own are a year old, and one is exactly 7 days old.
+    for n in 0..2 {
+        shares.copy(RelayId(3), &id(n), Method::Neg, None, now);
+    }
+    for n in 100..200 {
+        shares.copy(RelayId(3), &id(n), Method::Req, s(now - 365 * day), now);
+    }
+    shares.copy(RelayId(3), &id(200), Method::Req, s(now - 7 * day), now);
+    let want = HashMap::from([(RelayId(1), 0.4), (RelayId(2), 0.4)]);
+    assert_eq!(shares.week(now), Some(want));
+    // Parts of 6 h: the part of `now` is in the sum for 27 more and leaves with the 28th.
+    let last = now + 7 * day - 6 * hour;
+    assert!(shares.week(last).unwrap().contains_key(&RelayId(1)));
+    assert_eq!(shares.week(now + 7 * day), None, "nothing in 7 days");
+
+    let few = Shares::default();
+    for n in 0..100_000 {
+        few.copy(RelayId(1), &id(n), Method::Req, s(now), now);
+    }
+    // 100,000 / 512 = 195 sampled ids, far under 1,000.
+    assert_eq!(few.week(now), None);
 }
 
 /// Session ids from a counter: no PostgreSQL connection, so an actor opens its sessions while PostgreSQL refuses
@@ -930,6 +985,8 @@ struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
     cold_quota: u64,
+    /// The part of it that stops the reads of one relay.
+    cold_per_relay: u64,
     clock: Arc<dyn store_chain::Clock>,
     /// The clock of the admission stage: its ticks, the expiry of the dedupe map, the times of the tally.
     stage: Arc<dyn store_chain::Clock>,
@@ -947,6 +1004,7 @@ impl Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
+            cold_per_relay: config::COLD_PER_RELAY,
             clock: Arc::new(store_chain::Wall),
             stage: Arc::new(store_chain::Wall),
             checks: false,
@@ -977,6 +1035,7 @@ impl Role {
             cold: writer.cold(),
             acks: acks.clone(),
             running: writer.chain_running(),
+            cold_per_relay: wiring.cold_per_relay,
         };
         let chain = tokio::spawn(store_chain::run(items_rx, writer, acks_tx));
         let store = Arc::new(db.store_as("collect").await);
@@ -1018,7 +1077,6 @@ impl Role {
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
@@ -1114,7 +1172,10 @@ impl Role {
             self.pool.clone(),
             self.tap.clone(),
         );
-        self.actors.write().unwrap().insert(relay, a);
+        self.actors
+            .write()
+            .unwrap()
+            .insert(relay, Acting::with_live(a));
     }
 
     fn status(&self, relay: RelayId) -> net_status::Status {
@@ -1667,6 +1728,7 @@ async fn lost_schema_lock_seen_at_once() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2237,6 +2299,7 @@ async fn status_rows_pinned_and_invalid() {
     let wiring = || Wiring {
         hot: Hot::History(BTreeSet::new()),
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(store_chain::Wall),
         stage: Arc::new(store_chain::Wall),
         checks: true,
@@ -2589,6 +2652,7 @@ async fn live_permits_wait_for_their_epoch() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2665,6 +2729,7 @@ async fn governor_sees_a_stalled_chain() {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
         clock: Arc::new(clock.clone()),
         stage: Arc::new(store_chain::Wall),
         checks: false,
@@ -2776,7 +2841,7 @@ async fn governor_sees_a_stalled_chain() {
 async fn bandwidth_caps_history() {
     const RELAYS: usize = 20;
     const EVENTS: usize = 2_500;
-    let derived = bandwidth_config("2MB/s");
+    let derived = config_with("memory = \"6GB\"\nbandwidth = \"2MB/s\"");
     assert_eq!(derived.bandwidth, Some(2_000_000));
     let rate = derived.bandwidth.unwrap();
     let corpus = synthetic(EVENTS);
@@ -2811,8 +2876,8 @@ async fn bandwidth_caps_history() {
             Arc::new(KindPolicy::all(Level::Full)),
         ),
         admit::fingerprints(&map),
-        (derived.bandwidth, true),
-        &net_metrics,
+        (derived.bandwidth, Duration::ZERO, true),
+        (Arc::new(TokioClock::default()), &net_metrics),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     pool.credit().set(64 << 20);
@@ -2993,18 +3058,22 @@ fn answer_events(corpus: &[bigbrotr_core::Event], req: &bigbrotr_replay::Req) ->
         .unwrap_or(0)
 }
 
-/// The limits of a configuration with `bandwidth` and the start values of every other key.
-fn bandwidth_config(bandwidth: &str) -> config::Derived {
+/// The limits of a configuration with the keys `resources` of its `[resources]` and the start values of every other
+/// key.
+fn config_with(resources: &str) -> config::Derived {
+    static FILES: AtomicU64 = AtomicU64::new(0);
     let seeds = config::seeds::parse(
         "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
     )
     .unwrap();
-    let path = std::env::temp_dir().join(format!("bigbrotr-flow-{}.toml", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "bigbrotr-flow-{}-{}.toml",
+        std::process::id(),
+        FILES.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(
         &path,
-        format!(
-            "[collect]\nrelays = [\"wss://relay.damus.io\"]\n\n[resources]\nmemory = \"6GB\"\nbandwidth = \"{bandwidth}\"\n"
-        ),
+        format!("[collect]\nrelays = [\"wss://relay.damus.io\"]\n\n[resources]\n{resources}\n"),
     )
     .unwrap();
     let checked = config::check(
@@ -3020,5 +3089,6 @@ mod alerts;
 mod chain;
 mod dedupe;
 mod evidence;
+mod pace;
 mod stages;
 mod transfer;

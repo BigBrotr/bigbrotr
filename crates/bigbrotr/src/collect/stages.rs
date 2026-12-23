@@ -385,7 +385,8 @@ impl Tally {
     }
 
     /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
-    /// (`plan::left`), and the hosts whose refusal pause holds one of those.
+    /// (`plan::left`), and the hosts that hold one of those: by their refusal pause, or with no new connection of the
+    /// hour left for it.
     pub(super) fn history(
         &self,
         history: BTreeSet<RelayId>,
