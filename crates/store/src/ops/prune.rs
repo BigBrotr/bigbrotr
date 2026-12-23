@@ -1509,7 +1509,7 @@ fn not_stopped(writer: BodyWriter, runs: Runs, waited: u64) -> Error {
             format!("import {run}"),
             format!(
                 "run the prune again; if import {run} does not stop again: stop it with Ctrl-C, and run the same \
-                 import again after the prune; it goes on after its last block"
+                 import again after the prune"
             ),
         ),
     };

@@ -17,7 +17,7 @@ use bigbrotr_store::dedupe::{Map, Seen};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
-use bigbrotr_store::ops::{Hooks, Marks, OpsCmd, OpsReport, compact, rebuild, repair};
+use bigbrotr_store::ops::{Hooks, LOCATORS, Marks, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
@@ -1921,11 +1921,11 @@ fn bodies_alone(events: &[Event], relay: RelayId) -> Block {
     block
 }
 
-/// Ends the process of `writer` before the end of its run, and waits until its job lock is free.
+/// Ends the process of `writer` before the end of its run, and waits until its job lock is free and no insert of it runs.
 async fn stopped(db: &TempDb, run: NonZeroU16, writer: ImportWriter, importing: Store) {
     drop((writer, importing));
-    within("the lock of the import is free", async {
-        while job_locks(db, run).await > 0 {}
+    within("the import has stopped", async {
+        while !db.store().import_stopped(run).await.unwrap() {}
     })
     .await;
 }
@@ -2394,18 +2394,20 @@ async fn import_that_did_not_end() {
 
 // Property (fault injection): an import whose block was cut between its bodies and its acknowledgement is removed whole,
 // also once maintain has released the number of that block, which no table names then. The release marks the insert day of
-// the block for each locator; with the prune before it or after it, the rebuild of the marks leaves none, and `doctor`
-// exits 0. Source of truth: docs/spec/data.md#prune-import, docs/spec/flow.md#epoch-number (rule 3), the rows before the
-// import.
+// the block for each locator, before the prune or after it; the rebuild of each locator, which the prune queues, leaves no
+// mark, and `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import, docs/spec/flow.md#epoch-number (rule 3),
+// the rows before the import.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_cut_in_a_block() {
+    let marks = async |db: &TempDb| -> i64 {
+        let sql = "SELECT count(*) FROM marked_day";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
     let released = async |db: &TempDb| {
         let now = std::time::SystemTime::now();
         let freed = db.store().free_stopped_writers(now).await.unwrap();
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-        let marks = "SELECT count(*) FROM marked_day";
-        let marks = db.postgres().query_one(marks, &[]).await.unwrap();
-        assert_eq!(marks.get::<_, i64>(0), 4);
+        assert_eq!(marks(db).await, 4);
     };
     for first in [true, false] {
         let (db, _, relays) = setup().await;
@@ -2437,8 +2439,14 @@ async fn import_cut_in_a_block() {
         if !first {
             released(&db).await;
         }
-        let rebuilt = repair::rebuild_marked_with(db.store(), None, Hooks::default()).await;
-        assert_eq!(rebuilt.unwrap().len(), 4);
+        for locator in LOCATORS {
+            let room = bigbrotr_store::disk::DiskFreeMin::Bytes(1);
+            let mut progress = |_: &rebuild::MonthDone| {};
+            Box::pin(rebuild::run(db.store(), locator, room, &mut progress))
+                .await
+                .unwrap();
+        }
+        assert_eq!(marks(&db).await, 0);
         doctor_clean(&db).await;
     }
 }
@@ -2612,8 +2620,8 @@ async fn import_keeps_local_bodies() {
 // Property (race): a `prune --import 2` that stopped after step 0, 1 or 2 is finished by the next start, and an event of
 // import 2 that collect saw in between stays, with that sighting alone. A stop before step 1 can come before the job row
 // goes, and the same import can start again: the start then leaves the row, and finishes it once the import has gone. From
-// step 1 on no job row names the source. Source of truth: docs/spec/data.md#prune-restart ("collect writes into every month until the next run pauses it again"), the
-// checksums of the same prune with no stop.
+// step 1 on no job row names the source. Source of truth: docs/spec/data.md#prune-restart ("collect writes into every
+// month until the next run pauses it again"), the checksums of the same prune with no stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_goes_on_after_a_stop() {
     for stop in [0u8, 1, 2] {

@@ -609,7 +609,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Import { .. } => (
             ProblemType::ImportStopped,
             "the import writes nothing more".into(),
-            "run the same import again; it goes on after its last block",
+            "run the same import again: it writes only missing rows",
         ),
         Error::EpochInFlight { .. } => (
             ProblemType::EpochInFlight,
