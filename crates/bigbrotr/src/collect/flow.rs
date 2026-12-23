@@ -48,7 +48,7 @@ use super::rows::{Rows, Seen};
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
 use crate::date::{now_ms, unix_ms};
-use crate::metrics::BigbrotrMetrics;
+use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
 use crate::status::stages::NoOther;
 
@@ -515,7 +515,7 @@ pub(super) struct Summary {
     pub(super) map: SharedMap,
     /// The memory of history, which the stage and the runner fill.
     pub(super) account: Account,
-    pub(super) gauges: BigbrotrMetrics,
+    pub(super) gauges: CollectMetrics,
     /// The pool that checks the copies of the actors.
     pub(super) verify: Verify,
 }

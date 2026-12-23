@@ -979,7 +979,7 @@ struct Role {
     /// The store metrics of the flow, as the role serves them.
     store_metrics: StoreMetrics,
     /// The gauges that the tick sets, as the role serves them.
-    gauges: BigbrotrMetrics,
+    gauges: CollectMetrics,
     /// The governor's `neg`, as the flow gives it to the history runner.
     neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
@@ -1125,7 +1125,7 @@ impl Role {
         .await;
         let (neg_tx, neg) = watch::channel(governor::State::START.neg);
         let store_metrics = StoreMetrics::default();
-        let gauges = BigbrotrMetrics::default();
+        let gauges = CollectMetrics::default();
         let flow = super::super::governed_flow(
             (limits, governor::WANTED_MAX),
             Arc::clone(&actors),

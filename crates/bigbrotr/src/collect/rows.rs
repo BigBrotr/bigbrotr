@@ -81,7 +81,7 @@ pub(super) struct Board {
     invalid: Arc<Mutex<Counts>>,
     /// The spot checks, keyed `<claim>/<result>`.
     spots: Arc<Mutex<Counts>>,
-    /// `bb_bigbrotr_spot_checks_total`.
+    /// `bb_collect_spot_checks_total`.
     spot_checks: Family<SpotLabel, Counter>,
     /// The class and the depth limit that the runner found and no tick has written yet.
     judged: Arc<Mutex<HashMap<RelayId, After>>>,

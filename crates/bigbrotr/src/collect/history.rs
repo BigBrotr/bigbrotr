@@ -279,7 +279,7 @@ pub(super) struct Parts {
     /// The history credit of the pool: at 0 the plan starts no session, and the sweep reads no page.
     pub(super) credit: Credit,
     pub(super) table: Table,
-    /// `bb_bigbrotr_unserved_ids_total`.
+    /// `bb_collect_unserved_ids_total`.
     pub(super) unserved: Counter,
     /// The hot months of the chain: the months of the open windows.
     pub(super) hot: watch::Sender<Hot>,

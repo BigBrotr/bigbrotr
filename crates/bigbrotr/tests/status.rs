@@ -1104,6 +1104,35 @@ async fn watch_second_frame() {
     assert_eq!(alone.typed("").0, Some(0));
 }
 
+// Property: `bigbrotr health` prints nothing and exits 0 on an installation that is ready; on one whose collect is older
+// than 30 s it exits 1 with one line on stderr that has the reason, and with no file it exits 2. Source
+// of truth: docs/spec/cli.md#short-commands (`health`), docs/spec/cli.md#exit-codes.
+#[tokio::test]
+async fn health_of_the_installation() {
+    let db = TempDb::new().await;
+    let pg = db.postgres_url();
+    let now = SystemTime::now();
+    let health = |config: &str| {
+        let out = with_file(config, &["health"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        (out.status.code(), out.stdout.len(), err)
+    };
+    rows(&db, now, ms(now)).await;
+    other_roles(&db, now, [("DiskLow", 3), ("ClockOffset", 5)]).await;
+    assert_eq!(health(&example()), (Some(0), 0, String::new()));
+    rows(&db, now, ms(now) - 40_000).await;
+    let (code, stdout, err) = health(&example());
+    assert_eq!(
+        (code, stdout, err.lines().count()),
+        (Some(1), 0, 1),
+        "{err}"
+    );
+    let line = "the installation is not ready: RoleDown: collect status row ";
+    assert!(err.starts_with(line), "{err}");
+    let (code, _, err) = health("/nonexistent/bigbrotr.toml");
+    assert_eq!(code, Some(2), "{err}");
+}
+
 /// A PostgreSQL address that refuses each connection: a command that reads before its check ends with exit 1.
 fn closed_postgres() -> String {
     format!(

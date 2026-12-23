@@ -216,7 +216,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
-        Command::Health { role } => metrics::health(role, out),
+        Command::Health { role: Some(role) } => metrics::health(role, out),
+        Command::Health { role: None } => status::health(global, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Relay(RelayCmd::Check { relay, store }) => {
             probe::command(&relay, store, global, out)

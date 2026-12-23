@@ -1987,7 +1987,7 @@ async fn fetch_and_piece_write_nothing() {
     assert_eq!(verdicts(&metrics, "new"), 1);
 }
 
-// Property (#2046): the rejects of a body fetch count once each: in `bb_bigbrotr_admitted_total`, in the day of the
+// Property (#2046): the rejects of a body fetch count once each: in `bb_collect_admitted_total`, in the day of the
 // relay that served them, and in the final row of the NIP-77 session that asked, beside the rejects of the session
 // itself, which count in the day of its own relay. A's NEG session asks a body of B: B's answer has 2 bad
 // signatures, a body too large for its kind 1 and a copy of an id not asked; the session read 1 bad id itself. A
@@ -2494,7 +2494,7 @@ async fn fingerprint_path() {
 
 // Property: one oversized event that a relay sends compact and with escapes, before the answer to each `REQ`, is
 // one `too_large:<kind>` count per copy in the session rows, under its own kind, and one `too_large` count per
-// copy in `bb_bigbrotr_admitted_total`; no copy leaves a row. Two relays, two kinds.
+// copy in `bb_collect_admitted_total`; no copy leaves a row. Two relays, two kinds.
 // Source of truth: docs/spec/collect.md#verification (step 5: the canonical size, never the bytes as received;
 // counted per kind), the mode text of `Hostile::OversizedTwoForms` (two messages per `REQ`), and the `REQ`s that
 // the replay server counted.

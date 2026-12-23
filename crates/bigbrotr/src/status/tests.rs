@@ -2355,3 +2355,72 @@ fn backup_of_the_rows() {
         "{text}"
     );
 }
+
+mod health {
+    use super::*;
+
+    // health::installation_follows_the_verdict. Property: on the rows of a database at an injected time, `bigbrotr health`
+    // with no role is ready while the verdict is `ok`, and while a rule of severity `warn` fires; it is not with a collect
+    // that is 31 s old, with a critical rule that fires, with no maintain that evaluates, and with no PostgreSQL, and says
+    // why in one line that starts with the name of the rule. Source of truth: docs/spec/cli.md#short-commands
+    // (`health`), docs/spec/flow.md#alerts (the verdict), the rows written here.
+    #[tokio::test]
+    async fn installation_follows_the_verdict() {
+        let db = TempDb::new().await;
+        let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let judged = async |now_ms: i64| installation(&db.postgres_url(), &derived(), now_ms).await;
+        let why = judged(NOW).await.unwrap_err();
+        assert!(
+            why.starts_with("collect has written no status row yet"),
+            "{why}"
+        );
+
+        row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+            .await
+            .unwrap();
+        c.upsert_role_status(&ticked(Role::Census, NOW))
+            .await
+            .unwrap();
+        let why = judged(NOW).await.unwrap_err();
+        assert_eq!(why, "RoleDown: maintain has no status row");
+        let mut silent = ticked(Role::Maintain, NOW);
+        silent.fields.insert(EVALUATED.into(), json!(NOW - 47_000));
+        c.upsert_role_status(&silent).await.unwrap();
+        let why = judged(NOW).await.unwrap_err();
+        assert_eq!(why, "maintain has checked nothing for 47 s");
+        c.upsert_role_status(&ticked(Role::Maintain, NOW))
+            .await
+            .unwrap();
+        assert_eq!(judged(NOW).await, Ok(()));
+
+        let fires = |alert: &str, severity| Alert {
+            alert: alert.to_owned(),
+            severity,
+            state: alert_state::State::Firing,
+            since: Some(at(NOW - 60_000)),
+            value: Some("2 of them".to_owned()),
+            resolved_at: None,
+            notified_at: None,
+            notify_error: None,
+            reading: None,
+        };
+        let late = fires("BackupLate", alert_state::Severity::Warn);
+        c.put_alerts(&[late]).await.unwrap();
+        assert_eq!(judged(NOW).await, Ok(()));
+        let broken = fires("RecordPartBroken", alert_state::Severity::Critical);
+        c.put_alerts(&[broken]).await.unwrap();
+        assert_eq!(
+            judged(NOW).await.unwrap_err(),
+            "RecordPartBroken: 2 of them"
+        );
+
+        let why = judged(NOW + 31_000).await.unwrap_err();
+        assert!(
+            why.starts_with("RoleDown: collect status row 31 s old"),
+            "{why}"
+        );
+        let closed = "postgres://bigbrotr:bigbrotr@127.0.0.1:1/bigbrotr";
+        let why = installation(closed, &derived(), NOW).await.unwrap_err();
+        assert!(why.starts_with("PostgreSQL does not answer"), "{why}");
+    }
+}

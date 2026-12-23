@@ -4,7 +4,7 @@
 //! Each admitted copy is checked against the filter of its session (`out_of_filter`, docs/spec/code.md#admitted),
 //! then the dedupe map decides whether it brings its body (docs/spec/collect.md#dedupe-map): a known id is only a
 //! sighting; an id that the map does not know waits for one batched read of the `events` key, which calls it known
-//! when the body store holds it and new when not. Every verdict is counted once in `bb_bigbrotr_admitted_total`, and
+//! when the body store holds it and new when not. Every verdict is counted once in `bb_collect_admitted_total`, and
 //! each copy that goes to the chain once in the tally of the stage summary, with how the map decided it
 //! (`stages::Decided`).
 //!
@@ -72,7 +72,7 @@ const EXPIRE_EVERY_MS: i64 = 60_000;
 const READ_RETRY_FIRST: Duration = Duration::from_millis(100);
 const READ_RETRY_MAX: Duration = Duration::from_secs(5);
 /// The key of the copies that the filter of their session did not ask for: a count of the session rows and a result
-/// of `bb_bigbrotr_admitted_total` (docs/spec/collect.md#verification).
+/// of `bb_collect_admitted_total` (docs/spec/collect.md#verification).
 pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 
 /// One batched fallback read: the keys of `events` among the first list that the body store holds, and what it holds of
@@ -2463,7 +2463,7 @@ impl Stage {
     }
 
     /// The verdicts of an actor: every copy that it did not keep, by reason, one count each in
-    /// `bb_bigbrotr_admitted_total`, `too_large` without its kind.
+    /// `bb_collect_admitted_total`, `too_large` without its kind.
     fn count_rejects(&self, rejected: &BTreeMap<String, u32>) {
         for (reason, &n) in rejected {
             let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);

@@ -32,11 +32,11 @@ const BIG: usize = 200 * 1024;
 const BIG_PER_S: usize = 32 * 1024;
 
 fn bytes(pool: &str) -> String {
-    format!("bb_core_permits_bytes{{pool=\"{pool}\"}}")
+    format!("bb_permits_bytes{{pool=\"{pool}\"}}")
 }
 
 fn capacity(pool: &str) -> String {
-    format!("bb_core_permits_capacity_bytes{{pool=\"{pool}\"}}")
+    format!("bb_permits_capacity_bytes{{pool=\"{pool}\"}}")
 }
 
 fn now_s() -> u64 {
@@ -490,7 +490,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // request by ids (`Refusal::RateLimitedIds`), whose fetch of its wanted ids is refused, so its session ends `refused`.
 // Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
-// `/metrics` (`bb_core_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
+// `/metrics` (`bb_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds
 // (`relay_status.credit_bytes`), both 0, and in the message of a failure with each session; `sessions FINAL`; the spec rule that a leaked permit
 // never returns, so a leak fails at the deadline. On the code before #1878 the 2 waiting dials held 1,250,000 B each,
 // the page reservation of a walk, until the idle sockets closed 600 s later.

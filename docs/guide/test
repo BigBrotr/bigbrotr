@@ -299,7 +299,7 @@ class Build(unittest.TestCase):
                     self.assertTrue((page.parent / href).resolve().exists(), "%s links %s" % (page, href))
 
     def test_hostile_help_text_and_metric_help_are_escaped(self):
-        fake = self.fake(help='<script>alert("help")</script>', metric="| `bb_x` | gauge | - | <img src=x onerror=alert(1)> |")
+        fake = self.fake(help='<script>alert("help")</script>', metric="| `bb_x` | gauge | - | - | <img src=x onerror=alert(1)> |")
         site = guide.build(self.tmp / "hostile", fake, [], MDBOOK)
         for page in html_files(site):
             self.assertNotRegex(page.read_text(), r"(?i)<script|<img src=x", page)

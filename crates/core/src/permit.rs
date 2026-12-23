@@ -2,7 +2,7 @@
 //! pool, and a dropped permit gives its bytes back. Three pools: live (reserved, history never takes from it), history
 //! (its level is the credit, between 0 and its cap) and the shared message pool for live frames above the socket
 //! reserve. No I/O and no async runtime: a waiting caller registers a `std::task::Waker`. A pool built with the
-//! handle of `metrics::register` keeps `bb_core_permits_bytes{pool}` equal to its bytes in use
+//! handle of `metrics::register` keeps `bb_permits_bytes{pool}` equal to its bytes in use
 //! (docs/spec/flow.md#metrics).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -38,7 +38,7 @@ struct Room {
     size: u64,
     /// Changed only by `set_used`, which sets `gauge` with it.
     used: u64,
-    /// `bb_core_permits_bytes` of this pool. Set under the lock of the pool, so a scrape reads a count that the pool
+    /// `bb_permits_bytes` of this pool. Set under the lock of the pool, so a scrape reads a count that the pool
     /// held, and no second counter can drift from `used`.
     gauge: BytesGauge,
     /// The tasks that wait for bytes of this pool. All are woken when bytes come back: each polls again and takes

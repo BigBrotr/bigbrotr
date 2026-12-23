@@ -143,10 +143,12 @@ fn doc(got: &Got) -> NotifyDoc {
     serde_json::from_slice(&got.body).unwrap()
 }
 
-// maintain::alert_metrics. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
+// maintain::alert_metrics, metrics::build_and_verdict, metrics::last_backup_time. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
 // it, and to 0 at the tick after a backup ended, while every other rule has its series at 0, also before the first
 // tick; the next maintain, whose first evaluation waits for collect, shows the alert that still fires. Each post that
 // the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is accepted adds none.
+// `bb_verdict` has 1 for the verdict of each tick and 0 for the three others, and no series before the first tick; the
+// time of the last backup is 0 before the first and then its end, in Unix seconds.
 // Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the rule list, the
 // requests that the two receivers read.
 #[tokio::test]
@@ -203,9 +205,15 @@ async fn alert_metrics() {
             value("bb_jobs_heartbeat_sent_total"),
         )
     };
+    let verdict = || {
+        ["ok", "warn", "fail", "unknown"].map(|s| value(&format!("bb_verdict{{state=\"{s}\"}}")))
+    };
+    let last_backup = || value("bb_jobs_backup_last_success_timestamp_seconds");
+    assert!(!scrape().contains("bb_verdict{"));
     let (_, beat) = read(&mut m, NOW).await;
     assert_eq!(beat, 1);
     assert_eq!((rules(), counted()), (vec![], (0, 1)));
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], 0));
 
     let late = NOW + 26 * HOUR + 1;
     let mut sent = (0, 1);
@@ -215,6 +223,7 @@ async fn alert_metrics() {
         sent = (sent.0 + 1, sent.1 + u64::try_from(beat).unwrap());
         assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
         assert_eq!(counted(), sent);
+        assert_eq!((verdict(), last_backup()), ([0, 1, 0, 0], 0));
     }
 
     // The next maintain, on the handles of a new process: collect is silent, so it evaluates no rule yet.
@@ -238,6 +247,8 @@ async fn alert_metrics() {
     let (post, beat) = read(&mut m, late + 40 * 60_000).await;
     assert!(post > 0);
     assert_eq!(rules(), []);
+    let ended = u64::try_from(late + 30 * 60_000).unwrap() / 1000;
+    assert_eq!((verdict(), last_backup()), ([1, 0, 0, 0], ended));
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 

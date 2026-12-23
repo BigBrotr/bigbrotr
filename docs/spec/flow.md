@@ -106,7 +106,7 @@ The start values, and why. 1/8 of the rest is the part of the history cap and of
 
 Tests: `neg::more_sessions_than_the_room` (six sessions, room for two: the room never holds more, and each window is covered), `neg::set_above_the_largest_is_cut`, `neg::hour_above_the_lists_gets_all_the_room`, `neg::endless_relay_is_cut`, `neg::endless_relay_gives_the_room_back`, `neg::have_ids_count_in_the_room`, `neg::relay_closes_while_the_session_waits`, `neg::dial_with_the_room_in_hand_ends`, `neg::frame_in_the_wait_for_the_room_holds_no_byte`, `neg::room_comes_while_the_pool_is_empty`, `neg::wait_for_the_room_ends`, `neg::held_relay_has_no_room`, `neg::full_host_has_no_room`, `neg::two_sessions_in_a_small_pool`, `neg::ten_sessions_start_at_once` (a pool with room for two answers: each window is covered), `neg::local_set_holds_no_room`.
 
-<a id="idle-pools"></a>Every pool returns to zero when the process is idle: no permit is held after its session and its rows are gone. Idle: no relay can send (the replay server is stopped, or its `Handle` dropped, so its listeners are gone and collect cannot reconnect), the cold bytes are 0 (`bb_store_cold_bytes`: a cold row can keep its permit until it is written, [#cold-quota](#cold-quota)), and one quiet minute has passed. `flow::pools_return_to_zero_when_idle` checks it in the gate after a replay run that also sends a live frame above 128 KiB, so the message pool is used. `flow::history_pool_returns_to_zero` checks the history pool after sessions that end `ok`, `refused`, `interrupted` by the stop of their relay and with a failed fetch, beside 2 whose dial waits for a place of a full address: a dial that waits holds no permit (#1861). The gate test reads `/metrics` of the role, a process that no paused tokio clock of the test reaches, and the gate has no sleep: so it does not wait the quiet minute but scrapes until the cold bytes and every pool are 0. A leaked permit never returns, so a leak fails it at its deadline (3 min). The load test checks it once per run, after its last row ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 10): in a run of rows 0 to 5 the harness starts collect once on each of its two stacks (load test row 3 has its own, [code.md#load-row3](code.md#load-row3)) and never restarts it ([code.md#load-report](code.md#load-report)), and the report has the `Id` and `State.StartedAt` of each collect container (`docker inspect`), read after its `up` and again at its idle reading. The row needs them equal: every start of a process changes `StartedAt`, so a process that ended without its reading fails the row. Both read `bb_core_permits_bytes{pool}` on `/metrics` ([#metrics](#metrics)). Not after each step of the load test: history runs through the steps, so a pool is never idle there; a leaked permit never comes back, so one reading at the end of each process sees every leak of every row it ran: the hour of history of row 3 on its stack, the steps and rows 4 and 5 on the other. Neither reading sees a permit that is held past its bytes and freed when its session ends: the readings bound leaks, not the hold time.
+<a id="idle-pools"></a>Every pool returns to zero when the process is idle: no permit is held after its session and its rows are gone. Idle: no relay can send (the replay server is stopped, or its `Handle` dropped, so its listeners are gone and collect cannot reconnect), the cold bytes are 0 (`bb_store_cold_bytes`: a cold row can keep its permit until it is written, [#cold-quota](#cold-quota)), and one quiet minute has passed. `flow::pools_return_to_zero_when_idle` checks it in the gate after a replay run that also sends a live frame above 128 KiB, so the message pool is used. `flow::history_pool_returns_to_zero` checks the history pool after sessions that end `ok`, `refused`, `interrupted` by the stop of their relay and with a failed fetch, beside 2 whose dial waits for a place of a full address: a dial that waits holds no permit (#1861). The gate test reads `/metrics` of the role, a process that no paused tokio clock of the test reaches, and the gate has no sleep: so it does not wait the quiet minute but scrapes until the cold bytes and every pool are 0. A leaked permit never returns, so a leak fails it at its deadline (3 min). The load test checks it once per run, after its last row ([../EXIT.md#v0.2](../EXIT.md#v0.2) row 10): in a run of rows 0 to 5 the harness starts collect once on each of its two stacks (load test row 3 has its own, [code.md#load-row3](code.md#load-row3)) and never restarts it ([code.md#load-report](code.md#load-report)), and the report has the `Id` and `State.StartedAt` of each collect container (`docker inspect`), read after its `up` and again at its idle reading. The row needs them equal: every start of a process changes `StartedAt`, so a process that ended without its reading fails the row. Both read `bb_permits_bytes{pool}` on `/metrics` ([#metrics](#metrics)). Not after each step of the load test: history runs through the steps, so a pool is never idle there; a leaked permit never comes back, so one reading at the end of each process sees every leak of every row it ran: the hour of history of row 3 on its stack, the steps and rows 4 and 5 on the other. Neither reading sees a permit that is held past its bytes and freed when its session ends: the readings bound leaks, not the hold time.
 
 **Sockets are computed.** The number of sockets is not a guess of the user ([config.md#resources](config.md#resources), `connections = "auto"`):
 
@@ -621,13 +621,13 @@ Release: v0.2.
 
 From v0.2 collect exposes every governor input, the lag per stage, the permits, the read pauses, the refusals and the spot checks. Names carry the prefix of the part of the product that each measures and follow the name rule of [code.md#metrics](code.md#metrics).
 
-Built today: #2421 replaces the names `bb_bigbrotr_…` and `bb_core_…` of the tables below, which a gate test reads (`metrics::every_metric_has_help_and_unit`). Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
+Each row of the tables below names one metric, its type and its unit (`count` or `state` for none); the gate checks each row against the name rule and each registered metric against its row. A metric with no row gets one first ([code.md#metrics](code.md#metrics)). No metric has a relay label: with 20,000 relays that would be 20,000 series per metric. Per-relay detail is in `bigbrotr status relay` ([#status](#status)).
 
 Lag per stage, in seconds: the age of the oldest item not yet passed, 0 when no item waits. How many items wait is the `IN FLIGHT` column of `bigbrotr status collect` ([#status](#status)).
 
 | Stage | From → to | Normal (estimate) | Metric | Type | Unit |
 |---|---|---|---|---|---|
-| record | received → epoch confirmed | p95 about 3 s | `bb_bigbrotr_live_lag_seconds` | gauge | seconds |
+| record | received → epoch confirmed | p95 about 3 s | `bb_collect_live_lag_seconds` | gauge | seconds |
 | read indexes | confirmed → the locators `id_index`, `tags`, `by_time`, `by_author` (a marked day counts until rebuilt) | as the record | `bb_store_derived_lag_seconds` | gauge | seconds |
 | statistics | insert day closed → its job done | minutes | `bb_jobs_lag_seconds{job="stats"}` | gauge | seconds |
 | compaction | partition received rows → compacted | hours | `bb_jobs_lag_seconds{job="compact"}` | gauge | seconds |
@@ -647,16 +647,16 @@ Metrics per stage:
 | | `bb_net_hosts_paused` | gauge | count | |
 | | `bb_net_requests_total` | counter | count | |
 | | `bb_net_connections_opened_total` | counter | count | |
-| | `bb_bigbrotr_relays_without_live` | gauge | count | |
-| permits | `bb_core_permits_bytes{pool}` | gauge | bytes | how full are the pools (live, history, message)? |
-| | `bb_core_permits_capacity_bytes{pool}` | gauge | bytes | |
-| admission | `bb_bigbrotr_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? how many ids does it hold? |
-| | `bb_bigbrotr_dedupe_hit_ratio` | gauge | ratio | |
+| | `bb_collect_relays_without_live` | gauge | count | |
+| permits | `bb_permits_bytes{pool}` | gauge | bytes | how full are the pools (live, history, message)? |
+| | `bb_permits_capacity_bytes{pool}` | gauge | bytes | |
+| admission | `bb_collect_admitted_total{result}` | counter | count | new, known, rejected, skipped? is the map wrong? how many ids does it hold? |
+| | `bb_collect_dedupe_hit_ratio` | gauge | ratio | |
 | | `bb_store_dedupe_entries` (the ids that the dedupe map holds, of every fill rule of [collect.md#dedupe-map](collect.md#dedupe-map), read at collect's 10 s tick ([#status](#status))) | gauge | count | |
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
-| | `bb_bigbrotr_fallback_queue` | gauge | count | |
-| spot checks | `bb_bigbrotr_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
-| | `bb_bigbrotr_unserved_ids_total` (ids that a relay announced by NIP-77 and did not serve after the 3 attempts of `wanted`: the sum of `missing` over the final `neg` rows, [collect.md#nip77](collect.md#nip77)) | counter | count | |
+| | `bb_collect_fallback_queue` | gauge | count | |
+| spot checks | `bb_collect_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
+| | `bb_collect_unserved_ids_total` (ids that a relay announced by NIP-77 and did not serve after the 3 attempts of `wanted`: the sum of `missing` over the final `neg` rows, [collect.md#nip77](collect.md#nip77)) | counter | count | |
 | writer and chain | `bb_store_epoch_rows_total{table}` | counter | count | how heavy is an epoch? which chain step is slow? |
 | | `bb_store_epoch_bytes` | gauge | bytes | |
 | | `bb_store_chain_seconds{step}` | histogram | seconds | |
@@ -672,19 +672,22 @@ Metrics per stage:
 | | `bb_store_days_marked` (insert days marked for a locator rebuild) | gauge | count | |
 | machine | `bb_store_disk_free_ratio` | gauge | ratio | disk, clock, memory under the share? |
 | | `bb_store_disk_free_min_bytes` | gauge | bytes | |
-| | `bb_bigbrotr_clock_offset_seconds` | gauge | seconds | |
+| | `bb_host_clock_offset_seconds` | gauge | seconds | |
 | census | `bb_census_relays{state,health}` (count of relays per value, no relay label; v0.3) | gauge | count | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
 | | `bb_census_last_round_timestamp_seconds` (the end of the last finished round; v0.3) | gauge | timestamp_seconds | |
 | | `bb_census_canary_ok` (v0.3) | gauge | state | |
 | | `bb_census_discover_capped_total` (v0.5) | counter | count | |
 | | `bb_census_discover_host_capped_total` (v0.5) | counter | count | |
+| installation | `bb_build_info{version,commit}` (always 1; the build of the role that is scraped) | info | state | which build runs, and is all well? |
+| | `bb_verdict{state}` (state: `ok`, `warn`, `fail`, `unknown`; 1 for the verdict of `status` at the last tick of maintain, 0 for the others) | gauge | state | |
 | alerts | `bb_jobs_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |
 | | `bb_jobs_notify_failed_total` | counter | count | |
 | | `bb_jobs_heartbeat_sent_total` | counter | count | |
+| backup | `bb_jobs_backup_last_success_timestamp_seconds` (the end of the last good backup; 0 before the first and without a target) | gauge | timestamp_seconds | when did the last backup end? |
 
 The memory and the CPU of the cgroup, which the machine question also reads, have no row yet: a metric of them gets its row first.
 
-Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics), v0.4 (the lag of each job of maintain), v0.5 (discovery metrics).
+Release: v0.2 (collect metrics), v0.3 (census metrics of the minimal loop, alert metrics, the build, the verdict and the last backup), v0.4 (the lag of each job of maintain), v0.5 (discovery metrics).
 
 <a id="alerts"></a>
 ## Alerts

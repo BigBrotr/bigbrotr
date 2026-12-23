@@ -5,7 +5,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bigbrotr_store::Store;
 use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
@@ -72,7 +71,7 @@ async fn get(addr: SocketAddr, path: &str) -> (u16, String) {
     )
 }
 
-// Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_bigbrotr_spot_checks_total`
+// Property: `/metrics` gives the OpenMetrics text of the registry with every `bb_collect_spot_checks_total`
 // series, `/healthz` 200, `/readyz` 503 with the reason, any other path 404 and any other method 405, a query
 // string is no part of the path, and a line that is not HTTP/1 gets 400; each body has exactly `Content-Length`
 // bytes.
@@ -87,7 +86,7 @@ async fn endpoints_answer() {
         for result in ["passed", "failed", "not_checkable"] {
             assert!(
                 body.contains(&format!(
-                    "bb_bigbrotr_spot_checks_total{{kind=\"{kind}\",result=\"{result}\"}} 0\n"
+                    "bb_collect_spot_checks_total{{kind=\"{kind}\",result=\"{result}\"}} 0\n"
                 )),
                 "{body}"
             );
@@ -321,17 +320,8 @@ async fn readyz_follows_the_engine() {
         .await
         .unwrap_err();
     assert_eq!(body, format!("{health}\n"));
-    // The cause under the error of the client, which its own text does not say.
-    let e = Store::connect(&urls.0, &urls.1).await.err().unwrap();
-    let mut causes = Vec::new();
-    let mut next = std::error::Error::source(&e);
-    while let Some(c) = next {
-        causes.push(c.to_string());
-        next = c.source();
-    }
-    let deepest = causes.last().unwrap();
-    assert!(!e.to_string().contains(deepest.as_str()), "{e}: {causes:?}");
-    assert!(body.contains(deepest.as_str()), "{body}");
+    // The address and the cause, in the words of the system: ECONNREFUSED.
+    assert!(body.contains("127.0.0.1:0: connection refused"), "{body}");
 }
 
 /// A listener on a port of its own on 127.0.0.1, for `beside`.
@@ -375,14 +365,14 @@ where
 fn handles_reach_the_role() {
     use bigbrotr_census::metrics::{CensusMetrics, RelaysLabel};
     use bigbrotr_core::Method;
-    use bigbrotr_core::doc::{Health, RelayState};
+    use bigbrotr_core::doc::{Health, RelayState, VerdictState};
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_net::metrics::{AnswerLabel, MethodLabel, NetMetrics, StateLabel};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
 
     use crate::alerts::metrics::AlertMetrics;
     use crate::collect::metrics::AdmitMetrics;
-    use crate::metrics::{BigbrotrMetrics, Handles, SpotKind, SpotLabel, SpotResult};
+    use crate::metrics::{CollectMetrics, Handles, SpotKind, SpotLabel, SpotResult};
 
     let (listener, addr) = loopback();
     let code = beside(listener, unset(), move |handles: Handles| {
@@ -390,7 +380,7 @@ fn handles_reach_the_role() {
             core,
             net,
             store,
-            bigbrotr,
+            collect,
             admission,
             census,
             alerts,
@@ -466,12 +456,12 @@ fn handles_reach_the_role() {
         disk_free_min_bytes.set(29);
         epoch_commit_limit_seconds.set(7.5);
         dedupe_entries.set(30);
-        let BigbrotrMetrics {
+        let CollectMetrics {
             live_lag_seconds,
             relays_without_live,
             dedupe_hit_ratio,
             spot_checks,
-        } = bigbrotr;
+        } = collect;
         live_lag_seconds.set(1.5);
         spot_checks
             .get_or_create(&SpotLabel {
@@ -497,10 +487,14 @@ fn handles_reach_the_role() {
             discover_host_capped,
         } = census;
         let AlertMetrics {
+            verdict,
+            last_backup,
             firing,
             notify_failed,
             heartbeat_sent,
         } = alerts;
+        verdict.set(VerdictState::Fail);
+        last_backup.set(1_815_000_000);
         firing.set(&["RoleDown"]);
         notify_failed.inc_by(38);
         heartbeat_sent.inc_by(39);
@@ -514,8 +508,8 @@ fn handles_reach_the_role() {
         discover_host_capped.inc_by(43);
         let body = scrape(addr);
         for (name, value) in [
-            ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
-            ("bb_core_permits_capacity_bytes{pool=\"history\"}", 42.0),
+            ("bb_permits_bytes{pool=\"message\"}", 40.0),
+            ("bb_permits_capacity_bytes{pool=\"history\"}", 42.0),
             ("bb_net_requests_total", 11.0),
             ("bb_net_connections_opened_total", 12.0),
             ("bb_net_refused_total{answer=\"429\"}", 13.0),
@@ -540,16 +534,16 @@ fn handles_reach_the_role() {
             ("bb_store_cold_bytes", 28.0),
             ("bb_store_disk_free_ratio", 0.75),
             ("bb_store_disk_free_min_bytes", 29.0),
-            ("bb_bigbrotr_live_lag_seconds", 1.5),
+            ("bb_collect_live_lag_seconds", 1.5),
             (
-                "bb_bigbrotr_spot_checks_total{kind=\"walk\",result=\"failed\"}",
+                "bb_collect_spot_checks_total{kind=\"walk\",result=\"failed\"}",
                 31.0,
             ),
-            ("bb_bigbrotr_relays_without_live", 32.0),
-            ("bb_bigbrotr_dedupe_hit_ratio", 0.375),
-            ("bb_bigbrotr_admitted_total{result=\"bad_sig\"}", 35.0),
-            ("bb_bigbrotr_fallback_queue", 36.0),
-            ("bb_bigbrotr_unserved_ids_total", 37.0),
+            ("bb_collect_relays_without_live", 32.0),
+            ("bb_collect_dedupe_hit_ratio", 0.375),
+            ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
+            ("bb_collect_fallback_queue", 36.0),
+            ("bb_collect_unserved_ids_total", 37.0),
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
@@ -557,6 +551,14 @@ fn handles_reach_the_role() {
             ("bb_census_discover_host_capped_total", 43.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),
             ("bb_jobs_alerts_firing{alert=\"BackupLate\"}", 0.0),
+            ("bb_verdict{state=\"fail\"}", 1.0),
+            ("bb_verdict{state=\"ok\"}", 0.0),
+            ("bb_verdict{state=\"warn\"}", 0.0),
+            ("bb_verdict{state=\"unknown\"}", 0.0),
+            (
+                "bb_jobs_backup_last_success_timestamp_seconds",
+                1_815_000_000.0,
+            ),
             ("bb_jobs_notify_failed_total", 38.0),
             ("bb_jobs_heartbeat_sent_total", 39.0),
             ("bb_jobs_lag_seconds{job=\"stats\"}", 40.5),
@@ -580,12 +582,12 @@ fn permit_gauges_served() {
     use bigbrotr_core::permit::{Pool, PoolKind};
 
     const POOLS: [(&str, u64); 3] = [("live", 4_096), ("history", 8_192), ("message", 2_048)];
-    let bytes = |pool: &str| format!("bb_core_permits_bytes{{pool=\"{pool}\"}}");
-    let capacity = |pool: &str| format!("bb_core_permits_capacity_bytes{{pool=\"{pool}\"}}");
+    let bytes = |pool: &str| format!("bb_permits_bytes{{pool=\"{pool}\"}}");
+    let capacity = |pool: &str| format!("bb_permits_capacity_bytes{{pool=\"{pool}\"}}");
     let (listener, addr) = loopback();
     let code = beside(listener, unset(), move |handles| {
         let before = scrape(addr);
-        assert!(!before.contains("bb_core_permits_bytes{"), "{before}");
+        assert!(!before.contains("bb_permits_bytes{"), "{before}");
         let pool = Pool::with_metrics(4_096, 8_192, 2_048, &handles.core);
         let permit = pool.try_take(PoolKind::Live, 1_000).unwrap();
         let body = scrape(addr);
@@ -595,12 +597,12 @@ fn permit_gauges_served() {
             assert_eq!(sample(&body, &bytes(name)), Some(held), "{body}");
         }
         assert!(
-            body.contains("\nbb_core_permits_bytes{pool=\"live\"} 1000\n"),
+            body.contains("\nbb_permits_bytes{pool=\"live\"} 1000\n"),
             "{body}"
         );
         let pools = body
             .lines()
-            .filter(|l| l.starts_with("bb_core_permits_"))
+            .filter(|l| l.starts_with("bb_permits_"))
             .count();
         assert_eq!(pools, 6, "{body}");
         drop(permit);

@@ -132,11 +132,14 @@ pub(crate) enum Command {
     },
     /// The verdict and what each role is doing now
     Status(StatusArgs),
-    /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
+    /// Exit 0 when the installation, or one role, is ready
+    ///
+    /// With a role it is the Compose healthcheck. With none, the one call of a script or of cron: ready while the
+    /// verdict of `status` is ok or warn.
     Health {
-        /// The role to check
+        /// The role to check; with none, the installation
         #[arg(value_enum)]
-        role: Role,
+        role: Option<Role>,
     },
     /// list | show | add | alias | block | unblock | normalize | check | sync
     #[command(subcommand)]

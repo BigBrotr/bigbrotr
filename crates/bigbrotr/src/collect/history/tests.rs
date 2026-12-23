@@ -508,7 +508,7 @@ struct Role {
     hot: watch::Receiver<Hot>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
-    /// The verdicts of the stage (`bb_bigbrotr_admitted_total`), and its board with the reject counts of each relay's
+    /// The verdicts of the stage (`bb_collect_admitted_total`), and its board with the reject counts of each relay's
     /// day.
     verdicts: metrics::AdmitMetrics,
     board: Board,

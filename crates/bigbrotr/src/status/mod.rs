@@ -1096,6 +1096,43 @@ async fn out_of_live(
     Ok(relays::document(&rows, only, collects, collect, now_ms))
 }
 
+/// `bigbrotr health` with no role (docs/spec/cli.md#short-commands): exit 0 when the installation is ready; 1 with one
+/// line on stderr when it is not, or when its rows cannot be read.
+pub(crate) fn health(global: &Global, out: &Out) -> u8 {
+    let ready = crate::postgres_url("health reads the status rows in PostgreSQL")
+        .map_err(|failure| failure.print(out))
+        .and_then(|pg| {
+            let derived = crate::derived(global, out, "the installation has no verdict")?;
+            Ok((pg, derived, crate::runtime(out)?))
+        });
+    let (pg, derived, runtime) = match ready {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    match runtime.block_on(installation(&pg, &derived, crate::date::now_ms())) {
+        Ok(()) => 0,
+        Err(why) => {
+            out.line(&format!("the installation is not ready: {why}"));
+            1
+        }
+    }
+}
+
+/// Why the installation of `postgres_url` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither
+/// `ok` nor `warn` (docs/spec/flow.md#alerts).
+async fn installation(postgres_url: &str, derived: &Derived, now_ms: i64) -> Result<(), String> {
+    let view = view(postgres_url, derived, now_ms).await.map_err(|why| {
+        let problem = why.failure().problem;
+        format!("{}: {}", problem.title, problem.detail)
+    })?;
+    let verdict = view.doc.verdict;
+    if matches!(verdict.state, VerdictState::Ok | VerdictState::Warn) {
+        return Ok(());
+    }
+    let reason = verdict.reason.into_iter().chain(verdict.value);
+    Err(reason.collect::<Vec<_>>().join(": "))
+}
+
 /// The time between two screens of `--watch`.
 const WATCH: Duration = Duration::from_secs(2);
 
@@ -1305,10 +1342,14 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
 impl Failed {
     /// The problem, and its exit code.
     fn print(&self, out: &Out) -> u8 {
+        self.failure().print(out)
+    }
+
+    fn failure(&self) -> Failure {
         match self {
-            Failed::Store(e) => Failure::store(e).print(out),
+            Failed::Store(e) => Failure::store(e),
             Failed::Counts(e) => {
-                Failure::internal("status census has no document".into(), e.to_string()).print(out)
+                Failure::internal("status census has no document".into(), e.to_string())
             }
             Failed::Unread(Unread::NoRow, writer) => Failure::unavailable(
                 ProblemType::NoStatus,
@@ -1317,20 +1358,17 @@ impl Failed {
                     "the governor row appears at the first governor tick of {writer}, about 10 s after its start"
                 ),
                 text::start(writer).to_vec(),
-            )
-            .print(out),
+            ),
             Failed::Unread(Unread::Store(key), writer) => status_row(
                 "the store",
                 writer,
                 format!("stages.store has no {key}: the governor writes it with each row"),
-            )
-            .print(out),
+            ),
             Failed::Unread(Unread::Collect(why), writer) => status_row(
                 "collect",
                 writer,
                 format!("stages.collect: {}", crate::render::inert(why)),
-            )
-            .print(out),
+            ),
             Failed::NoRelay(url) => Failure::not_found(
                 Sought::Relay,
                 "no relay has this URL".into(),
@@ -1339,15 +1377,13 @@ impl Failed {
                     crate::render::inert(url)
                 ),
                 vec!["bigbrotr relay list".into()],
-            )
-            .print(out),
+            ),
             Failed::NotRead(url, why, fix) => Failure::unavailable(
                 ProblemType::NoStatus,
                 "collect does not read this relay".into(),
                 format!("{}: {why}", crate::render::inert(url)),
                 vec![fix.clone()],
-            )
-            .print(out),
+            ),
             Failed::NoRelayRow {
                 url,
                 collects: false,
@@ -1362,8 +1398,7 @@ impl Failed {
                     "bigbrotr relay show {}",
                     shell_word(&crate::render::inert(url))
                 )],
-            )
-            .print(out),
+            ),
             Failed::NoRelayRow { url, .. } => Failure::unavailable(
                 ProblemType::NoStatus,
                 "collect has not written the status row of this relay yet".into(),
@@ -1372,8 +1407,7 @@ impl Failed {
                     crate::render::inert(url)
                 ),
                 vec!["docker compose up -d collect".into()],
-            )
-            .print(out),
+            ),
         }
     }
 }
