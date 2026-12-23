@@ -44,7 +44,7 @@ async fn changes_per_role() {
         [
             "census.canary",
             [],
-            ["wss://c.example.com/"],
+            ["wss://c.example.com"],
             ["census"],
             "bigbrotr.toml:8"
         ],

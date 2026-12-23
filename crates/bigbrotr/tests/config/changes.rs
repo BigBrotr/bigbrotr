@@ -52,7 +52,7 @@ fn change_block_renders() {
         "",
         "\"30023\" = \"lean\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
     );
-    let comments = "#\n".repeat(16);
+    let comments = "#\n".repeat(15);
     let new = checked(&format!(
         "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"full\"\n\"5\" = \"lean\"\n\"7\" = \"skip\"\n"
     ));
@@ -116,7 +116,7 @@ fn change_block_renders() {
     let to = rest.find("\n0 errors").unwrap() + 1;
     let shown = format!("$ bigbrotr config check\n{head}\n  …\n{}", &rest[from..to]);
     let of_spec = spec("config.md");
-    let of_spec = of_spec.split("Example, a change against").nth(1).unwrap();
+    let of_spec = of_spec.split("Example, a change (").nth(1).unwrap();
     let example = block(&format!("<a id=\"x\"></a>{of_spec}"), "x", "```");
     assert_eq!(shown, example);
 }
@@ -265,59 +265,96 @@ fn changes_of_levels() {
     assert_eq!(case(("", ""), ("", "\"7\" = \"full\"")), []);
 }
 
-/// Property: a key that is no level has its old and its new value, its line, the roles of its row of
-/// docs/spec/config.md#reload and no effect on stored rows; a key that the old file does not set had its default, the
-/// same value written another way is no change, and a text that a person writes prints inert. Source of truth: the table
-/// of #reload and #defaults.
+/// Property: a key that is no level has its old and its new value, its line and the roles of its row of
+/// docs/spec/config.md#reload; a key that the old file does not set had its default, the same value written another way
+/// is no change, a list says what it gains and loses, and the path of a relay and of a directory that can be a secret is
+/// hidden, also when it is all that changes. Source of truth: the table of #reload and #defaults, and #errors ("No
+/// message shows a credential").
 #[test]
 fn changes_of_other_keys() {
-    let old = checked(
-        "[collect]\nrelays = [\"wss://a.example.com\", \"wss://b.example.com\"]\n[identity]\ncontact = \"mailto:me@example.com\"\n[resources]\nmemory = \"6GB\"\n",
-    );
-    let new = checked(
-        "[resources]\nmemory = \"6000MB\"\nnew_connections_per_second = 7\n[collect]\nrelays = [\"wss://b.example.com\", \"wss://c.example.com\"]\n[census]\ncanary = [\"wss://canary.example.com\"]\n",
-    );
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let old = checked(&format!(
+        "[collect]\nrelays = [\"wss://a.example.com\", \"wss://b.example.com\"]\nnetworks = [\"clearnet\", \"tor\"]\n[identity]\ncontact = \"mailto:me@example.com\"\n[resources]\nmemory = \"6GB\"\n[census]\ncanary = [\"wss://nwc.example.com/{TOKEN}\"]\n"
+    ));
+    let other = TOKEN.replace('0', "f");
+    let new = checked(&format!(
+        "[resources]\nmemory = \"6000MB\"\nnew_connections_per_second = 7\n[collect]\nrelays = [\"wss://b.example.com\", \"wss://c.example.com\", \"wss://d.example.com\"]\nnetworks = [\"tor\", \"clearnet\"]\n[census]\ncanary = [\"wss://nwc.example.com/{other}\"]\ndirectories = [{{ name = \"mine\", url = \"https://dir.example.com/{TOKEN}\", path = \"$.relays\" }}]\n"
+    ));
     let of = changes(&new, &old, unread);
-    let shown: Vec<Value> = of.iter().map(|c| json!(c)).collect();
-    let row = |key: &str, old: Value, new: Value, origin: &str, roles: &[&str]| {
+    let text = json!(of).to_string();
+    assert!(!text.contains(TOKEN) && !text.contains(&other), "{text}");
+    let row = |key: &str, old: Value, new: Value, origin: &str, roles: &[&str], texts: &[&str]| {
+        let effects: Vec<Value> = texts
+            .iter()
+            .map(|t| json!({ "text": t, "run": null }))
+            .collect();
         json!({
             "key": key, "old": old, "new": new, "origin": origin, "roles": roles,
-            "kinds": null, "stored": null, "effects": [],
+            "kinds": null, "stored": null, "effects": effects,
         })
     };
-    assert_eq!(
-        shown,
-        [
-            row(
-                "collect.relays",
-                json!(["wss://a.example.com/", "wss://b.example.com/"]),
-                json!(["wss://b.example.com/", "wss://c.example.com/"]),
-                "bigbrotr.toml:5",
-                &["collect", "census", "maintain"]
-            ),
-            row(
-                "identity.contact",
-                json!("mailto:me@example.com"),
-                json!(null),
-                "line removed: default",
-                &["collect", "census", "maintain"]
-            ),
-            row(
-                "resources.new_connections_per_second",
-                json!(20),
-                json!(7),
-                "bigbrotr.toml:3",
-                &["collect", "census"]
-            ),
-            row(
-                "census.canary",
-                json!([]),
-                json!(["wss://canary.example.com/"]),
-                "bigbrotr.toml:7",
-                &["census"]
-            ),
-        ]
-    );
+    let (every, census) = (&["collect", "census", "maintain"][..], &["census"][..]);
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| format!("wss://{n}.example.com"));
+    let hidden = "wss://nwc.example.com/…";
+    let want = vec![
+        row(
+            "collect.relays",
+            json!([a, b]),
+            json!([b, c, d]),
+            "bigbrotr.toml:5",
+            every,
+            &[
+                &format!("added 2 items: {c}, {d}"),
+                &format!("removed 1 item: {a}"),
+            ],
+        ),
+        // The order is another text of the file of a role, so its roles start again.
+        row(
+            "collect.networks",
+            json!(["clearnet", "tor"]),
+            json!(["tor", "clearnet"]),
+            "bigbrotr.toml:6",
+            every,
+            &["the same items in another order"],
+        ),
+        row(
+            "identity.contact",
+            json!("mailto:me@example.com"),
+            json!(null),
+            "line removed: default",
+            every,
+            &[],
+        ),
+        row(
+            "resources.new_connections_per_second",
+            json!(20),
+            json!(7),
+            "bigbrotr.toml:3",
+            &["collect", "census"],
+            &[],
+        ),
+        row(
+            "census.canary",
+            json!([hidden]),
+            json!([hidden]),
+            "bigbrotr.toml:8",
+            census,
+            &[
+                &format!("added 1 item: {hidden}"),
+                &format!("removed 1 item: {hidden}"),
+            ],
+        ),
+        row(
+            "census.directories",
+            json!([]),
+            json!(["mine (https://dir.example.com)"]),
+            "bigbrotr.toml:9",
+            census,
+            &["added 1 item: mine (https://dir.example.com)"],
+        ),
+    ];
+    let shown: Vec<Value> = of.iter().map(|c| json!(c)).collect();
+    assert_eq!(shown, want);
 }
 
 /// Property (#747): the raise of kind 30023 from lean to full names `bigbrotr refetch --kinds 30023`, and the binary

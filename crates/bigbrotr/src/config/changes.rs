@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::policy::EPHEMERAL;
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_jobs::stats::level_raise::rebuilt;
 use schemars::JsonSchema;
@@ -12,8 +13,9 @@ use serde_json::Value;
 
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
-use super::{Checked, Config};
-use crate::render::form::{about_bytes, thousands};
+use super::{Checked, Config, Directory};
+use crate::init::answers::shown;
+use crate::render::form::{about_bytes, first_items, thousands};
 
 /// One key whose value changes.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -31,7 +33,8 @@ pub(crate) struct Change {
     pub(crate) kinds: Option<String>,
     /// What a `prune` of them would take now; `null` when it was not counted, and when nothing goes down.
     pub(crate) stored: Option<Stored>,
-    /// What the change does to new events and to the rows already stored, in order; empty for a key that is no level.
+    /// What a level does to new events and to the rows already stored, in order, and what a list gains and loses; empty
+    /// for every other key.
     pub(crate) effects: Vec<Effect>,
 }
 
@@ -83,19 +86,28 @@ pub(crate) fn changes(
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
     for key in KEYS.iter().filter(|key| !of_levels(key)) {
         let [old, new] = [was, now].map(|config| value(key, config));
-        if old != new {
-            let path = key.path();
-            changes.push(Change {
-                origin: origin(&path),
-                key: path,
-                old,
-                new,
-                roles: roles(key),
-                kinds: None,
-                stored: None,
-                effects: Vec::new(),
-            });
+        if old == new {
+            continue;
         }
+        let path = key.path();
+        let [before, after] = [(&old, was), (&new, now)].map(|(v, config)| items(v, config));
+        let shown = |value, items: &Option<Items>| match items {
+            Some(items) => items.iter().map(|(_, shown)| shown.as_str()).collect(),
+            None => value,
+        };
+        changes.push(Change {
+            origin: origin(&path),
+            key: path,
+            effects: match (&before, &after) {
+                (Some(before), Some(after)) => moved(before, after),
+                _ => Vec::new(),
+            },
+            old: shown(old, &before),
+            new: shown(new, &after),
+            roles: roles(key),
+            kinds: None,
+            stored: None,
+        });
     }
     changes
 }
@@ -116,6 +128,49 @@ fn value(key: &Key, config: &Config) -> Value {
     table
         .and_then(|mut table| table.remove("value"))
         .unwrap_or_default()
+}
+
+/// Each item of a list as the file has it and as it is shown: the path of a relay or of a directory can be a secret.
+type Items = Vec<(String, String)>;
+
+fn items(value: &Value, config: &Config) -> Option<Items> {
+    let directories = &config.census.directories;
+    let item = |(n, item): (usize, &Value)| match item {
+        Value::String(text) => {
+            let relay = canonical(text).ok().map(|url| shown(&url));
+            (text.clone(), relay.unwrap_or_else(|| text.clone()))
+        }
+        other => (
+            other.to_string(),
+            directories.get(n).map(Directory::shown).unwrap_or_default(),
+        ),
+    };
+    Some(value.as_array()?.iter().enumerate().map(item).collect())
+}
+
+/// What a list gains and loses.
+fn moved(before: &Items, after: &Items) -> Vec<Effect> {
+    let only = |of: &Items, other: &Items| -> Vec<String> {
+        let new = of
+            .iter()
+            .filter(|(raw, _)| !other.iter().any(|(old, _)| old == raw));
+        new.map(|(_, shown)| shown.clone()).collect()
+    };
+    let said: Vec<Effect> = [
+        ("added", only(after, before)),
+        ("removed", only(before, after)),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .map(|(did, items)| {
+        let items: Vec<&str> = items.iter().map(String::as_str).collect();
+        effect(format!("{did} {}", first_items("item", &items)), None)
+    })
+    .collect();
+    if said.is_empty() {
+        return vec![effect("the same items in another order".to_owned(), None)];
+    }
+    said
 }
 
 /// The kinds that go from one level to another by one rule.

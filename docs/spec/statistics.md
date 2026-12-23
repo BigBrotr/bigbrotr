@@ -371,7 +371,7 @@ The rule:
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
 5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
-`config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". A table whose rebuild time is not measured has the words "time not measured" in place of the estimate.
+`config check` names, for each raise, the tables that will be rebuilt ([config.md#config-check](config.md#config-check)), and no time: none is measured.
 
 Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
 

@@ -753,7 +753,7 @@ search    disk about 18.1 GB (content 17.4 GB × 1.04) · memory 0.65 GB of the 
 ```
 
 ```
-changes against the running configuration
+changes since the last bigbrotr config env
   search.enabled  false → true                                     bigbrotr.toml:51
       maintain builds the text index of 14 partitions, one at a time; search answers 503 until ready
       disk about 18.1 GB more (content 17.4 GB × 1.04)
@@ -860,7 +860,7 @@ It prints:
 - one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off` when all three are open; no line when none is), never a URL. A setup gap is neither a note nor a warning;
 - notes (encrypted content not stored, a registry or a machine memory that cannot be read), warnings and errors. Notes do not count as warnings, so `--strict` passes on every file that `init` writes, except a file with `provenance = "off"` ([How the answers are tested](#init-tests));
 - in an install folder, whether `deploy/` and the `.env` block that `config env` owns match the file, whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder)), and the free space of the data folder. An install folder is a working folder whose `.env` sets `BIGBROTR_DATA` and whose `bigbrotr.toml` is the file that is checked; elsewhere these lines are not printed and `files` of `--json` is `null`, as for a file with an error;
-- for each change against what runs: the key with its old and its new value, its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles restart. The old value comes from the file that the role runs: `deploy/roles/<service>.<hash>.toml`, named by `config_loaded` of its status row, which no command deletes ([How a change is applied](#reload)); a key that the file does not hold had its default. Two roles that run different old values of one key get a line each. Where that file cannot be read (a role started outside the install folder) only the roles that differ are named; with no status row read (PostgreSQL down) no role is compared;
+- in an install folder, each key whose value is another than in the file of the last `config env`, which is the copy in `deploy/config/` ([deploy.md#install-files](deploy.md#install-files)): the key, its old and its new value (a key that a file does not hold has its default) and its line; what a list gains and loses, with the path of a secret relay hidden; and for a level what it does to new events and to the rows already stored ([Changing a level](#change-level)). A raise names the `refetch` command and the derived tables that maintain rebuilds after it ([statistics.md#level-raise](statistics.md#level-raise)). A lower level, and a kind that is no longer collected, give the count of the stored events above the new level, the space of them, and the `prune` command that frees it: the plan of its `--dry-run`. The counts take 15 s at most (start value); after that the check prints the commands alone, and a note says so. The document has these as `changes`, each with the roles that read the key. The line `not applied` is another question: after `config env` no key is left to compare, and the roles that run something older are still named. A copy that is missing or has an error is a note, and no key is named. With no status row read (PostgreSQL down) a note says that no role is compared;
 - an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts (test `check::apply_line_is_the_one_way`).
 
 Example, the default installation:
@@ -964,38 +964,52 @@ keep        390GB → 2025-11 is the first month kept
             author_relay cover only the months still in the record
 ```
 
-Example, a change against the running configuration (v0.5, with `refetch`):
+Example, a change (the values and what they give stand where `…` is):
 
 ```
 $ bigbrotr config check
-✓ bigbrotr.toml · hash 5be091c2 · not applied: collect, census, maintain
+✓ bigbrotr.toml · hash 5be091c2 · not applied: collect, census
+  …
   collect has run since 2027-11-02 08:14 UTC
-changes against the running configuration
-  collect.kinds."30023"     lean → full                   bigbrotr.toml:21
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
       new and imported events of kind 30023 are stored full
       rows already stored stay lean. To make them full:
         bigbrotr refetch --kinds 30023
-      it asks the relays that served each id; an id that no relay
-      serves any more stays lean
-      then maintain rebuilds facet_month, which counts the events of
-      each level (time not measured)
-  collect.kinds."5"         meta → lean                   bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and
-      signature
-      rows already stored stay meta until this has run:
-        bigbrotr refetch --kinds 5
-      then maintain rebuilds deletion: about 3 min at 1.4 G stored
-      events (estimate: 20 s on the test corpus × 8.4), and
-      facet_month (time not measured)
-  collect.kinds.encrypted   full → lean              line removed: default
-      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013,
-      17375, 30024, 31234 are stored without content
-      rows already stored stay full; the file never deletes.
-      To free about 9.8 GB (estimate):
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. To free 9.8 GB (estimate):
         bigbrotr prune --kinds 4,1059 --to lean
-  collect.kinds."7"         full → skip                   bigbrotr.toml:23
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
+      214,803,117 events of it are stored and stay; the file never deletes. To
+      free 41 GB (estimate):
+        bigbrotr prune --kinds 7
+apply   bigbrotr config env && docker compose up -d
+        it restarts collect and census: live sockets close for a few seconds,
+        and the gap is fetched again as req
+```
+
+The raises come first, then what goes down, what is no longer collected, what is collected again, and the other keys. In a pipe each change is one row that starts with `change`.
+
+Tests: `config::change_block_renders` (the example, line by line), `config::changes_of_levels` (each row of [Changing a level](#change-level)), `config::changes_of_other_keys`, `config::change_level_refetch`, `changes::changes_per_role`, `changes::no_longer_collected` (real engines: the count is that of the test, and the command that is printed runs with `--dry-run`), `changes::role_file_missing`.
+
+A change of `marked` (v0.5):
+
+```
   collect.marked            full → lean                   bigbrotr.toml:12
       an event that becomes deleted, vanished or expired from now on
       loses its content, for good, once the day on which it was
@@ -1004,21 +1018,16 @@ changes against the running configuration
       backups 35 days after that
       events marked before stay whole. To lower them:
         bigbrotr prune --marked --to lean    (--dry-run counts them)
-apply   bigbrotr config env && docker compose up -d
-        it restarts collect, census and maintain: live sockets close for
-        a few seconds, and the gap is fetched again as req
 ```
 
 A higher value of `marked` prints `an event that becomes marked from now on keeps up to <level>; events already lowered stay lowered`. From v0.6 the line under `apply` names `serve` too for a change of `marked`, because `/v1/meta` prints the value that `serve` loaded. With `marked` below `"full"`, the line on the rebuild of `deletion` (a raise of kind 5 or 62 from `meta`) goes on with `, and lowers the events that it then marks (collect.marked = lean)`.
-
-Before v0.5 there is no `refetch`: a raise applies to new events and to imports, and `config check` says exactly that, with no row count.
 
 Example, the change to public mode (v0.6):
 
 ```
 $ bigbrotr config check
 ✓ bigbrotr.toml · hash 9e04d117 · not applied: serve
-changes against the running configuration
+changes since the last bigbrotr config env
   serve.access  private → public                        bigbrotr.toml:61
       anyone who reaches the port reads the pages and /v1 with no token
 exposed
@@ -1168,7 +1177,7 @@ Release: v0.1 (a change applies at a start); v0.3 (the one way, one file for eac
 ## Changing a level
 
 - Raising a level (`lean` → `full`, `meta` → `lean`): new and imported events are stored at the new level. Rows already stored keep their level: the dedupe map and the per-relay sets know their ids, so no live copy or audit brings the body again. From v0.5, `bigbrotr refetch --kinds <list> [--since <date>]` makes them richer: it reads the ids of kind K below the target level from `events`, asks the relays that served each id (`REQ {"ids": […]}`, 500 per filter, through the `wanted` fetcher and its credit), writes the richer row with the stored `ins`, and ends the wait of `level_raise` ([cli.md](cli.md), [statistics.md#level-raise](statistics.md#level-raise)). An id that no relay serves any more keeps its level, and `refetch` prints how many. Before v0.5 an import of full JSONL events (v0.4) is the only path.
-- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` prints each table and its estimated rebuild time.
+- Raising a level from `meta`: as above, and the derived tables that read tags of that kind (`deletion` for kinds 5 and 62) are marked for a rebuild that maintain runs once `refetch` has ended. Every raise, from `meta` or from `lean`, also marks `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)). `config check` names each table.
 - Lowering a level (`full` → `lean`): new copies are stored at the new level. Rows already written stay as they are. `config check` prints the space they hold and the `prune` command that frees it.
 - `skip` for a kind that was stored: rows stay; sessions from now on name the kind in their filter, so its absence stays "unknown", never "zero".
 - `skip` → a stored level: past sessions had the kind in their filter, so past absence stays unknown until the audit (v0.5) covers it again.
@@ -1329,7 +1338,7 @@ error: bigbrotr.toml:45:10: memory = "6GB" gives collect 1.08 GB; with relays
 1 error, 0 warnings in bigbrotr.toml. Nothing was started.
 ```
 
-A role reads a file that `config env` checked. One that is given another file by hand runs the checks of its keys at start: with an invalid file it logs the same messages as JSON lines on stderr and exits 2, and with no file at its path it logs `no configuration file at /etc/bigbrotr/bigbrotr.toml` and `not started; run: bigbrotr config env && docker compose up -d`, and exits 2:
+A role reads a file that `config env` checked. One that is given another file by hand runs the checks of its keys at start: with an invalid file it logs the same messages as JSON lines on stderr and exits 2, and with no file at its path it logs `no configuration file at /etc/bigbrotr/bigbrotr.toml` and `not started; run: bigbrotr config env && docker compose up -d`, and exits 2 (`migrate`, whose output a person reads, prints the same as its problem, [cli.md#errors](cli.md#errors)):
 
 ```
 collect-1 | {"level":"error","msg":"configuration invalid","errors":1,"file":"/etc/bigbrotr/bigbrotr.toml"}
