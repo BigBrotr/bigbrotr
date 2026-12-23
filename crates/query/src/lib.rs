@@ -17,6 +17,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -81,14 +82,14 @@ pub struct Query {
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
-    /// The open marks of `marked_day`; one connection for every request.
+    /// The looks at the locators; one connection for every request.
     coordination: Mutex<Coordination>,
 }
 
 impl Query {
     /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
     /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
-    /// `coordination` reads the marks of `marked_day`; `collect` says which relays the installation collects.
+    /// `coordination` says which locators are complete; `collect` says which relays the installation collects.
     pub async fn new(
         store: Store,
         reader: clickhouse::Client,
@@ -151,34 +152,18 @@ impl Query {
         })
     }
 
-    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`): a miss is `404` with every locator
-    /// complete and `503 index-incomplete` naming the marked insert days of `id_index` while one is open
-    /// (docs/spec/api.md#res-event).
+    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`): a miss is `404` with `id_index` complete,
+    /// else `503 index-incomplete` (docs/spec/api.md#res-event).
     pub async fn event(&self, input: &Input, budget: Budget) -> Result<EventDoc, ReadError> {
         let door = self.door(budget);
         let what = match input {
             Input::Address(_) => Sought::Coordinate,
             _ => Sought::Event,
         };
-        let refused = |e| doors::refused(e, what, Some(budget), vec![doors::USE_SQL.to_owned()]);
-        match lookup::event(door, input, None, Wall.now_ms()).await {
-            Ok(found) => Ok(found.doc),
-            Err(LookupError::IndexIncomplete) => {
-                let days = self.marked(Locator::IdIndex).await?;
-                if days.is_empty() {
-                    // The rebuild ended since the read of the lookup: once more, on a complete index.
-                    return lookup::event(door, input, None, Wall.now_ms())
-                        .await
-                        .map(|found| found.doc)
-                        .map_err(refused);
-                }
-                Err(ReadError::IndexIncomplete {
-                    locator: Locator::IdIndex.as_str(),
-                    days,
-                })
-            }
-            Err(e) => Err(refused(e)),
-        }
+        lookup::event(door, input, None, Wall.now_ms())
+            .await
+            .map(|found| found.doc)
+            .map_err(|e| doors::refused(e, what, Some(budget), vec![doors::USE_SQL.to_owned()]))
     }
 
     /// The plan of `f` and the position of `after`: the checks that hold before any read.
@@ -202,15 +187,14 @@ impl Query {
         Ok(self.store.w_ms().await?.unwrap_or(0))
     }
 
-    /// The insert days of `locator` marked for a rebuild now.
-    async fn marked(&self, locator: Locator) -> Result<Vec<i32>, ReadError> {
-        let snapshot = self.coordination.lock().await.snapshot(0).await?;
-        Ok(snapshot
-            .marked_days
-            .into_iter()
-            .filter(|m| m.tbl == locator)
-            .map(|m| m.ins)
-            .collect())
+    /// The look at `locator` before a read of it.
+    async fn look(&self, locator: Locator) -> Result<Look, ReadError> {
+        Ok(self.coordination.lock().await.look(locator).await?)
+    }
+
+    /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no stored event.
+    async fn missed(&self, before: &Look) -> Result<(), ReadError> {
+        Ok(before.proves_miss(&self.look(before.locator).await?)?)
     }
 }
 
@@ -226,10 +210,7 @@ fn from_lookup(e: LookupError, what: Sought) -> ReadError {
             "an author reference names no event".to_owned(),
         )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
-        LookupError::IndexIncomplete => ReadError::IndexIncomplete {
-            locator: Locator::IdIndex.as_str(),
-            days: Vec::new(),
-        },
+        LookupError::IndexIncomplete(gap) => gap.into(),
         LookupError::Row { view, detail } => ReadError::Row { view, detail },
         LookupError::Store(e) => ReadError::Store(e),
     }

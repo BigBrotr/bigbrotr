@@ -16,9 +16,11 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::ops::{Hooks, repair};
+use bigbrotr_store::ops::{Hooks, rebuild, repair};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of};
@@ -190,7 +192,10 @@ async fn miss_is_index_incomplete() {
         .await
         .unwrap();
     let got = lookup::event(&store, &missing, Some(S0), NOW_MS).await;
-    assert!(matches!(got, Err(LookupError::IndexIncomplete)), "{got:?}");
+    assert!(
+        matches!(got, Err(LookupError::IndexIncomplete(_))),
+        "{got:?}"
+    );
     assert_eq!(err(got), Some(1));
     assert!(matches!(
         lookup::sightings(
@@ -203,7 +208,7 @@ async fn miss_is_index_incomplete() {
             None
         )
         .await,
-        Err(LookupError::IndexIncomplete)
+        Err(LookupError::IndexIncomplete(_))
     ));
     db.postgres()
         .execute("DELETE FROM marked_day", &[])
@@ -815,9 +820,9 @@ async fn served_page_items() {
     );
 }
 
-// Property: a rebuild of the id index that ends between the read of the marks and the read of the id gives the event,
+// Property: a rebuild of the id index that ends between the look of a lookup and its read of the id gives the event,
 // never NotFound (docs/spec/cli.md#exit-codes: with an incomplete id index a command never says "not found"): the
-// lookup reads the marks first. Source of truth: the rows below and `ops::repair::rebuild_marked`, the rebuild of
+// lookup looks first. Source of truth: the rows below and `ops::repair::rebuild_marked`, the rebuild of
 // maintain, run in the hook between the two reads.
 #[tokio::test]
 async fn rebuild_between_the_reads() {
@@ -840,7 +845,7 @@ async fn rebuild_between_the_reads() {
         .unwrap();
     let reader = db.store_as(&db.reader().await).await;
     let input = Input::Event(id(&e.id));
-    let rebuild = async {
+    let repaired = async {
         assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
     };
     let found = lookup::event_with(
@@ -848,15 +853,55 @@ async fn rebuild_between_the_reads() {
         &input,
         Some(S0 + DAY),
         NOW_MS,
-        Hooks::awaiting((), rebuild),
+        Hooks::awaiting((), repaired),
     )
     .await
     .unwrap();
     assert_eq!(found.doc.event.id, e.id);
-    // a mark that is gone before the marks are read, with no index row: NotFound
+    // a mark that is gone before the look, with no index row: NotFound
     let other = Input::Event(id(&hex_of(1, 2)));
     let got = lookup::event(&reader, &other, Some(S0 + DAY), NOW_MS).await;
     assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
+}
+
+// Property (race): a rebuild of the id index that empties the table between the look of a lookup and its read gives
+// IndexIncomplete for a stored event, never NotFound, and so does a whole rebuild there for an id that no event has,
+// because the lookup cannot tell the two; with no rebuild beside it that id is NotFound. Source of truth:
+// docs/spec/cli.md#exit-codes and `ops::rebuild`, the code of `bigbrotr rebuild`, run in the hook between the two.
+#[tokio::test]
+async fn rebuild_begins_between_the_reads() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
+    let rec = Rec {
+        relays: vec![relay(1)],
+        events: vec![e.clone()],
+        sightings: vec![Sg::of(&e, 1, "live", S0)],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let reader = db.store_as(&db.reader().await).await;
+    let unknown = hex_of(1, 2);
+    for (hex, stop) in [
+        (&e.id, Hooks::killed(rebuild::Step::Truncated)),
+        (&unknown, Hooks::default()),
+    ] {
+        let beside = async {
+            let (free, mut months) = (DiskFreeMin::Bytes(1), |_: &_| {});
+            let run = rebuild::run_with(db.store(), Locator::IdIndex, free, &mut months, stop);
+            Box::pin(run).await.unwrap();
+        };
+        let input = Input::Event(id(hex));
+        let hook = Hooks::awaiting((), beside);
+        let got = lookup::event_with(&reader, &input, Some(S0 + DAY), NOW_MS, hook).await;
+        assert!(
+            matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.days.is_empty()),
+            "{got:?}"
+        );
+    }
+    let got = lookup::event(&reader, &Input::Event(id(&unknown)), None, NOW_MS).await;
+    assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
+    let found = lookup::event(&reader, &Input::Event(id(&e.id)), None, NOW_MS).await;
+    assert_eq!(found.unwrap().doc.event.id, e.id);
 }
 
 /// base64url with no padding through a text of bits: a plain second form of RFC 4648 section 5.

@@ -8,8 +8,8 @@ use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{Lock, Month, Plan, SIGHTING_KEY, Stop, delete_marked, freed, npub, room, window};
-use crate::pg::rows::derived::{self, State};
-use crate::pg::rows::marked_day::{self, Locator};
+use crate::locator::Look;
+use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error};
 
 /// Which events a form by key removes.
@@ -133,6 +133,7 @@ fn keys(id: u64) -> String {
 pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     let ch = store.clickhouse();
     let find = select.find();
+    let before = look(store, select).await?;
     let events: Vec<(u32, u64)> = ch
         .query(&format!(
             "SELECT toUInt32(_partition_id) AS p, uniqExact(id) FROM events WHERE {find} GROUP BY p ORDER BY p"
@@ -141,9 +142,7 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .await
         .map_err(ch_error("read the events to remove"))?;
     if events.is_empty() {
-        if let Select::Id(_) = select {
-            index_complete(store).await?;
-        }
+        missed(store, before).await?;
         return Ok(Plan {
             events: Some(0),
             ..Plan::default()
@@ -170,26 +169,26 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     })
 }
 
-/// `Err` while a day of `id_index` is marked for rebuild or the table is being rebuilt: a miss of the index then
-/// proves nothing (docs/spec/data.md#locators), as for a lookup by id.
-async fn index_complete(store: &Store) -> Result<(), Error> {
-    let pg = store.postgres();
-    let marked = marked_day::list(pg)
-        .await?
-        .iter()
-        .any(|m| m.tbl == Locator::IdIndex);
-    let rebuilding = derived::get(pg, Locator::IdIndex.as_str())
-        .await?
-        .is_some_and(|d| d.state == State::Rebuilding);
-    if marked || rebuilding {
-        return Err(Error::PruneRefused {
-            reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain rebuilds \
-                     it"
-            .to_owned(),
-            fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
-        });
+/// The look at `id_index` before `select` is read through it; `None` for a selection that reads no locator.
+async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
+    match select {
+        Select::Id(_) => store.look(Locator::IdIndex).await.map(Some),
+        Select::Kind { .. } | Select::Author(_) => Ok(None),
     }
-    Ok(())
+}
+
+/// `Err` when a selection that found no event since the look `before` can have missed one (`Look::proves_miss`), as for
+/// a lookup by id.
+async fn missed(store: &Store, before: Option<Look>) -> Result<(), Error> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let now = store.look(before.locator).await?;
+    before.proves_miss(&now).map_err(|_| Error::PruneRefused {
+        reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain rebuilds it"
+            .to_owned(),
+        fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
+    })
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the

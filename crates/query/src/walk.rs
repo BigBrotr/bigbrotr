@@ -17,6 +17,7 @@ use bigbrotr_core::doc::{EventBody, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
+use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::Limit;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
@@ -242,7 +243,7 @@ struct Source {
     in_order: bool,
     /// The bytes of the id that a row holds.
     bytes: usize,
-    /// The table whose marked insert days can hide a row from the walk.
+    /// The table that can lack the row of an event of the walk.
     locator: Option<Locator>,
 }
 
@@ -251,8 +252,8 @@ struct Walk<'w> {
     f: &'w Filter,
     page: Option<Key>,
     source: Source,
-    /// The insert days of `source.locator` marked for a rebuild.
-    marked: Vec<i32>,
+    /// The look at `source.locator` before the walk.
+    before: Option<Look>,
 }
 
 /// Where a walk goes on: the newest second left to read (`None`: no end), and in that second the ids of a condition.
@@ -587,23 +588,50 @@ impl<'q> Reads<'q> {
         })
     }
 
-    /// A path that reads newest first: its range in slices, each in one or more statements, and the reads that follow
-    /// the rows of a statement. A count (`want` none) is not sliced.
+    /// A path that reads newest first. A page of an incomplete locator lacks events and does not show it, so a walk of
+    /// one is `503 index-incomplete`: before its first read, and after its last one when a rebuild began meanwhile. The
+    /// sightings of a relay show an event that `id_index` lacks, so there only the miss of an event is (`decide`).
     async fn newest_first<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
         want: Option<usize>,
-        mut take: impl FnMut(Vec<T>),
+        take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
         let source = self.source::<T>(f, page)?;
-        let marked = self.marked(&source).await?;
+        let before = match source.locator {
+            Some(locator) => Some(self.q.look(locator).await?),
+            None => None,
+        };
         let w = Walk {
             f,
             page,
             source,
-            marked,
+            before,
         };
+        let walked = w
+            .before
+            .as_ref()
+            .filter(|_| self.plan != Plan::RelaySightings);
+        if let Some(before) = walked {
+            before.complete()?;
+        }
+        self.slices(&w, want, take).await?;
+        match walked {
+            Some(before) => self.q.missed(before).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The range of `w` in slices, each in one or more statements, and the reads that follow the rows of a statement. A
+    /// count (`want` none) is not sliced.
+    async fn slices<T: Item>(
+        &mut self,
+        w: &Walk<'_>,
+        want: Option<usize>,
+        mut take: impl FnMut(Vec<T>),
+    ) -> Result<(), ReadError> {
+        let (f, page) = (w.f, w.page);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -616,8 +644,8 @@ impl<'q> Reads<'q> {
         let mut have = 0;
         'slices: while slicer.reaches(start.at) {
             let (slice, estimate) = match want {
-                Some(_) => self.slice(&w, &mut slicer, &start).await?,
-                None => self.whole(&w, &slicer, &start).await?,
+                Some(_) => self.slice(w, &mut slicer, &start).await?,
+                None => self.whole(w, &slicer, &start).await?,
             };
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
@@ -633,7 +661,7 @@ impl<'q> Reads<'q> {
                 if groups.is_empty() {
                     break;
                 }
-                let (rows, decided) = self.decide(&w, batch, &groups, need).await?;
+                let (rows, decided) = self.decide(w, batch, &groups, need).await?;
                 have += rows.len();
                 take(rows);
                 if want.is_some_and(|want| have >= want) {
@@ -658,24 +686,6 @@ impl<'q> Reads<'q> {
             }
         }
         Ok(())
-    }
-
-    /// The insert days of the locator of `source` marked for a rebuild, read before the locator: a rebuild that ends
-    /// between the two reads gives the rows, never a page that misses them. A walk of a locator with such a day is
-    /// `503 index-incomplete`. The sightings of a relay show an event that `id_index` lacks, so there only the miss of an
-    /// event is.
-    async fn marked(&self, source: &Source) -> Result<Vec<i32>, ReadError> {
-        let Some(locator) = source.locator else {
-            return Ok(Vec::new());
-        };
-        let days = self.q.marked(locator).await?;
-        if !days.is_empty() && self.plan != Plan::RelaySightings {
-            return Err(ReadError::IndexIncomplete {
-                locator: locator.as_str(),
-                days,
-            });
-        }
-        Ok(days)
     }
 
     /// The slice that the walk reads now from `start`, with its estimate, which is counted
@@ -778,12 +788,10 @@ impl<'q> Reads<'q> {
                     .await?;
                 let locs: Vec<Loc> = self.fetch(&id_index(&prefixes[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-                if !w.marked.is_empty() && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
+                if let Some(before) = &w.before
+                    && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
                 {
-                    return Err(ReadError::IndexIncomplete {
-                        locator: Locator::IdIndex.as_str(),
-                        days: w.marked.clone(),
-                    });
+                    self.q.missed(before).await?;
                 }
                 let bodies = |n: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
@@ -843,14 +851,14 @@ impl<'q> Reads<'q> {
     }
 
     /// `ids`: their `id_index` rows, then their bodies; with `addresses` too, only the bodies that are the current
-    /// version of an asked coordinate. A miss while a day of `id_index` is marked is `503 index-incomplete`: the
-    /// record may hold the event.
+    /// version of an asked coordinate. A miss in an incomplete `id_index` is `503 index-incomplete`: the record may
+    /// hold the event.
     async fn by_ids<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
     ) -> Result<Vec<T>, ReadError> {
-        let days = self.q.marked(Locator::IdIndex).await?;
+        let before = self.q.look(Locator::IdIndex).await?;
         let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
         let sql = id_index(&prefixes);
         self.estimate(&sql, f).await?;
@@ -860,11 +868,8 @@ impl<'q> Reads<'q> {
             .ids
             .iter()
             .any(|i| !found.contains(hex::encode(&i.0[..8]).as_str()));
-        if missed && !days.is_empty() {
-            return Err(ReadError::IndexIncomplete {
-                locator: Locator::IdIndex.as_str(),
-                days,
-            });
+        if missed {
+            self.q.missed(&before).await?;
         }
         let mut rows: Vec<T> = self.bodies(f, page, &locs, &Member::Filter).await?;
         if !f.addresses.is_empty() && !rows.is_empty() {

@@ -2454,6 +2454,36 @@ async fn author_and_id_exact() {
     doctor_clean(&db).await;
 }
 
+// Property: `--id` of a stored event is refused (exit 2) and changes nothing after a rebuild of `id_index` that stopped
+// with the table empty; once a rebuild has ended, the same prune removes the event. Source of truth:
+// docs/spec/statistics.md#rebuild (while the state is `rebuilding`, a miss in the locator answers "index incomplete"),
+// `ops::rebuild`, the code of `bigbrotr rebuild`.
+#[tokio::test]
+async fn id_while_index_rebuilds() {
+    use super::compact::ROOM;
+    use bigbrotr_store::ops::rebuild::{self, Step};
+    use bigbrotr_store::pg::rows::marked_day::Locator;
+    let (db, events) = form_setup().await;
+    let before = record_rows(&db).await;
+    let id = events[5].id;
+    let index = async |hooks| {
+        let mut months = |_: &_| {};
+        let run = rebuild::run_with(db.store(), Locator::IdIndex, ROOM, &mut months, hooks);
+        Box::pin(run).await.unwrap();
+    };
+    index(Hooks::killed(Step::Truncated)).await;
+    let confirm = hex::encode(id.0);
+    let refused = prune::apply(db.store(), Action::Id(id), Some(&confirm), false).await;
+    assert_eq!(refused.unwrap_err().exit_code(), 2);
+    assert_eq!(record_rows(&db).await, before);
+    assert!(forms_logged(&db).await.is_empty());
+
+    index(Hooks::default()).await;
+    assert_eq!(confirmed(db.store(), Action::Id(id)).await.events, Some(1));
+    let gone = of(&events, |e| e.id == id);
+    assert_eq!(record_rows(&db).await, without(&before, &gone));
+}
+
 // Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
 // a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune is refused (exit 2) and
 // changes nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the

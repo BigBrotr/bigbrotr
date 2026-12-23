@@ -15,6 +15,7 @@ pub mod dedupe;
 pub mod disk;
 pub mod governor;
 pub mod interrupt;
+pub mod locator;
 pub mod lookup;
 pub mod metrics;
 pub mod migrations;
