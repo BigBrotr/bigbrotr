@@ -34,8 +34,31 @@ pub(crate) const STATISTICS: [&str; 23] = [
     "write_relay_span",
 ];
 
-/// The working tables of the day pass, which a crash makes new (docs/spec/statistics.md#day-job).
-pub(crate) const WORKING: [&str; 3] = ["day_events", "day_new", "day_pairs"];
+/// The statistics tables of docs/spec/statistics.md#v08 that no facet fills.
+pub(crate) const V08: [&str; 6] = [
+    "arrival_spread",
+    "deletion_compliance",
+    "id_checks",
+    "no_holder_left",
+    "selective_absence",
+    "selective_absence_author",
+];
+
+/// The tables of docs/spec/statistics.md#v010, without `relay_reach`, which is a table of v0.5.
+pub(crate) const V010: [&str; 8] = [
+    "author_counts",
+    "follow_span",
+    "mutes",
+    "rank",
+    "rank_runs",
+    "zap_invoice",
+    "zap_month",
+    "zap_signer_month",
+];
+
+/// The working tables of the day pass (docs/spec/statistics.md#day-job) and of the month step of `selective_absence`,
+/// which each run makes new.
+pub(crate) const WORKING: [&str; 4] = ["absence_pairs", "day_events", "day_new", "day_pairs"];
 
 /// The statistics tables of the questions q-108 to q-145 at v0.4. Source of truth: the release lines of
 /// docs/spec/statistics.md, `seen_day` to `relay_list_stats`.
@@ -81,7 +104,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
 // file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
 // docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/statistics.md#author-volume-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
+// docs/spec/statistics.md#v08, #v010 and #author-volume-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
 // #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
@@ -89,7 +112,12 @@ async fn stats_tables_sync() {
     let db = TempDb::new().await;
     let read = settings(&db).await;
     let of = |table: &str| read.get(table).unwrap().each_ref().map(String::as_str);
-    for table in STATISTICS.into_iter().chain(QUESTIONS) {
+    for table in STATISTICS
+        .into_iter()
+        .chain(QUESTIONS)
+        .chain(V08)
+        .chain(V010)
+    {
         assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
     }
     for table in WORKING.into_iter().chain(["author_month_work", "kinds"]) {

@@ -25,6 +25,13 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
             (from, to),
             (Level::Meta, Level::Lean | Level::Full) | (Level::Lean, Level::Full)
         ),
+        // They read the tags of these kinds, as `deletion` does.
+        Table::AuthorCounts => {
+            matches!(kind, Kind(1 | 7 | 1984)) && from == Level::Meta && to != Level::Meta
+        }
+        Table::ZapInvoice | Table::ZapMonth | Table::ZapSignerMonth => {
+            kind == Kind(9735) && from == Level::Meta && to != Level::Meta
+        }
     }
 }
 

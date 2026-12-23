@@ -39,7 +39,7 @@ Every number carries its status: `(measured)` with where it was measured (the te
 <a id="claims"></a>
 **A published number says what was measured, and its name claims no more.** Every number, label and state that a surface publishes passes three tests:
 
-1. **The name survives a reader who knows Nostr.** Clients send events to relays; relays do not fetch them from each other. A relay may drop what the NIPs let it drop (an older version of a replaceable event, a deleted event, an expired event, events past its retention). One installation is one point of view.
+1. **The name survives a reader who knows Nostr.** Clients send events to relays; some relays copy events from others, and none has to. A relay may drop what the NIPs let it drop (an older version of a replaceable event, a deleted event, an expired event, events past its retention). One installation is one point of view.
 2. **A statement that a relay holds, lacks or is late on an event is made only on events the relay was expected to hold:** events whose author declares the relay ([statistics.md#write-relay-span](statistics.md#write-relay-span)), inside a window that a session covered, and not removed for a cause that the NIPs allow ([statistics.md#removal-causes](statistics.md#removal-causes)).
 3. **The denominator is a count of things, it has a name, and it is shown with the number.**
 

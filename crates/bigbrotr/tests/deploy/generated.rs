@@ -19,11 +19,11 @@ use super::cli::spec_compose;
 use super::config_env::Install;
 use super::{read, root, until};
 
-const PASSWORD: &str = "the first password";
+pub(super) const PASSWORD: &str = "the first password";
 
 /// The image that runs the binary of this build, and where that binary and its seed list are in it: only a release binary
 /// has the list inside.
-const BASE: &str = "postgres:18";
+pub(super) const BASE: &str = "postgres:18";
 const BIN: &str = "/usr/local/bin/bigbrotr";
 const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
 
@@ -37,13 +37,13 @@ fn mounts() -> [String; 2] {
 }
 
 /// An install folder whose Compose project is its own, taken down with its networks at the end, also of a failed test.
-struct Stack {
-    install: Install,
-    project: String,
+pub(super) struct Stack {
+    pub(super) install: Install,
+    pub(super) project: String,
 }
 
 impl Stack {
-    fn new() -> Stack {
+    pub(super) fn new() -> Stack {
         let install = Install::new();
         install.write("compose.yaml", &spec_compose());
         // The images of this host, and no address of the host.
@@ -91,7 +91,7 @@ networks:
             .set_env(&format!("COMPOSE_PROJECT_NAME={project}\n{more}{block}"));
     }
 
-    fn compose(&self, args: &[&str]) -> Output {
+    pub(super) fn compose(&self, args: &[&str]) -> Output {
         Command::new("docker")
             .arg("compose")
             .args(args)
@@ -156,7 +156,7 @@ networks:
         }
     }
 
-    fn admin(&self, sql: &str) -> String {
+    pub(super) fn admin(&self, sql: &str) -> String {
         self.ask(From::Inside, "admin", PASSWORD, sql)
             .unwrap_or_else(|e| panic!("{sql}: {e}"))
     }

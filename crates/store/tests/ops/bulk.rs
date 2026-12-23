@@ -14,7 +14,7 @@ use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
 use bigbrotr_store::ops::doctor::check_day;
-use bigbrotr_store::ops::{bulk, rebuild, repair, scrub};
+use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
@@ -464,7 +464,13 @@ async fn every_bulk_statement_has_an_id() {
     marked_day::mark(db.postgres(), Locator::IdIndex, ins, SystemTime::now())
         .await
         .unwrap();
-    assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
+    assert_eq!(
+        repair::rebuild_marked_with(db.store(), None, Hooks::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let doc = scrub::sample(db.store(), std::num::NonZeroU64::new(5).unwrap())
         .await
         .unwrap();
@@ -575,6 +581,41 @@ async fn job_query_from_outside() {
         .await
         .unwrap();
     assert_eq!(stored, own);
+}
+
+// Property: the bytes of a file that a caller sends through `Store::job_insert` are the rows of the table, and the
+// insert runs with a bulk id of its kind; a kind that no id can hold is refused. Source of truth: the numbers sent, and
+// `system.query_log` as the admin user.
+#[tokio::test]
+async fn job_insert_of_a_file() {
+    let db = TempDb::new().await;
+    tables(&db).await;
+    let mut insert = db
+        .store()
+        .job_insert("INSERT INTO dst FORMAT CSV", "import.rows")
+        .unwrap();
+    for part in ["7\n1", "1\n", "13\n"] {
+        insert.send(part.into()).await.unwrap();
+    }
+    insert.end().await.unwrap();
+    let stored: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT n FROM dst ORDER BY n")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(stored, [7, 11, 13]);
+    let logged = finished(&db, "INSERT INTO dst", 1).await;
+    let [(id, written)] = &logged[..] else {
+        panic!("{logged:?}")
+    };
+    assert!(bulk_id_of(&db, "import.rows", id), "{id}");
+    assert_eq!(*written, 3);
+    assert!(
+        db.store()
+            .job_insert("INSERT INTO dst FORMAT CSV", "a b")
+            .is_err()
+    );
 }
 
 // Property (#2137): a `SELECT` through `Store::job_query` returns the rows that the test's own read of the same table

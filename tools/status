@@ -22,6 +22,7 @@ PR     one line per open PR: its step (tools/merge-train defines them), the reas
 OWNER  a PR at step owner for over OWNER_HOURS (since its last review comment or commit): it waits for the owner.
 lanes  the conflict drops per lane over the last 10 merges (.git/loop.log, "dropped ... conflict ...; lanes ..."):
        a lane with more than 2 goes back to lane_cap 1 (DECISIONS.md; the owner sets it in tools/project.json).
+yield  the last YIELD merged PRs that closed an issue: issues per PR, reads per issue, PRs of one issue.
 plan   lanes with no open issue, or "all" after the close pass, and the milestone to plan for them. Not shown
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
@@ -33,6 +34,7 @@ tools/merge-train --steps, runs again up to TRIES times, PAUSE seconds apart; th
 """
 import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
 
+YIELD = 20        # merged PRs of the line yield: a choice
 OWNER_HOURS = 4   # a PR waits for the owner this long before the screen names it: a choice
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices; about one call in 60 times out)
 
@@ -60,6 +62,16 @@ def pace(title, milestones, today):
     mine = [m for m in milestones if m["title"] == title]
     return "pace   " + "; ".join(([part(title, mine)] if mine else []) + [part("all milestones", milestones)])
 
+def yields(merged):
+    """The line "yield" of merged PRs (closingIssuesReferences, comments, mergedAt), or None."""
+    done = sorted((p for p in merged if p.get("closingIssuesReferences")), key=lambda p: p["mergedAt"])[-YIELD:]
+    if not done:
+        return None
+    issues = sum(len(p["closingIssuesReferences"]) for p in done)
+    reads = sum((c.get("body") or "").startswith("Review:") for p in done for c in p.get("comments") or [])
+    return "yield  the last %d merged PRs with issues: %.1f issues per PR, %.1f reads per issue, %d of one issue" % (
+        len(done), issues / len(done), reads / issues, sum(len(p["closingIssuesReferences"]) == 1 for p in done))
+
 def conflicts(log):
     """lane -> conflict drops over the last 10 merged PRs of the log text (the window of tools/profile)."""
     lines = log.splitlines()
@@ -71,7 +83,7 @@ def conflicts(log):
             out[lane] = out.get(lane, 0) + 1
     return out
 
-def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None, now=None, log=""):
+def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milestones=(), today=None, now=None, log="", merged=()):
     """The screen as a list of lines, from data that main() reads or the self-test gives. verified: (commit, ahead) or None;
     prof: the JSON of tools/profile; milestones: every milestone, open or closed, from the GitHub API; now: the time
     (None: no OWNER line); log: the text of .git/loop.log."""
@@ -113,6 +125,7 @@ def screen(head, runs, verified, prs, loop, hooks, run, wave, prof=None, milesto
     if drops:
         lines.append("lanes  conflict drops in the last 10 merges: " + ", ".join(
             "%s %d%s" % (k, v, " (over 2: lane_cap 1)" * (v > 2)) for k, v in sorted(drops.items(), key=lambda kv: (-kv[1], kv[0]))))
+    lines += [yields(merged)] if yields(merged) else []
     dry = re.search(r"^  dry +(.*?)  <- .*: (\S+)$", wave, re.M)
     closing = re.search(r"^  close |^  fixes   first", wave, re.M)
     if dry and dry.group(2) != "none" and (not run or dry.group(2) in run) and not closing and not any(p["title"].startswith("Plan ") for p in prs):
@@ -189,6 +202,11 @@ def self_test():
     soaked = cadence(runs, None, None, wave + "\n  soak    #2  <- no Soak: comment yet", prof, staging=True)
     assert soaked[4].startswith("soak") and soaked[4].endswith("due: soak    #2  <- no Soak: comment yet"), soaked
     assert not any(r.startswith("soak") for r in rows), "no staging: no soak row"
+    print("--- yield: issues per merged PR and reads per issue, of the last PRs that closed one")
+    past = lambda n, issues, reads: {"number": n, "mergedAt": "2026-12-%02dT00:00:00Z" % n, "closingIssuesReferences": [{"number": i} for i in range(issues)],
+                                     "comments": [{"body": "Review: no must-fix"}] * reads + [{"body": "a note"}]}
+    assert yields([past(1, 1, 3), past(2, 5, 3), past(3, 0, 9)]) == "yield  the last 2 merged PRs with issues: 3.0 issues per PR, 1.0 reads per issue, 1 of one issue"
+    assert yields([]) is None and yields([past(1, 1, 9)] + [past(n, 2, 1) for n in range(2, 2 + YIELD)]).endswith("2.0 issues per PR, 0.5 reads per issue, 0 of one issue"), "the oldest falls out"
     print("--- the critical model on fix and review lines; a PR at step owner over 4 h; conflict drops per lane")
     now = datetime.datetime(2026, 12, 9, 12, 0, tzinfo=datetime.timezone.utc)
     models = {"deep": "fable/high", "critical": "opus/high", "escalation": "fable/high"}
@@ -263,9 +281,10 @@ def main():
         longrun = sh("tools/longrun", "status") if os.path.exists("tools/longrun") else None
         staging = os.path.exists(os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml"))
         return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
+    merged = json.loads(sh("gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,closingIssuesReferences,comments,mergedAt") or "[]")
     log = open(at("loop.log"), errors="replace").read() if os.path.exists(at("loop.log")) else ""
     print("\n".join(screen(head, runs, verified, prs, loop, sh("git", "config", "core.hooksPath"), run, wave, prof, milestones, today,
-                            datetime.datetime.now(datetime.timezone.utc), log)))
+                            datetime.datetime.now(datetime.timezone.utc), log, merged)))
 
 if __name__ == "__main__":
     main()

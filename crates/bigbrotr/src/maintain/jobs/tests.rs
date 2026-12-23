@@ -6,14 +6,18 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Event, Kind, KindPolicy, Level, verify};
+use bigbrotr_core::{Event, EventId, Kind, KindPolicy, Level, verify};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint};
@@ -123,10 +127,16 @@ async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
 /// Writes `blocks` through the import writer, a door to `events` that needs no relay, on the insert day `TODAY`: each
 /// block is one part.
 async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
-    let writer = db.store().import(NonZeroU16::MIN).await.unwrap();
-    let writer = writer.with_clock(Arc::new(Manual::new(NOW)));
+    import_at(db, NOW, blocks).await;
+}
+
+/// `import` on the insert day of `at_ms`.
+async fn import_at(db: &TempDb, at_ms: i64, blocks: impl IntoIterator<Item = Block>) {
+    let first = Checkpoint::new();
+    let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
+    let writer = writer.with_clock(Arc::new(Manual::new(at_ms)));
     for block in blocks {
-        writer.block(block, &Checkpoint::new()).await.unwrap();
+        writer.block(block, |_| Checkpoint::new()).await.unwrap();
     }
     writer.finish().await.unwrap();
 }
@@ -300,6 +310,58 @@ async fn backing_up(db: &TempDb, m: &mut Maintain<'_>, mut now: i64) -> (i64, St
     (now, id.await)
 }
 
+/// Writes a job row `rebuild:<tbl>` that waits, as a prune does.
+async fn queue(db: &TempDb, tbl: Locator) {
+    let sql = "INSERT INTO job (name, state) VALUES ($1, 'queued')";
+    let name = format!("rebuild:{}", tbl.as_str());
+    db.postgres().execute(sql, &[&name]).await.unwrap();
+}
+
+/// The states of the job rows `rebuild:<tbl>`, by id.
+async fn rebuilds(db: &TempDb, tbl: Locator) -> Vec<String> {
+    let sql = "SELECT state FROM job WHERE name = $1 ORDER BY id";
+    let name = format!("rebuild:{}", tbl.as_str());
+    let rows = db.postgres().query(sql, &[&name]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+/// Empties `id_index`, as the loss of its parts does.
+async fn lose_id_index(db: &TempDb) {
+    let sql = "TRUNCATE TABLE id_index";
+    db.clickhouse().query(sql).execute().await.unwrap();
+    assert!(unfound(db).await > 0);
+}
+
+/// The events with no row in `id_index`.
+async fn unfound(db: &TempDb) -> u64 {
+    let sql = "SELECT count() FROM events WHERE left(id, 8) NOT IN (SELECT id8 FROM id_index)";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
+/// Marks the insert day `TODAY` of `tbl`, as the chain does when it skips an insert.
+async fn mark(db: &TempDb, tbl: Locator) {
+    let ins = i32::try_from(TODAY).unwrap();
+    marked_day::mark(db.postgres(), tbl, ins, at(NOW))
+        .await
+        .unwrap();
+}
+
+/// The locators with a marked day.
+async fn marked(db: &TempDb) -> Vec<Locator> {
+    let marks = marked_day::list(db.postgres()).await.unwrap();
+    marks.into_iter().map(|m| m.tbl).collect()
+}
+
+/// The answer to an id on `db`: `found`, `incomplete` or `not found`.
+async fn answer(db: &TempDb, id: EventId) -> &'static str {
+    match lookup::event(db.store(), &Input::Event(id), None, NOW).await {
+        Ok(_) => "found",
+        Err(LookupError::IndexIncomplete(_)) => "incomplete",
+        Err(LookupError::NotFound) => "not found",
+        Err(e) => panic!("{e}"),
+    }
+}
+
 /// The status row of maintain.
 async fn status(db: &TempDb) -> RoleStatus {
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -354,7 +416,8 @@ const HEAVY: &str = "query_kind IN ('Optimize', 'Backup', 'Restore') \
 /// How often `logged` ran in this process, so each of its marks is another statement.
 static MARKS: AtomicU64 = AtomicU64::new(0);
 
-// maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, a compaction and a scrub due, no heavy
+// maintain::no_heavy_step_without_go_ahead. Property: with a backup, its verify, the rebuild of a locator and of a marked
+// day of another one, a compaction and a scrub due, no heavy
 // statement of maintain reaches the engine while a collect runs and its `governor` row is missing, is 31 s old, or
 // gives `pause` or `stop`; the relay map and the part snapshot, which need no go-ahead, are written. With a fresh
 // go-ahead each due job runs once, one after the other, and no two heavy statements overlap. The daily backup has no
@@ -367,6 +430,8 @@ async fn no_heavy_step_without_go_ahead() {
     admin(&db, 0).await;
     events(&db, JANUARY, 200).await;
     repeats(&db).await;
+    queue(&db, Locator::Tags).await;
+    mark(&db, Locator::ByTime).await;
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, s3.facts.clone()).await;
     let mut now = NOW;
@@ -398,12 +463,14 @@ async fn no_heavy_step_without_go_ahead() {
             "day_checks",
             "backup",
             "backup_verify",
+            "marked_days",
+            "locators",
             "compaction",
             "scrub"
         ]
     );
     let heavy = logged(&db, HEAVY).await;
-    for kind in ["Optimize", "Backup", "Restore"] {
+    for kind in ["Optimize", "Backup", "Restore", "Insert"] {
         assert!(heavy.iter().any(|h| h.0 == kind), "no {kind}: {heavy:?}");
     }
     for pair in heavy.windows(2) {
@@ -540,6 +607,324 @@ async fn a_lost_lock_holds_back_no_alert() {
     m.tick(at(later + 5 * TICK_MS)).await;
     let row = stored_row(&db, "RoleDown").await;
     assert_eq!(row.state, alert_state::State::Firing);
+}
+
+// maintain::locators_after_a_restore. Property: a restore into new engines leaves the four locators open: an event of an
+// insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
+// go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
+// while the three others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
+// marked, those that the restore and the backup marked included. Source of truth: docs/spec/deploy.md#restore (step 8),
+// docs/spec/code.md#maintain-jobs (the order of the table), the events written here, the rows of `derived` and
+// `marked_day`.
+#[tokio::test]
+async fn locators_after_a_restore() {
+    let a = TempDb::new().await;
+    let kept = s3(&a).await;
+    let old = synthetic_at(1, JANUARY);
+    // 2026-12-10, before the insert day on which the backup starts.
+    let old_day = 20_797 * DAY_MS;
+    Box::pin(import_at(&a, old_day, [block(&old)])).await;
+    // An event of a day after that start, for which the restore marks the day of each locator.
+    events(&a, FEBRUARY, 1).await;
+    mark(&a, Locator::Tags).await;
+    let facts = Facts {
+        config: Some(checked()),
+        users: Vec::new(),
+        restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
+        ..kept.facts.clone()
+    };
+    let cmd = OpsCmd::Backup(BackupCmd::Run {
+        tag: None,
+        facts: facts.clone(),
+    });
+    Box::pin(cmd.run(a.store())).await.unwrap();
+    let id = kept.target.children("backups").await.unwrap().remove(0);
+
+    let b = TempDb::unmigrated().await;
+    let cmd = OpsCmd::Restore(Box::new(restore::Args {
+        id: id.clone(),
+        confirm: Some(id),
+        from: None,
+        dry_run: false,
+        facts: facts.clone(),
+    }));
+    Box::pin(cmd.run(b.store())).await.unwrap();
+    std::fs::remove_file(&facts.restored).unwrap();
+    admin(&b, 0).await;
+    assert!(marked(&b).await.contains(&Locator::Tags));
+    let unknown = EventId([0xab; 32]);
+    assert_eq!(answer(&b, old[0].id).await, "incomplete");
+    assert_eq!(answer(&b, unknown).await, "incomplete");
+
+    let _lock = b.store().collect_lock().await.unwrap();
+    // The backup of the first day is done: the next one is due at the hour for heavy jobs of the day after.
+    let new_host = s3(&b).await;
+    let mut m = working(&b, new_host.facts.clone()).await;
+    let ran = Ran {
+        started_ms: NOW,
+        end: End::Done,
+    };
+    let session = m.jobs.with.session().await.unwrap();
+    session
+        .set_position("maintain:backup", &ran.row())
+        .await
+        .unwrap();
+    let open = async || -> Vec<String> {
+        let sql = "SELECT tbl FROM derived WHERE state != 'ok' ORDER BY tbl";
+        let rows = b.postgres().query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let first = with_go_ahead(&b, async {
+        let mut names = Vec::new();
+        while names.last() != Some(&"locators") {
+            let now = NOW + i64::try_from(names.len()).unwrap() * TICK_MS;
+            names.push(step(&mut m, now).await.unwrap());
+        }
+        names
+    });
+    assert_eq!(first.await, ["relay_map", "day_checks", "locators"]);
+    assert_eq!(open().await, ["by_author", "by_time", "tags"]);
+    assert_eq!(answer(&b, old[0].id).await, "found");
+    assert_eq!(answer(&b, unknown).await, "not found");
+
+    let tomorrow = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let (started, _) = with_go_ahead(&b, until_idle(&mut m, tomorrow)).await;
+    assert_eq!(
+        started,
+        [
+            "relay_map",
+            "day_checks",
+            "backup",
+            "backup_verify",
+            "locators",
+            "locators",
+            "locators",
+            "compaction",
+            "scrub"
+        ]
+    );
+    assert_eq!(open().await, Vec::<String>::new());
+    assert_eq!(marked(&b).await, []);
+    assert_eq!(next(&b).await.iter().find(|(j, _)| j == "locators"), None);
+    kept.clean().await;
+    new_host.clean().await;
+}
+
+// maintain::queued_locator_is_rebuilt. Property: a queued job row `rebuild:id_index` waits while bulk work has no
+// go-ahead, and with one it runs once: `id_index` has the row of each event again and the row is `done`. While another
+// process holds the lock of that rebuild, as `bigbrotr rebuild id_index` does, the row waits and is tried again a minute
+// later. A maintain that stops in the middle of the rebuild leaves the row `running` and the state `rebuilding`, so an
+// id answers "index incomplete"; the maintain that starts next runs the rebuild again, whole, and so it does with a row
+// that was queued while none ran. Source of truth:
+// docs/spec/code.md#maintain-jobs, docs/spec/statistics.md#rebuild ("A rebuild that stops is started again from step
+// 1"), the rows of `job` and `derived`, and a count of `events` against `id_index`.
+#[tokio::test]
+async fn queued_locator_is_rebuilt() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let stored = synthetic_at(5, JANUARY);
+    Box::pin(import(&db, [block(&stored)])).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (started, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
+    assert_eq!(started, ["relay_map", "day_checks", "compaction", "scrub"]);
+
+    lose_id_index(&db).await;
+    queue(&db, Locator::IdIndex).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(started.is_empty(), "{started:?}");
+    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["queued"]);
+    let (started, now) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["locators"]);
+    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done"]);
+    assert_eq!(unfound(&db).await, 0);
+
+    lose_id_index(&db).await;
+    queue(&db, Locator::IdIndex).await;
+    let person = m.jobs.with.session().await.unwrap();
+    assert!(person.try_lock("rebuild:id_index").await.unwrap());
+    let (started, after) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["locators"]);
+    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done", "queued"]);
+    person.unlock("rebuild:id_index").await.unwrap();
+    // The tick that took the result is `after` less one tick.
+    let again = after - TICK_MS + MINUTE_MS;
+    assert_eq!(
+        with_go_ahead(&db, step(&mut m, again - TICK_MS)).await,
+        None
+    );
+    let started = with_go_ahead(&db, step(&mut m, again)).await;
+    assert_eq!(started, Some("locators"));
+    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["done", "done"]);
+    assert_eq!(unfound(&db).await, 0);
+
+    // A collect whose go-ahead ends when a rebuild has begun: the rebuild waits before its first month.
+    collect(&db, 0, Bulk::MayStart, NOW).await;
+    db.postgres()
+        .batch_execute(
+            "ALTER TABLE governor RENAME TO governor_row; \
+             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, epoch_ms, live, \
+               CASE WHEN EXISTS (SELECT 1 FROM derived WHERE state = 'rebuilding') THEN 'pause' ELSE bulk END AS bulk, \
+               guard, p, m, l, delayed, rejected, disk_free, wanted, reason, stages FROM governor_row",
+        )
+        .await
+        .unwrap();
+    queue(&db, Locator::IdIndex).await;
+    let now = again + TICK_MS;
+    m.tick(at(now)).await;
+    assert_eq!(running(&m), ["locators"]);
+    within("the emptied id_index", async {
+        while unfound(&db).await < 5 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    m.tick(at(now + TICK_MS)).await;
+    assert_eq!(running(&m), ["locators"]);
+    m.stop(at(now + 2 * TICK_MS)).await;
+    unlock(m).await;
+    let left = rebuilds(&db, Locator::IdIndex).await;
+    assert_eq!(left, ["done", "done", "running"]);
+    assert_eq!(answer(&db, stored[0].id).await, "incomplete");
+    db.postgres()
+        .batch_execute("DROP VIEW governor; ALTER TABLE governor_row RENAME TO governor")
+        .await
+        .unwrap();
+
+    // The end of the session frees the lock of the stopped rebuild some moments after the stop.
+    within("the lock of the stopped rebuild", async {
+        while !person.try_lock("rebuild:id_index").await.unwrap() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    person.unlock("rebuild:id_index").await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (started, now) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
+    assert_eq!(started, ["day_checks", "locators"]);
+    let left = rebuilds(&db, Locator::IdIndex).await;
+    assert_eq!(left, ["done", "done", "done"]);
+    assert_eq!(unfound(&db).await, 0);
+    assert_eq!(answer(&db, stored[0].id).await, "found");
+
+    // A row that was queued while no maintain ran.
+    m.stop(at(now)).await;
+    unlock(m).await;
+    lose_id_index(&db).await;
+    queue(&db, Locator::IdIndex).await;
+    let mut m = working(&db, no_target()).await;
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
+    assert_eq!(started, ["day_checks", "locators"]);
+    let left = rebuilds(&db, Locator::IdIndex).await;
+    assert_eq!(left, ["done", "done", "done", "done"]);
+    assert_eq!(unfound(&db).await, 0);
+}
+
+// Property: a locator whose rebuild fails each time (its table is not there) does not hold back the next one, which the
+// same run rebuilds, nor the marked day of a third one, which `marked_days` closes; its own mark stays. It is tried
+// again an hour later, not before, also when another process holds the lock of the next one, as `bigbrotr rebuild tags`
+// does. Source of truth: docs/spec/code.md#maintain-jobs, the rows of `job` and `marked_day` read here.
+#[tokio::test]
+async fn a_failing_locator_stops_no_other() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    Box::pin(import(&db, [block(&synthetic_at(5, JANUARY))])).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (_, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
+
+    lose_id_index(&db).await;
+    let rename = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    rename("RENAME TABLE id_index TO id_index_away").await;
+    queue(&db, Locator::IdIndex).await;
+    queue(&db, Locator::Tags).await;
+    let (started, after) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["locators"]);
+    assert_eq!(rebuilds(&db, Locator::Tags).await, ["done"]);
+    assert_eq!(rebuilds(&db, Locator::IdIndex).await, ["running"]);
+
+    // The tick that took the result is `after` less one tick.
+    let again = after - TICK_MS + HOUR_MS;
+    let early = with_go_ahead(&db, step(&mut m, again - TICK_MS)).await;
+    assert_ne!(early, Some("locators"));
+    queue(&db, Locator::Tags).await;
+    let person = m.jobs.with.session().await.unwrap();
+    assert!(person.try_lock("rebuild:tags").await.unwrap());
+    let started = with_go_ahead(&db, step(&mut m, again)).await;
+    assert_eq!(started, Some("locators"));
+    assert_eq!(rebuilds(&db, Locator::Tags).await, ["done", "queued"]);
+    let both = [Locator::ByTime, Locator::IdIndex];
+    for tbl in both {
+        mark(&db, tbl).await;
+    }
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + TICK_MS)).await;
+    assert!(started.contains(&"marked_days"), "{started:?}");
+    // Many times the minute after a lock that is taken, and before the hour after a failure.
+    let (later, _) = with_go_ahead(&db, until_idle(&mut m, again + HOUR_MS / 2)).await;
+    for names in [started, later] {
+        assert!(!names.contains(&"locators"), "{names:?}");
+    }
+    assert_eq!(marked(&db).await, [Locator::IdIndex]);
+
+    person.unlock("rebuild:tags").await.unwrap();
+    rename("RENAME TABLE id_index_away TO id_index").await;
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, again + 2 * HOUR_MS)).await;
+    let whole = started.iter().filter(|n| **n == "locators").count();
+    assert_eq!(whole, 2, "{started:?}");
+    assert_eq!(unfound(&db).await, 0);
+    assert_eq!(marked(&db).await, []);
+}
+
+// maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
+// gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
+// the chain marks the day again and again, the compaction and the scrub of the day still run. Source of truth:
+// docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
+// `id_index`.
+#[tokio::test]
+async fn marked_days_close() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 5).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (_, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
+
+    lose_id_index(&db).await;
+    let both = [Locator::IdIndex, Locator::Tags];
+    for tbl in both {
+        mark(&db, tbl).await;
+    }
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (started, now) = until_idle(&mut m, now).await;
+    assert!(started.is_empty(), "{started:?}");
+    assert_eq!(marked(&db).await, both);
+    queue(&db, Locator::ByTime).await;
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["marked_days", "locators"]);
+    assert_eq!(marked(&db).await, []);
+    assert_eq!(unfound(&db).await, 0);
+
+    let mut now = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let started = with_go_ahead(&db, async {
+        let mut names = Vec::new();
+        while names.last() != Some(&"scrub") {
+            mark(&db, Locator::ByTime).await;
+            names.push(step(&mut m, now).await.unwrap());
+            now += TICK_MS;
+        }
+        names
+    });
+    assert_eq!(
+        started.await,
+        [
+            "relay_map",
+            "day_checks",
+            "marked_days",
+            "compaction",
+            "scrub"
+        ]
+    );
 }
 
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
@@ -717,7 +1102,8 @@ async fn two_maintains_run_one_heavy_job() {
 
 // Property: the time from which a job is due, on both sides of each edge. Source of truth: the table of
 // docs/spec/code.md#maintain-jobs: 03:00 UTC for a daily job; from 00:15 UTC, then every 5 min, for the checks of the
-// closed days; a job that never ran or missed its day is due at once; a run that is not done, at the time that it gave;
+// closed days; at once for a job that waits for work; a job that never ran or missed its day is due at once; a run that
+// is not done, at the time that it gave;
 // a run more than an hour later than the clock, made while the clock was ahead, counts as none.
 #[test]
 fn due_times() {
@@ -752,6 +1138,8 @@ fn due_times() {
         (Every::Checks, ran(minute(15)), minute(16), minute(20)),
         (Every::Checks, ran(minute(-2)), minute(4), minute(15)),
         (Every::Checks, ran(minute(1438)), minute(1439), minute(1443)),
+        (Every::Needed, None, minute(14), minute(14)),
+        (Every::Needed, ran(minute(14)), minute(14), minute(14)),
         (
             Every::Day,
             ran(minute(365 * 1440)),
@@ -775,7 +1163,7 @@ fn due_times() {
     ] {
         assert_eq!(due(every, last, now), expected, "{every:?} {last:?} {now}");
     }
-    for every in [Every::Day, Every::Checks] {
+    for every in [Every::Day, Every::Checks, Every::Needed] {
         let last = Some(Last {
             started_ms: minute(1),
             again_at_ms: Some(minute(7)),
