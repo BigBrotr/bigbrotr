@@ -2454,7 +2454,7 @@ How: the facet `cited` holds the references of each new event, so the step reads
 
 Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one; the day job in slices and a rebuild), `cited::one_key_cannot_lead`.
 
-Question: q-127. Needs: `lean` or `full` for the six kinds.
+Question: q-127. Needs: `lean` or `full` for the six kinds. Measured on one insert day of the test corpus (1,143,478 events; own engine, 26.8.73, 4 threads, 4 rounds, a loaded host): the facet costs the copy of the bodies 0.5 CPU s on 3.9, and `day_new` 4 MiB on 139; the two statements 0.4 and 0.7 CPU s, at most 60 MiB; 6,000 rows, 167 KiB.
 
 Release: v0.8
 
