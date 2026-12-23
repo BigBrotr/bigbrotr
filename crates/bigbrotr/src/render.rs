@@ -24,6 +24,7 @@ pub(crate) mod inert;
 pub(crate) mod mark;
 pub(crate) mod migrate;
 pub(crate) mod plan;
+pub(crate) mod query;
 pub(crate) mod relay;
 pub(crate) mod screen;
 pub(crate) mod sql;

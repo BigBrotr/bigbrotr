@@ -9,7 +9,7 @@ pub(crate) use bigbrotr_core::doc::thousands;
 use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
-use super::inert::{LINE_CHARS, inert_cut, inert_line};
+use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use super::screen::{WIDTH, cut, places, width, words};
 use crate::cli::Style;
 use crate::config::GB;
@@ -524,7 +524,8 @@ impl Listing {
     /// The way to the next page, on a terminal: the last line of a page that is not the last one.
     pub(crate) fn next(&self, s: &mut String, style: &Style, next: Option<&String>) {
         if let (true, false, Some(cursor)) = (style.tty, self.all, next) {
-            let _ = writeln!(s, "next: --cursor {}", inert_cut(cursor, LINE_CHARS));
+            // Whole, however long: a part of a cursor is none.
+            let _ = writeln!(s, "next: --cursor {}", inert(cursor));
         }
     }
 }

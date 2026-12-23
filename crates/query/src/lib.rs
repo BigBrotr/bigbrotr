@@ -40,7 +40,7 @@ pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
-pub use filter::{Filter, Order};
+pub use filter::{EventSort, Filter};
 pub use plan::Plan;
 
 use filter::invalid;
@@ -64,7 +64,6 @@ impl Budget {
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Store,
-    reader: clickhouse::Client,
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
@@ -77,22 +76,19 @@ pub struct Query {
 }
 
 impl Query {
-    /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
-    /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
+    /// `store` runs the key reads of `store::lookup`, and its client the other paths: one user, in one database.
     /// `coordination` says which locators are complete and where the walk by arrival ends; `collect` says which relays
     /// the installation collects, `kinds` which kinds it never stores; `source` names it.
     pub async fn new(
         store: Store,
-        reader: clickhouse::Client,
         coordination: Coordination,
         collect: Collect,
         kinds: KindPolicy,
         source: Source,
     ) -> Result<Query, ReadError> {
-        let target = Target::of(&reader).await?;
+        let target = Target::of(store.clickhouse()).await?;
         Ok(Query {
             store,
-            reader,
             target,
             collect,
             kinds,
@@ -103,7 +99,8 @@ impl Query {
 
     /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
     /// (docs/spec/api.md#res-events), refused with `422 query-too-broad` when its estimate is over `budget`. A page by
-    /// arrival with `items` always has a `next` (docs/spec/api.md#arrival).
+    /// arrival with `items` always has a `next` (docs/spec/api.md#arrival). A page of a filter with `ids` or `coordinates`
+    /// says which of them are `not_found`.
     pub async fn events(
         &self,
         f: &Filter,
@@ -115,6 +112,7 @@ impl Query {
             format: EventsFormat::V1,
             items: None,
             skipped_kinds: self.skipped(f),
+            not_found: None,
             missing: Missing::default(),
             page: Page {
                 next: None,
@@ -127,22 +125,23 @@ impl Query {
             return Ok(doc);
         }
         let reads = walk::Reads::new(self, plan, budget);
-        let (items, next) = match plan {
+        let page = match plan {
             Plan::Arrival => reads.by_arrival(f, page).await?,
             _ => reads.by_created_at(f, page).await?,
         };
-        doc.missing = self.unknown_marks(&items);
-        doc.items = Some(items);
-        doc.page.next = next.map(|key| Cursor::after(f, key).to_string());
+        doc.not_found = page.not_found;
+        doc.missing = self.unknown_marks(&page.items);
+        doc.items = Some(page.items);
+        doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
         Ok(doc)
     }
 
     /// The exact count of the distinct events of `f` (docs/spec/api.md#counts), by the path of `events`; refused with
-    /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `order` and `limit` say
+    /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `sort` and `limit` say
     /// nothing here.
     pub async fn count(&self, f: &Filter, budget: Budget) -> Result<CountDoc, ReadError> {
         let f = &Filter {
-            order: Order::Created,
+            sort: EventSort::CreatedAt,
             ..f.clone()
         };
         let (plan, _) = self.admit(f, None, budget)?;
@@ -214,7 +213,8 @@ impl Query {
         // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
         let seconds = left.as_secs_f64().ceil().max(1.0);
         let query = self
-            .reader
+            .store
+            .clickhouse()
             .query(&self.target.statement(sql))
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")

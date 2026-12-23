@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_query::ReadError;
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,18 @@ pub(crate) enum Class {
     Check,
     /// The object does not exist, and the index that says so is complete.
     NotFound,
+}
+
+impl Class {
+    /// The class of the exit code that another crate gives its error.
+    fn of(exit: u8) -> Class {
+        match exit {
+            2 => Class::Usage,
+            3 => Class::Check,
+            4 => Class::NotFound,
+            _ => Class::Runtime,
+        }
+    }
 }
 
 /// A failed command: the problem it prints and its class.
@@ -92,15 +105,21 @@ impl Failure {
 
     /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
-        let class = match crate::store_exit(e) {
-            2 => Class::Usage,
-            3 => Class::Check,
-            4 => Class::NotFound,
-            _ => Class::Runtime,
+        Failure {
+            class: Class::of(crate::store_exit(e)),
+            problem: Box::new(crate::store_problem(e)),
+        }
+    }
+
+    /// An error of the query core: its problem, and the class of its exit code.
+    pub(crate) fn read(e: &ReadError) -> Failure {
+        let class = match e {
+            ReadError::Store(e) => return Failure::store(e),
+            e => Class::of(e.exit_code()),
         };
         Failure {
             class,
-            problem: Box::new(crate::store_problem(e)),
+            problem: Box::new(e.problem()),
         }
     }
 

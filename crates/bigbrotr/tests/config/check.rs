@@ -315,11 +315,8 @@ fn pace_gaps_match_spec() {
                 ms(written)
             ),
         );
-        let checked = crate::config::check(
-            &path,
-            crate::date::Date::today(),
-            Some(Ok(fixture(3_000_000))),
-        );
+        let checked =
+            crate::config::check(&path, crate::date::today(), Some(Ok(fixture(3_000_000))));
         let (_, derived) = checked.valid.unwrap();
         assert_eq!(
             (derived.collect_gap, derived.census_gap),

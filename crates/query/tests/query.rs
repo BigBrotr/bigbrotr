@@ -43,8 +43,8 @@ fn text<T: Serialize>(doc: &T) -> String {
     serde_json::to_string(doc).unwrap()
 }
 
-fn second(ms: i64) -> Option<u64> {
-    Some(u64::try_from(ms / 1000).unwrap())
+fn at(ms: i64) -> Option<u64> {
+    Some(u64::try_from(ms).unwrap())
 }
 
 /// The status, the type, the detail and the exit code of a refusal.
@@ -201,7 +201,7 @@ async fn relay_doors_equal_lookup() {
     }
     assert_eq!(matching, [2, 1, 0, 1, 3, 3, 3, 3, 6, 6, 6, 6]);
 
-    let (since, until) = (second(now - 3 * HOUR - MIN), second(now - 2 * HOUR + MIN));
+    let (since, until) = (at(now - 3 * HOUR - MIN), at(now - 2 * HOUR + MIN));
     let checks = [
         (CheckFilter::default(), 8),
         (
@@ -214,14 +214,14 @@ async fn relay_doors_equal_lookup() {
         (
             CheckFilter {
                 kind: Some(CheckType::Read),
-                since,
-                until,
+                since_ms: since,
+                until_ms: until,
             },
             2,
         ),
         (
             CheckFilter {
-                since: second(now + DAY),
+                since_ms: at(now + DAY),
                 ..CheckFilter::default()
             },
             0,
@@ -258,8 +258,8 @@ async fn relay_doors_equal_lookup() {
         ),
         (
             SessionFilter {
-                since,
-                until,
+                since_ms: since,
+                until_ms: until,
                 ..SessionFilter::default()
             },
             2,
@@ -406,7 +406,7 @@ async fn relay_pages_walk() {
     assert_eq!(seen, written);
 
     let last = CheckFilter {
-        until: second(newest - 368 * MIN),
+        until_ms: at(newest - 368 * MIN),
         ..CheckFilter::default()
     };
     let page = q.checks(&k, &last, 499, None, ANSWER).await.unwrap();

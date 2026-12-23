@@ -16,22 +16,23 @@ use super::{Door, LookupError, Reads, cursor};
 use crate::census_reads::word;
 use crate::{Store, ch_error};
 
-/// The filters of `-/checks`: the check type, and `since` and `until` on `at` in Unix seconds, both included.
+/// The filters of `-/checks`: the check type, and the window of `at` in Unix milliseconds, both ends
+/// included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckFilter {
     pub kind: Option<CheckType>,
-    pub since: Option<u64>,
-    pub until: Option<u64>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
 }
 
-/// The filters of `-/sessions`: the method, the status, and `since` and `until` on `started` in Unix seconds, both
+/// The filters of `-/sessions`: the method, the status, and the window of `started` in Unix milliseconds, both ends
 /// included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFilter {
     pub method: Option<Method>,
     pub status: Option<Status>,
-    pub since: Option<u64>,
-    pub until: Option<u64>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
 }
 
 /// The relay of a page, and the hash that binds its cursors to the relay and the filter.
@@ -47,36 +48,23 @@ async fn subject(
     Ok((r, cursor::hash(&fields)))
 }
 
-/// `since` and `until` in seconds as a condition on a column of milliseconds.
-fn window(column: &str, since: Option<u64>, until: Option<u64>) -> String {
-    let mut out = String::new();
-    if let Some(s) = since {
-        out.push_str(&format!(
-            " AND {column} >= fromUnixTimestamp64Milli({})",
-            millis(s)
-        ));
-    }
-    if let Some(u) = until {
-        // the whole second `until` is included
-        out.push_str(&format!(
-            " AND {column} < fromUnixTimestamp64Milli({})",
-            millis(u.saturating_add(1))
-        ));
-    }
-    out
+/// The window as a condition on a column of milliseconds. A bound past `i64::MAX` is held to it: ClickHouse reads a
+/// larger literal as a negative time, and up to it holds the time at 9999-12-31.
+fn window(column: &str, since_ms: Option<u64>, until_ms: Option<u64>) -> String {
+    let bound = |op: &str, at: Option<u64>| {
+        at.map_or_else(String::new, |at| {
+            let at = i64::try_from(at).unwrap_or(i64::MAX);
+            format!(" AND {column} {op} fromUnixTimestamp64Milli({at})")
+        })
+    };
+    bound(">=", since_ms) + &bound("<=", until_ms)
 }
 
-/// Seconds as milliseconds, held to `i64::MAX`: ClickHouse reads a larger literal as a
-/// negative time, and up to `i64::MAX` it holds the time at 9999-12-31.
-fn millis(s: u64) -> i64 {
-    i64::try_from(s).unwrap_or(i64::MAX).saturating_mul(1000)
-}
-
-fn window_fields(f: &mut cursor::Fields, since: Option<u64>, until: Option<u64>) {
-    if let Some(s) = since {
+fn window_fields(f: &mut cursor::Fields, since_ms: Option<u64>, until_ms: Option<u64>) {
+    if let Some(s) = since_ms {
         f.insert("since", s.into());
     }
-    if let Some(u) = until {
+    if let Some(u) = until_ms {
         f.insert("until", u.into());
     }
 }
@@ -98,7 +86,7 @@ pub(super) async fn checks(
     if let Some(k) = filter.kind {
         fields.insert("type", serde_word(&k).into());
     }
-    window_fields(&mut fields, filter.since, filter.until);
+    window_fields(&mut fields, filter.since_ms, filter.until_ms);
     let (r, hash) = subject(door.store, url, fields).await?;
     let after: Option<CheckKey> = after
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
@@ -123,7 +111,7 @@ pub(super) async fn checks(
             "SELECT {LINE} FROM checks \
              WHERE host = ? AND (relay = ? OR relay = 0){kind}{}{after_sql} \
              ORDER BY at DESC, toString(type), method, monitor LIMIT ?",
-            window("at", filter.since, filter.until)
+            window("at", filter.since_ms, filter.until_ms)
         ))
         .bind(r.host.0)
         .bind(r.id);
@@ -193,13 +181,13 @@ pub(super) async fn sessions(
     if let Some(s) = filter.status {
         fields.insert("status", serde_word(&s).into());
     }
-    window_fields(&mut fields, filter.since, filter.until);
+    window_fields(&mut fields, filter.since_ms, filter.until_ms);
     let (r, hash) = subject(door.store, url, fields).await?;
     let after: Option<(i64, u64)> = after
         .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
         .transpose()?;
     let reads = Reads::of(door).await?;
-    let mut cond = window("started", filter.since, filter.until);
+    let mut cond = window("started", filter.since_ms, filter.until_ms);
     if let Some(m) = filter.method {
         cond.push_str(&format!(" AND method = '{}'", m.as_str()));
     }

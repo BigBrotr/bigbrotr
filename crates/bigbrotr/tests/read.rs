@@ -11,6 +11,8 @@ mod common;
 mod event;
 #[path = "read/pages.rs"]
 mod pages;
+#[path = "read/query.rs"]
+mod query;
 #[path = "common/record.rs"]
 mod record;
 #[path = "read/relay.rs"]

@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 
 fn filter(json: serde_json::Value) -> Filter {
-    match Filter::parse(json.to_string().as_bytes()) {
+    match Filter::parse(json.to_string().as_bytes(), 0) {
         Ok(f) => f,
         Err(e) => panic!("{json} gave {e:?}"),
     }
@@ -56,7 +56,7 @@ fn bound_to_filter() {
         json!({ "kinds": [1], "#t": ["nostr"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#t": ["nostr", "x"], "limit": 20, "since": 10 }),
         json!({ "kinds": [1, 7], "#r": ["nostr"], "limit": 20, "since": 10 }),
-        json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "order": "arrival" }),
+        json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "sort": "arrived_ms" }),
         json!({ "kinds": [1, 7], "#t": ["nostr"], "limit": 20, "since": 10, "until": 99 }),
     ] {
         assert!(

@@ -1157,6 +1157,14 @@ fn v04_tree() {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
     }
+    reads_its_arguments(
+        &"query --ids HEX --coordinates 30023:HEX:a --authors HEX --kinds 1,6 --kinds 7 --tag t=nostr --tag e= \
+          --since 30d --until 24h --relay wss://relay.example.com --sort created_at --limit 4"
+            .replace("HEX", hex)
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+    );
+    reads_its_arguments(&["query", "--month", "2026-11", "--count"]);
 
     for line in [
         "author",
@@ -1193,6 +1201,9 @@ fn v04_tree() {
         "stats relay wss://relay.example.com --limit 3",
         "rank",
         "query",
+        "query --limit 2",
+        "query --month 2026-11 --since 2026-11-01",
+        "query --tag nostr",
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }

@@ -20,7 +20,7 @@ pub const MAX_BYTES: usize = 512;
 const MAX_CHARS: usize = (MAX_BYTES * 4).div_ceil(3);
 
 /// The position of a page in its order: the sort key of the last item given (`created_at`, or the insert epoch with
-/// `order=arrival`) and its id.
+/// `sort=arrived_ms`) and its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
     pub(crate) at: u64,

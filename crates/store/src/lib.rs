@@ -449,7 +449,9 @@ impl Store {
             .await
     }
 
-    pub(crate) fn clickhouse(&self) -> &clickhouse::Client {
+    /// The client of this store, its user in its database: for the paths of the query core, which hold their own SQL.
+    /// The crates that may use it are those that may depend on an engine client (docs/spec/code.md#interfaces).
+    pub fn clickhouse(&self) -> &clickhouse::Client {
         &self.ch
     }
 

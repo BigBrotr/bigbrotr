@@ -701,7 +701,7 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
-        ("events", vec!["arrived_ms"]),
+        ("events", vec!["arrived_ms", "not_found"]),
         ("count", vec!["complete_to", "cut"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),

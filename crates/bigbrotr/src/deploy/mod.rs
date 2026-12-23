@@ -41,7 +41,7 @@ enum ConfigEnvFormat {
 
 fn checked(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
-    crate::config::check(file, crate::date::Date::today(), seeds)
+    crate::config::check(file, crate::date::today(), seeds)
 }
 
 /// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.

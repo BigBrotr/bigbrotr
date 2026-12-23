@@ -173,7 +173,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #702: the documents of the query core.
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),
-        Command::Query(args) => ended(read::query(&args), out),
+        Command::Query(args) => read::query(&args, global, out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         // #638: upgrade.
@@ -193,7 +193,7 @@ fn config_check(
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::Date::today(), seeds);
+    let mut checked = config::check(path, date::today(), seeds);
     let (setup, secret_files) = config::setup_gaps(env);
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
@@ -298,7 +298,7 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    let checked = config::check(&global.config, date::today(), seeds);
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),
@@ -315,7 +315,7 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
         return None;
     }
     let path = &global.config;
-    let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
+    let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
             return start.config.memory.map(|memory| Machine {
                 clickhouse_share: config::Split::of(memory).clickhouse,
@@ -460,7 +460,7 @@ fn checked_file(
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
     let seeds = config::seeds::Seeds::load();
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    let checked = config::check(&global.config, date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
         None => Err(Failure::config(

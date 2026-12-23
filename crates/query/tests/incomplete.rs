@@ -132,11 +132,11 @@ fn list(id: &str) -> String {
     format!(r#"{{"ids": ["{id}"]}}"#)
 }
 
-/// The filters whose page reads only the record and `by_arrival`, which no rebuild empties, each with the locator that
-/// its count walks and the condition of its events. A count has no order: that of a filter by arrival takes the path of
+/// The filters whose page misses nothing while a locator is rebuilt: it reads the record and `by_arrival`, which no
+/// rebuild empties, and looks up in `id_index` whether the asked id is stored. Each has the locator that its count walks and the condition of its events. A count has no order: that of a filter by arrival takes the path of
 /// a page by `created_at`.
 fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
-    let profile = format!(r#""addresses": ["0:{A1}:"]"#);
+    let profile = format!(r#""coordinates": ["0:{A1}:"]"#);
     [
         (
             None,
@@ -146,27 +146,27 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
         (None, profile.clone(), "kind = 0"),
         (
             None,
-            format!(r#"{profile}, "order": "arrival""#),
+            format!(r#"{profile}, "sort": "arrived_ms""#),
             "kind = 0",
         ),
         (
             Some(Locator::ByTime),
-            r#""order": "arrival""#.to_owned(),
+            r#""sort": "arrived_ms""#.to_owned(),
             "1",
         ),
         (
             Some(Locator::Tags),
-            r##""#t": ["nostr"], "order": "arrival""##.to_owned(),
+            r##""#t": ["nostr"], "sort": "arrived_ms""##.to_owned(),
             "1",
         ),
         (
             Some(Locator::IdIndex),
-            format!(r#""relay": "{RELAY}", "order": "arrival""#),
+            format!(r#""relay": "{RELAY}", "sort": "arrived_ms""#),
             "1",
         ),
         (
             Some(Locator::IdIndex),
-            format!(r#""ids": ["{new}"], "order": "arrival""#),
+            format!(r#""ids": ["{new}"], "sort": "arrived_ms""#),
             &format!("id = unhex('{new}')"),
         ),
     ]
@@ -250,7 +250,7 @@ async fn stopped_rebuild_is_not_absent() {
 
 // Property: with the rebuild of every locator stopped behind its first month, a page by arrival, with any field, a page
 // by address and one of the kinds of an author give all their events. The count of a filter by arrival is `503
-// index-incomplete` of the locator that it walks. Source of truth: a direct query over `events`, and
+// index-incomplete` of the locator that it walks, and so is a page by arrival that misses an asked id. Source of truth: a direct query over `events`, and
 // docs/spec/api.md#counts (a count takes the path by `created_at`).
 #[tokio::test]
 async fn arrival_needs_no_rebuilt_locator() {
@@ -267,6 +267,9 @@ async fn arrival_needs_no_rebuilt_locator() {
         let want = of.map_or(Ok(n), |of| Err((of.as_str().to_owned(), Vec::new())));
         assert_eq!(count(&q, &json).await, want, "count of {json}");
     }
+    let gone = format!(r#"{{"ids": ["{new}", "{MISSING}"], "sort": "arrived_ms"}}"#);
+    let gap = (Locator::IdIndex.as_str().to_owned(), Vec::new());
+    assert_eq!(page(&q, &gone).await, Err(gap));
 }
 
 /// The looks at a locator since the last call.
@@ -349,8 +352,17 @@ async fn rebuild_during_a_request() {
         }
         for (_, json, _) in whole_pages(new) {
             let got = page(&q, &json).await.map(|_| ());
-            assert_eq!((got, looks(&db).await), (Ok(()), 0), "{state}: {json}");
+            let n = i64::from(json.contains("ids"));
+            assert_eq!((got, looks(&db).await), (Ok(()), n), "{state}: {json}");
         }
+        let gone = format!(r#"{{"ids": ["{MISSING}"], "sort": "arrived_ms"}}"#);
+        let got = page(&q, &gone).await.map(|_| ());
+        let want = if is_rebuilt {
+            Err((Locator::IdIndex.as_str().to_owned(), Vec::new()))
+        } else {
+            Ok(())
+        };
+        assert_eq!((got, looks(&db).await), (want, 2), "{state}: {gone}");
         let hit = q.event(&id(new), None, ANSWER).await.unwrap();
         assert_eq!(hit.references.is_none(), is_rebuilt, "{state}");
         assert_eq!(looks(&db).await, 3, "a hit");

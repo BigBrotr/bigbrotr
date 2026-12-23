@@ -24,7 +24,7 @@ mod reference;
 
 pub(crate) use args::{
     EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
-    RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
+    RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
@@ -434,7 +434,8 @@ impl Out {
     }
 
     /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
-    /// null, each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
+    /// null or the cursor of the request again, the end of the data of a walk by arrival (docs/spec/api.md#arrival),
+    /// each printed as it is read, so the memory holds one page. A page that fails ends the walk with its
     /// problem after the pages before it.
     pub(crate) async fn pages<D: Serialize>(
         &self,
@@ -447,7 +448,10 @@ impl Out {
         let mut cursor = page.cursor.clone();
         loop {
             let doc = read(cursor.as_deref()).await?;
-            cursor = next(&doc).filter(|_| page.all).cloned();
+            let asked = cursor.take();
+            cursor = next(&doc)
+                .filter(|next| page.all && asked.as_ref() != Some(*next))
+                .cloned();
             listing.more = cursor.is_some();
             let text = if self.json {
                 json_line(&doc).map_err(|e| {

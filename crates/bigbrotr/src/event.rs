@@ -6,11 +6,12 @@
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{EventDoc, SightingsDoc, Sought, Stored};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, LookupError, Word};
 use serde::Serialize;
 
-use crate::cli::{EventArgs, Failure, Out, Time, json_line};
+use crate::cli::{EventArgs, Failure, Out, json_line};
 use crate::render;
 
 /// The relays of the text: the default page of the API (docs/spec/api.md#conventions).
@@ -71,7 +72,7 @@ pub(crate) async fn absent(
     now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<SightingsDoc, Failure> {
-    let at_ms = args.at.map(instant);
+    let at_ms = args.at.map(|t| instant(t, now_ms));
     let limit = args.page.rows();
     lookup::sightings(store, id, at_ms, now_ms, Word::Absent, limit, cursor)
         .await
@@ -85,10 +86,10 @@ pub(crate) async fn read(
     args: &EventArgs,
     now_ms: i64,
 ) -> Result<Read, Failure> {
-    let at_ms = args.at.map(instant);
+    let at_ms = args.at.map(|t| instant(t, now_ms));
     let found = match (args.scan, input) {
         (true, Input::Event(id) | Input::Hex(id)) => {
-            let since = args.since.map_or(0, |t| since_s(t, now_ms));
+            let since = args.since.map_or(0, |t| t.resolve(Axis::CreatedAt, now_ms));
             lookup::event_scan(store, id, since, at_ms, now_ms).await
         }
         (true, _) => {
@@ -173,24 +174,9 @@ fn empty_page(doc: &EventDoc) -> SightingsDoc {
     }
 }
 
-/// An instant of `--at` in ms: a day or a month from its first millisecond.
-fn instant(t: Time) -> i64 {
-    match t {
-        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
-        Time::Instant { ms } => ms,
-        Time::Back { hours } => crate::date::now_ms() - i64::from(hours) * 3_600_000,
-    }
-}
-
-/// The oldest `created_at` of `--since`, in seconds: a day or a month from its first second, a duration back from
-/// `now_ms`; never before 1970.
-fn since_s(t: Time, now_ms: i64) -> u64 {
-    let ms = match t {
-        Time::Day(d) | Time::Month(d) => d.days() * 86_400_000,
-        Time::Instant { ms } => ms,
-        Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
-    };
-    u64::try_from(ms.div_euclid(1000)).unwrap_or(0)
+/// The instant of `--at` in the form of the lookups.
+fn instant(t: Time, now_ms: i64) -> i64 {
+    i64::try_from(t.resolve(Axis::Clock, now_ms)).unwrap_or(i64::MAX)
 }
 
 /// The 32 bytes of a lower-case hex id of a document.

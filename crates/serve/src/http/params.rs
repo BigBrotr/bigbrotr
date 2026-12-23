@@ -1,14 +1,14 @@
-//! The parameters of a request (docs/spec/api.md#query-encoding). A filter has one parser, `query::Filter::parse`: the
-//! parameters of a `GET` become the JSON object that a `POST` sends as its body, so both ask the same question.
+//! The parameters of a request (docs/spec/api.md#query-encoding). A filter has one parser, that of the
+//! query core: `Filter::of_parameters` for a `GET`, `Filter::parse` for the JSON body of a `POST`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, Request};
 use axum::http::{Method, StatusCode, header};
 use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::unix_ms;
 use bigbrotr_query::{Cursor, Filter, ReadError};
-use serde_json::Value;
 
 use super::problem::Problem;
 
@@ -40,13 +40,14 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
             [text] => Some(Cursor::parse(text)?),
             _ => return Err(refused("cursor", "given twice").into()),
         };
+        let now_ms = unix_ms(SystemTime::now());
         let filter = if parts.method == Method::POST {
             if let Some((name, _)) = pairs.first() {
                 return Err(refused(name, "a field of the body, not a parameter").into());
             }
-            Filter::parse(&read(&parts.headers, body).await?)?
+            Filter::parse(&read(&parts.headers, body).await?, now_ms)?
         } else {
-            Filter::parse(filter_json(&pairs).as_bytes())?
+            Filter::of_parameters(&pairs, now_ms)?
         };
         Ok(Asked { filter, cursor })
     }
@@ -112,54 +113,15 @@ fn decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The JSON object of the filter that `pairs` ask for. A list parameter given again adds its values; another one given
-/// again is written twice, and `Filter::parse` refuses it as it refuses a repeated key of a body.
-fn filter_json(pairs: &[(String, String)]) -> String {
-    let mut fields: Vec<(&str, Value)> = Vec::new();
-    for (name, value) in pairs {
-        let values: Option<Vec<Value>> = match name.as_str() {
-            "ids" | "authors" => Some(value.split(',').map(Value::from).collect()),
-            "kinds" => Some(value.split(',').map(number).collect()),
-            // Never split: a coordinate and a tag value can hold a comma.
-            "addresses" => Some(vec![Value::from(value.as_str())]),
-            tag if tag.starts_with('#') => Some(vec![Value::from(value.as_str())]),
-            _ => None,
-        };
-        let Some(values) = values else {
-            let value = match name.as_str() {
-                "since" | "until" | "limit" => number(value),
-                _ => Value::from(value.as_str()),
-            };
-            fields.push((name, value));
-            continue;
-        };
-        match fields.iter_mut().find(|(n, _)| *n == name.as_str()) {
-            Some((_, Value::Array(list))) => list.extend(values),
-            _ => fields.push((name, Value::Array(values))),
-        }
-    }
-    let fields: Vec<String> = fields
-        .into_iter()
-        .map(|(name, value)| format!("{}:{value}", Value::from(name)))
-        .collect();
-    format!("{{{}}}", fields.join(","))
-}
-
-/// Decimal digits as a number; any other text as itself, which `Filter::parse` refuses with its reason.
-fn number(text: &str) -> Value {
-    let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    digits
-        .then(|| text.parse::<u64>().ok())
-        .flatten()
-        .map_or_else(|| Value::from(text), Value::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// 2026-12-01T10:00:00Z.
+    const NOW_MS: i64 = 1_796_119_200_000;
+
     fn parsed(query: &str) -> Result<Filter, ReadError> {
-        Filter::parse(filter_json(&pairs(query)?).as_bytes())
+        Filter::of_parameters(&pairs(query)?, NOW_MS)
     }
 
     fn errors(query: &str) -> Vec<(String, String)> {
@@ -198,15 +160,26 @@ mod tests {
                 r##"{"#t":["caffè e \"x\"\\"],"since":5,"until":18446744073709551615}"##.to_owned(),
             ),
             (
-                &format!("addresses=30023:{a}:x,y&addresses=30023:{a}:"),
-                format!(r#"{{"addresses":["30023:{a}:x,y","30023:{a}:"]}}"#),
+                &format!("coordinates=30023:{a}:x,y&coordinates=30023:{a}:"),
+                format!(r#"{{"coordinates":["30023:{a}:x,y","30023:{a}:"]}}"#),
             ),
             (
-                "relay=wss://example.com/a&order=arrival",
-                r#"{"relay":"wss://example.com/a","order":"arrival"}"#.to_owned(),
+                "relay=wss://example.com/a&sort=arrived_ms",
+                r#"{"relay":"wss://example.com/a","sort":"arrived_ms"}"#.to_owned(),
             ),
+            // 2026-11 in the seconds of `date -u -d <time> +%s`
+            (
+                "month=2026-11",
+                r#"{"since":1793491200,"until":1796083199}"#.to_owned(),
+            ),
+            (
+                "since=2026-11-01&until=2026-11-30",
+                r#"{"since":1793491200,"until":1796083199}"#.to_owned(),
+            ),
+            ("since=24h", r#"{"since":1796032800}"#.to_owned()),
         ] {
-            let expected = Filter::parse(json.as_bytes()).unwrap_or_else(|e| panic!("{json}: {e}"));
+            let expected =
+                Filter::parse(json.as_bytes(), NOW_MS).unwrap_or_else(|e| panic!("{json}: {e}"));
             assert_eq!(parsed(query).unwrap(), expected, "{query}");
         }
     }
@@ -218,6 +191,8 @@ mod tests {
     fn refused_parameters() {
         for (query, field) in [
             ("foo=1", "foo"),
+            ("addresses=x", "addresses"),
+            ("order=created", "order"),
             ("limit=1&limit=2", "limit"),
             ("since=1&since=1", "since"),
             ("limit=-1", "limit"),
@@ -225,6 +200,12 @@ mod tests {
             ("limit=%2B5", "limit"),
             ("since=1e3", "since"),
             ("since=99999999999999999999", "since"),
+            ("since=-1", "since"),
+            ("since=", "since"),
+            ("since=2026-11-28T14:03:11%2B02:00", "since"),
+            ("since=now", "since"),
+            ("month=2026-11-28", "month"),
+            ("month=2026-11&until=2026-12", "month"),
             ("kinds=", "kinds"),
             ("kinds=1,,2", "kinds"),
             ("kinds=65536", "kinds"),

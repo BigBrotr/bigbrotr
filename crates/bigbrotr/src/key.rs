@@ -350,7 +350,7 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
 }
 
 fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
-    let today = Date::today();
+    let today = crate::date::today();
     let action = Action {
         title: "key new identity",
         effect: "replaces the identity of this installation",
@@ -396,7 +396,8 @@ fn import(path: &Path, from: &Path, out: &Out) -> Result<u8, Failure> {
     // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
     let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
-    let old = install(path, secret.bytes(), Date::today()).map_err(|e| not_written(path, e))?;
+    let old =
+        install(path, secret.bytes(), crate::date::today()).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,

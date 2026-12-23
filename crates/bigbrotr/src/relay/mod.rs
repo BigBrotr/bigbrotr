@@ -10,6 +10,7 @@ mod tests;
 
 use bigbrotr_core::doc::{self as d, RelayState, Sought};
 use bigbrotr_core::shell_word;
+use bigbrotr_core::time::{Axis, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -36,7 +37,7 @@ use crate::render::inert::inert_line;
 
 /// What `[collect] relays` of the file of `-c` says of the relays: collect runs in every v0.3 installation (a
 /// monitor-only installation comes with v0.5, docs/spec/census.md#scope).
-fn collect(relays: &Relays) -> lookup::Collect {
+pub(crate) fn collect(relays: &Relays) -> lookup::Collect {
     lookup::Collect {
         runs: true,
         relays: match relays {
@@ -245,20 +246,21 @@ pub(crate) async fn shown(
     cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
-    // No check is older than 1970.
-    let second = |ms: i64| u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
     let shown = if args.sessions {
         lookup::sessions(store, url, &SessionFilter::default(), limit, cursor)
             .await
             .map(|p| Shown::Sessions(Box::new(p)))
     } else if args.checks {
+        let [since_ms, until_ms] =
+            [args.since, args.until].map(|t| t.map(|t| t.resolve(Axis::Clock, now_ms)));
+        crate::read::in_order(since_ms, until_ms, ["since", "until"])?;
         let filter = CheckFilter {
             kind: args.check_type.map(|t| match t {
                 CheckType::Open => d::CheckType::Open,
                 CheckType::Read => d::CheckType::Read,
             }),
-            since: args.since.map(|t| second(t.first_ms(now_ms))),
-            until: args.until.map(|t| second(t.last_ms(now_ms))),
+            since_ms,
+            until_ms,
         };
         lookup::checks(store, url, &filter, limit, cursor)
             .await
@@ -368,7 +370,8 @@ pub(crate) fn alias(args: &RelayAliasArgs) -> Result<u8, Failure> {
 /// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.
 pub(crate) fn sync(args: &RelaySyncArgs, out: &Out) -> u8 {
     let (since, until) = args.window().unzip();
-    if let Err(failure) = crate::read::starts_before_end(since, until, ["since", "until"]) {
+    let ends = (since.map(DayOrMonth::first), until.map(DayOrMonth::last));
+    if let Err(failure) = crate::read::in_order(ends.0, ends.1, ["since", "until"]) {
         return failure.print(out);
     }
     match relay_reference(&args.relay, out) {

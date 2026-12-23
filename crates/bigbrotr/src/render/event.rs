@@ -358,7 +358,7 @@ fn delay(ms: i64) -> String {
 }
 
 /// The first line of the content on a terminal, cut at `LINE_CHARS`; ` …` when more follows. A pipe has all of it.
-fn content(text: &str, style: &Style) -> String {
+pub(super) fn content(text: &str, style: &Style) -> String {
     if !style.tty {
         return inert(text);
     }

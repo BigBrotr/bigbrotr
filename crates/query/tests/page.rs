@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_query::Query;
+use bigbrotr_query::{Filter, Query};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, done, filter, ids_of, merge,
     next_of, now, query, query_storing, rebuild, rows, run, too_broad,
@@ -78,7 +78,7 @@ async fn envelope_schema() {
     let id = ids_of(&q.events(&newest, None, ANSWER).await.unwrap())[0].clone();
     for (fields, plan) in [
         (format!(r#""ids": ["{id}"]"#), "id_index"),
-        (format!(r#""addresses": ["30023:{A1}:a"]"#), "address"),
+        (format!(r#""coordinates": ["30023:{A1}:a"]"#), "address"),
         (
             format!(r#""authors": ["{A1}"], "kinds": [1]"#),
             "events_key",
@@ -91,11 +91,14 @@ async fn envelope_schema() {
             r#""relay": "wss://r1.example.com""#.to_owned(),
             "relay_sightings",
         ),
-        (r#""kinds": [1], "order": "arrival""#.to_owned(), "arrival"),
+        (
+            r#""kinds": [1], "sort": "arrived_ms""#.to_owned(),
+            "arrival",
+        ),
         // an empty page
         (r#""kinds": [9999]"#.to_owned(), "by_time"),
         (
-            r#""kinds": [9999], "order": "arrival""#.to_owned(),
+            r#""kinds": [9999], "sort": "arrived_ms""#.to_owned(),
             "arrival",
         ),
     ] {
@@ -114,7 +117,12 @@ async fn envelope_schema() {
                 "plan",
                 "as_of_ms",
             ];
-            assert_eq!(keys(&doc), set(envelope), "{fields}");
+            let mut envelope = set(envelope);
+            if fields.contains("ids") || fields.contains("coordinates") {
+                envelope.insert("not_found");
+                assert_eq!(doc["not_found"], serde_json::json!([]), "{fields}");
+            }
+            assert_eq!(keys(&doc), envelope, "{fields}");
             assert_eq!(doc["format"], "bigbrotr.events/1");
             assert_eq!(doc["plan"], plan, "{fields}");
             assert_eq!(doc["skipped_kinds"], serde_json::json!([]));
@@ -166,10 +174,8 @@ async fn skipped_kinds() {
     // an ephemeral kind is `skip` with no rule
     let kinds = [(Selector::Kind(Kind(4)), Level::Skip)];
     let q = query_storing(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
-    for order in ["created", "arrival"] {
-        let f = filter(&format!(
-            r#"{{"kinds": [1, 4, 20001], "order": "{order}"}}"#
-        ));
+    for sort in ["created_at", "arrived_ms"] {
+        let f = filter(&format!(r#"{{"kinds": [1, 4, 20001], "sort": "{sort}"}}"#));
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(page.skipped_kinds, [4, 20001]);
         assert_eq!((ids_of(&page).len(), page.missing.0.len()), (5, 0));
@@ -179,7 +185,7 @@ async fn skipped_kinds() {
             (Some(5), vec![4, 20001])
         );
 
-        let f = filter(&format!(r#"{{"kinds": [4, 20001], "order": "{order}"}}"#));
+        let f = filter(&format!(r#"{{"kinds": [4, 20001], "sort": "{sort}"}}"#));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, ANSWER).await.unwrap();
         let count = q.count(&f, ANSWER).await.unwrap();
@@ -191,6 +197,99 @@ async fn skipped_kinds() {
         assert_eq!(page.skipped_kinds, [4, 20001]);
         valid("events", &page);
     }
+}
+
+// Property: a page of a filter with `ids` or `coordinates` lists in `not_found` those with no stored event, in the order
+// of the request, and no other: not one that a field of the filter drops, that is on another page, or that arrives later
+// in the walk. An id with the locator prefix of a stored one is not stored, and an address whose only version is from the
+// future has no current one. A `limit` over 500 is refused. Source of truth: docs/spec/api.md#pagination, and the rows
+// written here.
+#[tokio::test]
+async fn not_found_and_limit() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{T0} + number");
+    bodies(&db, "n", 3, ["1", &author, &at, "[]"]).await;
+    bodies(&db, "a", 1, ["30023", &author, &at, "[['d', 'a']]"]).await;
+    // It arrived when it was made: with no sighting its arrival is the end of INS, over a day before T0.
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+             FROM events WHERE kind = 30023"
+        ),
+    )
+    .await;
+    // no arrival is within a day of it
+    let future = format!("{T0} + 400 * 86400");
+    bodies(&db, "f", 1, ["30023", &author, &future, "[['d', 'f']]"]).await;
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    arrive(&db, &format!("{E0} + created_at % 3"), "1").await;
+    let q = query(&db).await;
+    let notes = ids_of(
+        &q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER)
+            .await
+            .unwrap(),
+    );
+    let twin = format!("{}{}", &notes[0][..16], "0".repeat(48));
+    let (unknown, a) = ("ab".repeat(32), &notes[2]);
+    let ids = format!(r#""ids": ["{unknown}", "{}", "{twin}", "{a}"]"#, notes[0]);
+    let of = |d: &str| format!("30023:{A1}:{d}");
+    let coordinates = format!(
+        r#""coordinates": ["{}", "{}", "{}"]"#,
+        of("z"),
+        of("a"),
+        of("f")
+    );
+    let absent = [unknown.clone(), twin.clone()];
+    let both = [&absent[..], &[of("z"), of("f")]].concat();
+    for (fields, want) in [
+        (ids.clone(), &absent[..]),
+        // of the first two notes one is stored; the kind drops it, and it is still stored
+        (format!(r#"{ids}, "kinds": [7]"#), &absent),
+        (format!(r#"{ids}, "limit": 0"#), &absent),
+        (coordinates.clone(), &both[2..]),
+        (format!(r#"{coordinates}, "limit": 0"#), &both[2..]),
+        (format!(r#"{ids}, {coordinates}"#), &both),
+        (format!(r#"{ids}, "sort": "arrived_ms""#), &absent),
+        (
+            format!(r#"{ids}, {coordinates}, "sort": "arrived_ms""#),
+            &both,
+        ),
+    ] {
+        let page = q
+            .events(&filter(&format!("{{{fields}}}")), None, ANSWER)
+            .await;
+        let page = page.unwrap();
+        assert_eq!(page.not_found.as_deref(), Some(want), "{fields}");
+        valid("events", &page);
+    }
+    // each page of a walk says the same
+    for sort in ["created_at", "arrived_ms"] {
+        let f = filter(&format!(r#"{{{ids}, "limit": 1, "sort": "{sort}"}}"#));
+        let (mut after, mut got) = (None, Vec::new());
+        for _ in 0..4 {
+            let page = q.events(&f, after.as_ref(), ANSWER).await.unwrap();
+            assert_eq!(page.not_found.as_deref(), Some(&absent[..]), "{sort}");
+            got.extend(ids_of(&page));
+            after = next_of(&page);
+            if after.is_none() {
+                break;
+            }
+        }
+        got.sort();
+        let mut asked = vec![notes[0].clone(), a.clone()];
+        asked.sort();
+        assert_eq!(got, asked, "{sort}");
+    }
+    let none = q.events(&filter(r#"{"kinds": [1]}"#), None, ANSWER).await;
+    assert_eq!(none.unwrap().not_found, None);
+    let over = Filter::parse(br#"{"limit": 501}"#, 0)
+        .unwrap_err()
+        .problem();
+    assert_eq!((over.status, &*over.errors[0].field), (400, "limit"));
 }
 
 /// The id of the event `n` of `marks_of_items`; that of an even one ends with a zero byte.
@@ -351,13 +450,13 @@ async fn marks_of_items() {
         .iter()
         .map(|(n, .., marks)| (*n, (*marks).to_owned()))
         .collect();
-    for order in ["created", "arrival"] {
-        let f = filter(&format!(r#"{{"order": "{order}"}}"#));
+    for sort in ["created_at", "arrived_ms"] {
+        let f = filter(&format!(r#"{{"sort": "{sort}"}}"#));
         let page = q.events(&f, None, ANSWER).await.unwrap();
-        assert_eq!(marks_of(&page), expected, "{order}");
+        assert_eq!(marks_of(&page), expected, "{sort}");
         // one item at a time: the marks do not depend on the page
         let one = filter(&format!(
-            r#"{{"ids": ["{}"], "order": "{order}", "limit": 1}}"#,
+            r#"{{"ids": ["{}"], "sort": "{sort}", "limit": 1}}"#,
             id(43)
         ));
         let page = q.events(&one, None, ANSWER).await.unwrap();
@@ -397,14 +496,14 @@ async fn marks_not_known() {
                        marks: [(Option<bool>, Option<bool>); 2],
                        missing: &[(&str, MissingWord)]| {
         let missing: Vec<_> = missing.iter().map(|(f, w)| ((*f).to_owned(), *w)).collect();
-        for order in ["created", "arrival"] {
-            let f = filter(&format!(r#"{{"order": "{order}"}}"#));
+        for sort in ["created_at", "arrived_ms"] {
+            let f = filter(&format!(r#"{{"sort": "{sort}"}}"#));
             let page = q.events(&f, None, ANSWER).await.unwrap();
             let mut items = page.items.unwrap();
             items.sort_by_key(|i| std::cmp::Reverse(i.event.created_at));
             let of = |i: &EventItem| (i.marks.deletion_requested, i.marks.vanish_requested);
-            assert_eq!(items.iter().map(of).collect::<Vec<_>>(), marks, "{order}");
-            assert_eq!(page.missing.0, missing, "{order}");
+            assert_eq!(items.iter().map(of).collect::<Vec<_>>(), marks, "{sort}");
+            assert_eq!(page.missing.0, missing, "{sort}");
         }
         let empty = q
             .events(&filter(r#"{"kinds": [9]}"#), None, ANSWER)
@@ -478,7 +577,7 @@ async fn marks_inside_the_budget() {
             .all(|i| i.marks.deletion_requested == Some(i.event.created_at % 2 == 0))
     };
 
-    let f = filter(r#"{"order": "arrival", "limit": 100}"#);
+    let f = filter(r#"{"sort": "arrived_ms", "limit": 100}"#);
     let (mut got, mut after) = (Vec::new(), None);
     loop {
         let reads = Reads::from_now(&db).await;

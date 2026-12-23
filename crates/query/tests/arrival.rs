@@ -131,7 +131,7 @@ async fn fill_rising(db: &TempDb) {
 fn by_arrival(fields: &str, limit: usize) -> Filter {
     let comma = if fields.is_empty() { "" } else { ", " };
     filter(&format!(
-        r#"{{{fields}{comma}"order": "arrival", "limit": {limit}}}"#
+        r#"{{{fields}{comma}"sort": "arrived_ms", "limit": {limit}}}"#
     ))
 }
 
@@ -510,7 +510,7 @@ async fn an_item_for_each_body() {
         }
     }
     // the current version of a coordinate alone, and none of one that is not stored
-    let address = |d: &str| format!(r#""addresses": ["30023:{author}:{d}"]"#);
+    let address = |d: &str| format!(r#""coordinates": ["30023:{author}:{d}"]"#);
     let current = direct(&db, &format!("kind = 30023 AND pubkey = unhex('{author}')")).await;
     let got = walk(&db, &q, &by_arrival(&address(""), 500), None, 1_000_000).await;
     assert_eq!(got.items, [(E0, current[0].clone())]);
@@ -520,7 +520,7 @@ async fn an_item_for_each_body() {
 
 // Property: a request whose addresses do not fit names what makes it pass, and that passes: a client that halves its list
 // at each refusal gets the current version of every address once, each request inside the budget. The same request
-// again, or fewer addresses with the same cursor, does not pass. The longest list that the first request takes is taken
+// again, or fewer coordinates with the same cursor, does not pass. The longest list that the first request takes is taken
 // at every cursor up to the end. A page by `created_at`, a count, and too many ids name what passes in the same way.
 // Only a request that its time ended is worth sending again, and one address or id has no fewer. Source of truth: a
 // direct query over `events` for the newest version of each author, and docs/spec/api.md#errors (`query-too-broad`).
@@ -547,12 +547,12 @@ async fn too_many_addresses() {
         .await
         .unwrap();
     assert_eq!(newest.len(), 40);
-    let addresses = |of: &[(String, String)]| {
+    let coordinates = |of: &[(String, String)]| {
         let of: Vec<String> = of
             .iter()
             .map(|(pk, _)| format!("\"30023:{pk}:\""))
             .collect();
-        format!(r#""addresses": [{}]"#, of.join(", "))
+        format!(r#""coordinates": [{}]"#, of.join(", "))
     };
     let ids = |of: &[(String, String)]| {
         let of: Vec<String> = of.iter().map(|(_, id)| format!("\"{id}\"")).collect();
@@ -562,16 +562,16 @@ async fn too_many_addresses() {
         let of: Vec<String> = of.iter().map(|(_, id)| format!("unhex('{id}')")).collect();
         format!("e.id IN ({})", of.join(", "))
     };
-    let (sql, fewer) = ("use SQL for scans", "fewer addresses");
+    let (sql, fewer) = ("use SQL for scans", "fewer coordinates");
 
-    let all = by_arrival(&addresses(&newest), 500);
+    let all = by_arrival(&coordinates(&newest), 500);
     let whole = q.events(&all, None, ANSWER).await.unwrap();
     let start = moved(&db, &next_of(&whole).unwrap(), E0, &"00".repeat(32)).await;
     for _ in 0..2 {
         let (_, fix) = too_broad(&q.events(&all, None, budget(max)).await.unwrap_err());
         assert_eq!(fix, [fewer, sql]);
         let refused = q.events(&all, Some(&start), budget(max)).await.unwrap_err();
-        let without = "fewer addresses, without the cursor";
+        let without = "fewer coordinates, without the cursor";
         assert_eq!(too_broad(&refused).1, [without, sql]);
     }
     // a list between the half that addresses may take and the whole budget: the answer says why, with the rows of its read
@@ -589,7 +589,7 @@ async fn too_many_addresses() {
         .await
         .unwrap();
     assert!(max / 2 < rows && rows < max, "{rows}");
-    let f = by_arrival(&addresses(&newest[..20]), 500);
+    let f = by_arrival(&coordinates(&newest[..20]), 500);
     let refused = q.events(&f, None, budget(max)).await.unwrap_err();
     assert_eq!(too_broad(&refused).0, Some(rows));
     assert_eq!(
@@ -600,7 +600,7 @@ async fn too_many_addresses() {
             ANSWER.max_time.as_secs()
         )
     );
-    let some = by_arrival(&addresses(&newest[..5]), 500);
+    let some = by_arrival(&coordinates(&newest[..5]), 500);
     let other = q
         .events(&some, Some(&start), budget(max))
         .await
@@ -610,7 +610,7 @@ async fn too_many_addresses() {
     // as the fix says, without the cursor
     let (mut left, mut got) = (vec![&newest[..]], Vec::new());
     while let Some(part) = left.pop() {
-        let f = by_arrival(&addresses(part), 500);
+        let f = by_arrival(&coordinates(part), 500);
         match q.events(&f, None, budget(max)).await {
             Ok(_) => got.extend(walk(&db, &q, &f, None, max).await.items),
             Err(e) => {
@@ -626,7 +626,7 @@ async fn too_many_addresses() {
     let mut longest = 0;
     while q
         .events(
-            &by_arrival(&addresses(&newest[..=longest]), 500),
+            &by_arrival(&coordinates(&newest[..=longest]), 500),
             None,
             budget(max),
         )
@@ -637,7 +637,7 @@ async fn too_many_addresses() {
     }
     assert!((2..40).contains(&longest), "{longest}");
     let part = &newest[..longest];
-    let to_the_end = walk(&db, &q, &by_arrival(&addresses(part), 500), None, max).await;
+    let to_the_end = walk(&db, &q, &by_arrival(&coordinates(part), 500), None, max).await;
     assert_eq!(to_the_end.items, stored(&db, &versions(part)).await);
 
     let late = Budget {
@@ -649,7 +649,7 @@ async fn too_many_addresses() {
 
     // the other paths that look up each value of a list
     type Fields<'f> = &'f dyn Fn(&[(String, String)]) -> String;
-    let paths: [(Fields<'_>, &str); 2] = [(&addresses, fewer), (&ids, "fewer ids")];
+    let paths: [(Fields<'_>, &str); 2] = [(&coordinates, fewer), (&ids, "fewer ids")];
     for (fields, fewer) in paths {
         let f = |of: &[(String, String)]| filter(&format!("{{{}}}", fields(of)));
         let page = q.events(&f(&newest), None, budget(max)).await.unwrap_err();

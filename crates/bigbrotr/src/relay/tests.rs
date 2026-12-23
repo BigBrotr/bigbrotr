@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::time::Time;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::coordination::Coordination;
@@ -365,7 +366,7 @@ async fn text_renders_from_document() {
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
-        at: Some(crate::cli::Time::Instant { ms: now }),
+        at: Some(Time::At(u64::try_from(now).unwrap())),
         raw: false,
         absence: false,
         scan: false,

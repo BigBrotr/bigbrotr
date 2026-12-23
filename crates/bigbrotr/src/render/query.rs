@@ -1,0 +1,201 @@
+//! The text of `query` (docs/spec/cli.md#author-coverage-query): a page of `bigbrotr.events/1`, and `bigbrotr.count/1`.
+//! The content is stranger text: it passes `inert`, one line for an event.
+
+use std::fmt::Write;
+
+use bigbrotr_core::doc::{CountBasis, CountDoc, EventsDoc};
+
+use super::event::content;
+use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, word};
+use crate::cli::Style;
+
+/// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a
+/// filter with ids or coordinates ends with how many of them are not stored: `--json` names them.
+pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> String {
+    let mut s = String::new();
+    let items = doc.items.as_deref().unwrap_or_default();
+    if style.quiet {
+        for item in items {
+            let _ = writeln!(s, "{}", item.event.id);
+        }
+        return s;
+    }
+    let by_arrival = items.iter().any(|i| i.arrived_ms.is_some());
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|i| {
+            let mut row = vec![
+                second(secs_ms(i.event.created_at)),
+                i.event.kind.to_string(),
+                word(&i.level),
+                or_dash(i.event.content.as_deref(), |text| content(text, style)),
+            ];
+            if by_arrival {
+                row.insert(0, or_dash(i.arrived_ms, second));
+            }
+            row
+        })
+        .collect();
+    let header = ["ARRIVED (UTC)", "CREATED (UTC)", "KIND", "LEVEL", "CONTENT"];
+    // A page that found no event has no row to align, so the first page with one prints the header.
+    if !rows.is_empty() {
+        let columns = Columns {
+            header: &header[usize::from(!by_arrival)..],
+            right: &[1 + usize::from(by_arrival)],
+            from: &[],
+            cut: Some(3 + usize::from(by_arrival)),
+        };
+        listing.rows(&mut s, style, &columns, &rows);
+    }
+    if !style.tty || listing.more {
+        return s;
+    }
+    if doc.items.is_none() {
+        let _ = writeln!(
+            s,
+            "{DASH}  no kind of this filter is stored ({})",
+            skipped(&doc.skipped_kinds)
+        );
+    } else if listing.first() {
+        let _ = writeln!(s, "no events");
+    } else if !doc.skipped_kinds.is_empty() {
+        let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
+    }
+    if let Some(absent) = doc.not_found.as_deref().filter(|ids| !ids.is_empty()) {
+        // A coordinate has a `:`, an id is hex.
+        let addresses = absent.iter().filter(|name| name.contains(':')).count();
+        let counts = [
+            (absent.len() - addresses, "ids"),
+            (addresses, "coordinates"),
+        ];
+        let counts: Vec<String> = counts
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+        let _ = writeln!(s, "not found: {}", counts.join(", "));
+    }
+    listing.next(&mut s, style, doc.page.next.as_ref());
+    s
+}
+
+/// The number, and on a terminal what it counts.
+pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
+    let n = or_dash(doc.count, |n| number(style, n));
+    if !style.tty || style.quiet {
+        return format!("{n}\n");
+    }
+    let what = match (doc.count, doc.basis) {
+        (None, _) => format!(
+            "no kind of this filter is stored ({})",
+            skipped(&doc.skipped_kinds)
+        ),
+        (_, CountBasis::DistinctIds) => "events, each id once".to_owned(),
+        (_, CountBasis::Statistics) => "events, from the statistics".to_owned(),
+    };
+    let mut s = format!("{n}  {what}\n");
+    if doc.count.is_some() && !doc.skipped_kinds.is_empty() {
+        let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
+    }
+    s
+}
+
+/// `kind 4, 1059`: the kinds that `[collect.kinds]` stores at `skip`.
+fn skipped(kinds: &[u16]) -> String {
+    let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
+    format!("kind {}", kinds.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use bigbrotr_core::doc::{CountDoc, EventsDoc};
+    use serde_json::json;
+
+    use super::{Listing, count, events};
+    use crate::cli::Style;
+
+    const TTY: Style = Style {
+        tty: true,
+        color: false,
+        quiet: false,
+        width: 80,
+    };
+
+    fn page(items: serde_json::Value, not_found: &[&str], next: Option<&str>) -> EventsDoc {
+        let skipped = if items.is_null() {
+            vec![4, 1059]
+        } else {
+            vec![]
+        };
+        serde_json::from_value(json!({
+            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "not_found": not_found,
+            "missing": {}, "next": next, "plan": "id_index", "as_of_ms": 1_796_812_937_104_i64,
+        }))
+        .unwrap()
+    }
+
+    fn item(id: &str, content: &str) -> serde_json::Value {
+        json!({
+            "event": { "id": id, "pubkey": "ab", "created_at": 1_795_874_591, "kind": 1, "tags": [],
+                       "content": content, "sig": "cd" },
+            "level": "full",
+            "marks": { "deletion_requested": false, "expired": false, "vanish_requested": false, "replaced": false },
+        })
+    }
+
+    // Property: on a terminal a page says what its filter asked for and did not get, and how to go on: the ids and the
+    // coordinates of `not_found` by their number, the kinds that are not stored, the cursor whole; a page with no
+    // event says so. A pipe has the rows alone, and `--quiet` the ids. Source of truth:
+    // docs/spec/cli.md#author-coverage-query (`not found`) and docs/spec/api.md#res-events (null `items`).
+    #[test]
+    fn what_a_page_says() {
+        let show = |doc: &EventsDoc, style: &Style| events(doc, style, &mut Listing::default());
+        let cursor = "x".repeat(300);
+        let doc = page(
+            json!([item("e1", "gm")]),
+            &["00", "01", "30023:ab:a"],
+            Some(&cursor),
+        );
+        let text = show(&doc, &TTY);
+        assert!(text.contains("CREATED (UTC)"), "{text}");
+        assert!(text.contains("2026-11-28 14:03:11"), "{text}");
+        assert!(
+            text.contains("\nnot found: 2 ids, 1 coordinates\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!("next: --cursor {cursor}\n")),
+            "{text}"
+        );
+        let pipe = Style { tty: false, ..TTY };
+        assert_eq!(show(&doc, &pipe), "2026-11-28 14:03:11\t1\tfull\tgm\n");
+        let quiet = Style {
+            quiet: true,
+            ..pipe
+        };
+        assert_eq!(show(&doc, &quiet), "e1\n");
+
+        assert_eq!(show(&page(json!([]), &[], None), &TTY), "no events\n");
+        let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
+        assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
+    }
+
+    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip` there is no number,
+    // and never 0. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
+    #[test]
+    fn a_count_that_cannot_be_said() {
+        let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
+            serde_json::from_value(json!({
+                "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
+                "missing": {}, "plan": "by_time", "as_of_ms": 1,
+            }))
+            .unwrap()
+        };
+        let pipe = Style { tty: false, ..TTY };
+        assert_eq!(count(&doc(Some(12_345), &[]), &pipe), "12345\n");
+        assert_eq!(count(&doc(None, &[4]), &pipe), "—\n");
+        let some = count(&doc(Some(12), &[4]), &TTY);
+        assert_eq!(some, "12  events, each id once\nnot stored: kind 4\n");
+        assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+    }
+}

@@ -35,8 +35,8 @@ fn ids(set: &[u32]) -> Vec<RelayId> {
     set.iter().copied().map(RelayId).collect()
 }
 
-/// The last second whose milliseconds fit in an i64: `i64::MAX / 1000`.
-const FAR_S: u64 = 9_223_372_036_854_775;
+/// `i64::MAX`, the last millisecond of a literal that ClickHouse reads as a time after 1970.
+const FAR_MS: u64 = 9_223_372_036_854_775_807;
 
 // Property: `twin` of wss://h is ws://h while ws://h is a relay of the registry that is not an alias; `twin` of
 // wss://a is null when ws://a is an alias of it, and ws://a is then in `aliases` beside every other address that the
@@ -2048,8 +2048,8 @@ async fn checks_page() {
         [t1, t2, t3]
     );
     let window = CheckFilter {
-        since: Some(u64::try_from(t2 / 1000).unwrap()),
-        until: Some(u64::try_from(t1 / 1000).unwrap()),
+        since_ms: Some(u64::try_from(t2).unwrap()),
+        until_ms: Some(u64::try_from(t1).unwrap()),
         ..CheckFilter::default()
     };
     let inside = page(window, 100, None).await.unwrap();
@@ -2057,17 +2057,24 @@ async fn checks_page() {
         inside.items.iter().map(|i| i.at_ms).collect::<Vec<_>>(),
         [t1, t1, t2, t2]
     );
-    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    // both ends are included to the millisecond, and a millisecond inside them drops the row
+    let inner = CheckFilter {
+        since_ms: Some(u64::try_from(t2 + 1).unwrap()),
+        until_ms: Some(u64::try_from(t1 - 1).unwrap()),
+        ..CheckFilter::default()
+    };
+    assert!(page(inner, 100, None).await.unwrap().items.is_empty());
+    // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
     for (since, until, want) in [
         (Some(u64::MAX), None, &[][..]),
-        (Some(FAR_S + 1), None, &[]),
+        (Some(FAR_MS + 1), None, &[]),
         (None, Some(u64::MAX), &seen[..]),
-        (None, Some(FAR_S), &seen[..]),
+        (None, Some(FAR_MS), &seen[..]),
         (Some(0), Some(u64::MAX), &seen[..]),
     ] {
         let filter = CheckFilter {
-            since,
-            until,
+            since_ms: since,
+            until_ms: until,
             ..CheckFilter::default()
         };
         let got = page(filter, 100, None).await.unwrap();
@@ -2232,21 +2239,21 @@ async fn sessions_page() {
         [15, 12, 11, 10]
     );
     let window = SessionFilter {
-        since: Some(u64::try_from((NOW - DAY) / 1000).unwrap()),
-        until: Some(u64::try_from((NOW - 2 * HOUR) / 1000).unwrap()),
+        since_ms: Some(u64::try_from(NOW - DAY).unwrap()),
+        until_ms: Some(u64::try_from(NOW - 2 * HOUR).unwrap()),
         ..SessionFilter::default()
     };
     assert_eq!(ids(page(window, 100, None).await), [13, 15, 12]);
-    // hostile bounds: a second past the range of i64 milliseconds is the end of time, never a time before 1970
+    // hostile bounds: a time past the range of i64 milliseconds is the end of time, never a time before 1970
     for (since, until, want) in [
         (Some(u64::MAX), None, &[][..]),
-        (Some(FAR_S + 1), None, &[]),
+        (Some(FAR_MS + 1), None, &[]),
         (None, Some(u64::MAX), &[14, 13, 15, 12, 11, 10]),
-        (None, Some(FAR_S), &[14, 13, 15, 12, 11, 10]),
+        (None, Some(FAR_MS), &[14, 13, 15, 12, 11, 10]),
     ] {
         let filter = SessionFilter {
-            since,
-            until,
+            since_ms: since,
+            until_ms: until,
             ..SessionFilter::default()
         };
         assert_eq!(
