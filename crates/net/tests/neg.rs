@@ -2766,6 +2766,7 @@ async fn notice_halves_frame_limit() {
         assert_eq!(got.end.remote_ids, 5_000);
         assert_eq!(got.have.len(), 5_000);
     }
+    assert_eq!(limit, 4_096, "the floor");
 }
 
 /// Property: a rate `NOTICE` right after the `NEG-OPEN` refuses the session and leaves the frame limit, as a refusal
