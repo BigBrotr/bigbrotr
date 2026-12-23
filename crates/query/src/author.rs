@@ -1,0 +1,532 @@
+//! One author (docs/spec/api.md#res-author): the profile, the counts, the relays that the author declares with the
+//! outbox check, and the relays where the events are. The numbers of the statistics tables are of one insert day, the
+//! last that is whole in all of them. The outbox check is one statement (`sql/outbox.sql`), so a day that closes beside
+//! it changes no part of it alone.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
+
+use bigbrotr_core::doc::{
+    AuthorDoc, AuthorEvents, AuthorFormat, DeclaredRelay, DeclaredRelayFields, FoundOn, KindEvents,
+    Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought, Stored,
+};
+use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::{Kind, Level, PubKey, url};
+use bigbrotr_store::locator::Look;
+use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::pg::rows::marked_day::Locator;
+use clickhouse::Row;
+use serde::Deserialize;
+
+use crate::doors::{Rest, USE_SQL, refused, share};
+use crate::error::date;
+use crate::{Budget, Query, ReadError};
+
+const PROFILE: u16 = 0;
+const FOLLOWS: u16 = 3;
+const RELAY_LIST: u16 = 10_002;
+const GIFT_WRAP: u16 = 1059;
+/// The statistics tables of the document, all of the day job.
+const TABLES: [&str; 5] = [
+    "author_kind",
+    "author_relay",
+    "relay_declared",
+    "relay_list",
+    "write_relay_span",
+];
+
+/// One row of `outbox.sql`: the events of the 90 days that pass each test and every one before it.
+#[derive(Debug, Row, Deserialize)]
+struct Checked {
+    url: String,
+    marker: String,
+    collected: bool,
+    declared: u64,
+    recorded: u64,
+    kept: u64,
+    covered: u64,
+    expected: u64,
+    seen: u64,
+    declared_since: Option<u64>,
+}
+
+/// The current version of a kind of the author.
+#[derive(Debug, Row, Deserialize)]
+struct Winner {
+    kind: u16,
+    id: String,
+    created_at: u64,
+    level: String,
+    content: String,
+    /// The stored versions of the kind.
+    versions: u64,
+    follows: u64,
+    /// The values of the `r` tags.
+    urls: Vec<String>,
+}
+
+/// The reads of one author inside one request.
+struct Author<'a> {
+    q: &'a Query,
+    /// The key as SQL.
+    key: String,
+    /// Its first 8 bytes, the author of `by_author` and `author_relay`, as SQL.
+    pk8: String,
+    rest: Rest,
+}
+
+impl Query {
+    /// The author `pubkey` (`bigbrotr author`, `GET /v1/authors/{pubkey}`). A key with no stored event is `404
+    /// not-found` when `by_author` is complete, else `503 index-incomplete`.
+    pub async fn author(&self, pubkey: &PubKey, budget: Budget) -> Result<AuthorDoc, ReadError> {
+        let rest = Rest::of(budget);
+        let as_of_ms = self.as_of().await?;
+        let author = Author::of(self, pubkey, rest);
+        let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
+        let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
+        let mut doc = doc.await.map_err(refused)?;
+        // Last, so that a count that takes the time of the request takes it from no other part.
+        doc.months = author.months(doc.gift_wrap_key).await.map_err(refused)?;
+        Ok(doc)
+    }
+
+    /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
+    pub(crate) async fn has_author(&self, pubkey: &PubKey, rest: Rest) -> Result<bool, ReadError> {
+        let author = Author::of(self, pubkey, rest);
+        match rest.within(author.stored()).await {
+            Ok(_) => Ok(true),
+            Err(LookupError::NotFound) => Ok(false),
+            Err(e) => Err(refused(
+                e,
+                Sought::Author,
+                Some(rest.budget),
+                vec![USE_SQL.to_owned()],
+            )),
+        }
+    }
+}
+
+impl<'a> Author<'a> {
+    fn of(q: &'a Query, pubkey: &PubKey, rest: Rest) -> Author<'a> {
+        let hex = hex::encode(pubkey.0);
+        Author {
+            q,
+            key: format!("unhex('{hex}')"),
+            pk8: format!("unhex('{}')", hex.get(..16).unwrap_or_default()),
+            rest,
+        }
+    }
+
+    /// The document without `months`.
+    async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
+        let stored = self.stored().await?;
+        let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);
+        let day = self.last_day().await?;
+        let mut missing = Vec::new();
+
+        let kinds = self.kinds(gift_wrap_key).await?;
+        let events = kinds.iter().map(|(k, first, last)| AuthorEvents {
+            total: k.events,
+            first_created_at: *first,
+            last_created_at: *last,
+        });
+        let events = events.reduce(|a, b| AuthorEvents {
+            total: a.total + b.total,
+            first_created_at: a.first_created_at.min(b.first_created_at),
+            last_created_at: a.last_created_at.max(b.last_created_at),
+        });
+        if events.is_none() {
+            missing.push(("events", MissingWord::NotMeasured));
+            missing.push(("kinds", MissingWord::NotMeasured));
+        }
+
+        let mut winners = self.winners().await?;
+        let profile = match winners.remove(&PROFILE) {
+            Some(w) => Some(profile(w)?),
+            None => {
+                missing.extend(self.absent("profile", PROFILE, &stored));
+                None
+            }
+        };
+        let mut with_tags = |field, kind| match winners.remove(&kind) {
+            Some(w) if w.level != "meta" => Some(w),
+            Some(_) => {
+                missing.push((field, MissingWord::NotMeasured));
+                None
+            }
+            None => {
+                missing.extend(self.absent(field, kind, &stored));
+                None
+            }
+        };
+        let follows = with_tags("follows", FOLLOWS).map(|w| w.follows);
+        let relay_list = match (with_tags("relay_list", RELAY_LIST), day) {
+            (Some(list), Some(day)) => {
+                let relays = self.outbox(day).await?;
+                // The table is made after `current`: until then it can lack the first list of an author.
+                let behind =
+                    relays.is_empty() && list.urls.iter().any(|u| url::canonical(u).is_ok());
+                (!behind).then_some(relays)
+            }
+            _ => None,
+        };
+        if relay_list.is_none() && !missing.iter().any(|(field, _)| *field == "relay_list") {
+            let list = stored.contains(&RELAY_LIST);
+            missing.extend(list.then_some(("relay_list", MissingWord::NotMeasured)));
+        }
+
+        let found_on = match day {
+            _ if self.provenance_is_off().await? => Err(MissingWord::NotRecorded),
+            // The pairs of a gift wrap are in no statistic, so no row would read as "found nowhere".
+            Some(day) if !gift_wrap_key => Ok(self.found_on(day).await?),
+            _ => Err(MissingWord::NotMeasured),
+        };
+        let found_on = found_on
+            .map_err(|word| missing.push(("found_on", word)))
+            .ok();
+
+        Ok(AuthorDoc {
+            format: AuthorFormat::V1,
+            pubkey,
+            profile,
+            kinds: events.map(|_| kinds.into_iter().map(|(k, ..)| k).collect()),
+            events,
+            follows,
+            gift_wrap_key,
+            last: "90d".to_owned(),
+            relay_list,
+            found_on,
+            months: None,
+            rank: None,
+            rank_state: None,
+            counts: None,
+            follows_change: None,
+            complete_to: day.map(|day| date(day.into())),
+            missing: Missing(
+                missing
+                    .into_iter()
+                    .map(|(field, word)| (field.to_owned(), word))
+                    .collect(),
+            ),
+            as_of_ms,
+        })
+    }
+
+    /// Why no current version of `kind` is known, for `missing`; none when the author has no stored one.
+    fn absent(
+        &self,
+        field: &'static str,
+        kind: u16,
+        stored: &BTreeSet<u16>,
+    ) -> Option<(&'static str, MissingWord)> {
+        if stored.contains(&kind) {
+            // it came after the last closed insert day
+            return Some((field, MissingWord::NotMeasured));
+        }
+        let skipped = self.q.kinds.level(Kind(kind)) == Level::Skip;
+        skipped.then_some((field, MissingWord::NotCollected))
+    }
+
+    async fn look(&self) -> Result<Look, LookupError> {
+        let look = self
+            .q
+            .coordination
+            .lock()
+            .await
+            .look(Locator::ByAuthor)
+            .await;
+        look.map_err(LookupError::Store)
+    }
+
+    /// Kinds of the stored events, by the full key: 0, 3 and 10002 whenever one is stored, and enough of the others to
+    /// tell a key with only gift wraps from every other one. `NotFound` for a key with no stored event.
+    async fn stored(&self) -> Result<BTreeSet<u16>, LookupError> {
+        let (key, pk8) = (&self.key, &self.pk8);
+        // The newest event of each kind up to the last closed day: few rows, however many events the author has.
+        let newest = format!(
+            "SELECT DISTINCT kind FROM bigbrotr.events \
+             WHERE pubkey = {key} AND kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) \
+             UNION DISTINCT SELECT DISTINCT kind FROM bigbrotr.events \
+             WHERE pubkey = {key} AND (kind, created_at) IN ( \
+               SELECT kind, max(last_ca) FROM bigbrotr.author_kind WHERE pubkey = {key} GROUP BY kind)"
+        );
+        let kinds: Vec<u16> = self
+            .q
+            .read(&newest, "newest kinds of the author", self.rest)
+            .await?;
+        if kinds.iter().any(|kind| *kind != GIFT_WRAP) {
+            return Ok(kinds.into_iter().collect());
+        }
+        // Nothing yet, or gift wraps alone: every event of the key decides.
+        let before = self.look().await?;
+        let every = format!(
+            "SELECT DISTINCT kind FROM bigbrotr.events WHERE pubkey = {key} AND kind IN ( \
+               SELECT kind FROM bigbrotr.by_author WHERE pk8 = {pk8} \
+               UNION DISTINCT SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key})"
+        );
+        let kinds: Vec<u16> = self
+            .q
+            .read(&every, "stored kinds of the author", self.rest)
+            .await?;
+        if kinds.is_empty() {
+            before.proves_miss(&self.look().await?)?;
+            return Err(LookupError::NotFound);
+        }
+        Ok(kinds.into_iter().collect())
+    }
+
+    /// The last insert day that is whole in every one of `TABLES`.
+    async fn last_day(&self) -> Result<Option<u16>, LookupError> {
+        self.q.last_day(&TABLES, self.rest).await
+    }
+
+    /// The events per kind, the most first, with the first and the last `created_at` of each. A key that has other
+    /// kinds is counted without its gift wraps (docs/spec/README.md#vocabulary).
+    async fn kinds(&self, gift_wrap_key: bool) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
+        let key = &self.key;
+        let sql = format!(
+            "WITH counts AS ( \
+               SELECT kind, sum(n) AS events, min(first_ca) AS first, max(last_ca) AS last \
+               FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
+               GROUP BY kind HAVING events > 0), \
+             newest AS ( \
+               SELECT kind, argMax(level, (ver, id)) AS level FROM bigbrotr.events \
+               WHERE pubkey = {key} AND (kind, created_at) IN (SELECT kind, last FROM counts) GROUP BY kind) \
+             SELECT c.kind, c.events, if(n.kind = c.kind, toString(n.level), '') AS stored, c.first, c.last \
+             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind \
+             SETTINGS join_use_nulls = 1"
+        );
+        let rows: Vec<(u16, u64, Option<String>, u64, u64)> =
+            self.q.read(&sql, "kinds of the author", self.rest).await?;
+        let rows = rows.into_iter().map(|(kind, events, stored, first, last)| {
+            let level = stored.filter(|level| !level.is_empty());
+            let level = level.map(|level| level_of(&level)).transpose()?;
+            Ok((
+                KindEvents {
+                    kind,
+                    events,
+                    level,
+                },
+                first,
+                last,
+            ))
+        });
+        rows.collect()
+    }
+
+    /// The current kind 0, 3 and 10002 by the rule of docs/spec/data.md#current-state, each with the parts of it that
+    /// the document reads. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
+    async fn winners(&self) -> Result<BTreeMap<u16, Winner>, LookupError> {
+        let key = &self.key;
+        let sql = format!(
+            "SELECT kind, lower(hex(e.id)) AS id, created_at, toString(e.level) AS level, \
+                    if(kind = {PROFILE}, e.content, '') AS content, \
+                    assumeNotNull((SELECT uniqExact(created_at, id) FROM bigbrotr.events \
+                     WHERE kind = {PROFILE} AND pubkey = {key})) AS versions, \
+                    toUInt64(length(arrayDistinct(arrayMap(t -> t[2], arrayFilter( \
+                      t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{{64}}$') \
+                           AND t[2] != repeat('0', 64) AND t[2] != lower(hex(pubkey)), tags))))) AS follows, \
+                    arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'r' AND length(t) >= 2, tags)) AS urls \
+             FROM bigbrotr.events AS e FINAL \
+             WHERE pubkey = {key} AND (kind, created_at, e.id) IN ( \
+               SELECT kind, w.1, bitNot(w.2) FROM ( \
+                 SELECT kind, max(w) AS w FROM bigbrotr.current \
+                 WHERE kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) AND pubkey = {key} GROUP BY kind))"
+        );
+        let rows: Vec<Winner> = self
+            .q
+            .read(&sql, "current versions of the author", self.rest)
+            .await?;
+        Ok(rows.into_iter().map(|w| (w.kind, w)).collect())
+    }
+
+    /// The relays of the current list, each with its outbox check at the end of the insert day `day`.
+    async fn outbox(&self, day: u16) -> Result<Vec<DeclaredRelay>, LookupError> {
+        let restricted: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
+        let sql = include_str!("../sql/outbox.sql")
+            .replace("{P}", &self.key)
+            .replace("{T}", &day.to_string())
+            .replace("{RESTRICTED}", &format!("({})", restricted.join(", ")));
+        let rows: Vec<Checked> = self
+            .q
+            .read(&sql, "outbox check of the author", self.rest)
+            .await?;
+        rows.into_iter().map(declared_relay).collect()
+    }
+
+    /// The relays where the events are, the most first.
+    async fn found_on(&self, day: u16) -> Result<Vec<FoundOn>, LookupError> {
+        let sql = format!(
+            "WITH listed AS ( \
+               SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays FINAL \
+               WHERE url IN (SELECT url FROM bigbrotr.relay_list WHERE pubkey = {})) \
+             SELECT r.url, a.events, a.relay IN (SELECT * FROM listed), \
+                    if(d.events > 0, round(d.declared / d.events, 4), NULL), a.first \
+             FROM (SELECT relay, sum(n) AS events, min(ins) AS first FROM bigbrotr.author_relay FINAL \
+                   WHERE pk8 = {} AND ins <= {day} GROUP BY relay HAVING events > 0) AS a \
+             INNER JOIN (SELECT id, url FROM bigbrotr.relays FINAL) AS r ON r.id = a.relay \
+             LEFT JOIN bigbrotr.relay_declared AS d ON d.relay = a.relay ORDER BY a.events DESC, r.url",
+            self.key, self.pk8
+        );
+        let rows: Vec<(String, u64, bool, Option<f64>, u16)> =
+            self.q.read(&sql, "relays of the author", self.rest).await?;
+        let rows = rows
+            .into_iter()
+            .map(|(relay, events, declared, declared_share, first)| FoundOn {
+                relay,
+                events,
+                declared,
+                declared_share,
+                first_insert_day: date(first.into()),
+            });
+        Ok(rows.collect())
+    }
+
+    /// Whether collect writes no sighting now.
+    async fn provenance_is_off(&self) -> Result<bool, LookupError> {
+        let sql = "SELECT provenance = 'off' FROM bigbrotr.config_log ORDER BY at DESC LIMIT 1";
+        let rows: Vec<bool> = self.q.read(sql, "provenance of now", self.rest).await?;
+        Ok(rows.first().copied().unwrap_or(false))
+    }
+
+    /// The events per month of `created_at`. `None` where the count would not be exact: it does not fit the request, or
+    /// `by_author` can lack rows (docs/spec/api.md#read-paths).
+    async fn months(&self, gift_wrap_key: bool) -> Result<Option<Vec<MonthEvents>>, LookupError> {
+        let sql = format!(
+            "SELECT toYYYYMM(toDateTime(least(created_at, 4294967295), 'UTC')) AS month, uniqExact(created_at, kind, id8) \
+             FROM bigbrotr.by_author WHERE pk8 = {} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
+             GROUP BY month ORDER BY month",
+            self.pk8
+        );
+        let month = |(month, events): (u32, u64)| MonthEvents {
+            month: format!("{:04}-{:02}", month / 100, month % 100),
+            events,
+        };
+        let count = async {
+            let before = self.look().await?;
+            let rows: Vec<(u32, u64)> =
+                self.q.read(&sql, "months of the author", self.rest).await?;
+            if before.proves_miss(&self.look().await?).is_err() {
+                return Ok(None);
+            }
+            Ok(Some(rows.into_iter().map(month).collect()))
+        };
+        match self.rest.within(count).await {
+            Err(e) if e.limit().is_some() => Ok(None),
+            count => count,
+        }
+    }
+}
+
+fn profile(w: Winner) -> Result<Profile, LookupError> {
+    let level = level_of(&w.level)?;
+    Ok(Profile {
+        id: w.id,
+        created_at: w.created_at,
+        versions: NonZeroU64::new(w.versions).unwrap_or(NonZeroU64::MIN),
+        content: (level == Stored::Full).then_some(w.content),
+        level,
+    })
+}
+
+/// The item of a relay, with the first reason of docs/spec/api.md#res-author that holds.
+fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
+    let marker = match c.marker.as_str() {
+        "read" => Marker::Read,
+        "write" => Marker::Write,
+        _ => Marker::None,
+    };
+    let reason = match c {
+        _ if marker == Marker::Read => Some(OutboxReason::NotDeclaredForWrites),
+        Checked {
+            collected: false, ..
+        } => Some(OutboxReason::NotCollected),
+        Checked { expected: 1.., .. } => None,
+        Checked { declared: 0, .. } => Some(OutboxReason::NoEvents),
+        Checked { recorded: 0, .. } => Some(OutboxReason::NotRecorded),
+        Checked { kept: 0, .. } => Some(OutboxReason::Removed),
+        Checked { covered: 0, .. } => Some(OutboxReason::NotCovered),
+        _ => Some(OutboxReason::BelowRetention),
+    };
+    let is_counted = !matches!(
+        reason,
+        Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected)
+    );
+    DeclaredRelay::try_from(DeclaredRelayFields {
+        relay: c.url,
+        marker,
+        seen: is_counted.then_some(c.seen),
+        expected: is_counted.then_some(c.expected),
+        share: reason
+            .is_none()
+            .then(|| share(c.seen, c.expected))
+            .flatten(),
+        reason,
+        declared_since: c.declared_since.filter(|_| marker != Marker::Read),
+    })
+    .map_err(|e| LookupError::Row {
+        view: "relay_list",
+        detail: e.to_string(),
+    })
+}
+
+fn level_of(level: &str) -> Result<Stored, LookupError> {
+    match level {
+        "full" => Ok(Stored::Full),
+        "lean" => Ok(Stored::Lean),
+        "meta" => Ok(Stored::Meta),
+        other => Err(LookupError::Row {
+            view: "events",
+            detail: format!("the level {other}"),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use bigbrotr_core::policy::KindPolicy;
+    use bigbrotr_store::coordination::Coordination;
+    use bigbrotr_store::testkit::TempDb;
+
+    use super::*;
+    use crate::{Collect, Relays};
+
+    // Property: `months` is `null` where its count has no time left, and the count where it has. The reads before it
+    // take part of the same time, so the test calls the count itself; the rows are in `months_over_the_budget`. Source
+    // of truth: the rows of `by_author` written here.
+    #[tokio::test]
+    async fn months_with_no_time() {
+        let db = TempDb::new().await;
+        let insert = "INSERT INTO by_author SELECT repeat('a', 8), 1796083200 + number, 1, toString(number) FROM numbers(12)";
+        db.clickhouse().query(insert).execute().await.unwrap();
+        let reader = db.reader().await;
+        let q = Query::new(
+            db.store_as(&reader).await,
+            db.clickhouse_as(&reader),
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Collect {
+                runs: true,
+                relays: Relays::Discovered,
+            },
+            KindPolicy::all(Level::Full),
+        )
+        .await
+        .unwrap();
+        let whole = MonthEvents {
+            month: "2026-12".to_owned(),
+            events: 12,
+        };
+        for (seconds, want) in [(0, None), (3_600, Some(vec![whole]))] {
+            let rest = Rest::of(Budget {
+                max_time: Duration::from_secs(seconds),
+                ..Budget::OPERATOR
+            });
+            let author = Author::of(&q, &PubKey([b'a'; 32]), rest);
+            assert_eq!(author.months(false).await.unwrap(), want, "{seconds} s");
+        }
+    }
+}

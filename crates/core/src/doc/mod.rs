@@ -57,8 +57,8 @@ pub use author::{
 };
 pub use count::{CountBasis, CountDoc, CountFormat};
 pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, NextWindow,
-    RelayCoverage, Window,
+    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
+    Window,
 };
 pub use cut::{
     Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,

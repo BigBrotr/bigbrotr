@@ -140,6 +140,21 @@ impl Query {
             .map_err(|source| unread(what, source))
     }
 
+    /// The last insert day that the statistics job has ended for each of `tables`; `None` before the first one.
+    pub(crate) async fn last_day(
+        &self,
+        tables: &[&str],
+        rest: Rest,
+    ) -> Result<Option<u16>, LookupError> {
+        let sql = format!(
+            "SELECT if(uniqExact(tbl) = {}, min(done_ins), 0) FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            tables.len(),
+            tables.join("', '")
+        );
+        let day: Vec<u16> = self.read(&sql, "last day of the tables", rest).await?;
+        Ok(day.into_iter().find(|day| *day > 0))
+    }
+
     /// The store of a lookup inside `rest`.
     pub(crate) fn door(&self, rest: Rest) -> Door<'_> {
         Door::limited(
@@ -194,6 +209,20 @@ impl Rest {
     }
 }
 
+/// `part / whole`, a share of at most 1, to 4 decimals; `None` for a part of nothing.
+pub(crate) fn share(part: u64, whole: u64) -> Option<f64> {
+    let (part, whole) = (u128::from(part.min(whole)), u128::from(whole));
+    let ten_thousandths = (part * 10_000 + whole / 2).checked_div(whole)?;
+    u32::try_from(ten_thousandths)
+        .ok()
+        .map(|n| f64::from(n) / 1e4)
+}
+
+/// `value` as a string of SQL: hex, so that no byte of a URL ends it.
+pub(crate) fn text(value: &str) -> String {
+    format!("unhex('{}')", hex::encode(value))
+}
+
 /// The error of a read that the time of its request ended.
 fn late(what: &str) -> LookupError {
     unread(what, clickhouse::error::Error::TimedOut)
@@ -219,7 +248,12 @@ pub(crate) fn rows(limit: u16) -> Result<usize, ReadError> {
 }
 
 /// `refused` for a read under the relay of `url`.
-fn of_relay(e: LookupError, url: &RelayUrl, budget: Budget, fix: Vec<String>) -> ReadError {
+pub(crate) fn of_relay(
+    e: LookupError,
+    url: &RelayUrl,
+    budget: Budget,
+    fix: Vec<String>,
+) -> ReadError {
     match e {
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),
