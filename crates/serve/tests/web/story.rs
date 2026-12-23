@@ -60,16 +60,16 @@ fn sighting(relay: u32, method: &str, ms: u64) -> String {
     )
 }
 
-/// The installation with this story. `content` is the text of the event `WRITTEN` and of its tag `x`, `name` that of
-/// the profile.
+/// The installation with this story. `content` is the text of the event `WRITTEN`, of its tag `x` and of the
+/// profile, whose name is `name`.
 pub(crate) async fn story(name: &str, content: &str) -> TempDb {
     let cites = |n| format!("[['e', '{}']]", id(n));
     let list = format!(
         "[['r', 'wss://r1.example'], ['r', 'wss://r2.example', 'write'], ['r', 'wss://r5.example/'], \
                 ['r', 'wss://r9.example'], ['r', 'wss://not.collected.example'], ['r', 'wss://nwc.example/{SECRET}'], ['r', 'wss://r3.example', 'read']]"
     );
-    let profile =
-        serde_json::json!({ "name": name, "nip05": format!("{name}@example.org") }).to_string();
+    let nip05 = format!("{name}@example.org");
+    let profile = serde_json::json!({ "name": name, "nip05": nip05, "about": content }).to_string();
     let quoted = content.replace('\\', "\\\\").replace('\'', "\\'");
     let tags = format!("[['t', 'nostr'], ['t', 'relays'], ['x', '{quoted}']]");
     let both = format!("[['e', '{}'], ['e', '{}']]", id(DELETED), id(LOWERED));

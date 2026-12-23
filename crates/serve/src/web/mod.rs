@@ -8,6 +8,7 @@
 mod about;
 mod address;
 mod assets;
+mod author;
 pub mod avatar;
 pub mod blocks;
 pub mod chart;
@@ -24,6 +25,7 @@ mod head;
 mod home;
 mod html;
 mod login;
+mod map;
 mod page;
 mod person;
 mod relay;
@@ -51,6 +53,8 @@ pub fn pages() -> Pages {
         .public(home::PATH, get(home::home))
         .public(go::PATH, get(go::go))
         .public(about::PATH, get(about::about))
+        .public(author::PATH, get(author::author))
+        .public(map::PATH, get(map::map))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events))
         .public(event::PATH, get(event::event))

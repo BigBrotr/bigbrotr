@@ -23,20 +23,12 @@
   {%- if !not_found.is_empty() %}
   <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
   {%- endif %}
-  {%- if rows.is_empty() %}
+  {%- if *rows == 0 %}
   <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on: this request ended at its budget.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
-  <table class="tbl rows wide"><thead><tr>{% if form.is_by_arrival %}<th>Arrived <code>arrived_ms</code> <span class="unit">(UTC)</span></th>{% endif %}<th><code>created_at</code> <span class="unit">(UTC)</span></th>{% if has_kind %}<th>Kind</th>{% endif %}{% if has_author %}<th>Author</th>{% endif %}<th>Content</th><th>Level</th><th>Id</th></tr></thead><tbody>
-  {%- for row in rows -%}
-  <tr>
-  {%- if let Some(arrived) = row.arrived %}<td class="lead"><span class="d">{{ arrived }}</span></td><td data-k="created_at (UTC)"><span class="d">{{ row.created_at }}</span></td>{% else %}<td class="lead"><span class="d">{{ row.created_at }}</span></td>{% endif %}
-  {%- if has_kind %}<td class="r"><a href="/kinds/{{ row.kind }}"><span class="d">{{ row.kind }}</span></a>{% if !row.kind_name.is_empty() %} <span class="unit">{{ row.kind_name }}</span>{% endif %}</td>{% endif %}
-  {%- if has_author %}<td data-k="author">{% if let Some(author) = row.author %}<a href="{{ author.path() }}"><span class="d" title="{{ author.npub }}">{{ author.short() }}</span></a>{% endif %}</td>{% endif -%}
-  <td class="w br"><span class="say">{% match row.content %}{% when Shown::Text(text) %}<span class="stranger" lang="">{{ text }}</span>{% when Shown::Not(why) %}<span class="muted">{{ why }}</span>{% endmatch %}</span></td><td data-k="level"><span class="d">{{ row.level }}</span>{% for mark in row.marks %}<span class="unit">&nbsp;· {{ mark }}</span>{% endfor %}</td><td data-k="id"><a href="/events/{{ row.id }}">{{ fmt::short_id(row.id) }}</a></td></tr>
-  {%- endfor -%}
-  </tbody></table>
+  {{ table }}
   {%- endif %}
-  <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{% match self.total() %}{% when Some(total) %}events {{ fmt::number(1u8) }} to {{ fmt::number(rows.len()) }} of {{ fmt::number(total) }}{% when None %}{{ fmt::number(rows.len()) }} on this page{% endmatch %}{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
+  <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{% match self.total() %}{% when Some(total) %}events {{ fmt::number(1u8) }} to {{ fmt::number(rows) }} of {{ fmt::number(total) }}{% when None %}{{ fmt::number(rows) }} on this page{% endmatch %}{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}
   {%- if let Some(next) = next %}<a class="btn" href="{{ next }}">{{ self.next_words() }}</a>{% endif %}</span></div>
   {%- if form.is_by_arrival %}

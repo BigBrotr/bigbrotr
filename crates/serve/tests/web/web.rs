@@ -1,6 +1,7 @@
 use askama::Template;
 use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
+use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{self, Asked, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Add, Notice, Source, Title, Tone};
@@ -162,9 +163,13 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
     let addr = start(app(&db).await, http::api(), web::pages()).await;
     let encoded: String = written.name.bytes().map(|b| format!("%{b:02X}")).collect();
     let event = format!("/events/{}", id(WRITTEN));
+    let author = nip19::encode(&Input::Author(PubKey([0x11; 32])));
     let mut out = Vec::new();
     for (target, status) in [
         (event.clone(), 200),
+        (format!("/authors/{author}"), 200),
+        (format!("/authors/{encoded}"), 400),
+        (format!("/go?q={encoded}"), 200),
         (format!("{event}?content=all"), 200),
         (format!("{event}?presence=unknown"), 200),
         ("/events?kinds=1".to_owned(), 200),

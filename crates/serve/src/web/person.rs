@@ -21,7 +21,7 @@ pub(super) struct Person {
     pub(super) name: Option<String>,
     /// `nip05` of the same, which nobody checked.
     pub(super) nip05: Option<String>,
-    avatar: Html,
+    pub(super) avatar: Html,
 }
 
 impl Person {

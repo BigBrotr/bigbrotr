@@ -355,6 +355,26 @@ fn marks(marks: &Marks) -> Vec<&'static str> {
     given.map(|(name, _)| name).collect()
 }
 
+/// The rows of a list, with the columns that its filter leaves open.
+#[derive(Template)]
+#[template(path = "events-table.html")]
+struct Table {
+    rows: Vec<Row>,
+    is_by_arrival: bool,
+    has_kind: bool,
+    has_author: bool,
+}
+
+/// The table of the events of one author.
+pub(super) fn latest(items: &[EventItem]) -> Html {
+    Html::of(&Table {
+        rows: items.iter().map(row).collect(),
+        is_by_arrival: false,
+        has_kind: true,
+        has_author: false,
+    })
+}
+
 fn row(item: &EventItem) -> Row {
     let kind = Kind(item.event.kind);
     let created_ms = i64::try_from(item.event.created_at);
@@ -380,12 +400,11 @@ struct EventsPage<'a> {
     title: Html,
     form: Form,
     notice: Option<Html>,
-    /// `None`: no kind of the filter is stored, so there is no list.
-    rows: Option<Vec<Row>>,
+    /// The number of rows; `None`: no kind of the filter is stored, so there is no list.
+    rows: Option<usize>,
+    table: Html,
     list: &'a EventsDoc,
     count: Count,
-    has_kind: bool,
-    has_author: bool,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
     count_json: String,
@@ -425,9 +444,13 @@ impl<'a> EventsPage<'a> {
             page: page(base, address, filter, as_of_ms, &json),
             title: title(&json, Some(filter.sort)),
             notice: skipped(list),
-            rows: items.map(|items| items.iter().map(row).collect()),
-            has_kind: filter.kinds.len() != 1,
-            has_author: filter.authors.len() != 1,
+            rows: items.map(Vec::len),
+            table: Html::of(&Table {
+                rows: items.into_iter().flatten().map(row).collect(),
+                is_by_arrival,
+                has_kind: filter.kinds.len() != 1,
+                has_author: filter.authors.len() != 1,
+            }),
             not_found: list.not_found.iter().flatten().cloned().collect(),
             count_json: address.to("/v1/events/count", &uncounted, &[]),
             is_first: cursor.is_none(),
@@ -461,7 +484,7 @@ impl<'a> EventsPage<'a> {
     /// before it.
     fn total(&self) -> Option<u64> {
         match &self.count {
-            Count::Of(count) if self.is_first && self.rows.iter().flatten().next().is_some() => {
+            Count::Of(count) if self.is_first && self.rows.is_some_and(|rows| rows > 0) => {
                 count.count
             }
             _ => None,

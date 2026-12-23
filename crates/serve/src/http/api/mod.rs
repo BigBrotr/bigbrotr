@@ -1,7 +1,7 @@
 //! The resources of `/v1` (docs/spec/api.md#resources). A handler takes its parameters, asks the query core one
 //! question and gives its document: no fact and no field comes from here.
 
-mod authors;
+pub(crate) mod authors;
 pub(crate) mod coverage;
 pub(crate) mod events;
 mod index;
