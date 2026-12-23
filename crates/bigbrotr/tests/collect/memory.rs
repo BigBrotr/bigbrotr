@@ -276,9 +276,9 @@ const STAGING: Shape = Shape {
     secs: 1_200,
 };
 
-/// Two relays in five speak NIP-77.
+/// Eight relays in 25 speak NIP-77, evenly between the others: 64 of 200, as on staging (its log of 2026-12-23).
 fn neg(relay: usize) -> bool {
-    relay % 5 < 2
+    relay * 8 % 25 < 8
 }
 
 /// The relays of one loopback address: collect opens at most 12 sockets to an address beside those of live
