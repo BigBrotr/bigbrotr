@@ -26,8 +26,8 @@ use tokio::sync::oneshot;
 
 use crate::cli::{Failure, Global, Out, Role};
 use crate::collect::{Resolver, Signals, Stopped, engine_addresses, no_address};
-use crate::config::Relays;
 use crate::config::seeds::Seeds;
+use crate::config::{self, Relays, Service};
 use crate::date::now_ms;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
@@ -50,11 +50,11 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
-    let (config, derived) =
-        match crate::checked_file(global, seeds, out, "the census does not start") {
-            Ok(file) => file,
-            Err(code) => return code,
-        };
+    let config = match config::start(&global.config, Service::Census, seeds, out) {
+        Ok(start) => start.config,
+        Err(code) => return code,
+    };
+    let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
@@ -99,14 +99,7 @@ fn role(global: &Global, out: &Out) -> u8 {
                 Err(host) => return no_address(&host, "the census").print(out),
             };
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-            let net = net(
-                engines,
-                resolver,
-                clock,
-                &handles.net,
-                coordination,
-                derived.census_gap,
-            );
+            let net = net(engines, resolver, clock, &handles.net, coordination, gap);
             let (clean, stopped) = oneshot::channel();
             let heartbeat =
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
@@ -116,7 +109,7 @@ fn role(global: &Global, out: &Out) -> u8 {
             }
             tracing::info!(
                 round = held.first(),
-                gap_ms = u64::try_from(derived.census_gap.as_millis()).unwrap_or(u64::MAX),
+                gap_ms = u64::try_from(gap.as_millis()).unwrap_or(u64::MAX),
                 validate,
                 "census starts"
             );
@@ -216,9 +209,8 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
 /// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The file gives the canary pool: its
 /// `[census] canary`, or else the seed list. Exit 2 with a file that `config check` refuses.
 fn status_command(global: &Global, out: &Out) -> u8 {
-    let seeds = Seeds::load();
-    let list = urls(seeds.as_ref());
-    let config = match crate::checked_file(global, seeds, out, "census status does not run") {
+    let list = urls(Seeds::load().as_ref());
+    let config = match crate::checked_file(global, out, "census status does not run") {
         Ok((config, _)) => config,
         Err(code) => return code,
     };

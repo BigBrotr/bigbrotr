@@ -11,13 +11,12 @@ use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::prune::{Action, Args, History};
 
 use crate::cli::{Failure, Global, Out};
-use crate::config::{Config, Window, seeds::Seeds};
+use crate::config::{Config, Window};
 use crate::render;
 
 pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     match crate::checked_file(
         global,
-        Seeds::load(),
         out,
         "prune cannot tell what collect would store again",
     ) {

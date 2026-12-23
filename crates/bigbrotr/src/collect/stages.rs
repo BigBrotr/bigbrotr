@@ -25,7 +25,6 @@ use bigbrotr_core::{RelayId, Window};
 
 use super::rows::Seen;
 use super::scheduler::plan::{HISTORY_MONTHS, partition};
-use crate::config::{Since, Unit};
 use crate::date::Date;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
@@ -600,24 +599,6 @@ impl Default for Tally {
     }
 }
 
-/// `since` as the file writes it (docs/spec/config.md#time-window): `all`, `none`, a day, or a duration in its long
-/// form, singular for 1.
-pub(super) fn since_text(since: Since) -> String {
-    match since {
-        Since::All => "all".to_owned(),
-        Since::None => "none".to_owned(),
-        Since::Day(d) => d.to_string(),
-        Since::Back(n, unit) => {
-            let unit = match unit {
-                Unit::Days => "day",
-                Unit::Months => "month",
-                Unit::Years => "year",
-            };
-            format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
-        }
-    }
-}
-
 /// From `from_ms` to `to_ms`, 0 when `to_ms` is earlier.
 fn lag(from_ms: i64, to_ms: i64) -> u64 {
     u64::try_from(to_ms - from_ms).unwrap_or(0)
@@ -1099,24 +1080,6 @@ mod tests {
             limit,
             max.ok().and_then(|m| m.trim().parse().ok()).unwrap_or(7)
         );
-    }
-
-    // Property: the history line gives `since` in the long form that the file holds. Source of truth:
-    // docs/spec/config.md#time-window (`"all"`, `"none"`, a date, `"180 days"`; the singular for 1), by hand.
-    #[test]
-    fn since_as_the_file_writes_it() {
-        let day = Date::parse_day("2025-01-01").unwrap();
-        let cases = [
-            (Since::All, "all"),
-            (Since::None, "none"),
-            (Since::Day(day), "2025-01-01"),
-            (Since::Back(180, Unit::Days), "180 days"),
-            (Since::Back(1, Unit::Months), "1 month"),
-            (Since::Back(2, Unit::Years), "2 years"),
-        ];
-        for (since, text) in cases {
-            assert_eq!(since_text(since), text);
-        }
     }
 
     // Property: the resident memory is read from `VmRSS` in kB. Source of truth: a status file written by hand.

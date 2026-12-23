@@ -77,9 +77,42 @@ pub(crate) fn parse(text: &str) -> Result<u64, SizeError> {
     u64::try_from(scaled / div).map_err(|_| SizeError::Bytes)
 }
 
+/// The shortest size of `bytes` with a whole number, a decimal unit first: `6GB`, `512KiB`, `1500MB`. `parse` gives
+/// `bytes` back, so two spellings of one size have one text.
+pub(crate) fn text(bytes: u64) -> String {
+    UNITS
+        .iter()
+        .filter(|(_, scale)| bytes.is_multiple_of(*scale))
+        .map(|(unit, scale)| format!("{}{unit}", bytes / scale))
+        .min_by_key(String::len)
+        .unwrap_or_else(|| format!("{bytes}B"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: `text` gives one text per size, the form that a person writes, and `parse` reads it back, at 0, at
+    // u64::MAX and at a size that no unit divides too. Source of truth: the unit rule of
+    // docs/spec/config.md#resources, by hand.
+    #[test]
+    fn text_is_the_shortest_exact_size() {
+        for (bytes, want) in [
+            (6_000_000_000, "6GB"),
+            (524_288, "512KiB"),
+            (1_500_000_000, "1500MB"),
+            (12 * GIB, "12GiB"),
+            (10_000_000_000_000, "10TB"),
+            (1_024, "1KiB"),
+            (1_000, "1KB"),
+            (6_000_000_001, "6000000001B"),
+            (0, "0B"),
+            (u64::MAX, "18446744073709551615B"),
+        ] {
+            assert_eq!(text(bytes), want);
+            assert_eq!(parse(want), Ok(bytes));
+        }
+    }
 
     // Property: each unit has its exact factor, and a size that is not a whole number of bytes is refused.
     // Source of truth: the unit rule of docs/spec/config.md#resources, values computed by hand.

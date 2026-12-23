@@ -49,12 +49,7 @@ fn file(
     out: &Out,
     command: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
-    crate::checked_file(
-        global,
-        config::seeds::Seeds::load(),
-        out,
-        &format!("{command} does not run"),
-    )
+    crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
 /// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant. The flags that

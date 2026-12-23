@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use bigbrotr_query::Query;
+use bigbrotr_query::{Collect, Query, Relays};
 use bigbrotr_serve::http::{self, App, Routes};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -26,7 +26,13 @@ pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
 
 async fn query(db: &TempDb, store: Store, reader: clickhouse::Client) -> Arc<App> {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let query = Query::new(store, reader, coordination).await.unwrap();
+    let collect = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+    };
+    let query = Query::new(store, reader, coordination, collect)
+        .await
+        .unwrap();
     Arc::new(App { query })
 }
 

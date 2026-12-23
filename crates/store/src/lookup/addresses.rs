@@ -21,14 +21,15 @@ pub struct AddressCount {
 
 /// The newest census `open` row of one relay that ran (`ok` or `fail`), with the host of the relay.
 #[derive(Debug, clickhouse::Row, Deserialize)]
-struct Newest {
-    relay: u32,
-    at_ms: i64,
+pub(super) struct Newest {
+    pub(super) relay: u32,
+    pub(super) at_ms: i64,
     /// IPv6, an IPv4 address mapped; `None` when the check reached no address.
-    ip: Option<[u8; 16]>,
-    cdn: String,
-    network: String,
-    name: String,
+    pub(super) ip: Option<[u8; 16]>,
+    pub(super) cdn: String,
+    /// The host is a name of an overlay network.
+    pub(super) overlay: bool,
+    pub(super) name: String,
 }
 
 /// What a relay counts: the address its newest row used, or the host name of an overlay relay.
@@ -54,7 +55,7 @@ pub async fn address_counts<S: AsRef<[RelayId]>>(
         .clickhouse()
         .query(&format!(
             "SELECT n.relay AS relay, toUnixTimestamp64Milli(n.last) AS at_ms, n.newest.1 AS ip, n.newest.2 AS cdn, \
-               toString(h.network) AS network, h.name AS name \
+               toBool(h.network != 'clearnet') AS overlay, h.name AS name \
              FROM (SELECT relay, max(at) AS last, argMax(tuple(ip, cdn, host), at) AS newest FROM checks \
                    WHERE type = 'open' AND method < {COLLECT_METHOD} AND status IN ('ok', 'fail') \
                    GROUP BY relay) AS n \
@@ -67,15 +68,16 @@ pub async fn address_counts<S: AsRef<[RelayId]>>(
     Ok(counts(&rows, sets))
 }
 
-fn counts<S: AsRef<[RelayId]>>(rows: &[Newest], sets: &[S]) -> Vec<AddressCount> {
+/// The addresses of `sets` by the rule of `address_counts`, of the newest row of each relay in `rows`.
+pub(super) fn counts<S: AsRef<[RelayId]>>(rows: &[Newest], sets: &[S]) -> Vec<AddressCount> {
     let mut of_relay: HashMap<u32, Address> = HashMap::new();
     // The newest row of each address: its time and its provider; of two rows at one time, the one with a provider.
     let mut newest: HashMap<Address, (i64, &str)> = HashMap::new();
     for r in rows {
-        let (address, cdn) = match (r.network.as_str(), r.ip) {
-            ("clearnet", Some(ip)) => (Address::Ip(ip), r.cdn.as_str()),
-            ("clearnet", None) => continue,
-            _ => (Address::Host(r.name.clone()), ""),
+        let (address, cdn) = match (r.overlay, r.ip) {
+            (false, Some(ip)) => (Address::Ip(ip), r.cdn.as_str()),
+            (false, None) => continue,
+            (true, _) => (Address::Host(r.name.clone()), ""),
         };
         let row = (r.at_ms, cdn);
         newest

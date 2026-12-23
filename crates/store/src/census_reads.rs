@@ -360,6 +360,15 @@ impl Store {
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
+        Store::rounds_by(self.clickhouse(), from, to).await
+    }
+
+    /// `rounds` by the client of a lookup, which carries the limits of its request.
+    pub(crate) async fn rounds_by(
+        ch: &clickhouse::Client,
+        from: SystemTime,
+        to: SystemTime,
+    ) -> Result<Vec<Round>, Error> {
         #[derive(clickhouse::Row, Deserialize)]
         struct R {
             round: u32,
@@ -374,8 +383,7 @@ impl Store {
             vantage_asn: Option<u32>,
         }
         let at = "read the rounds of a range";
-        let rows: Vec<R> = self
-            .clickhouse()
+        let rows: Vec<R> = ch
             .query(
                 "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
