@@ -188,3 +188,20 @@ WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'r
 GROUP BY relay, kind
 ORDER BY relay, kind;
 ```
+
+## Kinds that one-time keys sign
+
+The kinds whose events are each signed by a fresh random key. Kinds 445 and 1059 are known: their keys are no authors in
+any count. Another kind in this answer reads as many new authors, so it is worth a report.
+
+```sql
+-- 15. Kinds that one-time keys sign: more than 95% of their keys signed one event in all, and they are more than 1% of all keys; on one key in 16
+WITH signers AS (
+  SELECT pubkey, sum(events) AS signed, groupArray(kind) AS kinds FROM bb.author_kind WHERE pubkey < '1' GROUP BY pubkey)
+SELECT kind, count() AS keys, round(countIf(signed = 1) / keys, 4) AS single_use,
+       round(keys / (SELECT count() FROM signers), 4) AS share_of_keys
+FROM signers ARRAY JOIN kinds AS kind
+GROUP BY kind
+HAVING countIf(signed = 1) > 0.95 * keys AND keys > 0.01 * (SELECT count() FROM signers)
+ORDER BY keys DESC, kind;
+```

@@ -528,8 +528,8 @@ async fn health_days(
     let rows: Vec<DayRow> = reads
         .query(
             "SELECT toString(h.day) AS day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms \
-             FROM bb.relay_health_day AS h \
-             WHERE relay = ? AND h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
+             FROM bb.relay_health_day(relay = ?) AS h \
+             WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
         )
         .bind(url)
         .bind(today.days_ago(HEALTH_DAYS).to_string())

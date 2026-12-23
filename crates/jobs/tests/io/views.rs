@@ -336,6 +336,15 @@ const fn case(view: &'static str, columns: &'static str, direct: &'static str) -
     }
 }
 
+/// The name of a view in a read of all its rows: one that takes a relay gives every relay with `''`, in ClickHouse with
+/// `sign` `=` and in DuckDB with `:=`.
+fn every(view: &str, sign: &str) -> String {
+    match view {
+        "relay_day" | "relay_kind_month" => format!("{view}(relay {sign} '')"),
+        _ => view.to_owned(),
+    }
+}
+
 /// The views that both engines have.
 const BOTH: [Case; 10] = [
     case(
@@ -602,7 +611,7 @@ async fn stats_views_exact_after_replay() {
     for case in BOTH.iter().chain(&INSTANCE) {
         let got = read(
             &rig,
-            &format!("SELECT {} FROM bb.{}", case.columns, case.view),
+            &format!("SELECT {} FROM bb.{}", case.columns, every(case.view, "=")),
         )
         .await;
         assert_eq!(
@@ -690,7 +699,11 @@ async fn stats_views_exact_after_replay() {
         "relay_list",
     ];
     for view in views {
-        let count = format!("SELECT count() FROM {}.bb_{view}", rig.db.name());
+        let count = format!(
+            "SELECT count() FROM {}.bb_{}",
+            rig.db.name(),
+            every(view, "=")
+        );
         let rows: u64 = public.query_raw(&count).fetch_one().await.unwrap();
         assert!(rows > 0, "{view}");
     }
@@ -702,7 +715,7 @@ async fn stats_views_exact_after_replay() {
         ("relay_kind_month", "relay, month, kind"),
         ("author_relay", "pk8, relay"),
     ] {
-        let sum = format!("SELECT count(), sum(events) FROM bb.{table}");
+        let sum = format!("SELECT count(), sum(events) FROM bb.{}", every(table, "="));
         let before = read(&rig, &sum).await;
         rig.ch(&format!(
             "INSERT INTO {table} ({keys}, ins, n) SELECT {keys}, {}, 7 FROM {table}",
@@ -721,7 +734,7 @@ async fn stats_views_exact_after_replay() {
     assert_eq!(read(&rig, sum).await, before, "replication");
 
     // B becomes an address of A: its rows stay as they were counted.
-    let relays = "SELECT relay, sum(events) FROM bb.relay_day GROUP BY relay";
+    let relays = "SELECT relay, sum(events) FROM bb.relay_day(relay = '') GROUP BY relay";
     let before = read(&rig, relays).await;
     rig.ch("INSERT INTO relay_canon VALUES (3, 1, 2, now64(3), 'alias-test'), (2, 1, 2, now64(3), 'alias-test')")
         .await;
@@ -804,7 +817,11 @@ async fn event_marks() {
     let written = written().into_iter().chain(written_instance());
     for view in views.chain(written.map(|w| w.0)).chain(["replication"]) {
         assert_eq!(
-            read(&new, &format!("SELECT count() FROM bb.{view}")).await,
+            read(
+                &new,
+                &format!("SELECT count() FROM bb.{}", every(view, "="))
+            )
+            .await,
             ["0"],
             "{view}"
         );
@@ -826,8 +843,9 @@ fn duck_in_order(folder: &Path, zone: &str, view: &str, columns: &str) -> Vec<St
     duckdb(
         folder,
         &format!(
-            "SET TimeZone = '{zone}'; SELECT concat_ws(' ', {}) FROM bb.{view}",
-            cells.join(", ")
+            "SET TimeZone = '{zone}'; SELECT concat_ws(' ', {}) FROM bb.{}",
+            cells.join(", "),
+            every(view, ":=")
         ),
     )
 }

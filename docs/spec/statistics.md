@@ -2753,13 +2753,15 @@ Release: v0.10
 One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins` up to `as_of`, and adds `as_of` from `derived_state`: a step writes its rows before its checkpoint, so without the bound a view would count a day that its `as_of` does not name. So such a table with no checkpoint gives no row. A table that its step swaps in whole ([#in-place](#in-place)) has no bound: its view gives every row, with `as_of` NULL until the first checkpoint. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
 
 ```sql
-CREATE VIEW bb.relay_day AS
+CREATE VIEW bb.relay_day AS   -- FROM bb.relay_day(relay = '…'); '' is every relay
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS done
 SELECT r.url AS relay, t.day AS day, t.events AS events, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE ins <= done
+FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL
+      WHERE ins <= done AND ({relay:String} = '' OR relay IN (   -- on the key: a filter on the URL comes after the join
+        SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String}))
       GROUP BY relay, day HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay   -- t.relay is canonical
-COMMENT 'Distinct events seen on each relay per UTC day of created_at.';
+COMMENT 'Distinct events seen on one relay per UTC day of created_at.';
 ```
 
 A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `author_day`, `current`, `deletion`, the coverage tables) has no bound either: between the rows of a day and its checkpoint, a moment, its view holds that day too.

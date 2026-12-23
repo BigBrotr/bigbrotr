@@ -1800,10 +1800,14 @@ SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered,
 -- stands for the day, else the one of the alias with the most rounds
 FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
       FROM bigbrotr.relay_health_day FINAL
+      WHERE {relay:String} = '' OR relay IN (
+        SELECT id FROM bigbrotr.relays WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN (
+          SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
+          WHERE url = {relay:String}))
       ORDER BY relay != canonical, rounds DESC, relay
       LIMIT 1 BY canonical, day) AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.canonical
-COMMENT 'One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
+COMMENT 'One row per ended UTC day of one relay, by its address, or of each canonical relay with an empty text: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
 
 CREATE OR REPLACE VIEW bb.derived_state (
   table_name    String           COMMENT 'The derived table.',
@@ -1937,10 +1941,12 @@ CREATE OR REPLACE VIEW bb.relay_day (
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS done
 SELECT r.url AS relay, t.day AS day, t.events AS events, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE ins <= done
+FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL
+      WHERE ins <= done AND ({relay:String} = '' OR relay IN (
+        SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String}))
       GROUP BY relay, day HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-COMMENT 'Distinct events seen on each canonical relay per UTC day of created_at. An event on two relays counts for both.';
+COMMENT 'Distinct events seen on one relay per UTC day of created_at, by the address of the relay; with an empty text, on each canonical relay. An event on two relays counts for both.';
 
 CREATE OR REPLACE VIEW bb.relay_kind_month (
   relay  String         COMMENT 'The canonical relay (relay map).',
@@ -1952,9 +1958,12 @@ CREATE OR REPLACE VIEW bb.relay_kind_month (
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_kind_month') AS done
 SELECT r.url AS relay, t.month AS month, t.kind AS kind, t.events AS events, toDate(nullIf(done, 0)) AS as_of
 FROM (SELECT relay, toDateOrZero(toString(m.month * 100 + 1)) AS month, kind, sum(n) AS events
-      FROM bigbrotr.relay_kind_month AS m FINAL WHERE ins <= done GROUP BY relay, month, kind HAVING events > 0) AS t
+      FROM bigbrotr.relay_kind_month AS m FINAL
+      WHERE ins <= done AND ({relay:String} = '' OR relay IN (
+        SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String}))
+      GROUP BY relay, month, kind HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-COMMENT 'Distinct events seen on each canonical relay per month of created_at and kind.';
+COMMENT 'Distinct events seen on one relay per month of created_at and kind, by the address of the relay; with an empty text, on each canonical relay.';
 
 CREATE OR REPLACE VIEW bb.relay_span (
   relay            String                  COMMENT 'The canonical relay (relay map).',
@@ -3881,14 +3890,14 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'How many events have a created_at on this day, per kind, NIP or family?',
    'ms: one row per day and kind',
    'SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GROUP BY day ORDER BY day'),
-  ('bb.relay_day', 'statistics', NULL,
-   'How many events of this day did each relay have?',
-   'ms with a relay: one row per relay and day',
-   'SELECT day, events FROM bb.relay_day WHERE relay = ''wss://relay.damus.io'' AND day >= today() - 30 ORDER BY day'),
-  ('bb.relay_kind_month', 'statistics', NULL,
-   'Which kinds did each relay have, per month?',
-   'ms with a month: one row per relay, month and kind',
-   'SELECT relay, sum(events) AS events FROM bb.relay_kind_month WHERE month = ''2026-11-01'' AND kind = 1 GROUP BY relay ORDER BY events DESC LIMIT 20'),
+  ('bb.relay_day', 'lookup', 'relay String',
+   'How many events of this day did this relay have?',
+   'ms: the days of one relay; under 1 s with an empty text, which reads the days of every relay',
+   'SELECT day, events FROM bb.relay_day(relay = ''wss://relay.damus.io'') WHERE day >= today() - 30 ORDER BY day'),
+  ('bb.relay_kind_month', 'lookup', 'relay String',
+   'Which kinds did this relay have, per month?',
+   'ms: the months and kinds of one relay; under 1 s with an empty text, which reads those of every relay',
+   'SELECT kind, events FROM bb.relay_kind_month(relay = ''wss://relay.damus.io'') WHERE month = ''2026-11-01'' ORDER BY events DESC LIMIT 20'),
   ('bb.relay_span', 'statistics', NULL,
    'How far back does a relay reach, and when did we last see something new on it?',
    'ms: one row per relay',
@@ -4117,10 +4126,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What did the latest check of each type say of a relay?',
    'ms: a few rows per relay',
    'SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay = ''wss://relay.damus.io'' ORDER BY type'),
-  ('bb.relay_health_day', 'scan', NULL,
-   'How often did a relay answer on each day, how fast, and with which NIP-11 document?',
-   'under 1 s: one row per relay and ended day',
-   'SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE relay = ''wss://relay.damus.io'' AND day >= today() - 30 ORDER BY day'),
+  ('bb.relay_health_day', 'lookup', 'relay String',
+   'How often did this relay answer on each day, how fast, and with which NIP-11 document?',
+   'ms: the ended days of one relay; seconds with an empty text, which reads those of every relay',
+   'SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day(relay = ''wss://relay.damus.io'') WHERE day >= today() - 30 ORDER BY day'),
   ('bb.spot_check', 'scan', NULL,
    'Which ids did the spot checks ask again, and what did each relay do?',
    'ms: the spot checks of the months that a filter on asked_at leaves',

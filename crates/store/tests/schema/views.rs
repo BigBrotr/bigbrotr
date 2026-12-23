@@ -523,6 +523,99 @@ async fn read_cost(db: &TempDb, sql: &str, phase: &str) -> (Vec<String>, u64, u6
     (ids, read, memory)
 }
 
+/// A view whose help says that a filter makes the read fast: the insert of 400,000 rows into its table, the read with
+/// this filter, and the rows of the answer.
+const FAST: [(&str, &str, u64); 9] = [
+    (
+        "relay_day (relay, day, ins, n) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1, 1",
+        "bb.relay_day(relay = 'wss://r17.example')",
+        2_000,
+    ),
+    (
+        "relay_kind_month (relay, month, kind, ins, n) \
+         SELECT 10 + number % 200, 202001 + intDiv(number, 200) % 10, intDiv(number, 2000), 1, 1",
+        "bb.relay_kind_month(relay = 'wss://r17.example')",
+        2_000,
+    ),
+    (
+        "relay_health_day (relay, day, rounds) SELECT 10 + number % 200, toDate('2020-01-01') + intDiv(number, 200), 1",
+        "bb.relay_health_day(relay = 'wss://r17.example')",
+        2_000,
+    ),
+    (
+        "overlap (r1, month, r2, n, as_of) \
+         SELECT 10 + number % 200, toYYYYMM(toDate('2020-01-01') + INTERVAL intDiv(number, 20000) MONTH), \
+                10 + intDiv(number, 200) % 100, 1, 1",
+        "bb.overlap WHERE month = '2020-03-01'",
+        100 * 99,
+    ),
+    (
+        "facet_month (facet, month, kind, value, ins, events) \
+         SELECT ['client', 'hashtag', 'tag', 'bridge'][number % 4 + 1], toDate('2020-01-01') + INTERVAL intDiv(number, 4) % 10 MONTH, \
+                1, toString(number), 1, 1",
+        "bb.facet_month WHERE facet = 'client' AND month = '2020-03-01'",
+        10_000,
+    ),
+    (
+        "facet_day (facet, day, value, ins, events, keys) \
+         SELECT ['client', 'hashtag', 'bridge', 'note'][number % 4 + 1], toDate('2020-01-01') + intDiv(number, 4) % 10, \
+                toString(number), 1, 1, 1",
+        "bb.facet_day WHERE facet = 'client' AND day = '2020-01-03'",
+        10_000,
+    ),
+    (
+        "relay_census_day (day, scope, dim, value, relays, counted) \
+         SELECT toDate('2020-01-01') + number % 100, 'answered', ['software', 'country'][intDiv(number, 100) % 2 + 1], \
+                toString(number), 1, 1",
+        "bb.relay_census_day WHERE day = '2020-01-03' AND dim = 'software'",
+        2_000,
+    ),
+    (
+        "author_day (day, pk8) SELECT toDate('2020-01-01') + number % 100, reinterpretAsFixedString(number)",
+        "bb.author_day WHERE day >= '2020-04-01'",
+        36_000,
+    ),
+    (
+        "current (kind, pubkey, d, w, versions) \
+         SELECT number % 40, toFixedString(reinterpretAsString(number + 1), 32), '', (1, toFixedString('', 32)), 1",
+        "bb.current WHERE kind = 3",
+        10_000,
+    ),
+];
+
+// Property: the filter that `bb.help` names for a fast read reaches the key of the table: with 400,000 rows in the table
+// the read takes at most a quarter of them, and gives every row that has the value. The same view with no filter reads
+// them all. Source of truth: the rows written here, and the read_rows of the query log.
+#[tokio::test]
+async fn a_filter_of_the_help_reads_its_key() {
+    const ROWS: u64 = 400_000;
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+    run("INSERT INTO relays (id, url, network, host) \
+         SELECT 10 + number, concat('wss://r', toString(number), '.example'), 'clearnet', 10 + number FROM numbers(200)")
+        .await;
+    for (n, (insert, view, want)) in FAST.iter().enumerate() {
+        let table = insert.split(' ').next().unwrap();
+        run(&format!("INSERT INTO {insert} FROM numbers({ROWS})")).await;
+        run(&format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+             VALUES ('{table}', 1, 1, 0, NULL, [], 'ok', now64(3))"
+        ))
+        .await;
+        let count = |of: &str| format!("SELECT toString(count()) FROM (SELECT * FROM {of})");
+        let (rows, read, _) = read_cost(&db, &count(view), &format!("fast{n}")).await;
+        assert_eq!(rows, [want.to_string()], "{view}");
+        assert!(read <= ROWS / 4, "{view} read {read} rows");
+        if let Some((view, _)) = view.split_once("(relay = ") {
+            let all = count(&format!("{view}(relay = '')"));
+            let (rows, read, _) = read_cost(&db, &all, &format!("all{n}")).await;
+            assert_eq!(rows, [ROWS.to_string()], "{view}");
+            assert!(read >= ROWS, "{view} read {read} rows");
+        }
+    }
+}
+
 // Property: bb.feed reads the newest 100 events of a kind, and bb.event_by_id one event, on their own key ranges, so
 // their rows read and their memory do not grow with the size of the kind. With 250,000 events of kind 1, and then with
 // 1,210,121 (older events; 200,000 more by the author of the newest event; an author with the 4-byte prefix of author
@@ -1155,7 +1248,7 @@ async fn presence_reads_prune_forms() {
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
-const ARGS: [(&str, &str); 9] = [
+const ARGS: [(&str, &str); 12] = [
     ("event_by_id", "(id = '00')"),
     ("sightings_of", "(id = '00')"),
     ("events_of", "(author = '00', kinds = [])"),
@@ -1168,14 +1261,17 @@ const ARGS: [(&str, &str); 9] = [
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
     ("relay_reach", "(days = 30)"),
+    ("relay_day", "(relay = '')"),
+    ("relay_kind_month", "(relay = '')"),
+    ("relay_health_day", "(relay = '')"),
 ];
 
 // Property: a row of relay_health_day reads under the relay that the loaded map gives its address: its own URL before
 // the map has the alias, the canonical URL after, and another one after a later version moves it. A canonical relay
 // has one row per day: that of its own address, also when its alias has more rounds; with none of its own, that of
 // the alias with the most rounds, and of two equal ones the lower address. A step that wrote a day twice reads once.
-// State, health and document are NULL when the day has none, never an empty word. The reader of the test selects it,
-// and cannot insert into the table nor into the view. Source of truth: the rows and map versions written here, and
+// State, health and document are NULL when the day has none, never an empty word. The rows of one relay, by the URL of
+// any of its addresses, are those of it among the rows of all. The reader of the test selects it, and cannot insert into the table nor into the view. Source of truth: the rows and map versions written here, and
 // docs/spec/data.md#canonical.
 #[tokio::test]
 async fn relay_health_day_canonical() {
@@ -1209,7 +1305,7 @@ async fn relay_health_day_canonical() {
             "SELECT concat(relay, ' ', toString(day), ' ', toString(rounds), ' ', toString(answered), ' ', \
                       ifNull(toString(open_p50_ms), 'NULL'), ' ', ifNull(toString(state), 'NULL'), ' ', \
                       ifNull(toString(health), 'NULL'), ' ', ifNull(substring(doc, 1, 4), 'NULL')) \
-             FROM bb.relay_health_day ORDER BY relay, day",
+             FROM bb.relay_health_day(relay = '') ORDER BY relay, day",
         )
         .await
     };
@@ -1252,6 +1348,27 @@ async fn relay_health_day_canonical() {
             b,
         ]
     );
+    for (url, days) in [
+        ("wss://a.example", 3),
+        ("wss://a.example/x", 3),
+        ("wss://b.example", 4),
+        ("ws://a.example", 4),
+        ("wss://none.example", 0),
+    ] {
+        let sql = format!(
+            "SELECT concat(relay, ' ', toString(count())) FROM bb.relay_health_day(relay = '{url}') GROUP BY relay"
+        );
+        let relay = if days == 4 {
+            "wss://b.example"
+        } else {
+            "wss://a.example"
+        };
+        let want: Vec<String> = (days > 0)
+            .then(|| format!("{relay} {days}"))
+            .into_iter()
+            .collect();
+        assert_eq!(fixture::rows(&db, &sql).await, want, "{url}");
+    }
 
     let reader = db.clickhouse_as(&db.reader().await);
     for sql in [

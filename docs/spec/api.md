@@ -1887,9 +1887,9 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Daily, weekly and monthly active authors (no one-time key) | `bb.active_authors` | ms | v0.4 |
 | How the events of a month are spread over their authors; how many authors stay, come and leave; events, kinds, lifetime and relays per author | `bb.author_volume_month`; `bb.author_cohort`; `bb.author_dist` | ms | v0.4 |
 | Which relays the current relay lists name, how long and how old the lists are | `bb.relay_list_stats` | ms | v0.4 |
-| New events per relay and day | `bb.relay_day` | ms | v0.4 |
+| New events per relay and day | `bb.relay_day(relay)` | ms | v0.4 |
 | Events seen on only one collected relay, by whether the author declares it | `bb.seen_on_no_other`, which carries its denominator | under 1 s | v0.4 |
-| Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month`; `bb.relay_span` | ms | v0.4 |
+| Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month(relay)`; `bb.relay_span` | ms | v0.4 |
 | How long after `created_at` events arrive live, by kind; late first live arrivals by class | `bb.delay_first`; the median and the 95th percentile: `bb.delay_summary`, of the copies on one relay: `bb.relay_lag_summary` | ms | v0.5 |
 | From which relays events first arrive live, and whether their author declares them; restricted kinds served with no AUTH | `bb.relay_first`; `bb.restricted_served` | ms | v0.5 |
 | Which relays hold the same events | `bb.overlap` | under 1 s, with a month | v0.4 |
@@ -1900,7 +1900,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | How far back each relay still holds events, beside the retention that it declares | `bb.retention_horizon` | ms | v0.5 |
 | How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
-| RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
+| RTT and check results of a relay, per day | `bb.relay_health_day(relay)` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
 | Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
@@ -1919,7 +1919,7 @@ Release: v0.4 (the page); the rows from the release in the table.
 <a id="sql-recipes"></a>
 ### Recipes
 
-The documentation ships SQL recipes: the fourteen questions below and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers after an export of one installation and its import into another ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3): A01 to A05 and A08 on both installations, A06 and A07 on the first one and, in DuckDB, on the export folder. At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
+The documentation ships SQL recipes: the fifteen questions below and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers after an export of one installation and its import into another ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3): A01 to A05 and A08 on both installations, A06 and A07 on the first one and, in DuckDB, on the export folder. At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 ```sql
 -- 1. One event by id (q-1)
@@ -2001,6 +2001,15 @@ WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'r
   AND created_at >= 1793491200 AND created_at < 1796083200
 GROUP BY relay, kind
 ORDER BY relay, kind;
+-- 15. Kinds that one-time keys sign: more than 95% of their keys signed one event in all, and they are more than 1% of all keys; on one key in 16
+WITH signers AS (
+  SELECT pubkey, sum(events) AS signed, groupArray(kind) AS kinds FROM bb.author_kind WHERE pubkey < '1' GROUP BY pubkey)
+SELECT kind, count() AS keys, round(countIf(signed = 1) / keys, 4) AS single_use,
+       round(keys / (SELECT count() FROM signers), 4) AS share_of_keys
+FROM signers ARRAY JOIN kinds AS kind
+GROUP BY kind
+HAVING countIf(signed = 1) > 0.95 * keys AND keys > 0.01 * (SELECT count() FROM signers)
+ORDER BY keys DESC, kind;
 ```
 
 Live `first_seen` is the local receive time, by one clock for every relay: an offset of that clock ([census.md#clock](census.md#clock)) moves each delay after `created_at` in recipe 8, and no difference between two relays. Recipe 3 takes the newest stored version that is not dated more than a day ahead of now. `bb.current_profile` gives the current one of every author by the rule of [data.md#current-state](data.md#current-state), which compares the date with the arrival, and reads the whole kind for it. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured) and its denominators from `relay_kind_month` in under 1 s; the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
@@ -2067,7 +2076,7 @@ GROUP BY pubkey ORDER BY pubkey;
 
 A06 is the one analysis with two forms and one result: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A test that compares ClickHouse with DuckDB ([EXIT v0.4](../EXIT.md#v0.4) row 3, [EXIT v1.0](../EXIT.md#v1.0) row 18) runs the form of each engine. A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate), so a small record can give an empty `S`, and then A04 to A08 compare nothing. A test that uses `S` defines its record so that `S` is not empty ([EXIT v0.4](../EXIT.md#v0.4) row 3), and fails when `S` is empty; a script reports the size of `S` beside the numbers.
 
-Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, the statistics and current-state views, A01 to A08).
+Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, 15, the statistics and current-state views, A01 to A08).
 
 <a id="export"></a>
 ## Export files

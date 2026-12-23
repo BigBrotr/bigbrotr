@@ -336,6 +336,9 @@ const ARGS: &[(&str, &str)] = &[
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
     ("relay_reach", "(days = 30)"),
+    ("relay_day", "(relay = 'x')"),
+    ("relay_kind_month", "(relay = 'x')"),
+    ("relay_health_day", "(relay = 'x')"),
 ];
 
 /// `ty` with the values of an enum left out: `Nullable(Enum8('a' = 1))` is `Nullable(Enum8)`.

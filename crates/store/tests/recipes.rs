@@ -876,14 +876,14 @@ async fn check(n: u32, answer: fn(&Fixture) -> Vec<Vec<String>>) {
     assert_eq!(run(&db, &recipe(&db, &f, n)).await, want, "recipe {n}");
 }
 
-// Property: the page holds exactly the fourteen recipes, each a fenced sql block that starts with its `-- N.` line, and
+// Property: the page holds exactly the fifteen recipes, each a fenced sql block that starts with its `-- N.` line, and
 // the fixture holds 200 events on 6 relays. Those of v0.4 run in the tests of the export, whose record the jobs have
 // filled. Source of truth: docs/spec/api.md#sql-recipes.
 #[test]
 fn page_holds_the_recipes() {
     assert_eq!(
         page().into_keys().collect::<Vec<_>>(),
-        Vec::from_iter(1..=14)
+        Vec::from_iter(1..=15)
     );
     let f = Fixture::new();
     assert_eq!((f.events.len(), f.relays.len()), (200, 6));
