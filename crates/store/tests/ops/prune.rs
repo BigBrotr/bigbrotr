@@ -2484,6 +2484,48 @@ async fn id_while_index_rebuilds() {
     assert_eq!(record_rows(&db).await, without(&before, &gone));
 }
 
+// Property (race): a rebuild that empties `id_index` after `--id` has found its event and before its step 1 stops the
+// prune with exit 1 and a text that says what is still stored: nothing is removed, and the row stays `running` at step
+// 0. The start of maintain goes on beside it while the index is empty, and finishes it once a rebuild has ended: the
+// event and its sightings are gone, and only then the row is `done`. Source of truth: docs/spec/data.md#prune-restart,
+// `ops::rebuild`, the code of `bigbrotr rebuild`, run in the hook after step 0.
+#[tokio::test]
+async fn id_while_index_empties_before_step_1() {
+    use super::compact::ROOM;
+    use bigbrotr_store::ops::rebuild::{self, Step};
+    use bigbrotr_store::pg::rows::marked_day::Locator;
+    let (db, events) = form_setup().await;
+    let before = record_rows(&db).await;
+    let id = events[5].id;
+    let index = async |hooks| {
+        let mut months = |_: &_| {};
+        let run = rebuild::run_with(db.store(), Locator::IdIndex, ROOM, &mut months, hooks);
+        Box::pin(run).await.unwrap();
+    };
+    let logged = async || {
+        let rows = forms_logged(&db).await;
+        assert_eq!(rows.len(), 1);
+        (rows[0].3.clone(), rows[0].4)
+    };
+    let emptied = Hooks::awaiting(0, index(Hooks::killed(Step::Truncated)));
+    let e = prune::apply_with(db.store(), Action::Id(id), emptied)
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("the event is still stored"), "{e}");
+    for _ in 0..2 {
+        assert_eq!(record_rows(&db).await, before);
+        assert_eq!(logged().await, ("running".to_owned(), 0));
+        assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    }
+
+    index(Hooks::default()).await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
+    let gone = of(&events, |e| e.id == id);
+    assert_eq!(record_rows(&db).await, without(&before, &gone));
+    assert_eq!(logged().await, ("done".to_owned(), 3));
+}
+
 // Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
 // a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune is refused (exit 2) and
 // changes nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the

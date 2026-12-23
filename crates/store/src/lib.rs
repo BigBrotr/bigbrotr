@@ -133,6 +133,9 @@ pub enum Error {
     /// "Rewrites under a full disk"): refused before step 0 with no row, or stopped between two partitions with its row
     /// `running`. `detail` says which and the state left; `fix` is the way on.
     PruneNoRoom { detail: String, fix: String },
+    /// `prune --id` stopped at its step 1, as an incomplete `id_index` can hide the event (docs/spec/data.md#prune-restart):
+    /// nothing is removed, and its row is `running`. `detail` names the row; `fix` is the way on.
+    PruneIndexIncomplete { detail: String, fix: String },
     /// A prune that pauses collect gave up its wait for the writer of collect to stop, before its first step
     /// (docs/spec/collect.md#prune-pause, step 3). `detail` names what still ran: the collect lock, or inserts of the
     /// chain with that lock free.
@@ -197,6 +200,7 @@ impl Error {
             | Error::BackupFailed { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }
+            | Error::PruneIndexIncomplete { .. }
             | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
@@ -256,7 +260,9 @@ impl fmt::Display for Error {
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
-            Error::PruneNoRoom { detail, .. } => f.write_str(detail),
+            Error::PruneNoRoom { detail, .. } | Error::PruneIndexIncomplete { detail, .. } => {
+                f.write_str(detail)
+            }
             Error::CollectNotStopped { detail } => {
                 write!(f, "{detail}; the prune removed nothing more")
             }
@@ -317,6 +323,7 @@ impl std::error::Error for Error {
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }
+            | Error::PruneIndexIncomplete { .. }
             | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }

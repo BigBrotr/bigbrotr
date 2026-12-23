@@ -864,6 +864,64 @@ async fn rebuild_between_the_reads() {
     assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
 }
 
+// Property: while a day of the id index is marked, an event with no sighting is found by its address as by its id when
+// the index holds its row: `prune --provenance` leaves such events for good. Without the row the address gives
+// IndexIncomplete, as its sightings can be hidden, and once no day is marked the event is found again. An address that no
+// event has is NotFound at any state of the index: its body comes from the key of `events`. Source of truth:
+// docs/spec/api.md#res-event, the rows written here.
+#[tokio::test]
+async fn address_while_the_index_is_incomplete() {
+    let db = fixture::database().await;
+    let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 0, C0);
+    let rec = Rec {
+        events: vec![e.clone()],
+        ..Rec::default()
+    };
+    rec.write(&db).await;
+    let reader = db.store_as(&db.reader().await).await;
+    let address = |pubkey: &str| {
+        Input::Address(Coordinate {
+            kind: Kind(0),
+            pubkey: key(pubkey),
+            d: String::new(),
+        })
+    };
+    let (of_event, of_none) = (address(&e.pubkey), address(&hex_of(2, 2)));
+    let answer = async |input: &Input| {
+        let got = lookup::event(&reader, input, None, NOW_MS).await;
+        got.map(|found| (found.doc.event.id, found.doc.sightings.is_none()))
+    };
+    let another_day = i32::from(INS) + 1;
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', $1, now())",
+            &[&another_day],
+        )
+        .await
+        .unwrap();
+    for input in [&of_event, &Input::Event(id(&e.id))] {
+        assert_eq!(answer(input).await.unwrap(), (e.id.clone(), true));
+    }
+    let got = answer(&of_none).await;
+    assert!(matches!(got, Err(LookupError::NotFound)), "{got:?}");
+
+    db.clickhouse()
+        .query("TRUNCATE TABLE id_index")
+        .execute()
+        .await
+        .unwrap();
+    let got = answer(&of_event).await;
+    assert!(
+        matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.days == [another_day]),
+        "{got:?}"
+    );
+    db.postgres()
+        .execute("DELETE FROM marked_day", &[])
+        .await
+        .unwrap();
+    assert_eq!(answer(&of_event).await.unwrap(), (e.id.clone(), true));
+}
+
 // Property (race): a rebuild of the id index that empties the table between the look of a lookup and its read gives
 // IndexIncomplete for a stored event, never NotFound, and so does a whole rebuild there for an id that no event has,
 // because the lookup cannot tell the two; with no rebuild beside it that id is NotFound. Source of truth:

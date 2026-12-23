@@ -152,15 +152,21 @@ async fn event_in(
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
     hooks.reached(|()| true).await;
     let (body, plan) = match input {
-        Input::Event(id) | Input::Hex(id) => (reads.by_id(id, &before).await?, Plan::IdIndex),
+        Input::Event(id) | Input::Hex(id) => (
+            reads.by_id(&hex::encode(id.0), &before).await?,
+            Plan::IdIndex,
+        ),
         Input::Address(c) => (reads.current(c).await?, Plan::Address),
         Input::Author(_) => return Err(LookupError::NotAnEvent),
     };
     let doc = reads.document(body, at_ms, true).await?;
-    // An address finds its body by the key of `events`, and the views its sightings and presence through `id_index`: an
-    // event that the index lacks shows none. A body found by id has its row there, so with no sighting it has none.
+    // An address finds its body by the key of `events`, and the views its sightings and presence through `id_index`. An
+    // event with no sighting can have none, or the index hides them: only the row of the event there tells.
     if plan == Plan::Address && doc.provenance == Provenance::All && doc.sightings.is_none() {
-        reads.missed(&before).await?;
+        match reads.by_id(&doc.event.id, &before).await {
+            Ok(_) | Err(LookupError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(Found { doc, plan })
 }
@@ -199,7 +205,7 @@ pub async fn sightings(
     let reads = Reads::of(store.into()).await?;
     let filter = page::Filter::of(id, word, at_ms);
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-    let body = reads.by_id(id, &before).await?;
+    let body = reads.by_id(&hex::encode(id.0), &before).await?;
     page::sightings(&reads, &body, at_ms, &filter, limit, after).await
 }
 
@@ -288,7 +294,7 @@ pub async fn presence(
 ) -> Result<OnRelay, LookupError> {
     let reads = Reads::of(store.into()).await?;
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
-    let body = reads.by_id(id, &before).await?;
+    let body = reads.by_id(&hex::encode(id.0), &before).await?;
     if reads.provenance(&body).await? == Provenance::Off {
         return Ok(OnRelay::NotRecorded);
     }
@@ -408,9 +414,8 @@ impl<'s> Reads<'s> {
         Ok(before.proves_miss(&now)?)
     }
 
-    /// The body of `id` through `id_index`, after the look `before`.
-    async fn by_id(&self, id: &EventId, before: &Look) -> Result<Body, LookupError> {
-        let hex = hex::encode(id.0);
+    /// The body of the id `hex` through `id_index`, after the look `before`.
+    async fn by_id(&self, hex: &str, before: &Look) -> Result<Body, LookupError> {
         let found: Option<Body> = self
             .query(&format!("SELECT {BODY} FROM bb.event_by_id(id = '{hex}')"))
             .fetch_optional()

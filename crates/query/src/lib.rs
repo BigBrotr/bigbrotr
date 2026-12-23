@@ -152,8 +152,9 @@ impl Query {
         })
     }
 
-    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`): a miss is `404` with `id_index` complete,
-    /// else `503 index-incomplete` (docs/spec/api.md#res-event).
+    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`; docs/spec/api.md#res-event). An id that is
+    /// not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown address is always `404`, as
+    /// its body comes from the key of `events`.
     pub async fn event(&self, input: &Input, budget: Budget) -> Result<EventDoc, ReadError> {
         let door = self.door(budget);
         let what = match input {

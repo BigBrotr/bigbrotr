@@ -142,7 +142,14 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .await
         .map_err(ch_error("read the events to remove"))?;
     if events.is_empty() {
-        missed(store, before).await?;
+        if is_hidden(store, before).await? {
+            return Err(Error::PruneRefused {
+                reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain \
+                         rebuilds it"
+                    .to_owned(),
+                fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
+            });
+        }
         return Ok(Plan {
             events: Some(0),
             ..Plan::default()
@@ -177,29 +184,22 @@ async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
     }
 }
 
-/// `Err` when a selection that found no event since the look `before` can have missed one (`Look::proves_miss`), as for
-/// a lookup by id.
-async fn missed(store: &Store, before: Option<Look>) -> Result<(), Error> {
+/// Whether a selection that found no event since the look `before` can have missed one (`Look::proves_miss`), as for a
+/// lookup by id.
+async fn is_hidden(store: &Store, before: Option<Look>) -> Result<bool, Error> {
     let Some(before) = before else {
-        return Ok(());
+        return Ok(false);
     };
     let now = store.look(before.locator).await?;
-    before.proves_miss(&now).map_err(|_| Error::PruneRefused {
-        reason: "id_index finds no stored event with this id, and id_index is incomplete now: maintain rebuilds it"
-            .to_owned(),
-        fix: "bigbrotr status, then the same prune once maintain has rebuilt id_index".to_owned(),
-    })
+    Ok(before.proves_miss(&now).is_err())
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
-/// lock. A step that runs again writes the same keys and the table keeps one row per key.
-pub(super) async fn write(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    select: Select,
-) -> Result<(), Error> {
+/// lock. A step that runs again writes the same keys and the table keeps one row per key. `Err(IndexIncomplete)` when
+/// no key was written because `id_index` can hide the event since the plan: with no key the later steps remove nothing.
+pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -> Result<(), Stop> {
     lock.prove().await?;
+    let before = look(store, select).await?;
     store
         .clickhouse()
         .query(&format!(
@@ -208,7 +208,11 @@ pub(super) async fn write(
         ))
         .execute()
         .await
-        .map_err(ch_error("write the keys of the prune"))
+        .map_err(ch_error("write the keys of the prune"))?;
+    if before.is_some() && months(store, id).await?.is_empty() && is_hidden(store, before).await? {
+        return Err(Stop::IndexIncomplete);
+    }
+    Ok(())
 }
 
 /// Step 2, and again at the end: the sightings of the keys. Returns the sightings removed, each key once.
