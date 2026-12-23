@@ -212,8 +212,11 @@ fn path_that_ends_with_the_container() {
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["-c", "bigbrotr.toml", "export", "--out", "/tmp/x"])
         .current_dir(&dir)
-        .env("BIGBROTR_CLICKHOUSE_URL", "http://127.0.0.1:1/none")
-        .env("BIGBROTR_POSTGRES_URL", "postgres://127.0.0.1:1/none")
+        .env("BIGBROTR_CLICKHOUSE_URL", "http://admin:x@127.0.0.1:1/none")
+        .env(
+            "BIGBROTR_POSTGRES_URL",
+            "postgres://bigbrotr:x@127.0.0.1:1/none",
+        )
         .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
         .output()
         .unwrap();

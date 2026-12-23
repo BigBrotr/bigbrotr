@@ -11,6 +11,7 @@ use bigbrotr_store::lookup::{self, LookupError, Word};
 use serde::Serialize;
 
 use crate::cli::{EventArgs, Failure, Out, Time, json_line};
+use crate::login::User;
 use crate::render;
 
 /// The relays of the text: the default page of the API (docs/spec/api.md#conventions).
@@ -36,7 +37,7 @@ pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
         Ok(input) => input,
         Err(failure) => return failure.print(out),
     };
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let now_ms = crate::date::now_ms();
         match read(&store, &input, args, now_ms).await? {
             Read::Absence(id) => {

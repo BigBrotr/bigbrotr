@@ -28,6 +28,7 @@ use crate::collect::{Resolver, Signals, Stopped, engine_addresses, no_address};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Relays, Service};
 use crate::date::now_ms;
+use crate::login::User;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
@@ -46,7 +47,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Census, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

@@ -8,7 +8,8 @@
 //! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
 //! `cli` service of an install folder: cli.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
-//! completions.rs; the folder that `init` writes, with its wrapper: init.rs.
+//! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
+//! real containers: stack.rs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -30,6 +31,7 @@ mod io;
 mod logs;
 mod postgres;
 mod release;
+mod stack;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")

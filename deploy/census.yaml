@@ -6,4 +6,4 @@ census:                           # v0.3
   command: census
   mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
   secrets: [ch_census, pg_bigbrotr]
-  healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s}
+  healthcheck: {test: ["CMD", "bigbrotr", "health", "census"], interval: 30s, start_period: 6m}   # ready after its first round, 5 minutes at most

@@ -18,6 +18,7 @@ use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::collect::{Signals, Stopped};
 use crate::config;
+use crate::login::User;
 use jobs::Jobs;
 use tick::Maintain;
 
@@ -39,8 +40,7 @@ pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> Strin
 /// every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped maintain, so
 /// `RoleDown` does not judge it (docs/spec/flow.md#alerts).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
-    let env = |name: &str| std::env::var(name).ok();
-    let targets = match Targets::load(env) {
+    let targets = match Targets::load(crate::env) {
         Ok(targets) => targets,
         Err(why) => {
             return Failure::config(
@@ -61,12 +61,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
-        let instance = instance(&config, env("BIGBROTR_INSTANCE"));
+        let instance = instance(&config, crate::env("BIGBROTR_INSTANCE"));
         let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
             Ok(c) => c,
             Err(why) => {

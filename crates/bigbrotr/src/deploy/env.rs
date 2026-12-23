@@ -526,6 +526,10 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let small = input.memory < SMALL;
     let files = vec![
         file(
+            "deploy/clickhouse/config.d/database.xml",
+            include_str!("clickhouse/database.xml"),
+        ),
+        file(
             "deploy/clickhouse/config.d/listen.xml",
             include_str!("clickhouse/listen.xml"),
         ),

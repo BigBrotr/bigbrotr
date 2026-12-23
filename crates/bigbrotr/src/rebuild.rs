@@ -23,6 +23,7 @@ use tokio::runtime::Runtime;
 use crate::cli::{Action, Class, Confirm, Failure, Global, Out, RebuildArgs, Style};
 use crate::config;
 use crate::date::Date;
+use crate::login::User;
 use crate::render::form::{DOT, span, thousands};
 use crate::render::plan;
 use crate::render::screen::words;
@@ -194,7 +195,7 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
         )
         .print(out);
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

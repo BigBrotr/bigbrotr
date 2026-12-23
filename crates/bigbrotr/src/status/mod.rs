@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusPart, Style};
 use crate::config::{Config, Derived};
 use crate::date::{Date, unix_ms};
+use crate::login::User;
 use crate::render::form::{float, whole};
 use crate::render::status as text;
 use parts::{MonthsRow, PartitionBytes, PartitionName};
@@ -759,7 +760,7 @@ impl Source {
             Some(StatusPart::Census) => {
                 let (config, _) =
                     crate::checked_file(global, out, "status census has no canary pool to show")?;
-                let (clickhouse, _) = crate::engines(out)?;
+                let (clickhouse, _) = crate::engines(User::Reader, out)?;
                 Ok(Source::Census {
                     clickhouse,
                     pools: crate::census::pools(&config),

@@ -38,6 +38,7 @@ use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::MESSAGE_POOL;
 use crate::date::unix_ms;
+use crate::login::User;
 use crate::render::form::{second, thousands};
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
@@ -139,7 +140,7 @@ pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u
         )
         .print(out);
     }
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

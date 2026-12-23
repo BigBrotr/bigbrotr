@@ -69,6 +69,7 @@ use tokio::time::Instant;
 use crate::cli::{Failure, Out};
 use crate::config::kinds::{self, Kinds, Left};
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
+use crate::login::User;
 use crate::metrics::Handles;
 
 pub(crate) use health::{cause, readiness};
@@ -183,7 +184,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Collect, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

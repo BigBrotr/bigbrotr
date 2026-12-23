@@ -2,8 +2,7 @@
 //! #data-folder, #backup, docs/spec/security.md#secrets): ClickHouse as the owner of the folder, with the generated
 //! `config.d` and `users.d`, each role that reads a backup with its target, there and away, and `config env` in the
 //! `cli` service, which sees the install folder and what is mounted.
-//! The release compose.yaml is the block of docs/spec/deploy.md#compose-yaml until the file exists (#564); the images
-//! are those of the development stack.
+//! The compose.yaml is the one of the release; the images are those of the development stack.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -15,8 +14,8 @@ use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 
-use super::cli::spec_compose;
 use super::config_env::Install;
+use super::stack::release_compose;
 use super::{EXEC, read, root, until};
 
 pub(super) const PASSWORD: &str = "the first password";
@@ -65,7 +64,7 @@ pub(super) struct Stack {
 impl Stack {
     pub(super) fn new() -> Stack {
         let install = Install::new();
-        install.write("compose.yaml", &spec_compose());
+        install.write("compose.yaml", &release_compose());
         install.write("compose.override.yaml", &this_build());
         install.secret("ch_admin", PASSWORD);
         // The other files that Compose mounts into migrate and maintain.
