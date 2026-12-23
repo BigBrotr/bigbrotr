@@ -1234,6 +1234,9 @@ sightings 4,620,411 rows · 9 files
 left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
           verify; Parquet keeps them, with their level
 ✓ ./exports/nos-lol · 1.1 GB · 31 files
+next time:
+  bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
+      --out <DIR> --relay wss://nos.lol --format jsonl
 ```
 
 `--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.

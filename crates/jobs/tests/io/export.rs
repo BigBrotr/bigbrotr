@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use bigbrotr_jobs::io::Error;
@@ -14,11 +14,12 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
+use clap::Parser;
 
 use crate::fixture::{
-    self, CUT, Dir, EVENT_LINE, NOON, NOV, OCT, OLD, SECRET, Seen, Stored, TODAY, close_day,
-    command, day, duckdb, exec, export, files, has_duckdb, put_events, put_sightings, rows, sorted,
-    stored, sums_hold,
+    self, CUT, CUT_END, Dir, EVENT_LINE, NOON, NOV, OCT, OLD, SECRET, Seen, Stored, TODAY,
+    close_day, command, day, duckdb, exec, export, files, has_duckdb, put_events, put_sightings,
+    rows, sorted, stored, sums_hold,
 };
 use crate::schema;
 
@@ -122,8 +123,7 @@ async fn byte_identical() {
     // An address known first without its tags, then whole, and a request for the address with an empty `d`: it names
     // neither version once the row is whole, also while the parts still hold both.
     let whole = stored(9, NOV + 5, 30_023, &[&["d", "x"]], "known later", CUT);
-    let mut bare = whole.clone();
-    bare.level = "meta";
+    let bare = whole.clone().at_meta(&[]);
     let address = format!("30023:{}:", hex::encode(whole.event.pubkey.0));
     let request = stored(9, NOV + 6, 5, &[&["a", &address]], "", CUT);
     put_events(&db, &[bare]).await;
@@ -482,6 +482,11 @@ async fn jsonl_full_only() {
         assert_eq!(*month, format!("events/month={of}"));
     }
     assert!(said.contains("left out  events 1 lean, 1 meta:"), "{said}");
+    let next = format!(
+        "next time:\n  bigbrotr export --after {}/MANIFEST.json \\\n      --out <DIR> --format jsonl\n",
+        out.display()
+    );
+    assert!(said.ends_with(&next), "{said}");
 
     let mut seen: Vec<String> = Vec::new();
     for (n, event) in &events {
@@ -1206,8 +1211,16 @@ async fn two_exports_one_target() {
     sums_hold(&out);
 }
 
-// Property: a person can paste the command that `next time` prints: the path and the URL are one word each, and the
-// shell runs nothing that stands in them. Source of truth: `sh`, which splits the text.
+/// The words of a command of `export`, read as the binary reads them.
+#[derive(Parser)]
+struct Pasted {
+    #[command(flatten)]
+    export: ExportCmd,
+}
+
+// Property: a person can paste the command that `next time` prints: it is the same export again, with each option of
+// the run, after the folder of the run; and the shell runs nothing that stands in the path or in the URL. Source of
+// truth: `sh`, which splits the text, and the options of the command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn next_time_is_pasted() {
     let db = fixture::record().await;
@@ -1221,38 +1234,42 @@ async fn next_time_is_pasted() {
         ),
     )
     .await;
-    let out = dir.join("it's a folder");
-    let cmd = ExportCmd {
-        relay: Some(url.to_owned()),
-        kinds: vec![1, 5],
-        ..command(&out)
-    };
-    let (_, said) = export(&db, cmd).await.unwrap();
-    let next = said.split_once("next time:\n").unwrap().1;
-    let script = format!(
-        "bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{}",
-        next.replace("<DIR>", "new")
-    );
-    let words = Command::new("sh").args(["-c", &script]).output().unwrap();
-    let base = out.join("MANIFEST.json");
-    assert_eq!(
-        String::from_utf8(words.stdout)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        [
-            "export",
-            "--after",
-            base.to_str().unwrap(),
-            "--out",
-            "new",
-            "--kinds",
-            "1,5",
-            "--relay",
-            url
-        ],
-        "{next}"
-    );
+    for (name, format) in [("it's a folder", Form::Parquet), ("lines", Form::Jsonl)] {
+        let run = ExportCmd {
+            kinds: vec![1, 5],
+            since: Some("2026-10-01T00:00:00Z".to_owned()),
+            until: Some("2026-11-30T23:59:59Z".to_owned()),
+            relay: Some(url.to_owned()),
+            format,
+            ..command(&dir.join(name))
+        };
+        let (_, said) = export(&db, run.clone()).await.unwrap();
+        let next = said.split_once("next time:\n").unwrap().1;
+        let script = format!(
+            "bigbrotr() {{ printf '%s\\n' \"$@\"; }}\n{}",
+            next.replace("<DIR>", "new")
+        );
+        let words = Command::new("sh").args(["-c", &script]).output().unwrap();
+        let words = String::from_utf8(words.stdout).unwrap();
+        // with no `..`: an option that is added later has to be judged here too
+        let ExportCmd {
+            out,
+            kinds,
+            since,
+            until,
+            relay,
+            format,
+            after,
+            dry_run,
+        } = Pasted::try_parse_from(words.lines()).unwrap().export;
+        assert_eq!(
+            (kinds, since, until, relay, format),
+            (run.kinds, run.since, run.until, run.relay, run.format),
+            "{next}"
+        );
+        assert_eq!(after, Some(run.out.join("MANIFEST.json")));
+        assert_eq!((out, dry_run), (PathBuf::from("new"), false));
+    }
 }
 
 // Property: the cut of a folder is the one of its plan: a day that closes while the export runs, with rows of that
@@ -1354,6 +1371,41 @@ async fn the_largest_event() {
             duckdb(&out, &same) == [expected.clone()],
             "other bytes in {}",
             out.display()
+        );
+    }
+}
+
+// Property: an event at level meta keeps its marks and its address in a folder: an article that has expired, and one
+// that a request names by its address; the same request for the empty `d` names neither. Source of truth:
+// docs/spec/data.md#levels for the tags that stay, docs/spec/data.md#current-state for the marks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn meta_keeps_two_tags() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let end = CUT_END.to_string();
+    let article = |at, tags: &[&[&str]]| stored(5, at, 30_023, tags, "an article", CUT);
+    let dated = article(
+        NOV,
+        &[&["t", "x"], &["d", "a", "more"], &["expiration", &end]],
+    )
+    .at_meta(&[&["d", "a"], &["expiration", &end]])
+    .expired();
+    let named = article(NOV + 1, &[&["d", "b"], &["t", "x"]])
+        .at_meta(&[&["d", "b"]])
+        .deleted();
+    let author = hex::encode(named.event.pubkey.0);
+    let [b, empty] = ["b", ""].map(|d| format!("30023:{author}:{d}"));
+    let request = stored(5, NOV + 2, 5, &[&["a", &b], &["a", &empty]], "", CUT);
+    let events = [dated, named, request];
+    put_events(&db, &events).await;
+    close_day(&db, CUT).await;
+    let out = dir.join("out");
+    let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
+    assert_eq!(manifest.tables["events"].rows, 3);
+    if has_duckdb() {
+        assert_eq!(
+            rows(&out, &format!("SELECT {EVENT_LINE} FROM bb.event")),
+            sorted(events.iter().map(Stored::line).collect())
         );
     }
 }

@@ -44,6 +44,8 @@ pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
 pub(crate) struct Stored {
     pub(crate) event: bigbrotr_core::Event,
     pub(crate) level: &'static str,
+    /// The tags of the row: those of the event, but at `meta`.
+    pub(crate) tags: Vec<Vec<String>>,
     pub(crate) ins: u16,
     pub(crate) deletion_requested: bool,
     pub(crate) expired: bool,
@@ -55,12 +57,19 @@ impl Stored {
         hex::encode(self.event.id.0)
     }
 
-    fn deleted(mut self) -> Stored {
+    /// The row at `meta`, with the tags that stay there (docs/spec/data.md#levels).
+    pub(crate) fn at_meta(mut self, tags: &[&[&str]]) -> Stored {
+        self.level = "meta";
+        self.tags = owned(tags);
+        self
+    }
+
+    pub(crate) fn deleted(mut self) -> Stored {
         self.deletion_requested = true;
         self
     }
 
-    fn expired(mut self) -> Stored {
+    pub(crate) fn expired(mut self) -> Stored {
         self.expired = true;
         self
     }
@@ -74,17 +83,13 @@ impl Stored {
     pub(crate) fn line(&self) -> String {
         let e = &self.event;
         let meta = self.level == "meta";
-        let tags: Vec<String> = e.tags.iter().map(|t| t.join("\u{1f}")).collect();
+        let tags: Vec<String> = self.tags.iter().map(|t| t.join("\u{1f}")).collect();
         [
             hex::encode(e.id.0),
             hex::encode(e.pubkey.0),
             e.kind.0.to_string(),
             e.created_at.to_string(),
-            if meta {
-                String::new()
-            } else {
-                hex::encode_upper(tags.join("\u{1e}"))
-            },
+            hex::encode_upper(tags.join("\u{1e}")),
             if self.level == "full" {
                 hex::encode_upper(&e.content)
             } else {
@@ -121,6 +126,12 @@ pub(crate) fn day(ins: u16) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
+fn owned(tags: &[&[&str]]) -> Vec<Vec<String>> {
+    tags.iter()
+        .map(|t| t.iter().map(|v| (*v).to_owned()).collect())
+        .collect()
+}
+
 /// An event signed by the key of 32 bytes `key`, at level full.
 pub(crate) fn stored(
     key: u8,
@@ -133,10 +144,7 @@ pub(crate) fn stored(
     let template = Template {
         created_at,
         kind: Kind(kind),
-        tags: tags
-            .iter()
-            .map(|t| t.iter().map(|v| (*v).to_owned()).collect())
-            .collect(),
+        tags: owned(tags),
         content: content.to_owned(),
     };
     Stored {
@@ -144,6 +152,7 @@ pub(crate) fn stored(
             .unwrap()
             .sign(template, [0; 32]),
         level: "full",
+        tags: owned(tags),
         ins,
         deletion_requested: false,
         expired: false,
@@ -154,10 +163,6 @@ pub(crate) fn stored(
 /// The events of the record: each up to `CUT` is in the folder of that cut, the last ones entered after it.
 pub(crate) fn events() -> Vec<Stored> {
     let of = |key, at, kind, tags: &[&[&str]], content| stored(key, at, kind, tags, content, CUT);
-    let level = |mut s: Stored, level| {
-        s.level = level;
-        s
-    };
     let note = of(
         1,
         NOV,
@@ -197,11 +202,11 @@ pub(crate) fn events() -> Vec<Stored> {
         of(1, NOV + 13, 30_023, &[&["d", "a:1"]], "second version"),
         of(1, NOV + 3, 30_023, &[&["d", "b"]], "another article"),
         // the levels
-        level(of(2, NOV + 40, 7, &[&["e", &note.id()]], "+"), "lean"),
-        level(
-            of(2, NOV + 41, 1984, &[&["p", &"aa".repeat(32)]], "report"),
-            "meta",
-        ),
+        Stored {
+            level: "lean",
+            ..of(2, NOV + 40, 7, &[&["e", &note.id()]], "+")
+        },
+        of(2, NOV + 41, 1984, &[&["p", &"aa".repeat(32)]], "report").at_meta(&[]),
         // expiration: at the last second of the cut, one second later, past 2^64, no number, and 0, which is none
         of(
             2,
@@ -327,7 +332,7 @@ pub(crate) async fn put_events(db: &TempDb, events: &[Stored]) {
         .iter()
         .map(|s| {
             let e = &s.event;
-            let tags: Vec<String> = e
+            let tags: Vec<String> = s
                 .tags
                 .iter()
                 .map(|t| {
@@ -338,7 +343,7 @@ pub(crate) async fn put_events(db: &TempDb, events: &[Stored]) {
                 })
                 .collect();
             format!(
-                "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), {}, {}, {}, '{}', {})",
+                "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], {}, {}, '{}', {})",
                 e.kind.0,
                 hex::encode(e.pubkey.0),
                 e.created_at,
@@ -348,11 +353,7 @@ pub(crate) async fn put_events(db: &TempDb, events: &[Stored]) {
                 } else {
                     hex::encode(e.sig)
                 },
-                if s.level == "meta" {
-                    "[]".to_owned()
-                } else {
-                    format!("[{}]", tags.join(", "))
-                },
+                tags.join(", "),
                 if s.level == "full" {
                     text(&e.content)
                 } else {

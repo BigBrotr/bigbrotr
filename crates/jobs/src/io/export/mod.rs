@@ -80,6 +80,7 @@ pub enum Said<'a> {
     /// The folder is complete.
     Done {
         out: &'a Path,
+        form: Form,
         manifest: &'a Manifest,
     },
 }
@@ -228,6 +229,7 @@ impl ExportCmd {
         })?;
         said(Said::Done {
             out: &self.out,
+            form: self.format,
             manifest: &manifest,
         });
         Ok(Some(manifest))
@@ -670,7 +672,11 @@ impl fmt::Display for Said<'_> {
                     levels.join(", ")
                 )
             }
-            Said::Done { out, manifest } => {
+            Said::Done {
+                out,
+                form,
+                manifest,
+            } => {
                 let bytes: u64 = manifest.files.iter().map(|x| x.bytes).sum();
                 writeln!(
                     f,
@@ -686,7 +692,7 @@ impl fmt::Display for Said<'_> {
                     f,
                     "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
                     shell_word(&out.join(MANIFEST).to_string_lossy()),
-                    flags(&manifest.filter)
+                    flags(&manifest.filter, *form)
                 )
             }
         }
@@ -768,8 +774,8 @@ fn words(filter: &Filter) -> [String; 2] {
     [format!("{kinds} · {relay}"), window]
 }
 
-/// A filter as the flags that give it.
-fn flags(filter: &Filter) -> String {
+/// The flags that give a filter and a form again.
+fn flags(filter: &Filter, form: Form) -> String {
     let mut flags = String::new();
     if let Some(kinds) = &filter.kinds {
         flags.push_str(&format!(" --kinds {}", list(kinds, ",")));
@@ -781,6 +787,9 @@ fn flags(filter: &Filter) -> String {
     }
     if let Some(url) = &filter.relay {
         flags.push_str(&format!(" --relay {}", shell_word(url)));
+    }
+    if form != Form::default() {
+        flags.push_str(&format!(" --format {}", form.as_str()));
     }
     flags
 }
