@@ -1,11 +1,13 @@
 //! `bigbrotr.stats.replication/1`: on how many relays the events of a month were seen holding (`replication`,
 //! `replication_month`).
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthKindCoverage, NoParams};
-use crate::doc::{Citation, Complete, CountBy, Missing, StatsPage};
+use super::{MonthKindCoverage, NoParams, ReplicationMeaning, share, sum};
+use crate::doc::{Citation, Complete, CountBy, KeptMonth, Missing, StatsPage};
 
 format_word!(ReplicationFormat, "bigbrotr.stats.replication/1");
 
@@ -13,30 +15,108 @@ format_word!(ReplicationFormat, "bigbrotr.stats.replication/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReplicationDoc {
     pub format: ReplicationFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: ReplicationMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub count_by: CountBy,
-    pub items: Vec<Replication>,
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
+    pub items: Option<Vec<Replication>>,
     /// One item per month and kind of the answer.
     pub coverage: Vec<MonthKindCoverage>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
+    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
+    /// `[]` when none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
     #[serde(flatten)]
     pub page: StatsPage,
 }
 
-/// The events of a month and kind held by `relays_min` to `relays_max` relays, both included.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The events of one month and kind, with the histogram of the relays (or content groups) per event whole: no page cuts
+/// it. `Replication::of` computes the other numbers from it, for every `count_by`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Replication {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the cut, or with another `count_by` that
+    /// of the run that counted it.
+    pub as_of: String,
     pub kind: u16,
+    /// The total of the histogram.
+    pub events: u64,
+    pub relays_mean: f64,
+    /// The nearest-rank median: the fewest relays that at least half of the events reach or stay under.
+    pub relays_p50: u32,
+    /// The nearest-rank 90th percentile.
+    pub relays_p90: u32,
+    /// The events seen on one relay.
+    pub one_relay: u64,
+    /// `one_relay / events`.
+    pub one_relay_share: f64,
+    /// By the number of relays, the fewest first.
+    pub buckets: Vec<RelaysBucket>,
+}
+
+/// The events held by `relays_min` to `relays_max` relays, both included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelaysBucket {
     pub relays_min: u32,
     pub relays_max: u32,
     pub events: u64,
+}
+
+impl Replication {
+    /// The item of a month (`YYYY-MM`) and kind from its histogram, `(relays, events)`, as of an insert day
+    /// (`YYYY-MM-DD`); `None` with no event.
+    pub fn of(
+        month: String,
+        as_of: String,
+        kind: u16,
+        histogram: &BTreeMap<u32, u64>,
+    ) -> Option<Replication> {
+        let buckets: Vec<RelaysBucket> = histogram
+            .iter()
+            .filter(|(_, events)| **events > 0)
+            .map(|(&relays, &events)| RelaysBucket {
+                relays_min: relays,
+                relays_max: relays,
+                events,
+            })
+            .collect();
+        let events = sum(&buckets.iter().map(|b| b.events).collect::<Vec<u64>>())?;
+        // The fewest relays that `percent` of the events, rounded up to a whole event, do not pass.
+        let nearest_rank = |percent: u128| {
+            let rank = (u128::from(events) * percent).div_ceil(100);
+            let mut seen = 0;
+            let reaches = |b: &&RelaysBucket| {
+                seen += u128::from(b.events);
+                seen >= rank
+            };
+            buckets.iter().find(reaches).map(|b| b.relays_max)
+        };
+        let on_a_relay = buckets
+            .iter()
+            .map(|b| u64::from(b.relays_max).checked_mul(b.events))
+            .collect::<Option<Vec<u64>>>()?;
+        let one_relay = histogram.get(&1).copied().unwrap_or_default();
+        Some(Replication {
+            month,
+            as_of,
+            kind,
+            events,
+            relays_mean: share(sum(&on_a_relay)?, events)?,
+            relays_p50: nearest_rank(50)?,
+            relays_p90: nearest_rank(90)?,
+            one_relay,
+            one_relay_share: share(one_relay, events)?,
+            buckets,
+        })
+    }
 }

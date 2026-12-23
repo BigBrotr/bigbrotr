@@ -14,11 +14,12 @@ bigbrotr-store.workspace = true
 blake3.workspace = true
 # The read paths, as the ClickHouse user of the caller (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
+futures-util.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# The one PostgreSQL connection of the marked days, shared by the requests.
-tokio = { workspace = true, features = ["sync"] }
+# The one PostgreSQL connection of the marked days, shared by the requests; the time of a request.
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

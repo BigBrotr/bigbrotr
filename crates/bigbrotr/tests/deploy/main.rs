@@ -58,6 +58,13 @@ fn until(what: &str, mut probe: impl FnMut() -> bool) {
     }
 }
 
+/// `docker compose exec` of a command that gets no stdin (it reads /dev/null). By default (the hidden flag
+/// --interactive) Compose passes the stdin of this process to the command, and the engine sometimes never gives the
+/// command the end of it, also of an empty stdin: `cat` never ended in 3 of 3,600 runs, and in 0 of 3,600 with no stdin
+/// (Docker 29.10.1, Compose 5.8.1, 2026-12-21). clickhouse-client reads stdin to its end after the rows of an INSERT ...
+/// VALUES, so such a query waited until nextest stopped the test.
+const EXEC: [&str; 3] = ["exec", "-T", "--interactive=false"];
+
 /// Removes a folder of a test, with all it holds, when it goes: also when the test fails.
 struct Removed(PathBuf);
 
@@ -715,14 +722,9 @@ impl Project {
         );
     }
 
-    /// `docker compose exec` with `args`: the options of exec, the service, then the command. The command gets no stdin
-    /// (it reads /dev/null). By default (the hidden flag --interactive) Compose passes the stdin of this process to the
-    /// command, and the engine sometimes never gives the command the end of it, also of an empty stdin: `cat` never
-    /// ended in 3 of 3,600 runs, and in 0 of 3,600 with no stdin (Docker 29.10.1, Compose 5.8.1, 2026-12-21).
-    /// clickhouse-client reads stdin to its end after the rows of an INSERT ... VALUES, so such a query waited until
-    /// nextest stopped the test (#2043).
+    /// `docker compose exec` with `args`: the options of exec, the service, then the command, which gets no stdin.
     fn exec(&self, args: &[&str]) -> std::process::Output {
-        self.compose(&[&["exec", "-T", "--interactive=false"], args].concat())
+        self.compose(&[&EXEC, args].concat())
     }
 
     /// The address that Compose published for `port` of `service`, as `127.0.0.1:<port>`.
@@ -836,7 +838,7 @@ fn dev_clickhouse_health_needs_the_container_address() {
     );
 }
 
-// Property: a command that a deploy test runs in a container through Project::exec reads /dev/null as its stdin, never
+// Property: a command that a deploy test runs in a container with `EXEC` reads /dev/null as its stdin, never
 // a pipe that the engine has to end. With the stdin of the caller passed on, the engine sometimes never ended that
 // pipe, and clickhouse-client, which reads stdin to its end after the rows of an INSERT ... VALUES, then waited until
 // nextest stopped the test (#2043). Hostile: `cat`, which reads stdin to its end, ends at once with no byte.

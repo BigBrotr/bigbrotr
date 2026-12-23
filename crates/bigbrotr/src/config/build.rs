@@ -20,7 +20,9 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
         | "census.publish.key_file"
         | "census.publish.extended"
         | "census.publish.vantage" => Some("the census of this build publishes nothing (#751)"),
-        "collect.keep" => Some("maintain of this build removes no month (#2001)"),
+        "collect.keep" => {
+            Some("history of this build still fetches the months that keep removes (#2140)")
+        }
         "identity.licence" => Some("the export of this build names no licence (#2397)"),
         _ => None,
     }

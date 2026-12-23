@@ -1,0 +1,110 @@
+//! `stats authors`: the active authors of each day, week or month, from `active_authors`, and the keys of gift wraps
+//! apart, from `author_dist`.
+
+use bigbrotr_core::doc::{
+    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, Missing, Period, PeriodParams,
+    Question, StatsPage,
+};
+
+use super::ask::{Filter, Paging, Range};
+use super::frame::{Frame, Reads, Start, Tables, of_months};
+use crate::denominator::month_of;
+use crate::error::date;
+use crate::{Budget, Query, ReadError};
+
+const TABLES: Tables = Tables {
+    needed: &["active_authors"],
+    daily: &["coverage_month", "relay_day"],
+    monthly: &["author_dist"],
+    by_run: false,
+    sightings: false,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct AuthorsAsk {
+    pub range: Range,
+    /// `None` is `Day`.
+    pub period: Option<Period>,
+    /// An insert day: refused, as the table keeps only its last state.
+    pub as_of: Option<u16>,
+}
+
+/// The active authors of each period, the oldest first.
+pub async fn authors(
+    q: &Query,
+    ask: &AuthorsAsk,
+    page: Paging<'_>,
+    budget: Budget,
+) -> Result<AuthorsDoc, ReadError> {
+    ask.range.check()?;
+    let period = ask.period.unwrap_or(Period::Day);
+    let word = match period {
+        Period::Day => "day",
+        Period::Week => "week",
+        Period::Month => "month",
+    };
+    let mut filter = Filter::default();
+    filter.arg("--period", word);
+    filter.range(&ask.range);
+    if period != Period::Day {
+        filter.word(format!("period {word}"));
+    }
+
+    let r = Reads::new(q, budget);
+    let start = Start::Page(ask.as_of, page);
+    let asked = (filter, &ask.range);
+    let frame: Frame<1> = Frame::open(r, Question::Authors, asked, &TABLES, start).await?;
+    let (from, to) = ask.range.days(frame.day);
+    let read = async |key: String, order: &str, limit: usize| {
+        let sql = format!(
+            "SELECT toUInt16(start), n FROM bigbrotr.active_authors FINAL WHERE period = '{word}' AND n > 0 \
+             AND start BETWEEN toDate({from}) AND toDate({to}){key} ORDER BY start{order} LIMIT {limit}"
+        );
+        r.rows::<(u16, u64)>("active authors", &sql, &[]).await
+    };
+    let key = frame
+        .key
+        .map(|[start]| format!(" AND start > toDate({start})"));
+    let mut found = read(key.unwrap_or_default(), "", frame.limit + 1).await?;
+    let has_next = found.len() > frame.limit;
+    found.truncate(frame.limit);
+    let next = found.last().filter(|_| has_next);
+    let next = next.map(|(start, _)| frame.next([u32::from(*start)]));
+    let last = if frame.is_part(has_next) {
+        read(String::new(), " DESC", 1).await?.first().copied()
+    } else {
+        found.last().copied()
+    };
+    let last = last.map(|(start, _)| month_of(start));
+    let months = found.iter().map(|(start, _)| month_of(*start)).collect();
+    let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
+
+    let mut missing = Missing::default();
+    let gift_wrap_keys = if let Some(word) = frame.left_out("author_dist") {
+        missing.0.push(("gift_wrap_keys".to_owned(), word));
+        None
+    } else {
+        let sql = "SELECT sum(authors) FROM bigbrotr.author_dist WHERE metric = 'gift_wrap_keys'";
+        let keys: Vec<u64> = r.rows("keys of gift wraps", sql, &[]).await?;
+        keys.first().copied()
+    };
+    let items = found.into_iter().map(|(start, authors)| AuthorsPerPeriod {
+        start: date(start.into()),
+        authors,
+    });
+    Ok(AuthorsDoc {
+        format: AuthorsFormat::V1,
+        meaning: AuthorsMeaning::Sentence,
+        params: PeriodParams { period },
+        gift_wrap_keys,
+        items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
+        coverage,
+        missing,
+        complete: frame.complete(),
+        citation: frame.citation(denominator),
+        page: StatsPage {
+            next,
+            plan: "stats.authors".to_owned(),
+        },
+    })
+}

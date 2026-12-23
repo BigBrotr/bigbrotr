@@ -29,7 +29,7 @@ use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
-use crate::pg::rows::role_status::{self, RoleStatus};
+use crate::pg::rows::role_status::{self, Role, RoleStatus};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::{Error, pg, pg_error};
 
@@ -234,6 +234,16 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let written = role_status::upsert(&c, row).await;
             (c, written)
+        })
+        .await
+    }
+
+    /// Takes `field` out of the row of `role`: what a run before this one wrote there says nothing of this one. The
+    /// heartbeat stays as it was, so a role that ends at each start is not taken for one that runs.
+    pub async fn forget_role_field(&self, role: Role, field: &str) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let forgotten = role_status::forget(&c, role, field).await;
+            (c, forgotten)
         })
         .await
     }

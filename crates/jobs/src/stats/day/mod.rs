@@ -22,6 +22,11 @@ pub use pass::pass;
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
+/// The tables that the job fills.
+pub(crate) fn tables() -> Vec<&'static str> {
+    STEPS.iter().map(|step| step.table).collect()
+}
+
 /// What one run of the job did.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -77,6 +82,16 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
+/// Whether a table lacks a closed insert day at `now` that `run` can bring it. As a run does, it queues the rebuild of a
+/// failed `sum` table, which gets its days no other way.
+pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    let Some(last) = last_closed(job.store, &session, now).await? else {
+        return Ok(false);
+    };
+    Ok(Tables::read(&session).await?.next_day(last).is_some())
+}
+
 /// Brings each statistics table to the last closed insert day at `now`, with slices of at most `k` rows. `None`:
 /// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
 /// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with
@@ -111,9 +126,10 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             pass: None,
             steps: Vec::new(),
         };
+        let mut slices = Vec::new();
         if tables.needs_pass(day) {
             let start = Instant::now();
-            pass(job, session, (ins, ins), k).await?;
+            slices = pass(job, session, (ins, ins), k).await?;
             done.pass = Some(start.elapsed());
         }
         for step in STEPS {
@@ -128,7 +144,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, ins, holds).await {
+            match step::run(job, session, step, (ins, holds), &slices).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);

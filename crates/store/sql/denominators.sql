@@ -1,62 +1,79 @@
--- The denominators of the created_at month {M} (YYYYMM) for the kind {K}, or with {any} for a count with no kind, at
--- the end of the insert day {T} (docs/spec/statistics.md#coverage). {since}: the oldest created_at that history asks
--- for at the cut. {cfg_skipped}: the kinds that it does not ask for, as runs (first, last).
+-- The denominators of counts of the created_at months {of}, each (month YYYYMM, true for a count with no kind, kind), at
+-- the end of the insert day {T} (docs/spec/statistics.md#coverage): one row for each. {since}: the oldest created_at
+-- that history asks for at the cut, before the end of each of the months; each of them has begun at the cut.
+-- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last).
 WITH
-  makeDate(intDiv({M:UInt32}, 100), {M:UInt32} % 100, 1) AS m_day,
-  addMonths(m_day, 1) AS m_next,
-  toUInt64(toUInt16(m_day)) * 86400 AS m_from,
-  toUInt64(toUInt16(m_next)) * 86400 AS m_to,
   toDateTime64(toDate({T:UInt16}) + 1, 3, 'UTC') AS cut,
-  greatest(m_from, {since:UInt64}) AS w_from,
-  least(m_to, toUInt64(toUnixTimestamp(cut))) AS w_to,
-  if(w_from < w_to, w_to - w_from, 0) AS window_s,
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
   -- an earlier cut than the one of the table is computed from the sessions, and so is any cut while the table is empty
   (SELECT max(as_of) FROM coverage_month) BETWEEN 1 AND {T:UInt16} AS stored,
-  -- a session started, or collect tried the relay, from the start of the month to the cut
-  collected AS (
-    SELECT DISTINCT r FROM (
-      SELECT canonical AS r FROM sessions
-      WHERE started >= toDateTime64(m_day, 3, 'UTC') AND started < cut
+  -- of each month: its number, its first day, its first second and the one after it, its seconds that history asks for
+  -- up to the cut
+  (SELECT groupArray((m, day, m_from, m_to, least(m_to, toUInt64(toUnixTimestamp(cut))) - greatest(m_from, {since:UInt64})))
+   FROM (SELECT DISTINCT x.1 AS m, makeDate(intDiv(m, 100), m % 100, 1) AS day, toUInt64(toUInt16(day)) * 86400 AS m_from,
+                toUInt64(toUInt16(addMonths(day, 1))) * 86400 AS m_to
+         FROM (SELECT arrayJoin({of:Array(Tuple(UInt32, Bool, UInt16))}) AS x))) AS months,
+  arrayMin(x -> x.2, months) AS first_day,
+  addMonths(arrayMax(x -> x.2, months), 1) AS last_day,
+  -- the relays that collect read since the first month began, each with the last time: a session that started, or a try
+  read AS (
+    SELECT r, max(t) AS last FROM (
+      SELECT canonical AS r, max(started) AS t FROM sessions
+      WHERE started >= toDateTime64(first_day, 3, 'UTC') AND started < cut GROUP BY r
       UNION ALL
-      SELECT canonical AS r FROM checks
-      WHERE method = 128 AND relay != 0 AND at >= toDateTime64(m_day, 3, 'UTC') AND at < cut)),
+      SELECT canonical AS r, max(at) AS t FROM checks
+      WHERE method = 128 AND relay != 0 AND at >= toDateTime64(first_day, 3, 'UTC') AND at < cut GROUP BY r)
+    GROUP BY r),
   cov AS (
-    SELECT relay AS r, covered_s, kinds_skipped FROM coverage_month FINAL WHERE stored AND month = {M:UInt32}
+    SELECT month AS m, relay AS r, covered_s, kinds_skipped FROM coverage_month FINAL
+    WHERE stored AND month IN (SELECT arrayJoin(months).1)
     UNION ALL
-    SELECT r, sum(greatest(0, toInt64(b) - toInt64(greatest(a, reach)))), groupUniqArrayArrayIf(skipped, a < b)
+    SELECT m, r, sum(greatest(0, toInt64(b) - toInt64(greatest(a, reach)))), groupUniqArrayArrayIf(skipped, a < b)
     FROM (
-      SELECT canonical AS r, access, method, greatest(t_from, m_from) AS a, least(t_to, m_to) AS b,
+      SELECT canonical AS r, access, method, x.1 AS m, greatest(t_from, x.3) AS a, least(t_to, x.4) AS b,
              JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
              if(JSONHas(filter, 'kept'),
                 arrayFilter(k -> k.1 <= k.2, arrayZip(arrayPushFront(arrayMap(k -> k.2 + 1, kept), 0),
                                                       arrayPushBack(arrayMap(k -> k.1 - 1, kept), 65535))),
                 JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped,
-             max(b) OVER (PARTITION BY r, access, method ORDER BY a, b
+             max(b) OVER (PARTITION BY r, access, method, m ORDER BY a, b
                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
-      FROM sessions FINAL
-      WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ended < cut
-        AND t_from < m_to AND t_to > m_from)
-    GROUP BY r, access, method),
-  covered AS (
-    SELECT DISTINCT r FROM cov
-    WHERE window_s > 0 AND covered_s >= 0.9 * window_s
-      AND if({any:Bool},
-             arrayAll(k -> arrayExists(c -> c.1 <= k.1 AND k.2 <= c.2, {cfg_skipped:Array(Tuple(UInt16, UInt16))}),
-                      kinds_skipped),
-             NOT arrayExists(k -> {K:UInt16} BETWEEN k.1 AND k.2, kinds_skipped))
-      -- the relay had an event of the month or an older one
-      AND r IN (SELECT relay FROM relay_day FINAL WHERE ins <= {T:UInt16} AND day < m_next AND n > 0)
-      -- no horizon that an audit found meets the month
-      AND r NOT IN (SELECT canonical FROM retention
-                    WHERE at < cut AND t_from < t_min AND t_from < m_to AND t_min > m_from)),
-  weight AS (
-    SELECT relay AS r, sum(n) AS w FROM relay_day FINAL
-    WHERE ins <= {T:UInt16} AND day >= addMonths(m_day, -3) AND day < m_day
-    GROUP BY r)
-SELECT toUInt64(count()) AS relays_collected,
-       toUInt64(countIf(r IN covered)) AS relays_covered,
-       sumIf(w, r IN covered) / nullIf(sum(w), 0) AS weighted_share,
+      FROM (SELECT relay, access, method, t_from, t_to, filter,
+                   arrayJoin(arrayFilter(x -> t_from < x.4 AND t_to > x.3, months)) AS x
+            FROM sessions FINAL
+            WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ended < cut))
+    GROUP BY r, access, method, m),
+  -- of each relay with an event before the end of the last month: the month of the oldest one, and the events of the 3
+  -- months before each month
+  held AS (
+    SELECT relay AS r, 1 AS is_there, min(day) AS first,
+           sumMap(map(addMonths(day, 1), n, addMonths(day, 2), n, addMonths(day, 3), n)) AS before
+    FROM (SELECT relay, toStartOfMonth(day) AS day, sum(n) AS n FROM relay_day FINAL
+          WHERE ins <= {T:UInt16} AND day < last_day GROUP BY relay, day HAVING n > 0)
+    GROUP BY relay),
+  -- the horizons that an audit found
+  gone AS (
+    SELECT canonical AS r, groupArray((t_from, t_min)) AS horizons FROM retention
+    WHERE at < cut AND t_from < t_min GROUP BY r),
+  -- of each month the relays with the same skipped kinds, one list for each access and method that covered it; none for
+  -- a relay that covered it with no session or could not hold events of it
+  relays AS (
+    SELECT c.x.1 AS m, covering, count() AS n, sum(h.before[c.x.2]) AS w
+    FROM (SELECT r, arrayJoin(arrayFilter(x -> last >= toDateTime64(x.2, 3, 'UTC'), months)) AS x FROM read) AS c
+    LEFT JOIN held AS h ON h.r = c.r
+    LEFT JOIN gone AS g ON g.r = c.r
+    LEFT JOIN (SELECT m, r, groupArray((kinds_skipped, covered_s)) AS found FROM cov GROUP BY m, r) AS v
+           ON v.m = c.x.1 AND v.r = c.r
+    GROUP BY m, if(h.is_there AND h.first <= c.x.2 AND NOT arrayExists(t -> t.1 < c.x.4 AND t.2 > c.x.3, g.horizons),
+                   arrayMap(f -> f.1, arrayFilter(f -> f.2 >= 0.9 * c.x.5, v.found)), []) AS covering)
+SELECT a.x.1 AS month, a.x.2 AS any_kind, a.x.3 AS kind,
+       toUInt64(sum(l.n)) AS relays_collected,
+       toUInt64(sumIf(l.n, arrayExists(
+         s -> if(a.x.2,
+                 arrayAll(k -> arrayExists(c -> c.1 <= k.1 AND k.2 <= c.2, {cfg_skipped:Array(Tuple(UInt16, UInt16))}), s),
+                 NOT arrayExists(k -> a.x.3 BETWEEN k.1 AND k.2, s)), l.covering) AS is_covered)) AS relays_covered,
+       sumIf(l.w, is_covered) / nullIf(sum(l.w), 0) AS weighted_share,
        ifNull(relays_covered / nullIf(relays_collected, 0) < 0.8, 1) OR ifNull(weighted_share < 0.8, 0) AS low_coverage
-FROM collected LEFT JOIN weight USING (r)
-HAVING window_s > 0
+FROM (SELECT arrayJoin(arrayDistinct({of:Array(Tuple(UInt32, Bool, UInt16))})) AS x) AS a
+LEFT JOIN relays AS l ON l.m = a.x.1
+GROUP BY month, any_kind, kind

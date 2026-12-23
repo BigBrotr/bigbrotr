@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::cli::spec_compose;
 use super::config_env::Install;
-use super::{read, root, until};
+use super::{EXEC, read, root, until};
 
 pub(super) const PASSWORD: &str = "the first password";
 
@@ -117,9 +117,9 @@ impl Stack {
     /// The answer of ClickHouse to `sql` as `user`, from its own container or from another one; `Err` holds the error.
     fn ask(&self, from: From, user: &str, password: &str, sql: &str) -> Result<String, String> {
         let client = ["--user", user, "--password", password, "-q", sql];
-        let place: &[&str] = match from {
-            From::Inside => &["exec", "-T", "clickhouse", "clickhouse-client"],
-            From::Another => &[
+        let place = match from {
+            From::Inside => [&EXEC[..], &["clickhouse", "clickhouse-client"]].concat(),
+            From::Another => vec![
                 "run",
                 "--rm",
                 "--no-deps",
@@ -131,7 +131,7 @@ impl Stack {
                 "clickhouse",
             ],
         };
-        let out = self.compose(&[place, &client].concat());
+        let out = self.compose(&[&place[..], &client].concat());
         if out.status.success() {
             Ok(String::from_utf8(out.stdout).unwrap())
         } else {
