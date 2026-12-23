@@ -191,14 +191,14 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
         "SELECT name, value FROM system.server_settings WHERE name IN ('background_pool_size', 'mark_cache_size', \
          'max_concurrent_queries', 'uncompressed_cache_size') ORDER BY name",
     );
-    let want = "background_pool_size\t4\nmark_cache_size\t268435456\nmax_concurrent_queries\t20\n\
+    let want = "background_pool_size\t2\nmark_cache_size\t268435456\nmax_concurrent_queries\t20\n\
                 uncompressed_cache_size\t0\n";
     assert_eq!(settings, want);
     let threads = stack.admin(
         "SELECT value FROM system.merge_tree_settings WHERE name LIKE 'number_of_free_entries_in_pool_to_%' AND name \
          NOT LIKE '%cleanup%' ORDER BY name",
     );
-    assert_eq!(threads, "5\n6\n2\n");
+    assert_eq!(threads, "2\n3\n1\n");
     for sql in [
         "CREATE TABLE bigbrotr.relay_canon (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'record'",
         "CREATE TABLE bigbrotr.other (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'derived'",

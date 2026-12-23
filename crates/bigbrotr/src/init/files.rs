@@ -15,7 +15,7 @@ use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list, shown};
 use crate::cli::{Class, Failure};
 use crate::config::kinds::{self, Left, level_name};
-use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
+use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
 
@@ -71,11 +71,13 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         "resources",
         &[
             "memory",
+            "cores",
             "disk_free_min",
             "bandwidth",
             "transfer_per_month",
             "connections",
             "new_connections_per_second",
+            "quiet_hour",
         ],
     ),
 ];
@@ -189,7 +191,11 @@ fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &st
     let path = format!("{table}.{name}");
     let value =
         |config: &Config| config::written_value(&path, config).unwrap_or_else(|| "\"\"".to_owned());
-    let (now, default) = (value(&draft.config), value(&Config::default()));
+    let default = value(&Config::default());
+    let now = match path.as_str() {
+        "resources.quiet_hour" => format!("\"{}\"", host.quiet_hour),
+        _ => value(&draft.config),
+    };
     let why = reason(&path, answers, draft, host);
     if path == "collect.relays" {
         return relays(answers, draft, host, &why);
@@ -325,6 +331,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 need
             }
         }
+        "resources.cores" => {
+            of_default("ClickHouse and collect together: every core but one, or a number")
+        }
         "resources.disk_free_min" => {
             of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
         }
@@ -352,6 +361,12 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "the whole host: collect opens one every {} ms, the census every {} ms",
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
+        ),
+        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
+            of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")
+        }
+        "resources.quiet_hour" => of_default(
+            "the daily backup and checks start here; + the offset of this machine from UTC",
         ),
         _ => String::new(),
     }
@@ -437,6 +452,8 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
          BIGBROTR_UID={}\n\
          BIGBROTR_GID={}\n\
          {}\
+         {}\
+         {}\
          BIGBROTR_BACKUP_URL={backup}\n\
          COMPOSE_PROFILES=\n\
          {}",
@@ -449,10 +466,30 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
             "the name in notifications; [identity] name wins when set"
         ),
         line(
+            &format!("COMPOSE_PROJECT_NAME={}", project_name(&host.instance)),
+            "the name of its containers; each installation of a host has its own"
+        ),
+        line(
+            "BIGBROTR_SQL_PORT=8123",
+            "SQL on 127.0.0.1 of this host; a second installation needs another"
+        ),
+        line(
             "# BIGBROTR_DOMAIN=bigbrotr.example.org",
             "the public name, for the proxy profile (v0.6)"
         ),
     ))
+}
+
+/// The Compose project of an install folder named `folder`, by the rule that Compose has for one with no name: lower-case
+/// letters, digits, `-` and `_`, the first one a letter or a digit.
+fn project_name(folder: &str) -> String {
+    let name: String = folder.to_lowercase();
+    let holds = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
+    let name: String = name.chars().filter(|c| holds(*c)).collect();
+    match name.trim_start_matches(['-', '_']) {
+        "" => "bigbrotr".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 /// `text` as a value of `.env` that Docker Compose reads as it is: in single quotes when it is not a plain word.
@@ -572,7 +609,7 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
                 path.display()
             ),
             vec![format!(
-                "docker run --rm -it --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work \
+                "docker run --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/work\" -w /work \
                  ghcr.io/bigbrotr/bigbrotr:{version} init"
             )],
         )

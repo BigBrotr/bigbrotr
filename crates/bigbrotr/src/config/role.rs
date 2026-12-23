@@ -13,10 +13,47 @@ use super::{Config, Derived, File, Finding, NO_FILE};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
+use crate::key::KeyFile;
 
 /// The two lines of `.env` that a service can have as a variable.
 pub(crate) const BACKUP_URL: &str = "BIGBROTR_BACKUP_URL";
 pub(crate) const INSTANCE: &str = "BIGBROTR_INSTANCE";
+
+/// One use of a key file: the service that reads it, and the value of `bigbrotr.toml` that needs it. The check of the
+/// file (docs/spec/config.md#errors) and the mounts of `config env` read this one table.
+pub(crate) struct KeyUse {
+    pub(crate) file: KeyFile,
+    pub(crate) service: Service,
+    /// The path of the key that has the value, and the value as an error names it.
+    pub(super) key: &'static str,
+    pub(super) what: &'static str,
+    pub(crate) on: fn(&Config) -> bool,
+}
+
+/// Which service gets which key file (docs/spec/security.md#secrets).
+pub(crate) const KEY_USES: [KeyUse; 3] = [
+    KeyUse {
+        file: KeyFile::Identity,
+        service: Service::Collect,
+        key: "collect.auth",
+        what: "auth = \"on\"",
+        on: |c| c.auth,
+    },
+    KeyUse {
+        file: KeyFile::Identity,
+        service: Service::Census,
+        key: "census.publish.enabled",
+        what: "enabled = true in [census.publish]",
+        on: |c| c.publish.enabled && c.publish.key_file.is_none(),
+    },
+    KeyUse {
+        file: KeyFile::Probe,
+        service: Service::Census,
+        key: "census.write_probe",
+        what: "write_probe = true",
+        on: |c| c.census.write_probe,
+    },
+];
 
 /// What a service starts from.
 #[derive(Debug)]

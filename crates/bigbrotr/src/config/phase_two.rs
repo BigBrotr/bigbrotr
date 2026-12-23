@@ -13,9 +13,9 @@ use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
 use super::{
-    Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
-    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
-    census, derived, keys, kinds,
+    Collect, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
+    Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
+    build, census, derived, keys, kinds,
 };
 
 impl File {
@@ -496,6 +496,13 @@ impl File {
         }
         values.extend([
             plain("resources.memory", json!(derived.memory)),
+            plain(
+                "resources.cores",
+                match config.cores {
+                    Cores::Auto => json!("auto"),
+                    Cores::Fixed(n) => json!(n),
+                },
+            ),
             setting(
                 "resources.connections",
                 json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
@@ -515,6 +522,7 @@ impl File {
                     "census_gap_ms": derived.census_gap.as_millis(),
                 }),
             ),
+            plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
         ]);
         values
     }

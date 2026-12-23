@@ -42,8 +42,8 @@ pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL,
+    POOL_FLOOR, QuietHour, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
@@ -52,7 +52,7 @@ pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use role::{
-    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+    BACKUP_URL, Given, INSTANCE, KEY_USES, Start, for_role, refused, role_file, role_hash, start,
 };
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -98,6 +98,7 @@ pub(crate) struct Config {
     pub(crate) publish: Publish,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
+    pub(crate) cores: Cores,
     pub(crate) disk_free_min: DiskFreeMin,
     /// Bytes a second; `None`: no limit (`"0"`).
     pub(crate) bandwidth: Option<u64>,
@@ -106,6 +107,8 @@ pub(crate) struct Config {
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
     pub(crate) new_connections_per_second: usize,
+    /// When the daily jobs of maintain start.
+    pub(crate) quiet_hour: QuietHour,
 }
 
 impl Default for Config {
@@ -123,11 +126,13 @@ impl Default for Config {
             census: Census::default(),
             publish: Publish::default(),
             memory: None,
+            cores: Cores::Auto,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
             transfer_per_month: None,
             connections: Connections::Auto,
             new_connections_per_second: bigbrotr_net::addr::NEW_CONNECTIONS_PER_SECOND,
+            quiet_hour: QuietHour::default(),
         }
     }
 }
@@ -294,7 +299,7 @@ pub(crate) struct Finding {
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
+    /// `bind-folder`, `generated-files`, `relay-state`, `machine-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
     /// `publish-relays`, `key-file`, `vantage`.
     pub(crate) rule: String,
@@ -473,6 +478,8 @@ const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressabl
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
+/// The most of `cores`: above every machine.
+const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
 
@@ -1310,6 +1317,30 @@ impl File {
         None
     }
 
+    /// `cores`: `"auto"` or a whole number from 1 to `CORES_MAX`. Whether the machine has them is known where Compose
+    /// starts the services: `config env` compares.
+    fn cores(&mut self, item: &Item<'_>) -> Option<Cores> {
+        match item.get_ref() {
+            DeValue::String(s) if s == "auto" => return Some(Cores::Auto),
+            DeValue::Integer(i) => {
+                if let Some(n) = i64::from_str_radix(i.as_str(), i.radix())
+                    .ok()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|n| (1..=CORES_MAX).contains(n))
+                {
+                    return Some(Cores::Fixed(n));
+                }
+            }
+            _ => {}
+        }
+        let message = format!(
+            "cores = {}: write \"auto\", which leaves one core of the machine free, or a whole number of cores from 1",
+            self.written(item)
+        );
+        self.error_at("resources.cores", item.span().start, "type", message);
+        None
+    }
+
     fn connections(&mut self, item: &Item<'_>) -> Option<Connections> {
         let at = item.span().start;
         match item.get_ref() {
@@ -1354,6 +1385,20 @@ impl File {
             "type",
             message,
         );
+        None
+    }
+
+    fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {
+        if let DeValue::String(text) = item.get_ref()
+            && let Some(hour) = QuietHour::parse(text)
+        {
+            return Some(hour);
+        }
+        let message = format!(
+            "quiet_hour = {}: write a time of the day in UTC, \"03:00\", or with your offset from UTC, \"03:00+09:00\"",
+            self.written(item)
+        );
+        self.error_at("resources.quiet_hour", item.span().start, "type", message);
         None
     }
 

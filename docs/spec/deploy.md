@@ -12,7 +12,7 @@ Each role is a separate process of the same binary, with its own memory limit. O
 
 | Service | Command | ClickHouse user | Ports (internal network only, unless said) | Starts | From |
 |---|---|---|---|---|---|
-| `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000; HTTP 8123 also published on `127.0.0.1:8123` (SQL from this computer) | always | v0.1 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000; HTTP 8123 also published on `127.0.0.1` at `BIGBROTR_SQL_PORT` of `.env`, 8123 by default (SQL from this computer) | always | v0.1 |
 | `postgres` | `postgres:18` | — | 5432 | always | v0.1 |
 | `migrate` | `bigbrotr migrate` | `admin` | — | always; runs once, then exits | v0.1 |
 | `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation | v0.1 |
@@ -54,7 +54,8 @@ To try it first: `init --yes --relays seeds:20 --since 7d` collects within a min
 $ docker version --format '{{.Server.Version}}'        # 27 or newer
 27.4.0
 $ mkdir bigbrotr && cd bigbrotr
-$ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init
+$ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -w /work \
+    ghcr.io/bigbrotr/bigbrotr:0.5.0 init
   … four questions, a summary, the files written: the full session is in cli.md#init
 $ docker compose up -d
 [+] Running 7/7
@@ -70,7 +71,9 @@ $ ./bigbrotr status
 
 `init` writes `compose.yaml` itself, so the version is named once and no second download can bring another one. An image cannot hold a file that names its own digest, so a release is built in three steps: the runtime image (the binary, the one that every service runs), pushed with a tag of its own, `<version>-runtime`, so that no registry cleanup takes it for an image that nothing names; then `compose.yaml`, which pins that image and the engines by digest; then the image of the tag, `ghcr.io/bigbrotr/bigbrotr:<version>`, which is the runtime image plus one layer with the file at `/usr/share/bigbrotr/compose.yaml`. `init` copies that file: its bytes are the release attachment, and the digest in it is that of the runtime image, built before. The services of the installation run the runtime image by its digest; the image of the tag runs only `init`. Test: `release::tag_image_holds_the_release_compose` (the file in the image of the tag equals the attachment, and its `image:` line names the digest of the runtime image, which is the image of the tag less its last layer). `init` runs in a container and cannot see the Docker version, so the check is the first line; an older Docker fails later, at `docker compose up -d`, with the network error of [When something goes wrong](#troubleshooting). `./bigbrotr config check` is not a step: `init` has checked the file that it wrote.
 
-`--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it.
+`--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it. `-e TZ="$(date +%z)"` gives `init` the offset of the host from UTC, which a container does not see; `init` writes it into `quiet_hour` ([config.md#quiet-hour](config.md#quiet-hour)), and without it the daily jobs start at 03:00 UTC.
+
+<a id="two-installations"></a>**Two installations on one host.** Compose keeps the containers of a project by its name, so two folders with one project name are one installation: `docker compose up -d` in the second makes the containers of the first again, on the other data folder. `init` therefore writes `COMPOSE_PROJECT_NAME` into `.env`, with the name of the install folder as Compose would write it (lower-case letters, digits, `-`, `_`), and `config env` prints it. Two folders with one name in two places need another value in one of them before its first start: no command of BigBrotr sees Docker, so none can refuse it. The second installation also needs another `BIGBROTR_SQL_PORT`: with the port of the first Docker refuses to start its ClickHouse (`port is already allocated`), and the first runs on. Tests: `services::two_beside` (both up; `docker compose down` of the second leaves each container of the first running), `init::env_names_the_project`.
 
 **The install folder.** One rule: a file is either generated or yours, never both.
 
@@ -96,6 +99,8 @@ BIGBROTR_DATA=./data
 BIGBROTR_UID=1000
 BIGBROTR_GID=1000
 BIGBROTR_INSTANCE=bigbrotr                  # the name in notifications; [identity] name wins when set
+COMPOSE_PROJECT_NAME=bigbrotr               # the name of its containers; each installation of a host has its own
+BIGBROTR_SQL_PORT=8123                      # SQL on 127.0.0.1 of this host; a second installation needs another
 BIGBROTR_BACKUP_URL=
 COMPOSE_PROFILES=
 # BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
@@ -126,7 +131,7 @@ It also refuses a run as another uid than `BIGBROTR_UID`, whose files the servic
 
 <a id="one-run"></a>**One run at a time, and never half of one.** `config env` holds an exclusive lock on the folder `deploy/` (`flock`) from its first read to its last write. A second run waits for it, then reads the files and writes; the lock ends with the process. In a folder with no `deploy/` yet it first makes every check once without the lock, so a run that is refused leaves no `deploy/`. Measured on Docker 29.10.1: a second container with the same install folder waited for the first. A run reads each input once, so the checks, the files of the roles, the copy for the backup and the hashes of the block come from the same bytes: an edit of `bigbrotr.toml` or of a secret file that is saved while it runs gives `generated files stale`. An edit of your lines of `.env` ends the run with exit 1 before it writes the block ("it changed while config env ran"), so the edit stays; run it again. It writes each file new beside its place, syncs it and renames it, in this order: `deploy/roles/` and `deploy/config/`, the other folders, `deploy/compose.yaml`, the marked block last. So when a run stops half way (a full disk, a folder that it cannot write: exit 1), `deploy/compose.yaml` names only whole files, the running roles and their files are as they were, and `status` says `generated files stale` until a run has ended.
 
-The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/roles/` (one file for each role with the keys that the role reads, mode 0600, owned by `BIGBROTR_UID`; `config env` deletes none and gives no name other bytes, [config.md#reload](config.md#reload)), `deploy/config/` (below), `deploy/compose.yaml` (for each role the mount of its file of `deploy/roles/`, so that one command applies any change; for `migrate`, `maintain` and the `cli` the value of `BIGBROTR_BACKUP_URL`, and for `maintain` and the `cli` that of `BIGBROTR_INSTANCE`, each as the line of `.env` has it; the mount of `deploy/config/` in `maintain`; the folder of each database of `[census]` in `census` ([census.md#geo](census.md#geo)); the `scale` of collect and tor, the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the database `bigbrotr`, the storage policies with the local disk `backups` for a `file://` target, the memory overlay, the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The file of `users.d` holds the hash of a password, so its mode is 0600; `deploy/compose.yaml`, `config.d` and `deploy/observe/` hold nothing secret and have 0644. Built today: all but what v0.5 and v0.6 add. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again. ClickHouse makes the database `bigbrotr` itself, before it listens (`startup_scripts`), so `migrate`, `backup list` and `restore` find it on a new data folder; `CLICKHOUSE_DB` of the image makes none here, because its script logs in as `default`, which `users.d` removes.
+The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/roles/` (one file for each role with the keys that the role reads, mode 0600, owned by `BIGBROTR_UID`; `config env` deletes none and gives no name other bytes, [config.md#reload](config.md#reload)), `deploy/config/` (below), `deploy/compose.yaml` (for each role the mount of its file of `deploy/roles/`, so that one command applies any change; for `migrate`, `maintain` and the `cli` the value of `BIGBROTR_BACKUP_URL`, and for `maintain` and the `cli` that of `BIGBROTR_INSTANCE`, each as the line of `.env` has it; the mount of `deploy/config/` in `maintain`; the folder of each database of `[census]` in `census` ([census.md#geo](census.md#geo)); the `scale` of collect and tor; the `cpus` of ClickHouse and collect, and the settings of PostgreSQL ([Sizing](#engine-settings)); the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the database `bigbrotr`, the storage policies with the local disk `backups` for a `file://` target, the settings that follow the machine ([Sizing](#engine-settings)), the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin`, and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The file of `users.d` holds the hash of a password, so its mode is 0600; `deploy/compose.yaml`, `config.d` and `deploy/observe/` hold nothing secret and have 0644. Built today: all but what v0.6 adds. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again. ClickHouse makes the database `bigbrotr` itself, before it listens (`startup_scripts`), so `migrate`, `backup list` and `restore` find it on a new data folder; `CLICKHOUSE_DB` of the image makes none here, because its script logs in as `default`, which `users.d` removes.
 
 <a id="install-files"></a>**The copy for the backup.** `deploy/config/` holds `bigbrotr.toml`, the bytes of the file that `config env` checked, and `env`, your lines of `.env`, each with mode 0600 and owned by `BIGBROTR_UID`; `config env` writes each new and renames it into place. `deploy/compose.yaml` mounts the folder read-only at `/etc/bigbrotr/install` into `maintain`; the `cli` reads it in the install folder, which it mounts whole, and `backup run` in the container of maintain reads the mount, so the `cli` starts also when the folder is missing. Every backup, nightly or by hand, copies these two files ([Backup](#backup)). maintain has no other way to the file: its own file holds only its keys, and the install folder holds the secrets. A folder, not the two files: a container that mounts one file keeps the old bytes after an editor or `sed -i` replaced the file by a rename, and a folder mount shows the new file at once, to the same container (measured on Docker 29.10.1: a file written new and renamed into the folder, a `sed -i` and an added file were read by the container that was running). So a backup holds the configuration as the last `config env` read it; after a later edit `status` says `generated files stale`. Test: `backup::nightly_copies_the_install_files` (after a change of `[collect] since` and of `BIGBROTR_INSTANCE`, and `config env` alone, the next backup of the running maintain holds the new file and the new line; a backup by hand holds the same two files).
 
@@ -153,7 +158,7 @@ x-bigbrotr: &bb
   tmpfs: ["/tmp:size=64m"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  stop_grace_period: 30s            # collect ends its live sessions, acknowledges the last epoch, closes sessions
+  stop_grace_period: 45s            # collect ends its live sessions, acknowledges the last epoch, closes sessions: 30 s
   restart: unless-stopped
   logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
@@ -164,21 +169,22 @@ services:
     hostname: clickhouse   # a name of the container itself, so a change of the network keeps it
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_CLICKHOUSE:?run bigbrotr config env}
+    stop_grace_period: 2m           # a slow disk; a kill makes the next start read as after a crash
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     security_opt: ["no-new-privileges:true"]
     volumes:
       - ${BIGBROTR_DATA:?run bigbrotr init}/clickhouse:/var/lib/clickhouse
       - ./deploy/clickhouse/config.d:/etc/clickhouse-server/config.d:ro
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
-    ports: ["127.0.0.1:8123:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
+    ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
     restart: unless-stopped
   postgres:                         # v0.1
     image: postgres:18.7@sha256:41d7…c90e
     hostname: postgres
-    command: [postgres, -c, shared_buffers=32MB]   # the default, 128 MB, is more than the share of memory = "6GB", 115 MB
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_POSTGRES:?run bigbrotr config env}
+    stop_grace_period: 2m
     security_opt: ["no-new-privileges:true"]
     environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
     secrets: [pg_bigbrotr]
@@ -236,6 +242,7 @@ services:
     tmpfs: ["/var/lib/tor:size=64m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    healthcheck: {test: ["CMD", "nc", "-z", "127.0.0.1", "9050"], interval: 5s, retries: 30}   # that of the image needs its entrypoint
     restart: unless-stopped
   cli:                              # v0.3
     <<: *bb
@@ -303,13 +310,17 @@ The generated file adds only what depends on `bigbrotr.toml` and `.env`, other t
 x-file: &file {type: bind, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
 services:
   clickhouse:
+    cpus: 11.25                      # [resources] cores = "auto" on 16 cores
     volumes: [{type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}]
+  postgres:
+    command: [postgres, -c, shared_buffers=63MB, -c, work_mem=4052kB]   # from its share of memory
   migrate:                           # reads the target: the backup before an upgrade (#upgrade)
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups"}
     volumes:
       - {<<: *file, source: ./deploy/roles/migrate.0c94e1b7a25d3f68.toml}
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
   collect:
+    cpus: 3.75
     volumes: [{<<: *file, source: ./deploy/roles/collect.5be091c2d7a4e630.toml}]
   census:
     secrets: [identity_key]          # [census.publish] enabled = true
@@ -327,7 +338,6 @@ services:
     environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr"}
     volumes:                         # and a BIGBROTR_DATA outside the install folder at its own path (#outside-folder)
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
-    secrets: [identity_key, serve_tokens]
 secrets:
   identity_key: {file: ./secrets/identity_key}    # paths are relative to the install folder
 ```
@@ -357,7 +367,7 @@ The `compose.yaml` at the root of the source repository is a different file: the
 
 Release: v0.3 (v0.6 form shown)
 
-<a id="tor-image"></a>**The `tor` image.** `dockurr/tor` 0.4.9.18 (Tor 0.4.9.18; amd64, arm64 and armv7 in one index), pinned by digest. Its own entrypoint writes `/etc/tor/torrc`, which a read-only root forbids, so the service runs `tor` directly with every setting on the command line and no torrc. Checked on 2026-12-10 with `docker run` and the settings above (uid 1000, read-only root, the tmpfs, no capabilities, `no-new-privileges`): Tor bootstrapped to 100% in about 20 s, a SOCKS5 greeting on port 9050 got `05 00`, a `CONNECT` by host name through it succeeded, and the container used 65.6 MiB (measured). Why an outside image: the Tor Project publishes none, and a Tor build of our own would add a second image to every release. The image follows the periodic dependency sweep. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
+<a id="tor-image"></a>**The `tor` image.** `dockurr/tor` 0.4.9.18 (Tor 0.4.9.18; amd64, arm64 and armv7 in one index), pinned by digest. Its own entrypoint writes `/etc/tor/torrc`, which a read-only root forbids, so the service runs `tor` directly with every setting on the command line and no torrc. Checked on 2026-12-10 with `docker run` and the settings above (uid 1000, read-only root, the tmpfs, no capabilities, `no-new-privileges`): Tor bootstrapped to 100% in about 20 s, a SOCKS5 greeting on port 9050 got `05 00`, a `CONNECT` by host name through it succeeded, and the container used 65.6 MiB (measured). Why an outside image: the Tor Project publishes none, and a Tor build of our own would add a second image to every release. The health check of the image asks the control port, which only its entrypoint opens, so with it the container never becomes healthy and `docker compose up -d --wait` fails; the service has its own, a connection to the SOCKS port, which Tor opens before it has a circuit (measured, 2026-12-23). The image follows the periodic dependency sweep. The v0.3 CI job runs the release Compose as a non-root host user ([Exit tests](#exit-tests)).
 
 <a id="secrets"></a>
 ## Secrets
@@ -375,6 +385,7 @@ How a role finds a secret. The engine passwords and the cookie key are files wit
 | `ch_reader_public` | migrate, serve (anonymous requests in `public` mode, from v0.6), cli (`restore` sets its password) | `init` | no, as above | v0.3 |
 | `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
 | `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
+| the key of `[census.publish] key_file` | census, in place of `identity_key`, while NIP-66 publishing is on. `key_file = "/run/secrets/<name>"` names the file `secrets/<name>`: `config env` refuses a path of another place, the name of another secret of this table and a file that is missing | the operator | yes: it is the name of the monitor that it signs for | v0.5 |
 | `probe_key` | census, only when the write probe is on | `key new probe`, when the operator turns the probe on | yes, if relays allow-listed it | v0.5 |
 | `serve_tokens` | serve; cli prints the login link from it | `init` (one `ops` token, from v0.6); the operator adds lines | no: a new token is a new line | v0.6 |
 | `serve_cookie_key` | serve: the MAC key of the session cookie ([security.md#public-mode](security.md#public-mode)) | `init`, or `config env` at the upgrade to v0.6 | no: a new key only ends the open cookies | v0.6 |
@@ -548,7 +559,17 @@ History costs bandwidth once. To fetch 1.4 G events from relays that hold each o
 
 So NIP-77 is the first history method on every relay that serves it, and paged REQ is the method where a relay lacks it ([collect.md](collect.md)). The NIP-77 row is the floor: the mixed row is what the network of 2026-12 gives when every URL walks, and paged REQ carries 94 to 98% of its bytes. <a id="history-days"></a>Bytes do not set the end of history: the request budget of the largest hosts does, 18 requests a minute each ([collect.md#limits](collect.md#limits)). The simulation of 2026-12-21 (the relay sizes of the test corpus scaled to 1.4 G events; its tables are on PR #2102, https://github.com/BigBrotr/bigbrotr/pull/2102#issuecomment-7922706477) gives about 20 to 33 days to finish with one walk per endpoint and 4 history months at 5 MB/s, and 18 to 30 days at 20 MB/s; history then uses 1 to 2.5 MB/s on average. So `init` and `config check` print that range of days with its cause, and the mixed row as the most bytes. These days are the one estimate that the binary does not read from the seed list, which holds no size per host. From v0.3 `status` prints the days left from what history has measured, and the host that sets the end ([cli.md#status](cli.md#status)). With `provenance = "off"` NIP-77 loses its per-relay sets.
 
-On a small machine `config env` writes a ClickHouse overlay scaled to `memory`. Below 16 GB it lowers the mark cache to 256 MiB, turns off the uncompressed cache, uses 4 merge threads (with the pool thresholds `number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge` and `…_to_execute_optimize_entire_partition` lowered to 5, 2 and 6, the defaults 20, 8 and 25 scaled to the 8 slots of a pool of 4: with the defaults ClickHouse 26.8 does not start; measured) and at most 20 concurrent queries; above 16 GB it keeps the ClickHouse defaults. These are start values until the smallest-memory load test (v0.3).
+<a id="engine-settings"></a>**The settings of the engines follow the machine.** `config env` writes them from `memory` and `cores` ([config.md#cores](config.md#cores)):
+
+| Setting | Value | At `"6GB"`, 4 cores | At `"24GB"`, 28 cores |
+|---|---|---|---|
+| `cpus` of ClickHouse and of collect | 3/4 and 1/4 of the cores | 2.25 and 0.75 | 20.25 and 6.75 |
+| ClickHouse, merge threads (`background_pool_size`) | the cores, from 2 to 16; at most 4 below 16 GB | 3 | 16 |
+| ClickHouse, below 16 GB | a mark cache of 256 MiB, no uncompressed cache, 20 queries at once | these | the defaults of ClickHouse |
+| PostgreSQL `shared_buffers` | a quarter of its share ([config.md#shares](config.md#shares)) | 27 MB of 115 MB | 156 MB of 655 MB |
+| PostgreSQL `work_mem` | a 64th of its share | 1.8 MB | 10 MB |
+
+The merge tree of ClickHouse counts the free slots of the pool, two for each merge thread, in three thresholds (`number_of_free_entries_in_pool_to_execute_mutation`, `…_to_lower_max_size_of_merge`, `…_to_execute_optimize_entire_partition`). Their defaults, 20, 8 and 25, are those of 32 slots, and with fewer slots ClickHouse 26.8 does not start (measured), so each keeps its part of the slots. The default `shared_buffers` of PostgreSQL, 128 MB, is more than the share of `memory = "6GB"`. The limits of reads follow the same two keys ([flow.md#reader-limits](flow.md#reader-limits)). A clean stop has its time: 45 s for the roles, which end within 30 s ([collect.md#start-stop-crash](collect.md#start-stop-crash)), and 2 minutes for the engines, where the 10 s of Docker end a slow disk with a kill. These are start values until the smallest-memory load test (v0.3). Test: `config_env::engine_settings_follow_the_machine`.
 
 Release: v0.3 (`init` and `config check` print the same arithmetic)
 

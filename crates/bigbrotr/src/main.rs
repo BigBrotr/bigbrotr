@@ -342,7 +342,7 @@ fn file_of_store(
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
-/// of the file of `-c` and the cores of this process. `migrate` starts from its keys as every role: `Err` is the exit
+/// of the file of `-c` and the cores that `config env` gives ClickHouse. `migrate` starts from its keys as every role: `Err` is the exit
 /// code of one that does not start. `None` for every other command.
 fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>, u8> {
     if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
@@ -354,8 +354,7 @@ fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>
         .config;
     Ok(config.memory.map(|memory| Machine {
         clickhouse_share: config::Split::of(memory, config.tor()).clickhouse,
-        cores: std::thread::available_parallelism()
-            .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
+        cores: config::Cpus::of(config.cores.of(machine::cores())).of_clickhouse(),
     }))
 }
 

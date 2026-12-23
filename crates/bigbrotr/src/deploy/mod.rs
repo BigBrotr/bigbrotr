@@ -30,6 +30,8 @@ pub(crate) struct ConfigEnvDoc {
     /// The bind folders outside the install folder that are not mounted where the command ran: neither made nor
     /// checked. The first command of `then` makes them.
     not_mounted: Vec<String>,
+    /// The Compose project of the installation, which names its containers.
+    project: String,
     /// The commands to run now, in their order.
     then: Vec<String>,
 }
@@ -87,6 +89,7 @@ pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
         files: written.files,
         folders: written.folders,
         not_mounted: written.unseen,
+        project: written.project,
         then: written.make.into_iter().chain([START.into()]).collect(),
     };
     Ok(out.document(&doc, |style| text(&doc, style)))
@@ -112,6 +115,7 @@ fn text(doc: &ConfigEnvDoc, style: &Style) -> String {
         );
     }
     if !style.quiet {
+        let _ = writeln!(s, "project{sep}{}", doc.project);
         for command in &doc.then {
             let _ = writeln!(s, "then: {command}");
         }

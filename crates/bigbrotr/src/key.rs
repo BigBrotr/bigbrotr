@@ -341,6 +341,14 @@ impl KeyFile {
         }
     }
 
+    /// The name of the file in `secrets/`, and of the Compose secret.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            KeyFile::Identity => "identity_key",
+            KeyFile::Probe => "probe_key",
+        }
+    }
+
     /// The variable that names the file to a role.
     pub(crate) fn variable(self) -> &'static str {
         match self {
@@ -357,7 +365,7 @@ pub(crate) fn exists(file: KeyFile, env: impl Fn(&str) -> Option<String>) -> boo
     let path = set(file.variable()).map_or_else(
         || {
             let folder = set("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
-            Path::new(&folder).join(format!("{}_key", file.word()))
+            Path::new(&folder).join(file.name())
         },
         PathBuf::from,
     );

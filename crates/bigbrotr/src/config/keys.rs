@@ -7,7 +7,9 @@ use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
 
 use super::kinds::{self, Rule};
-use super::{Config, Connections, Directory, DiskFreeMin, File, Item, Quantity, Relays, size};
+use super::{
+    Config, Connections, Cores, Directory, DiskFreeMin, File, Item, Quantity, Relays, size,
+};
 
 /// A service that runs on keys of the file. `serve` joins with its release (v0.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +206,22 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "resources",
+        name: "cores",
+        readers: &[Collect, Migrate],
+        read: |file, item, config| {
+            if let Some(cores) = file.cores(item) {
+                config.cores = cores;
+            }
+        },
+        write: |c| {
+            Some(match c.cores {
+                Cores::Auto => string("auto"),
+                Cores::Fixed(n) => n.to_string(),
+            })
+        },
+    },
+    Key {
+        table: "resources",
         name: "connections",
         readers: &[Collect],
         read: |file, item, config| {
@@ -277,6 +295,17 @@ pub(crate) const KEYS: &[Key] = &[
             }
         },
         write: |c| Some(c.new_connections_per_second.to_string()),
+    },
+    Key {
+        table: "resources",
+        name: "quiet_hour",
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(hour) = file.quiet_hour(item) {
+                config.quiet_hour = hour;
+            }
+        },
+        write: |c| Some(string(&c.quiet_hour.to_string())),
     },
     Key {
         table: "census",

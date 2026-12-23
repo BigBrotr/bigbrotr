@@ -66,10 +66,12 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[rank.publish] relays` | `[]`: served only, by the relay interface | the program never chooses where to publish; the floor set is tens of thousands of events | — |
 | `[search] enabled` | `true` | a searchable archive is part of the product; the index costs about 1.04 × the compressed `content` column on disk and memory by the text of the largest part ([What the index costs](#search-cost)); `init --search off` writes `false` | disk measured; memory estimate (text-index study) |
 | `[resources] memory` | `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB (required) | never a share of the RAM: the machine may run other services | — |
+| `[resources] cores` | `"auto"`: every core of the machine but one, at least one | the history of a network takes every core that it gets (80 to 95% of the 4 cores of staging, measured), and the machine may run other services | start value |
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | the history of the whole network in about 20 to 33 days: the request budget of the largest hosts sets the end, not bandwidth (`"20MB/s"` ends it 5 to 15% sooner, [deploy.md#history-days](deploy.md#history-days)); 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#history-days](deploy.md#history-days)) |
 | `[resources] transfer_per_month` | `"0"` (no limit) | the project instance has no cap; `init` and `config check` print the expected live traffic next to this key | — |
 | `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
+| `[resources] quiet_hour` | `"03:00"`; `init` writes the offset of the machine from UTC when the command of the installation gives it, `"03:00+09:00"` | the daily jobs read and write a large part of the record; 03:00 UTC is noon in East Asia | start value |
 | `[resources] connections` | `"auto"`: live first, one socket per active relay, then the history pool, at least the history floor of 20 sockets, capped by the collect share | the user cannot know the number, and the program can compute it ([Shares](#shares)) | start value (factors) |
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no origin may send a token; an anonymous read in `public` mode answers `*` without it | — |
@@ -165,9 +167,9 @@ Release: v0.3
 
 `init` reads the machine for three uses only:
 
-- to print facts: cores, total and available RAM (`MemAvailable`, or the cgroup limit), the free space and type of the disk under the data folder;
+- to print facts: cores, total and available RAM (`MemAvailable`), the free space and type of the disk under the data folder;
 - to check feasibility: the computed memory need against the available RAM, and the months until the history guard at the answers given;
-- to write the ClickHouse overlay (caches, merge threads) from `memory`, through `config env`.
+- to write the settings of the engines and the limits of the processor from `memory` and `cores`, through `config env`.
 
 It never uses the machine to choose relays, kinds, the level or the history window, to take more memory than the need, or to set `keep` or any deletion. When the need does not fit, `init` says so and names a narrower answer that fits, with its numbers (the largest `seeds:N` whose computed need fits in the available memory, a shorter `since`, and from v0.9 `--search off` when the text index is the part of the need that does not fit); it changes nothing itself. With `--yes` it writes the file and prints the same warning, and `config check` repeats it. With less memory than the need, the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and the sessions record what was covered.
 
@@ -510,7 +512,7 @@ Census reads `[collect] relays` and `networks` to know what to measure; there is
 |---|---|---|---|
 | `enabled` | boolean | publish NIP-66 events (10166, 30166) signed with the identity key | v0.5 |
 | `relays` | array of URLs | where 10166, 30166 and the monitor's relay list go; required with `enabled = true` | v0.5 |
-| `key_file` | path | publish with this key in place of the identity key, for a user who already publishes NIP-66 under an existing key | v0.5 |
+| `key_file` | `"/run/secrets/<name>"`, the file `secrets/<name>` ([deploy.md#secrets](deploy.md#secrets)) | publish with this key in place of the identity key, for a user who already publishes NIP-66 under an existing key | v0.5 |
 | `extended` | boolean | also publish the extended facts as extra tags; the monitor's own 10166 then carries one tag that names the format and its documentation URL ([nip66.md](nip66.md)) | v0.5 |
 | `vantage` | string: `"auto"`, a 2-character geohash, or `""` | the `g` tag of the monitor's own 10166 and the `vantage` of each `rounds` row: where this installation measures from ([nip66.md#announcement](nip66.md#announcement)); `""` leaves it out of both. `config check` prints the value in force when publication is on | v0.5 |
 
@@ -549,26 +551,32 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The six keys are limits, not targets. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The keys are limits, not targets, but `quiet_hour`. When one bites, the program gives up work always in the same order: history, audit, rebuilds, epoch length, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
 | `memory` | size | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate | ceiling of history and audit download; live has no ceiling | v0.2 |
 | `transfer_per_month` | size, `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
+| `quiet_hour` | a time of the day, `"HH:MM"` in UTC or `"HH:MM+HH:MM"` with an offset from it | when the daily jobs of maintain start ([below](#quiet-hour)) | v0.3 |
 
-Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `connections` and `new_connections_per_second`. `"0"` means "no limit".
+Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `KiB`, `%`. A bare number is an error, except `cores`, `connections` and `new_connections_per_second`. `"0"` means "no limit".
 
-`memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the available RAM of the machine (the container limit, if there is one) is a warning; below the computed need is a warning that names how many relays stay out of live.
+`memory` is written in the file and never detected at start. `init` writes the computed need of the answers, at least `"6GB"`, rounded up to a whole GB, never a share of the RAM. `config check`: `memory` below `"6GB"` is an error; a collect share that cannot hold the fixed parts and the history floor is an error that names the largest `seeds:N` that fits ([Shares](#shares)); above the RAM of the machine is a warning (`MemTotal`: the installation that runs has its part of the free RAM already, and the limit of the container of the command is not that of the machine); below the computed need is a warning that names how many relays stay out of live.
+
+<a id="cores"></a>**`cores`.** `config env` reads the cores of the machine and writes the limit of each service into `deploy/compose.yaml` (`cpus`): ClickHouse gets three quarters of `cores`, collect one quarter, so together they never use more. The parts are those of staging, live and history on 4 cores for 4.7 h: ClickHouse 1.96 cores, collect 0.58, PostgreSQL 0.07 (measured, 2026-12-23). PostgreSQL, the census and maintain have no limit, because a small one makes each commit of collect wait. The rest follows the limit: ClickHouse and the pool of collect that checks signatures count their cores under it; the merge threads of ClickHouse are at most `cores` ([deploy.md#sizing](deploy.md#sizing)); `migrate` gives reads half of the cores of ClickHouse ([flow.md#reader-limits](flow.md#reader-limits)). `config env` and `config check` refuse a number above the cores of the machine, because Docker starts no service with it. After a change of the machine `"auto"` gives other limits: `config check` says `generated files stale`. Fewer cores make history slower and never drop a copy. Tests: `config_env::engine_settings_follow_the_machine`, `services::cores`.
 
 `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (start values). Before v0.3, which reads `"auto"`, a file without the key uses its floor, 10 GB. The governor computes it again at each tick (every 10 s) from `system.parts`, which it reads anyway, so the guard follows a month that grows by tens of GB in hours during the first history backfill; the engine setting follows the value ([flow.md#disk](flow.md#disk)). `config check` prints the value and where it comes from. On a new installation the 10 GB floor applies; at 3 M events a day a month of `events` is about 25.7 GB, so the value grows to about 31 GB and the history guard to about 52 GB (estimate). The estimates of `init` and of `config check` use this steady value, never the floor of a new installation ([What init writes](#init-files)). A size or a percent written by the user overrides it. Why not a percent: compaction needs about the size of the partition it merges, not a share of the disk; 15% of 8 TB is 1.2 TB idle, and 15% of 250 GB is less than one busy month. What each threshold stops and when it resumes: [flow.md#disk](flow.md#disk); values on common disks: [deploy.md#disk-thresholds](deploy.md#disk-thresholds).
 
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
 `transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
+
+<a id="quiet-hour"></a>**`quiet_hour`.** The time at which maintain starts its daily jobs: the backup and its verify, compaction, the scrub, the round of `keep` and the monthly work ([code.md#maintain-jobs](code.md#maintain-jobs)). A job that missed its hour, because maintain was down or because the key changed to an hour that has passed since its last run, starts at once. The offset is a number and no name of a zone: a name needs the zone files, and summer time moves the hour by one, which this key can bear. The days of the statistics stay days in UTC. Tests: `config::cores_and_quiet_hour_are_checked`, `jobs::due_times`.
 
 `new_connections_per_second` is the pace of the new connections of the whole host, beside the 4 opens a second of each address ([collect.md#limits](collect.md#limits)). The limit is the network path's, and collect and the census dial at once, so the key is their total and each role has a fixed part. This key gives up no work: an open waits for its turn. Each process that dials relays paces its own address table with a gap between two opens, in whole milliseconds, rounded up:
 
@@ -597,7 +605,7 @@ Release: per row
 
 1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the walk graph that it holds for rank from another key: 4 B per edge and per node of the last converged run, rounded up to 64 MiB, about 230 MB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)); before the first run `config env` uses 256 MiB (start value). The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
 2. The rest is split by fixed shares: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%.
-3. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes a ClickHouse memory overlay for caches and merge threads ([deploy.md#compose](deploy.md#compose)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
+3. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes the settings of ClickHouse and PostgreSQL that follow the shares ([deploy.md#sizing](deploy.md#sizing)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
 
 | `memory` | fixed (census + maintain) | ClickHouse | collect | serve | PostgreSQL |
 |---|---|---|---|---|---|
@@ -885,6 +893,7 @@ $ bigbrotr config check
   enabled       false                                     default
 [resources]
   memory        11GB                                      bigbrotr.toml:45
+  cores         every core but one                        default
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -895,6 +904,7 @@ $ bigbrotr config check
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
+  quiet_hour    03:00                                     default
 filters     live and history ask for all kinds;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
@@ -1097,10 +1107,12 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `[identity] name`, `contact`, `nip05` | the `User-Agent` and the kind 0; the name of the installation in notifications; `name` also in the next answer of a read command and the next export, which read `bigbrotr.toml` at each run | collect (from v0.5), census (from v0.5), maintain |
 | `[identity] licence` | the next export, which reads `bigbrotr.toml` at its run | — |
 | `memory` | the collect share and its sockets ([Shares](#shares)), the memory limit of a check of maintain, the reader limits that `migrate` writes ([flow.md#reader-limits](flow.md#reader-limits)); the limit of every service, so Compose makes again each one whose limit changed, the engines too | collect, maintain, migrate |
+| `cores` | the limits of the processor of ClickHouse and collect, which Compose makes again, and the CPU slots of reads that `migrate` writes ([below](#cores)) | collect, migrate |
 | `connections` | new socket count | collect |
 | `disk_free_min` | new governor thresholds; maintain writes the engine setting | collect, maintain |
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
+| `quiet_hour` | the hour of the daily jobs ([below](#quiet-hour)) | maintain |
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
 | `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect (from v0.10), migrate (from v0.10) |
 | `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
@@ -1218,7 +1230,7 @@ Both remove from events, sightings and transitions, and the `samples` of the `as
 
 - `config check` prints the first kept month and the date of the next removal, and the limit of `keep` for the entity statistics tables: after a rebuild (for example after a change of the relay map) `relay_span`, `author_kind`, `author_relay`, `current` and `deletion` cover only the months still in the record, and the comments of their views say "A removed month leaves it at the next rebuild"; the period tables keep the removed months ([statistics.md#rebuild](statistics.md#rebuild)). Not printed: in some of them a rebuild can change the rows of the other months too ([statistics.md#rebuild](statistics.md#rebuild), step 5), as in `relay_lag` for the authors whose relay list was in a removed month ([statistics.md#relay-lag](statistics.md#relay-lag)) and `delay_first` for a burst that had events there ([statistics.md#delay-first](statistics.md#delay-first));
 - maintain removes at most one month per round, and `status` announces it 24 h before (`maintain.keep` of [api.md#res-status](api.md#res-status));
-- a copy of what goes: export the announced month alone, with `bigbrotr export --month <YYYY-MM>`, after the round of a day (03:00 UTC). It has the time up to the next round, which removes that month. The announcement of a month stops no export; a removal stops each export that runs, of any month ([data.md#export-prune](data.md#export-prune)). So while one month goes a day, an export of the whole record that needs more than 24 h cannot end: for that one, write `keep = "off"`, and the smaller `keep` again after its end (test `keep::an_announced_month_is_exported`);
+- a copy of what goes: export the announced month alone, with `bigbrotr export --month <YYYY-MM>`, after the round of a day (`quiet_hour`). It has the time up to the next round, which removes that month. The announcement of a month stops no export; a removal stops each export that runs, of any month ([data.md#export-prune](data.md#export-prune)). So while one month goes a day, an export of the whole record that needs more than 24 h cannot end: for that one, write `keep = "off"`, and the smaller `keep` again after its end (test `keep::an_announced_month_is_exported`);
 - a month is small below a tenth of a month: 1/30 of the bytes of the 3 newest months (start value). A removal costs the same whatever it frees: a pause of collect and the locators built again.
   - With a size a small month stays, whether it was removed before or not, and its bytes count as not freed. Why: the first years of the network hold little, and events of a removed month arrive again, live, at any time; with these months first, one a day, a small disk fills before a month goes that frees space.
   - With a duration a month that was not removed before goes whatever it holds, once, the oldest first. One that was removed before and holds rows again goes only when none of these is left, the largest first, and not while it is small: so the removals end, and a few rows stay;
@@ -1245,9 +1257,9 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | an empty `relays` list; credentials in a relay URL; a URL that the URL rules refuse | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
 | `since` in the future; short duration form; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `marked = "skip"` (the file removes no single event: `prune --author`, `--id`); `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | replaceable or addressable kinds kept, or `marked` below `"full"`, with kind 5 or 62 below `lean` |
-| a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
+| a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
-| `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
+| `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; a `key_file` that is no file of its own in `secrets/`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; `relays` with `enabled = false`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run) |
 | no tokens file for serve | |
@@ -1400,11 +1412,13 @@ relays = "discovered"                # every active relay; the census adds new o
 
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+# cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 # bandwidth = "5MB/s"                # history and audit only; live is never limited
 # transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
 # connections = "auto"               # now 2,212: live first, one per active relay, then 400 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 
 [serve]
 # access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1

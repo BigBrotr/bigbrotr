@@ -33,6 +33,8 @@ use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
+/// The default quiet hour, 03:00 UTC.
+const QUIET_MS: i64 = 3 * HOUR_MS;
 /// 2027-05-12, the UTC day of `NOW`.
 const TODAY: i64 = NOW / DAY_MS;
 /// The longest wait of a test for an engine: only a broken product reaches it.
@@ -59,7 +61,7 @@ async fn working<'a>(db: &'a TempDb, facts: Facts) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        Keep::default(),
+        (Keep::default(), QuietHour::default()),
     );
     m
 }
@@ -600,7 +602,7 @@ async fn nightly_copies_the_install_files() {
         db.postgres_url(),
         checked(),
         s3.facts.clone(),
-        Keep::default(),
+        (Keep::default(), QuietHour::default()),
     );
     for (day, since) in [(0, "3d"), (1, "4d")] {
         let files = [
@@ -686,7 +688,14 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Keep::default());
+    m.jobs = Jobs::new(
+        &[],
+        store,
+        url,
+        checked(),
+        no_target(),
+        (Keep::default(), QuietHour::default()),
+    );
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -785,7 +794,7 @@ async fn locators_after_a_restore() {
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
-    let tomorrow = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let tomorrow = (TODAY + 1) * DAY_MS + QUIET_MS;
     let (started, _) = with_go_ahead(&b, until_idle(&mut m, tomorrow)).await;
     assert_eq!(
         started,
@@ -1016,7 +1025,7 @@ async fn marked_days_close() {
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
 
-    let mut now = (TODAY + 1) * DAY_MS + HEAVY_FROM_MS;
+    let mut now = (TODAY + 1) * DAY_MS + QUIET_MS;
     let started = with_go_ahead(&db, async {
         let mut names = Vec::new();
         while names.last() != Some(&"scrub") {
@@ -1346,7 +1355,35 @@ fn due_times() {
         ),
         (Every::Day, ran(minute(260) + 1), minute(200), minute(180)),
     ] {
-        assert_eq!(due(every, last, now), expected, "{every:?} {last:?} {now}");
+        assert_eq!(
+            due(every, last, now, QUIET_MS),
+            expected,
+            "{every:?} {last:?} {now}"
+        );
+    }
+    // Another quiet hour, 03:00 at 9 h east of UTC: a day job waits for it, and the checks do not know it.
+    let night = QuietHour::parse("03:00+09:00").unwrap().utc_ms();
+    for (every, last, now, expected) in [
+        (
+            Every::Day,
+            ran(minute(1080)),
+            minute(1081),
+            minute(1080 + 1440),
+        ),
+        (Every::Day, ran(minute(1079)), minute(1080), minute(1080)),
+        (
+            Every::Day,
+            ran(minute(1080 - 1440)),
+            minute(180),
+            minute(1080),
+        ),
+        (Every::Checks, None, minute(14), minute(15)),
+    ] {
+        assert_eq!(
+            due(every, last, now, night),
+            expected,
+            "{every:?} {last:?} {now}"
+        );
     }
     for every in [Every::Day, Every::Checks, Every::Needed] {
         let last = Some(Last {
@@ -1354,13 +1391,13 @@ fn due_times() {
             again_at_ms: Some(minute(7)),
             bad: None,
         });
-        assert_eq!(due(every, last, minute(500)), minute(7));
+        assert_eq!(due(every, last, minute(500), QUIET_MS), minute(7));
         // A run that began at the right time and failed while the clock was ahead.
         let last = last.map(|l| Last {
             again_at_ms: Some(minute(365 * 1440)),
             ..l
         });
-        assert!(due(every, last, minute(500)) <= minute(500));
+        assert!(due(every, last, minute(500), QUIET_MS) <= minute(500));
     }
 }
 
@@ -1600,7 +1637,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            Keep::default(),
+            (Keep::default(), QuietHour::default()),
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -1646,9 +1683,9 @@ async fn keep_removes_a_month_a_day() {
         db.postgres_url(),
         checked(),
         no_target(),
-        keep,
+        (keep, QuietHour::default()),
     );
-    let hour = june + DAY_MS + HEAVY_FROM_MS;
+    let hour = june + DAY_MS + QUIET_MS;
     for (now, left) in [
         (hour + 7_000, &all[..]),
         (hour + DAY_MS, &all[1..]),

@@ -24,7 +24,7 @@ const SERVICES: [(Service, &str); 4] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 30] = [
+const SET: [(&str, &str); 32] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -50,6 +50,8 @@ const SET: [(&str, &str); 30] = [
     ("resources.bandwidth", "\"0\""),
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
+    ("resources.cores", "3"),
+    ("resources.quiet_hour", "\"04:30-03:30\""),
     ("census.canary", "[\"wss://c.example.com\"]"),
     (
         "census.directories",
@@ -108,6 +110,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         transfer_per_month,
         connections,
         new_connections_per_second,
+        cores,
+        quiet_hour,
     } = config;
     // The line of a rule is where it stands, not what it says.
     let mut rules: Vec<String> = levels.rules.iter().map(kinds::text).collect();
@@ -147,6 +151,8 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
             "new_connections_per_second",
             format!("{new_connections_per_second:?}"),
         ),
+        ("cores", format!("{cores:?}")),
+        ("quiet_hour", format!("{quiet_hour:?}")),
     ])
 }
 
@@ -540,12 +546,12 @@ fn role_hash_inputs() {
             ..Given::default()
         }
     }
-    for name in ["notify_url", "heartbeat_url", "backup_credentials"] {
+    for name in ["notify_url", "heartbeat_url"] {
         assert_eq!(moved(&none, &secrets(&[name])), ["maintain"], "{name}");
     }
 
     // What changes none: a blank line, another spelling of one target, the order of the names, a secret that every
-    // installation has or that a later release reads, and the login.
+    // installation has or that a key of the file gives, the credentials that an `s3://` target always has, and the login.
     let nothing: [&str; 0] = [];
     assert_eq!(moved(&none, &instance(" ")), nothing);
     assert_eq!(moved(&none, &backup("")), nothing);
@@ -564,7 +570,10 @@ fn role_hash_inputs() {
         nothing
     );
     assert_eq!(
-        moved(&none, &secrets(&["ch_admin", "identity_key"])),
+        moved(
+            &none,
+            &secrets(&["ch_admin", "identity_key", "backup_credentials"])
+        ),
         nothing
     );
     let login =

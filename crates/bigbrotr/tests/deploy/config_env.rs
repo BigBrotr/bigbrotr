@@ -52,10 +52,10 @@ impl Install {
         install
     }
 
-    /// `bigbrotr.toml` with `memory`.
+    /// `bigbrotr.toml` with `memory`, and 2 cores, so that every machine gives the same files.
     pub(super) fn memory(&self, memory: &str) {
         let toml = format!(
-            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\n"
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\ncores = 2\n"
         );
         self.write("bigbrotr.toml", &toml);
     }
@@ -65,6 +65,14 @@ impl Install {
         self.memory("11GB");
         let toml = self.read("bigbrotr.toml");
         self.write("bigbrotr.toml", &format!("{toml}[census]\n{line}\n"));
+    }
+
+    /// A publication that the key of `key_file` signs.
+    fn publish(&self, key_file: &str) {
+        self.census(&format!(
+            "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]\nvantage = \"\"\n\
+             key_file = \"{key_file}\""
+        ));
     }
 
     fn uid(&self) -> u32 {
@@ -234,6 +242,7 @@ fn config_env_golden() {
         ["./data/clickhouse", "./data/postgres", backups]
     );
     assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
+    assert_eq!(doc["project"], "bigbrotr");
     let wrote = names(&doc, "files");
     let last = wrote.iter().rev().take(2).collect::<Vec<_>>();
     assert_eq!(
@@ -261,6 +270,7 @@ fn config_env_golden() {
 
     let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
     let memory = "[resources]\nmemory = \"11GB\"\n";
+    let machine = format!("{memory}cores = 2\n");
     let target = ("backup_url", &*format!("file://{backups}"));
     let of_maintain = [
         target,
@@ -269,8 +279,8 @@ fn config_env_golden() {
         ("secret", "heartbeat_url"),
     ];
     let [migrate, collect, census, maintain] = [
-        ("migrate", memory.to_owned(), &[target][..]),
-        ("collect", format!("{relays}{memory}"), &[]),
+        ("migrate", machine.clone(), &[target][..]),
+        ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{memory}"), &of_maintain),
     ]
@@ -297,8 +307,11 @@ fn config_env_golden() {
 x-file: &file {{type: bind, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {{create_host_path: false}}}}
 services:
   clickhouse:
+    cpus: 1.50
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  postgres:
+    command: [postgres, -c, shared_buffers=63MB, -c, work_mem=4052kB]
   migrate:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
@@ -306,6 +319,7 @@ services:
       - {{<<: *file, source: ./{migrate}}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   collect:
+    cpus: 0.50
     volumes:
       - {{<<: *file, source: ./{collect}}}
   census:
@@ -331,8 +345,8 @@ services:
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
 secrets:
-  notify_url: {{file: ./secrets/notify_url}}
   heartbeat_url: {{file: ./secrets/heartbeat_url}}
+  notify_url: {{file: ./secrets/notify_url}}
 "#
         )
     );
@@ -447,6 +461,133 @@ secrets:
             "{name}: {given:?}"
         );
         assert!(stack["services"]["collect"]["environment"][variable].is_null());
+    }
+}
+
+// scale_lines, and the key files of each role. Property: collect has the scale 0 only in a file that stores no event, tor
+// the scale 1 only with "tor" in `networks`, and each edit is stale until `config env` has run; a value that needs a key
+// file gives it to its role alone, `key_file` in place of the identity key; what the default file adds is the same
+// without them. Sources of truth: docs/spec/deploy.md#services, docs/spec/security.md#secrets, written here, and
+// Compose's own reading of the folder.
+#[test]
+fn scale_and_keys_of_each_service() {
+    const COLLECT: &str = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+    const MEMORY: &str = "[resources]\nmemory = \"11GB\"\ncores = 2\n";
+    const PUBLISH: &str = "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]\nvantage = \"\"\n";
+    let install = Install::new();
+    for name in ["identity_key", "probe_key", "nip66_key"] {
+        install.secret(name, &"7".repeat(64));
+    }
+    install.config_env();
+    let identity = ("identity_key", "BIGBROTR_IDENTITY_KEY_FILE");
+    let probe = ("probe_key", "BIGBROTR_PROBE_KEY_FILE");
+    let key_file = format!("{PUBLISH}key_file = \"/run/secrets/nip66_key\"\n");
+    let off = key_file.replace("true", "false");
+    type Keys<'a> = &'a [(&'a str, &'a str)];
+    let none: Keys = &[];
+    for (case, collect, census, scales, of_collect, of_census) in [
+        ("the default", "", "", [1, 0], none, none),
+        (
+            "no event",
+            "default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n",
+            "",
+            [0, 0],
+            none,
+            none,
+        ),
+        (
+            "tor",
+            "networks = [\"clearnet\", \"tor\"]\n",
+            "",
+            [1, 1],
+            none,
+            none,
+        ),
+        (
+            "no tor",
+            "networks = [\"clearnet\"]\n",
+            "",
+            [1, 0],
+            none,
+            none,
+        ),
+        ("auth", "auth = \"on\"\n", "", [1, 0], &[identity], none),
+        ("a publication", "", PUBLISH, [1, 0], none, &[identity]),
+        (
+            "the probe",
+            "",
+            "[census]\nwrite_probe = true\n",
+            [1, 0],
+            none,
+            &[probe],
+        ),
+        (
+            "a key of its own",
+            "auth = \"on\"\n",
+            &key_file,
+            [1, 0],
+            &[identity],
+            &[("nip66_key", "")],
+        ),
+        ("a publication that is off", "", &off, [1, 0], none, none),
+    ] {
+        let before = install.read("bigbrotr.toml");
+        let text = format!("{COLLECT}{collect}{MEMORY}{census}");
+        install.write("bigbrotr.toml", &text);
+        let (code, check) = install.run(&["config", "check"]);
+        assert_eq!(code, 0, "{case}: {check}");
+        assert_eq!(
+            check.contains("generated files stale"),
+            text != before,
+            "{case}: {check}"
+        );
+        install.config_env();
+        let (_, check) = install.run(&["config", "check"]);
+        assert!(!check.contains("generated files stale"), "{case}: {check}");
+
+        let written = install.read("deploy/compose.yaml");
+        assert_eq!(
+            written.contains("  collect:\n    cpus: 0.50\n    scale: 0\n"),
+            scales[0] == 0,
+            "{written}"
+        );
+        assert_eq!(
+            written.contains("  tor:\n    scale: 1\n"),
+            scales[1] == 1,
+            "{written}"
+        );
+        assert_eq!(
+            written.matches("scale: ").count(),
+            usize::from(scales != [1, 0]),
+            "{written}"
+        );
+        let services = &install.compose()["services"];
+        let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
+        assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
+        for (service, keys) in [
+            ("collect", of_collect),
+            ("census", of_census),
+            ("maintain", none),
+            ("migrate", none),
+            ("cli", none),
+        ] {
+            let of = &services[service];
+            let secrets = of["secrets"].as_array().cloned().unwrap_or_default();
+            let secrets = secrets.iter().map(|s| s["source"].as_str().unwrap());
+            let secrets: Vec<&str> = secrets.filter(|s| s.ends_with("_key")).collect();
+            let names: Vec<&str> = keys.iter().map(|(name, _)| *name).collect();
+            assert_eq!(secrets, names, "{case}: {service}");
+            let env = of["environment"].as_object().unwrap();
+            let named = env.iter().filter(|(name, _)| name.ends_with("_KEY_FILE"));
+            let named: BTreeMap<&str, &str> =
+                named.map(|(k, v)| (&**k, v.as_str().unwrap())).collect();
+            let want = keys.iter().filter(|(_, variable)| !variable.is_empty());
+            let want: Vec<(&str, String)> = want
+                .map(|(n, v)| (*v, format!("/run/secrets/{n}")))
+                .collect();
+            let want = want.iter().map(|(v, path)| (*v, &**path)).collect();
+            assert_eq!(named, want, "{case}: {service}");
+        }
     }
 }
 
@@ -593,6 +734,35 @@ fn config_env_refuses_before_it_writes() {
             "the census cannot be given the folder of [census] geo_database",
         ),
         (
+            "a key file of another place",
+            |i| i.publish("/home/me/nip66_key"),
+            "[census.publish] key_file = \"/home/me/nip66_key\" names no key file of its own",
+        ),
+        (
+            "a key file above secrets/",
+            |i| i.publish("/run/secrets/../nip66_key"),
+            "names no key file of its own",
+        ),
+        (
+            "the file of another secret as the key file",
+            |i| i.publish("/run/secrets/ch_admin"),
+            "names no key file of its own",
+        ),
+        (
+            "a key file that is missing",
+            |i| i.publish("/run/secrets/nip66_key"),
+            "names secrets/nip66_key, which is missing",
+        ),
+        (
+            "no identity key for a publication",
+            |i| {
+                i.census(
+                    "[census.publish]\nenabled = true\nrelays = [\"wss://monitor.example.com\"]",
+                )
+            },
+            "enabled = true in [census.publish] needs the identity key",
+        ),
+        (
             "a folder that is a volume",
             |i| i.set_env("BIGBROTR_DATA=data\n"),
             "BIGBROTR_DATA of .env is not a folder",
@@ -609,6 +779,11 @@ fn config_env_refuses_before_it_writes() {
                 symlink("./data/", i.path("hop")).unwrap();
             },
             "cannot follow the links of the folder ./data/clickhouse",
+        ),
+        (
+            "a project that Compose refuses",
+            |i| i.set_env("COMPOSE_PROJECT_NAME=My Relays\n"),
+            "COMPOSE_PROJECT_NAME of .env is no name of a project",
         ),
         (
             "a uid that is a name",
@@ -951,7 +1126,7 @@ fn stale_after_each_input() {
         let rules: Vec<&str> = warnings
             .iter()
             .filter_map(|w| w["rule"].as_str())
-            .filter(|rule| *rule != "available-memory")
+            .filter(|rule| *rule != "machine-memory")
             .collect();
         let want = stale.map(|_| "generated-files");
         assert_eq!(rules, Vec::from_iter(want), "{case}: {text}");
@@ -1230,9 +1405,9 @@ fn a_removed_part_leaves_nothing() {
     install.secret("heartbeat_url", "https://ping.example/x");
     install.config_env();
     let full = generated(install.tree());
-    let memory = Path::new("deploy/clickhouse/config.d/memory.xml");
-    assert_eq!(full[memory].1, b"<clickhouse></clickhouse>\n");
-    assert!(String::from_utf8_lossy(&bare[memory].1).contains("<background_pool_size>4<"));
+    let machine = Path::new("deploy/clickhouse/config.d/machine.xml");
+    let small = |tree: &Tree| String::from_utf8_lossy(&tree[machine].1).contains("mark_cache_size");
+    assert_eq!((small(&bare), small(&full)), (true, false));
     install.compose();
 
     install.set_env("BIGBROTR_BACKUP_URL=s3://bucket/prefix?endpoint=https://s3.example\n");

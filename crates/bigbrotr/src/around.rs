@@ -243,7 +243,8 @@ impl KeepPlan {
     }
 }
 
-/// Warns when `memory` is above what the machine whose `/proc` and `/sys` are under `root` has available.
+/// Warns when `memory` is above the RAM of the machine whose `/proc` is under `root`: all of it, because an installation
+/// that runs here has its part already.
 fn memory(checked: &mut Checked, root: &Path) {
     let Some((_, derived)) = &checked.valid else {
         return;
@@ -253,14 +254,13 @@ fn memory(checked: &mut Checked, root: &Path) {
         None => checked.notes.push(
             "the memory of this machine is not known: /proc/meminfo cannot be read".to_owned(),
         ),
-        Some(host) if memory > host.available => {
+        Some(host) if memory > host.total => {
             let message = format!(
-                "memory = \"{}\" is above the {} GB of RAM available here (the smaller of MemAvailable and the \
-                 container limit; an installation that runs here uses a part of it)",
+                "memory = \"{}\" is above the {} GB of RAM of this machine",
                 crate::config::size::text(memory),
-                gb1(host.available)
+                gb1(host.total)
             );
-            warn(checked, "resources.memory", "available-memory", message);
+            warn(checked, "resources.memory", "machine-memory", message);
         }
         Some(_) => {}
     }

@@ -161,7 +161,7 @@ async fn run(
             pg.to_owned(),
             checked,
             facts,
-            config.keep.clone(),
+            (config.keep.clone(), config.quiet_hour),
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.

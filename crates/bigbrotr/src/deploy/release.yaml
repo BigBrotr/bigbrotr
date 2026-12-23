@@ -13,7 +13,7 @@ x-bigbrotr: &bb
   tmpfs: ["/tmp:size=64m"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  stop_grace_period: 30s            # collect ends its live sessions, acknowledges the last epoch, closes sessions
+  stop_grace_period: 45s            # collect ends its live sessions, acknowledges the last epoch, closes sessions: 30 s
   restart: unless-stopped
   logging: {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
@@ -24,21 +24,22 @@ services:
     hostname: clickhouse   # a name of the container itself, so a change of the network keeps it
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_CLICKHOUSE:?run bigbrotr config env}
+    stop_grace_period: 2m           # a slow disk; a kill makes the next start read as after a crash
     ulimits: {nofile: {soft: 262144, hard: 262144}}
     security_opt: ["no-new-privileges:true"]
     volumes:
       - ${BIGBROTR_DATA:?run bigbrotr init}/clickhouse:/var/lib/clickhouse
       - ./deploy/clickhouse/config.d:/etc/clickhouse-server/config.d:ro
       - ./deploy/clickhouse/users.d:/etc/clickhouse-server/users.d:ro
-    ports: ["127.0.0.1:8123:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
+    ports: ["127.0.0.1:${BIGBROTR_SQL_PORT:-8123}:8123"]   # SQL from this computer as reader (BI tools, mcp-clickhouse); every user reachable here needs its password
     healthcheck: {test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"], interval: 5s, retries: 30}   # needs no user
     restart: unless-stopped
   postgres:                         # v0.1
     image: postgres:18.7@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     hostname: postgres
-    command: [postgres, -c, shared_buffers=32MB]   # the default, 128 MB, is more than the share of memory = "6GB", 115 MB
     user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
     mem_limit: ${BIGBROTR_MEM_POSTGRES:?run bigbrotr config env}
+    stop_grace_period: 2m
     security_opt: ["no-new-privileges:true"]
     environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
     secrets: [pg_bigbrotr]
@@ -54,6 +55,20 @@ services:
   # join: deploy/collect.yaml
   # join: deploy/census.yaml
   # join: deploy/maintain.yaml
+  tor:                              # v0.5
+    image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
+    hostname: tor
+    entrypoint: [tor, --allow-missing-torrc, --defaults-torrc, /nonexistent, -f, /nonexistent,
+                 --SocksPort, "0.0.0.0:9050", --DataDirectory, /var/lib/tor, --Log, "notice stdout"]
+    scale: 0                        # deploy/compose.yaml sets 1 when networks holds "tor"
+    user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+    mem_limit: 256m
+    read_only: true
+    tmpfs: ["/var/lib/tor:size=64m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: {test: ["CMD", "nc", "-z", "127.0.0.1", "9050"], interval: 5s, retries: 30}   # that of the image needs its entrypoint
+    restart: unless-stopped
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ...

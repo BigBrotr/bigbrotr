@@ -1551,7 +1551,7 @@ fn status_keeps_the_keys_of_v02() {
         "roles.maintain.next[].job",
         "roles.maintain.text_index",
         "roles.maintain.rank",
-        "memory.clickhouse.used_bytes",
+        "memory.clickhouse.limit_bytes",
         "backup.verify.cycle_done",
         "notify.on",
         "heartbeat.last_error",

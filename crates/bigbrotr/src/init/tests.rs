@@ -11,8 +11,8 @@ use clap::Parser;
 
 use super::*;
 use crate::cli::{Cli, Command};
-use crate::config::GB;
 use crate::config::check_tests::{block, fixture, large_machine, spec};
+use crate::config::{GB, QuietHour};
 
 /// The bytes of a release `compose.yaml` that is no other file.
 const COMPOSE_YAML: &[u8] = b"# compose.yaml of the release\nservices: {}\n";
@@ -32,6 +32,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
     Host {
         version: "0.3.0",
         today: Date::parse_day("2027-05-12").unwrap(),
+        quiet_hour: QuietHour::default(),
         cores: 16,
         memory: Memory {
             total: 64 * GB,
@@ -1154,4 +1155,60 @@ fn keep_line() {
     let (summary, _, line) = of(3_600 * GB);
     assert!(line.starts_with("# keep = \"off\"  "), "{line}");
     assert!(!summary.contains("keep = "), "{summary}");
+}
+
+/// Property: `.env` names the Compose project after the install folder, as Compose names a folder: lower-case letters,
+/// digits, `-` and `_`, none of the last two at the start, and `bigbrotr` for a folder that has none of them; it has the
+/// SQL port, and `config env` takes both. The offset of the host from UTC, in the form of `date +%z`, stands in
+/// `quiet_hour`, which `config check` reads back; a zone name gives the default. Sources of truth: the rule of the
+/// Compose specification for a project name, docs/spec/deploy.md#two-installations, docs/spec/config.md#quiet-hour.
+#[test]
+fn env_names_the_project() {
+    let seeds = fixture(3_000_000);
+    for (n, (folder, project)) in [
+        ("bigbrotr", "bigbrotr"),
+        ("bigbrotr-new", "bigbrotr-new"),
+        ("My Relays.2", "myrelays2"),
+        ("_-_archive_7", "archive_7"),
+        ("Ärchiv", "rchiv"),
+        ("数据", "bigbrotr"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("project-{n}"));
+        let named = Host {
+            instance: folder.into(),
+            ..host(&seeds)
+        };
+        yes(&[], &named).doc.unwrap();
+        let env = own_env();
+        assert!(
+            env.contains(&format!("\nCOMPOSE_PROJECT_NAME={project} ")),
+            "{env}"
+        );
+        assert!(env.contains("\nBIGBROTR_SQL_PORT=8123 "), "{env}");
+    }
+    for (n, (zone, line)) in [
+        ("+0900", "\nquiet_hour = \"03:00+09:00\" "),
+        ("-0330", "\nquiet_hour = \"03:00-03:30\" "),
+        ("+0000", "\n# quiet_hour = \"03:00\" "),
+        ("Europe/Rome", "\n# quiet_hour = \"03:00\" "),
+        ("", "\n# quiet_hour = \"03:00\" "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        empty(&format!("zone-{n}"));
+        let quiet_hour = QuietHour::at_offset(zone).unwrap_or_default();
+        let there = Host {
+            quiet_hour,
+            ..host(&seeds)
+        };
+        yes(&[], &there).doc.unwrap();
+        let toml = text_of("bigbrotr.toml");
+        assert!(toml.contains(line), "{zone}: {toml}");
+        let checked = crate::config::check_text(toml, there.today, &seeds);
+        assert_eq!(checked.valid.unwrap().0.quiet_hour, quiet_hour, "{zone}");
+    }
 }

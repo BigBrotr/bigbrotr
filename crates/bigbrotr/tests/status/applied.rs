@@ -207,7 +207,7 @@ async fn applied_states() {
     f.config_env();
     f.runs(&a).await;
 
-    let target = "file:///backups";
+    let target = &format!("file://{}", f.dir.join("copies").display());
     f.env(&format!("BIGBROTR_BACKUP_URL={target}\n"));
     f.says("a line of .env", &["maintain"], false);
     f.config_env();

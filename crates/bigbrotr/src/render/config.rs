@@ -210,6 +210,7 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
             return (v.written.clone(), vec![kinds]);
         }
         ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999"),
+        ("resources.cores", _) if v.written == "auto" => "every core but one".to_owned(),
         ("resources.connections", _) => format!(
             "{} → {} live + {} history",
             n("sockets"),

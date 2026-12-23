@@ -119,7 +119,8 @@ impl Release {
     pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
-        let dir = at.join("install");
+        // `init` names the project of Compose after the folder.
+        let dir = at.join(&project);
         fs::create_dir_all(&dir).unwrap();
         // One line, a host that no resolver knows: the census takes its canaries from this list, and a test reaches no
         // relay of the internet.
@@ -222,14 +223,13 @@ impl Release {
         )
     }
 
-    /// A command in the install folder, as a shell of the operator runs it, with the name of the project.
+    /// A command in the install folder, as a shell of the operator runs it.
     fn command(&self, program: &str, args: &[&str]) -> Command {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(&self.dir)
             .env_clear()
             .envs(["PATH", "HOME"].map(|name| (name, std::env::var(name).unwrap_or_default())))
-            .env("COMPOSE_PROJECT_NAME", &self.project)
             .stdin(Stdio::null());
         cmd
     }
@@ -381,7 +381,7 @@ fn services_of(stages: &[&str]) -> BTreeSet<String> {
 
 /// Property: Compose reads the joined file as the block of the specification without the services of later stages, key
 /// by key (command, user, secrets, health check, limits, mounts, networks, hardening), and it holds the services of
-/// v0.1 and v0.3 and no other; only `127.0.0.1:8123` is published, `cli` and `prometheus` alone have a profile, and
+/// v0.1 to v0.5 and no other; only `127.0.0.1:8123` is published, `cli` and `prometheus` alone have a profile, and
 /// every image has a digest. Source of truth: the table and the block of docs/spec/deploy.md, read by Compose.
 #[test]
 fn release_compose_matches_spec() {
@@ -389,10 +389,10 @@ fn release_compose_matches_spec() {
     let mut spec = resolved(&spec_compose());
     let services = built["services"].as_object().unwrap();
     let names: BTreeSet<String> = services.keys().cloned().collect();
-    assert_eq!(names, services_of(&["v0.1", "v0.3"]));
+    assert_eq!(names, services_of(&["v0.1", "v0.3", "v0.5"]));
 
-    let later: BTreeSet<String> = services_of(&["v0.5", "v0.6"]);
-    assert_eq!(later.len(), 3, "{later:?}");
+    let later: BTreeSet<String> = services_of(&["v0.6"]);
+    assert_eq!(later.len(), 2, "{later:?}");
     spec["services"]
         .as_object_mut()
         .unwrap()

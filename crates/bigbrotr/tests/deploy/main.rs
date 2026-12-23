@@ -34,6 +34,7 @@ mod network;
 mod postgres;
 mod release;
 mod security_run;
+mod services;
 mod stack;
 
 fn root() -> PathBuf {

@@ -41,6 +41,16 @@ const LOCK_WAIT_MS: u32 = 5_000;
 /// (`net::neg::SET_MAX`), and one statement of them would hold the one connection of the store for seconds.
 const WANT_STATEMENT_IDS: usize = 10_000;
 
+/// The settings of the PostgreSQL server of an installation from its share of `memory`, in bytes
+/// (docs/spec/deploy.md#sizing): a quarter for the buffers of every session together, a 64th for one sort or hash. The
+/// defaults are of a server of no known size: 128 MB of buffers are more than the share of `memory = "6GB"`.
+pub fn server_settings(share: u64) -> [(&'static str, String); 2] {
+    [
+        ("shared_buffers", format!("{}MB", share / 4 / (1 << 20))),
+        ("work_mem", format!("{}kB", share / 64 / (1 << 10))),
+    ]
+}
+
 impl Store {
     /// Takes the collect lock on a new PostgreSQL connection: the connection of the writer of collect
     /// (`Store::collect_writer`). That connection holds the lock while it lives, and each new connection of that writer
