@@ -102,6 +102,9 @@ pub(crate) enum Command {
     /// show | new | import
     #[command(subcommand)]
     Key(KeyCmd),
+    /// test
+    #[command(subcommand)]
+    Notify(NotifyCmd),
     /// Print shell completions
     #[command(after_help = "Install:
   bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
@@ -153,11 +156,29 @@ impl Command {
     }
 }
 
-/// The roles that `health` checks: collect at v0.1; census, serve and maintain with `/readyz` (v0.3).
+/// `notify` (docs/spec/cli.md#short-commands).
+#[derive(Subcommand, Debug)]
+pub(crate) enum NotifyCmd {
+    /// Send a test alert to notify_url and a test request to heartbeat_url now
+    Test,
+}
+
+/// The roles with endpoints, which `health` checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Role {
     Collect,
     Census,
+    Maintain,
+}
+
+impl Role {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Role::Collect => "collect",
+            Role::Census => "census",
+            Role::Maintain => "maintain",
+        }
+    }
 }
 
 /// `status` (docs/spec/cli.md#status): the first screen, or the detail of one part of it.

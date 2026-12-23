@@ -1,11 +1,12 @@
-//! The fixtures of the process tests: the seed list (`seed_list`), the roles (`role`), the schemas (`schema`) and a
-//! terminal (`terminal`).
+//! The fixtures of the process tests: the seed list (`seed_list`), the roles (`role`), the schemas (`schema`), a
+//! terminal (`terminal`) and a proxy to an engine that a test turns off (`proxy`).
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+pub(crate) mod proxy;
 pub(crate) mod role;
 pub(crate) mod schema;
 pub(crate) mod seed_list;

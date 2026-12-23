@@ -10,6 +10,10 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::task::JoinHandle;
 
 use super::*;
+use proxy::Proxy;
+
+#[path = "../common/proxy.rs"]
+mod proxy;
 
 /// A server on a port of its own on 127.0.0.1, with the registry of the binary and `ready`.
 async fn server(ready: Readiness) -> (SocketAddr, oneshot::Sender<()>, JoinHandle<()>) {
@@ -215,8 +219,8 @@ async fn scrape_during_stop_ends_whole() {
 
 // Property: the default address is every address of the container on the port of the role, a port that needs no
 // capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
-// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: metrics 9465); Linux binds a port below 1024
-// only with CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: metrics 9465; maintain: metrics 9467); Linux
+// binds a port below 1024 only with CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
 #[test]
 fn listen_address() {
     assert_eq!(
@@ -227,6 +231,10 @@ fn listen_address() {
         listen_addr(None, port(Role::Census)),
         Some(SocketAddr::from(([0, 0, 0, 0], 9465)))
     );
+    assert_eq!(
+        listen_addr(None, port(Role::Maintain)),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9467)))
+    );
     const { assert!(CENSUS_PORT > 1023) };
     assert_eq!(
         listen_addr(Some("127.0.0.1:19464"), COLLECT_PORT),
@@ -234,46 +242,6 @@ fn listen_address() {
     );
     assert_eq!(listen_addr(Some("collect:9464"), COLLECT_PORT), None);
     const { assert!(COLLECT_PORT > 1023) };
-}
-
-/// A TCP proxy to PostgreSQL that the test turns off (every connection cut, every new one closed) and on.
-struct Proxy {
-    addr: SocketAddr,
-    up: Arc<AtomicBool>,
-    links: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
-}
-
-impl Proxy {
-    async fn to(target: String) -> Proxy {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let up = Arc::new(AtomicBool::new(true));
-        let links = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (on, all) = (Arc::clone(&up), Arc::clone(&links));
-        tokio::spawn(async move {
-            while let Ok((mut client, _)) = listener.accept().await {
-                if !on.load(Ordering::SeqCst) {
-                    continue;
-                }
-                let target = target.clone();
-                all.lock().unwrap().push(tokio::spawn(async move {
-                    if let Ok(mut server) = TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-                    }
-                }));
-            }
-        });
-        Proxy { addr, up, links }
-    }
-
-    fn set(&self, up: bool) {
-        self.up.store(up, Ordering::SeqCst);
-        if !up {
-            for link in self.links.lock().unwrap().drain(..) {
-                link.abort();
-            }
-        }
-    }
 }
 
 // Property: `/readyz` follows the engine: ready with a W of now; not ready, naming PostgreSQL, while PostgreSQL
@@ -398,6 +366,7 @@ fn handles_reach_the_role() {
     use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
 
+    use crate::alerts::metrics::AlertMetrics;
     use crate::collect::metrics::AdmitMetrics;
     use crate::metrics::{BigbrotrMetrics, Handles, SpotKind, SpotLabel, SpotResult};
 
@@ -410,6 +379,7 @@ fn handles_reach_the_role() {
             bigbrotr,
             admission,
             census,
+            alerts,
         } = handles;
         // The core handle is set by a pool only.
         let pool = Pool::with_metrics(41, 42, 43, &core);
@@ -497,6 +467,14 @@ fn handles_reach_the_role() {
             last_round_timestamp_seconds,
             canary_ok,
         } = census;
+        let AlertMetrics {
+            firing,
+            notify_failed,
+            heartbeat_sent,
+        } = alerts;
+        firing.set(&["RoleDown"]);
+        notify_failed.inc_by(38);
+        heartbeat_sent.inc_by(39);
         relays
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
             .set(33);
@@ -537,6 +515,10 @@ fn handles_reach_the_role() {
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
+            ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),
+            ("bb_jobs_alerts_firing{alert=\"BackupLate\"}", 0.0),
+            ("bb_jobs_notify_failed_total", 38.0),
+            ("bb_jobs_heartbeat_sent_total", 39.0),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }

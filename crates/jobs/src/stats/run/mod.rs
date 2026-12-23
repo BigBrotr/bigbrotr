@@ -25,8 +25,8 @@ use crate::stats::sql;
 
 pub use session::Session;
 pub(crate) use session::pg_failed;
+pub(in crate::stats) use sliced::{Cut, Statement, halves, in_parts};
 pub use sliced::{Sliced, sliced};
-pub(in crate::stats) use sliced::{Statement, halves, in_parts};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
