@@ -197,3 +197,82 @@ async fn day_quota_counts_socket_bytes() {
     assert_eq!(row.credit, 0, "{row:?}");
     role.stop().await;
 }
+
+// status::traffic_counts_what_no_session_has (#2430). Property: the bytes that are in no session row count in the used
+// bytes of the month, and once: the class probe, whose steps get one event here, moves `used` by the size of its
+// message, and so does the fetch of one body; the frames around them (the answer of the upgrade, `EOSE`, `NEG-ERR`)
+// add less than 1 KB. The fetch is the one of the NIP-77 sessions and of the sweep: both ask through `Runner::pump`. Source of truth: docs/spec/flow.md#transfer ("all bytes, live included"), the length of the
+// one event that the relay holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn traffic_counts_what_no_session_has() {
+    let db = TempDb::new().await;
+    let event = bigbrotr_replay::fixtures::sized_at(EVENT_BYTES, SYNTHETIC_BASE);
+    let id = event.id;
+    let body = u64::try_from(event.to_json().len()).unwrap();
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: vec![event],
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &net, 1).await.remove(0);
+    let noon = UNIX_EPOCH
+        + Duration::from_secs(u64::try_from(Date::today().days()).unwrap() * 86_400 + 43_200);
+    let limits = governor::Limits {
+        max: CAP,
+        disk_free_min: disk::DiskFreeMin::Bytes(0),
+        transfer_per_month: 1_000_000_000_000,
+    };
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
+        checks: true,
+        table: None,
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    // A calm tick gives history its first credit, which holds the 2 MiB that the NIP-77 step of the probe reserves. A
+    // later tick can halve it: its time is noon, and the epochs have the time of the wall. So the probe goes first.
+    role.tick_alone(&db, noon).await;
+    let (start, _) = transfer(&db).await;
+    assert_eq!(field(&start, "history_today"), 0, "{start}");
+
+    let once = |before: &serde_json::Value, after: &serde_json::Value| {
+        let gained = |key| field(after, key) - field(before, key);
+        let (live, history) = (gained("live_today"), gained("history_today"));
+        assert!((body..body + 1_000).contains(&history), "{before} {after}");
+        assert!(live < 1_000, "{before} {after}");
+        assert_eq!(gained("used"), history + live, "{before} {after}");
+    };
+
+    let probe = read_actors(&role.actors)[&relay].probe(Vec::new());
+    let probed = tokio::time::timeout(DEADLINE, probe)
+        .await
+        .expect("the probe did not end in time")
+        .unwrap();
+    let events = probed.steps.iter().find_map(|step| match step {
+        bigbrotr_net::probe::Step::History { events, .. } => Some(*events),
+        _ => None,
+    });
+    assert_eq!(events, Some(1), "{:?}", probed.steps);
+    role.tick(noon + Duration::from_secs(10)).await;
+    let (measured, _) = transfer(&db).await;
+    once(&start, &measured);
+
+    read_actors(&role.actors)[&relay].fetch(vec![id], SessionId(1_000_000));
+    reached("the body of the fetch is stored", || async {
+        sightings(&db, relay, "req").await == 1
+    })
+    .await;
+    role.tick(noon + Duration::from_secs(20)).await;
+    let (fetched, _) = transfer(&db).await;
+    once(&measured, &fetched);
+    role.stop().await;
+}

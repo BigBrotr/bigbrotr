@@ -1043,7 +1043,6 @@ mod tests {
             partition: "202701".to_owned(),
             parts: 10,
             bytes: 85 * gb,
-            record_policy: true,
             record: true,
         }];
         let at = |free: u64| {

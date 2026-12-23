@@ -47,8 +47,6 @@ pub struct PartitionSize {
     pub parts: u64,
     /// `bytes_on_disk` of its active parts.
     pub bytes: u64,
-    /// A partition of a table of the storage policy `record`, partitioned or not: its bytes are bytes of the record.
-    pub record_policy: bool,
     /// A partition of a record table: storage policy `record`, and a partition key (an unpartitioned table, as
     /// `sessions` or `relays`, has the one partition `all`, which is no month).
     pub record: bool,
@@ -139,14 +137,15 @@ impl Guards {
 
     /// The `disk` object of `bigbrotr.status/1`. The days to the history guard need the 7-day growth (v0.3): null
     /// until then.
-    pub fn status(&self, used_bytes: u64, free_bytes: u64) -> doc::Disk {
+    pub fn status(&self, used_bytes: u64, volume: Volume) -> doc::Disk {
         doc::Disk {
             used_bytes,
-            free_bytes,
+            free_bytes: volume.free,
+            volume_bytes: volume.total,
             refuse_bytes: self.refuse,
-            collection_stop_bytes: self.collection,
-            history_stop_bytes: self.history,
-            days_to_history_stop: None,
+            collection_guard_bytes: self.collection,
+            history_guard_bytes: self.history,
+            days_to_history_guard: None,
         }
     }
 }
@@ -167,10 +166,10 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
 
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
 pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
-    let rows: Vec<(String, String, u64, u64, bool, bool)> = store
+    let rows: Vec<(String, String, u64, u64, bool)> = store
         .clickhouse()
         .query(
-            "SELECT table, partition, count(), sum(bytes_on_disk), policy, policy AND any(partition_id) != 'all' FROM \
+            "SELECT table, partition, count(), sum(bytes_on_disk), policy AND any(partition_id) != 'all' FROM \
                (SELECT table, partition, bytes_on_disk, partition_id, table IN (SELECT name FROM system.tables \
                   WHERE database = currentDatabase() AND storage_policy = 'record') AS policy \
                 FROM system.parts WHERE active AND database = currentDatabase()) \
@@ -181,16 +180,13 @@ pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
         .map_err(ch_error("read the partitions"))?;
     Ok(rows
         .into_iter()
-        .map(
-            |(table, partition, parts, bytes, record_policy, record)| PartitionSize {
-                table,
-                partition,
-                parts,
-                bytes,
-                record_policy,
-                record,
-            },
-        )
+        .map(|(table, partition, parts, bytes, record)| PartitionSize {
+            table,
+            partition,
+            parts,
+            bytes,
+            record,
+        })
         .collect())
 }
 

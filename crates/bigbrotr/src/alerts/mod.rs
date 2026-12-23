@@ -164,12 +164,12 @@ pub(crate) struct Inputs {
     /// the restart rule of docs/spec/flow.md#governor: a value below the last one is the new value. `None` at the first
     /// reading and from `inputs`.
     pub(crate) rejected_inserts: Option<u64>,
-    /// `ingest.repeated_bodies_ratio` of the part of collect.
+    /// `ingest.repeated_bodies_share` of the part of collect.
     pub(crate) repeated_bodies: Option<f64>,
     /// The lowest free space of the policy, bytes.
     pub(crate) disk_free: Option<u64>,
     /// The alert floor of docs/spec/flow.md#disk, 2 × the `disk_free_min` of the governor, bytes: the limit that
-    /// `status --why disk` shows.
+    /// `status disk` shows.
     pub(crate) disk_alert: Option<u64>,
     /// The history guard, 5/3 × the `disk_free_min` of the governor, bytes.
     pub(crate) history_guard: Option<u64>,
@@ -265,7 +265,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.live_lag_p95_s.is_some(),
         says: "the chain or the engine cannot keep up, or the epoch has grown",
-        fix: "`bigbrotr status --stages` names the slow stage; with parts high, `bigbrotr status --why credit`",
+        fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
     },
     Rule {
         name: "HistoryCreditZero",
@@ -276,7 +276,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.credit.is_some(),
         says: "the engine has been saturated for half an hour: parts, merges or disk",
-        fix: "`bigbrotr status --why credit`",
+        fix: "`bigbrotr status history`",
     },
     Rule {
         name: "InsertRejected",
@@ -290,7 +290,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
-        fix: "`bigbrotr status --why disk`; free space with `bigbrotr prune --before` or more disk",
+        fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before` or more disk",
     },
     Rule {
         name: "RepeatedBodies",
@@ -304,7 +304,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
-        fix: "`bigbrotr status --stages` (dedupe line); report it with the output of `bigbrotr doctor`",
+        fix: "`bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor`",
     },
     Rule {
         name: "DiskLow",
@@ -323,7 +323,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, w| i.disk_free.is_some() && (i.growth_per_day.is_some() || !says(w, GROWTH)),
         says: "history stops at the history guard, then live at the collection guard",
-        fix: "`bigbrotr status --why disk`",
+        fix: "`bigbrotr status disk`",
     },
     Rule {
         name: "ClockOffset",
@@ -496,7 +496,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.fresh,
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
-        fix: "`bigbrotr status --stages` (chain line); check the disk and the load of PostgreSQL",
+        fix: "`bigbrotr status collect` (chain line); check the disk and the load of PostgreSQL",
     },
     Rule {
         name: "PartsHigh",
@@ -510,7 +510,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.parts.is_some(),
         says: "merges fall behind the inserts: the parts of one partition pile up",
-        fix: "`bigbrotr status --stages` (engine line); `bigbrotr status --why credit`",
+        fix: "`bigbrotr status collect` (engine line); `bigbrotr status history`",
     },
     Rule {
         name: "ChainSlow",
@@ -524,7 +524,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: |i, _| i.chain.is_some(),
         says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
-        fix: "`bigbrotr status --stages` (chain line); with parts high, `bigbrotr status --why credit`",
+        fix: "`bigbrotr status collect` (chain line); with parts high, `bigbrotr status history`",
     },
 ];
 
@@ -723,7 +723,7 @@ pub(crate) fn inputs(
             .and_then(|r| u64::try_from(r.rejected).ok())
             .filter(|_| fresh),
         rejected_inserts: None,
-        repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_ratio),
+        repeated_bodies: collect.map(|c| c.ingest.repeated_bodies_share),
         disk_free: fresh.then_some(g.disk_free),
         disk_alert: guards.map(|g| g.alert),
         history_guard: guards.map(|g| g.history),

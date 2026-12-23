@@ -7,16 +7,17 @@ pub(crate) const MIB: u64 = 1 << 20;
 pub(crate) const GIB: u64 = 1 << 30;
 pub(crate) const GB: u64 = 1_000_000_000;
 
+/// The decimal units first, the largest first: of two sizes of one length `shortest` takes the first.
 const UNITS: &[(&str, u64)] = &[
-    ("B", 1),
-    ("KB", 1_000),
-    ("MB", 1_000_000),
-    ("GB", GB),
     ("TB", 1_000_000_000_000),
-    ("KiB", KIB),
-    ("MiB", MIB),
-    ("GiB", GIB),
+    ("GB", GB),
+    ("MB", 1_000_000),
+    ("KB", 1_000),
+    ("B", 1),
     ("TiB", 1 << 40),
+    ("GiB", GIB),
+    ("MiB", MIB),
+    ("KiB", KIB),
 ];
 
 /// The units, as a fix names them.
@@ -77,15 +78,32 @@ pub(crate) fn parse(text: &str) -> Result<u64, SizeError> {
     u64::try_from(scaled / div).map_err(|_| SizeError::Bytes)
 }
 
-/// The shortest size of `bytes` with a whole number, a decimal unit first: `6GB`, `512KiB`, `1500MB`. `parse` gives
+/// The shortest size of `bytes`, exact with at most one decimal: `6GB`, `512KiB`, `1.5TB`, `1250GB`. `parse` gives
 /// `bytes` back, so two spellings of one size have one text.
 pub(crate) fn text(bytes: u64) -> String {
+    shortest(bytes).0
+}
+
+/// The bytes of the unit that `text` writes.
+pub(crate) fn unit(bytes: u64) -> u64 {
+    shortest(bytes).1
+}
+
+fn shortest(bytes: u64) -> (String, u64) {
+    let tenths = u128::from(bytes) * 10;
     UNITS
         .iter()
-        .filter(|(_, scale)| bytes.is_multiple_of(*scale))
-        .map(|(unit, scale)| format!("{}{unit}", bytes / scale))
-        .min_by_key(String::len)
-        .unwrap_or_else(|| format!("{bytes}B"))
+        .filter(|(_, scale)| bytes >= *scale && tenths.is_multiple_of(u128::from(*scale)))
+        .map(|&(unit, scale)| {
+            let n = tenths / u128::from(scale);
+            let number = match n % 10 {
+                0 => (n / 10).to_string(),
+                part => format!("{}.{part}", n / 10),
+            };
+            (number + unit, scale)
+        })
+        .min_by_key(|(text, _)| text.len())
+        .unwrap_or_else(|| (format!("{bytes}B"), 1))
 }
 
 #[cfg(test)]
@@ -100,7 +118,12 @@ mod tests {
         for (bytes, want) in [
             (6_000_000_000, "6GB"),
             (524_288, "512KiB"),
-            (1_500_000_000, "1500MB"),
+            (1_500_000_000, "1.5GB"),
+            (1_500_000_000_000, "1.5TB"),
+            (1_250_000_000_000, "1250GB"),
+            (500_000_000_000, "500GB"),
+            (1_500_000, "1.5MB"),
+            (3 << 29, "1.5GiB"),
             (12 * GIB, "12GiB"),
             (10_000_000_000_000, "10TB"),
             (1_024, "1KiB"),

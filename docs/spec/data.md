@@ -1244,7 +1244,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   disk_free  bigint NOT NULL,
   wanted     bigint NOT NULL,
   reason     text NOT NULL,              -- reason of the last change
-  stages     jsonb NOT NULL              -- the stage summary of status --stages
+  stages     jsonb NOT NULL              -- the stage summary of status collect
 );
 
 CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change

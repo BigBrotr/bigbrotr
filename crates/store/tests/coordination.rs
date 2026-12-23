@@ -39,7 +39,7 @@ fn gov(v: u64) -> Governor {
         disk_free: 1 << 40,
         wanted: 3,
         reason: "start".to_owned(),
-        stages: json!({"transfer": {"day": 20800}, "store": {"record_bytes": 7}, "collect": {"at_ms": v}}),
+        stages: json!({"transfer": {"day": 20800}, "store": {"tables_bytes": 7}, "collect": {"at_ms": v}}),
     }
 }
 

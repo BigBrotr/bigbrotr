@@ -191,9 +191,10 @@ async fn overlap_groups_two_way() {
 const OVERLAP: &str =
     "SELECT r1, r2, month, sum(n), max(as_of) FROM overlap GROUP BY r1, r2, month ORDER BY r1, r2";
 
-/// Writes 5,000 events, each seen on 1 to 6 of the addresses 1 to 9, some of them on the insert day after `D`: one event
-/// one second before November, one in its first second, one in its last, one a second after it, and the others inside.
-async fn mixed(rig: &Rig) {
+/// Writes 5,000 events of the kinds 1 to 4, each seen on 1 to 6 of the addresses 1 to 9, some of them on the insert day
+/// after `D`: one event one second before November, one in its first second, one in its last, one a second after it, and
+/// the others inside.
+pub(crate) async fn mixed(rig: &Rig) {
     let event = format!(
         "sipHash64(number) AS h, unhex(leftPad(hex(number), 64, '0')) AS id, \
          {START} + multiIf(number = 0, -1, number = 1, 0, number = 2, 30 * 86400 - 1, number = 3, 30 * 86400, \
@@ -201,13 +202,13 @@ async fn mixed(rig: &Rig) {
     );
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
-         SELECT 1 + h % 3, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+         SELECT 1 + h % 4, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
     ))
     .await;
     rig.ch(&format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
          SELECT created_at, id, 1 + (h + arrayJoin(range(1 + h % 6)) * 5) % 9 AS r, \
-                if(r = 4, 'import', 'live'), r = 4, toDateTime64({T}, 3), {D} + (h % 11 = 0 AND r % 2 = 0), 1 + h % 3 \
+                if(r = 4, 'import', 'live'), r = 4, toDateTime64({T}, 3), {D} + (h % 11 = 0 AND r % 2 = 0), 1 + h % 4 \
          FROM (SELECT {event})"
     ))
     .await;
