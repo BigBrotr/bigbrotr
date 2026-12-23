@@ -1,8 +1,0 @@
-<clickhouse>
-  <storage_configuration>
-    <policies>
-      <record><volumes><main><disk>default</disk></main></volumes></record>
-      <derived><volumes><main><disk>default</disk></main></volumes></derived>
-    </policies>
-  </storage_configuration>
-</clickhouse>

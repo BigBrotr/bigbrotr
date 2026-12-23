@@ -1,7 +1,0 @@
-global: {scrape_interval: 15s, evaluation_interval: 15s}
-# local/ is local/observe/ of the install folder: your own rules.
-rule_files: ["rules/*.yml", "local/rules/*.yml"]
-scrape_configs:
-  - job_name: bigbrotr
-    static_configs:
-      - targets: ["collect:9464", "census:9465", "maintain:9467"]
