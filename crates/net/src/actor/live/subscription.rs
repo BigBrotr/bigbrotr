@@ -239,8 +239,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.want_gap = self.gap_from_ms.is_some();
     }
 
-    /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live, "The
-    /// filter"): the last one that the relay took, else the next one to try; the known kinds again after a probe.
+    /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live-filter): the
+    /// last one that the relay took, else the next one to try; the known kinds again after a probe.
     fn filter(&mut self) -> (LiveFilter, Option<KindList>) {
         let Some(lists) = self.ctx.shared.live_lists.as_ref() else {
             let asks = match self.ctx.kinds.asked() {

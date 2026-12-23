@@ -1682,16 +1682,19 @@ async fn closed_window_kinds_of_the_record() {
     let r = registered(&db, "wss://r.example").await;
     let only_wraps = registered(&db, "wss://only-wraps.example").await;
     let late = of_kinds(&[1; 9], NOV_1 + 9_000);
-    let now = crate::date::now_ms();
-    let of_r = notes.iter().chain(&others).map(|e| (e, r, now - 1_000));
-    let of_wraps = wraps.iter().map(|e| (e, only_wraps, now - 1_000));
-    let of_late = late.iter().map(|e| (e, r, now + 1_000));
+    let started = unix_s(SystemTime::now());
+    let start_ms = i64::try_from(started).unwrap() * 1_000;
+    let of_r = notes.iter().chain(&others).map(|e| (e, r, start_ms));
+    let of_wraps = wraps.iter().map(|e| (e, only_wraps, start_ms));
+    let of_late = late.iter().map(|e| (e, r, start_ms + 1));
     let held: Vec<_> = of_r.chain(of_wraps).chain(of_late).collect();
     sightings_given(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
         let c = checker(&db, 0).await;
         c.hub.run(SessionId(7), relay, false);
-        let (known, _) = c.ids(&november(relay, named, full)).await.unwrap();
+        let mut check = november(relay, named, full);
+        check.stretch.started = started;
+        let (known, _) = c.ids(&check).await.unwrap();
         let count = c.hub.take_missing(SessionId(7));
         (known, count, end_of_november(&c, relay))
     };
