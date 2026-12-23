@@ -383,6 +383,14 @@ pub struct Store {
     ch_url: ClickHouseUrl,
 }
 
+async fn answers(client: &clickhouse::Client) -> Result<(), Error> {
+    client
+        .query("SELECT 1")
+        .execute()
+        .await
+        .map_err(ch_error("connect"))
+}
+
 impl Store {
     /// `clickhouse_url`: `http://user:password@host:port/database`; `postgres_url`: a libpq URL. Both connect as the
     /// admin user of the engine.
@@ -397,12 +405,13 @@ impl Store {
     ) -> Result<Store, Error> {
         let client = clickhouse_client(ch);
         // The client connects at the first request: this one fails at once on a wrong address, user or database.
-        client
-            .query("SELECT 1")
-            .execute()
-            .await
-            .map_err(ch_error("connect"))?;
+        answers(&client).await?;
         Store::unasked(client, ch, pg).await
+    }
+
+    /// One statement that reads nothing: an error when ClickHouse does not answer now.
+    pub async fn clickhouse_answers(&self) -> Result<(), Error> {
+        answers(&self.ch).await
     }
 
     /// The store on `client`, the client of the URL `ch`, whose ClickHouse this asks nothing.

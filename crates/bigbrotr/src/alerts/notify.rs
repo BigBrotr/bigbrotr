@@ -5,6 +5,8 @@
 //! network, so the dial guard does not apply (docs/spec/security.md#outbound). No URL is ever printed or logged: a
 //! failed request names its target and the HTTP status only (docs/spec/security.md#secrets).
 
+pub(crate) mod by_hand;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,15 +17,17 @@ use bigbrotr_store::migrations::secret::{Refused, read_secret};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bytes::Bytes;
 use http_body_util::Full;
-use hyper::{Method, Request, Uri};
+use hyper::{Method, Request, StatusCode, Uri};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::eval::{Change, at};
-use super::{Severity, anchor};
+use super::metrics::AlertMetrics;
+use super::{PAGE, Severity, anchor};
 use crate::date::unix_ms;
 use crate::https::{self, HttpsClient};
+use crate::render::inert::inert_cut;
 use crate::status::HEARTBEAT;
 
 /// The variables that name the two secret files.
@@ -35,6 +39,10 @@ const RETRIES_MS: [i64; 3] = [60_000, 300_000, 900_000];
 const HEARTBEAT_MS: i64 = 300_000;
 /// A request with no answer in this time failed: a target that hangs never holds a task for long.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and the list of
+/// relays of `ListedRelayDown` has no bound.
+const LINE_MAX: usize = 2_000;
 
 /// The name of the target of `notify_url`, in the logs (docs/spec/security.md#logs); that of `heartbeat_url` is
 /// `HEARTBEAT`.
@@ -106,33 +114,38 @@ impl Targets {
     }
 }
 
-/// `bigbrotr.notify/1`: one rule that started or ended (docs/spec/deploy.md#monitoring). A relay appears by id and
-/// host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
+/// `bigbrotr.notify/1`: one rule that started or ended, or a test by hand (docs/spec/deploy.md#monitoring). A relay
+/// appears by id and host only, never with a byte of its URL or of what it sent (docs/spec/security.md#outbound).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct NotifyDoc {
     pub(crate) format: NotifyFormat,
     #[serde(rename = "type")]
     pub(crate) kind: Kind,
-    /// The rule name, e.g. `BackupLate`.
+    /// The rule name, e.g. `BackupLate`; `Test` for a test by hand.
     pub(crate) alert: String,
     /// `critical` or `warn`.
     pub(crate) severity: String,
-    /// The verdict of the tick that found the change.
+    /// The verdict of the tick that found the change; `ok` for a test, which reads no status.
     pub(crate) verdict: VerdictState,
     /// `[identity] name`, else `BIGBROTR_INSTANCE`, the name of the install folder that `init` writes; never the host
     /// name of the container.
     pub(crate) instance: String,
     /// The version of the binary.
     pub(crate) bigbrotr: String,
-    /// When the rule started firing, RFC 3339 in UTC.
-    pub(crate) since: String,
-    /// When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`. A receiver orders the
-    /// posts of one alert by it.
+    /// When the rule started firing, RFC 3339 in UTC; not in a test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) since: Option<String>,
+    /// When this change happened, RFC 3339 in UTC: `since` for `firing`, the end for `resolved`, now for a test. A
+    /// receiver orders the posts of one alert by it.
     pub(crate) at: String,
     /// The value that fired it.
     pub(crate) value: String,
     /// What it says.
     pub(crate) says: String,
+    /// The alert in one line for a person: the key that a webhook of Slack or Mattermost shows.
+    pub(crate) text: String,
+    /// The line of `text`: the key that a Discord webhook shows.
+    pub(crate) content: String,
     /// The commands of its `fix`.
     pub(crate) fix: Vec<String>,
     /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
@@ -145,18 +158,20 @@ pub(crate) enum NotifyFormat {
     V1,
 }
 
+/// `test` comes only from `bigbrotr notify test`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
     Firing,
     Resolved,
+    Test,
 }
 
 impl NotifyDoc {
     /// The body of `change` under `verdict`.
     pub(crate) fn of(change: &Change, verdict: &Verdict, instance: &str) -> NotifyDoc {
         let row = &change.row;
-        NotifyDoc {
+        let doc = NotifyDoc {
             format: NotifyFormat::V1,
             kind: if row.resolved_at.is_some() {
                 Kind::Resolved
@@ -168,12 +183,57 @@ impl NotifyDoc {
             verdict: verdict.state,
             instance: instance.to_owned(),
             bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
-            since: rfc3339(row.since.map_or(0, unix_ms)),
+            since: Some(rfc3339(row.since.map_or(0, unix_ms))),
             at: rfc3339(change.at_ms()),
             value: row.value.clone().unwrap_or_default(),
             says: change.rule.says.to_owned(),
+            text: String::new(),
+            content: String::new(),
             fix: change.rule.commands(),
             doc: anchor(change.rule.name),
+        };
+        doc.with_line()
+    }
+
+    /// The post of `bigbrotr notify test` at `now_ms`.
+    fn test(instance: &str, now_ms: i64) -> NotifyDoc {
+        let doc = NotifyDoc {
+            format: NotifyFormat::V1,
+            kind: Kind::Test,
+            alert: "Test".to_owned(),
+            severity: Severity::Warn.word().to_owned(),
+            verdict: VerdictState::Ok,
+            instance: instance.to_owned(),
+            bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
+            since: None,
+            at: rfc3339(now_ms),
+            value: "sent by hand".to_owned(),
+            says: "the alerts of this installation reach this target".to_owned(),
+            text: String::new(),
+            content: String::new(),
+            fix: vec!["bigbrotr status".to_owned()],
+            doc: PAGE.to_owned(),
+        };
+        doc.with_line()
+    }
+
+    /// The document with its line for a person in `text` and `content`. A post that wakes nobody says so in place of the
+    /// severity. A value that does not fit is cut, so the fix and the page always stand.
+    fn with_line(self) -> NotifyDoc {
+        let word = match self.kind {
+            Kind::Firing => &self.severity,
+            Kind::Resolved => "resolved",
+            Kind::Test => "test",
+        };
+        let head = format!("[{}] {word} · {}: ", self.instance, self.alert);
+        let fix = self.fix.first().map(|fix| format!(" · fix: {fix}"));
+        let tail = format!("{} · {}", fix.unwrap_or_default(), self.doc);
+        let room = LINE_MAX.saturating_sub(head.chars().count() + tail.chars().count());
+        let line = format!("{head}{}{tail}", inert_cut(&self.value, room));
+        NotifyDoc {
+            text: line.clone(),
+            content: line,
+            ..self
         }
     }
 }
@@ -223,6 +283,39 @@ struct Beat {
     error: Option<String>,
 }
 
+/// The client of both targets.
+fn web() -> Result<HttpsClient, String> {
+    https::client().map_err(|e| format!("TLS of the alert targets: {e}"))
+}
+
+/// Posts `doc` to `target`, or with no document sends the GET of a heartbeat: the status of the answer, or why there is
+/// none. The error of the client is never shown: its text can hold the host of the target.
+async fn ask(
+    client: &HttpsClient,
+    target: &Target,
+    doc: Option<&NotifyDoc>,
+    answer_within: Duration,
+) -> Result<StatusCode, String> {
+    let request = Request::builder()
+        .uri(target.url.clone())
+        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT);
+    let request = match doc {
+        Some(doc) => request
+            .method(Method::POST)
+            .header(hyper::header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(
+                serde_json::to_vec(doc).unwrap_or_default(),
+            ))),
+        None => request.method(Method::GET).body(Full::new(Bytes::new())),
+    };
+    let request = request.map_err(|_| "no request".to_owned())?;
+    match tokio::time::timeout(answer_within, client.request(request)).await {
+        Ok(Ok(answer)) => Ok(answer.status()),
+        Ok(Err(_)) => Err("no answer".to_owned()),
+        Err(_) => Err(format!("no answer in {} s", answer_within.as_secs())),
+    }
+}
+
 /// The courier of maintain: the targets, the posts that wait and the requests in flight. The posts of one alert go
 /// out one at a time and in the order of their changes: a change waits while a post of its alert is in flight, and a
 /// newer change of an alert replaces its post that waits, so a late retry never follows a newer post.
@@ -242,8 +335,7 @@ pub(crate) struct Courier {
     ),
     /// The last heartbeat request; `None` before the first.
     beat: Option<Beat>,
-    /// The posts that failed, each attempt counted once.
-    pub(crate) failed: u64,
+    pub(crate) metrics: AlertMetrics,
 }
 
 impl Courier {
@@ -252,17 +344,18 @@ impl Courier {
         targets: Targets,
         instance: String,
         answer_within: Duration,
+        metrics: AlertMetrics,
     ) -> Result<Courier, String> {
         Ok(Courier {
             targets: Arc::new(targets),
             instance,
-            client: https::client().map_err(|e| format!("TLS of the alert targets: {e}"))?,
+            client: web()?,
             answer_within,
             queue: Vec::new(),
             in_flight: BTreeSet::new(),
             answers: mpsc::unbounded_channel(),
             beat: None,
-            failed: 0,
+            metrics,
         })
     }
 
@@ -367,6 +460,7 @@ impl Courier {
             }
         }
         if beat {
+            self.metrics.heartbeat_sent.inc();
             self.request(Sent::Heartbeat, now_ms);
         }
     }
@@ -390,7 +484,7 @@ impl Courier {
             tries,
         } = &a.sent
         {
-            self.failed += 1;
+            self.metrics.notify_failed.inc();
             let newer = self
                 .queue
                 .iter()
@@ -419,34 +513,17 @@ impl Courier {
         let client = self.client.clone();
         let tx = self.answers.0.clone();
         tokio::spawn(async move {
-            let request = match &sent {
-                Sent::Notify { doc, .. } => targets.notify.as_ref().map(|t| {
-                    let body = serde_json::to_vec(doc).unwrap_or_default();
-                    Request::builder()
-                        .method(Method::POST)
-                        .uri(t.url.clone())
-                        .header(hyper::header::CONTENT_TYPE, "application/json")
-                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
-                        .body(Full::new(Bytes::from(body)))
-                }),
-                Sent::Heartbeat => targets.heartbeat.as_ref().map(|t| {
-                    Request::builder()
-                        .method(Method::GET)
-                        .uri(t.url.clone())
-                        .header(hyper::header::USER_AGENT, bigbrotr_net::USER_AGENT)
-                        .body(Full::new(Bytes::new()))
-                }),
+            let (target, doc) = match &sent {
+                Sent::Notify { doc, .. } => (targets.notify.as_ref(), Some(&**doc)),
+                Sent::Heartbeat => (targets.heartbeat.as_ref(), None),
             };
-            // The error of the client is never shown: its text can hold the host of a target.
-            // A target that is off: no post of it is queued, and no heartbeat is sent.
-            let error = match request {
+            let error = match target {
+                // A target that is off: no post of it is queued, and no heartbeat is sent.
                 None => Some("no target".to_owned()),
-                Some(Err(_)) => Some("no request".to_owned()),
-                Some(Ok(r)) => match tokio::time::timeout(answer_within, client.request(r)).await {
-                    Ok(Ok(answer)) if answer.status().is_success() => None,
-                    Ok(Ok(answer)) => Some(format!("HTTP {}", answer.status().as_u16())),
-                    Ok(Err(_)) => Some("no answer".to_owned()),
-                    Err(_) => Some(format!("no answer in {} s", answer_within.as_secs())),
+                Some(target) => match ask(&client, target, doc, answer_within).await {
+                    Ok(status) if status.is_success() => None,
+                    Ok(status) => Some(format!("HTTP {}", status.as_u16())),
+                    Err(why) => Some(why),
                 },
             };
             let _ = tx.send(Answer {

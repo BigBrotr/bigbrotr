@@ -235,6 +235,7 @@ impl<'a> Harness<'a> {
                 clock,
                 ids: self.ids.clone(),
                 limits: Limits::start(512 << 10),
+                lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 fingerprints: admit::fingerprints(&self.map),
                 verify: bigbrotr_net::verify::Verify::per_core(),
@@ -272,7 +273,9 @@ impl<'a> Harness<'a> {
         let mut need = Vec::new();
         let reconciled = loop {
             match self.flow.next().await {
-                Report::Need { session: s, ids } if s == session => need.extend(ids),
+                Report::Need {
+                    session: s, ids, ..
+                } if s == session => need.extend(ids),
                 Report::Piece {
                     session: s,
                     need: n,
@@ -335,10 +338,10 @@ impl<'a> Harness<'a> {
                         session: s,
                         missed,
                         unsent,
-                        refused,
                         ..
                     } if s == session => {
-                        self.fetch.report(request.no, &missed, &unsent, refused);
+                        let why = fetch::End::Interrupted;
+                        self.fetch.report(request.no, &missed, &unsent, why);
                         break;
                     }
                     other => self.flow.pass(other).await,
@@ -414,7 +417,8 @@ impl<'a> Harness<'a> {
                         .filter(|h| !paged.contains(&h.id))
                         .copied()
                         .collect();
-                    handle.check(session, samples::elsewhere(&missing, stretch, 1480));
+                    let ids = samples::elsewhere(&missing, stretch, 1480);
+                    handle.check(session, ids.iter().map(|k| k.id).collect());
                 }
                 Report::SessionEnd(e) if e.session == session => break e,
                 other => self.flow.pass(other).await,
@@ -557,7 +561,7 @@ async fn unserved_id_covers_window() {
             class: Class::Nip77,
             cursor: None,
             served: 0,
-            wanted: 0,
+            room: true,
             depth_limit: None,
             covered,
             broad_filters: false,
@@ -570,7 +574,6 @@ async fn unserved_id_covers_window() {
         credit: 1,
         ways: Ways::free(1),
         nip77: true,
-        wanted_start: 1_000_000,
         memory: u64::MAX,
         floor: 0,
         density: Vec::new(),

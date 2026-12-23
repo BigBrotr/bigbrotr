@@ -10,6 +10,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::io::export::ExportCmd;
+use bigbrotr_jobs::io::folder::Manifest;
 use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -25,6 +27,8 @@ use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
+
+use crate::fixture::{CUT, Dir, close_day, command, export, export_beside};
 
 /// The first second of each month, by `date -u -d 2026-01-01 +%s` and so on.
 const MONTHS: [(&str, u64); 6] = [
@@ -118,6 +122,7 @@ impl Rig {
                 tls: true,
                 status: Status::Ok,
                 compared: 0,
+                missing_known: 0,
             });
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
@@ -669,6 +674,54 @@ async fn announces_first() {
     rig.removes(&five, JULY + 3 * DAY, "2025-06").await;
     rig.holds_all_but(&["202601", "202506"]).await;
     rig.healthy().await;
+}
+
+// Property: the copy of what goes, while one month goes a day. An export of a month alone ends with each of its events
+// and sightings, also when a round announces that month in the middle of it. One that runs while a round removes the
+// month before stops, exit 1, and names the removal and the command; run again after that round, it ends whole before
+// the next round, which removes the month. Source of truth: docs/spec/config.md#keep ("A copy of what goes") and the
+// events planted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_announced_month_is_exported() {
+    let rig = Rig::new().await;
+    close_day(&rig.db, CUT).await;
+    let four = months(4);
+    let dir = Dir::new(&rig.db);
+    let of = |name: &str, folder: &str| ExportCmd {
+        month: Some(name.to_owned()),
+        ..command(&dir.join(folder))
+    };
+    let whole = |manifest: Manifest| {
+        for table in ["events", "sightings"] {
+            assert_eq!(manifest.tables[table].rows, u64::try_from(EVENTS).unwrap());
+        }
+    };
+    let announces = async {
+        rig.quiet(&four, JULY).await;
+    };
+    let done = export_beside(&rig.db, of("2026-01", "01"), "events", announces).await;
+    whole(done.unwrap().0.unwrap());
+    let row = announced("2026-01", JULY + DAY, &four);
+    assert_eq!(rig.announced().await, row);
+
+    let removes = async {
+        rig.removes(&four, JULY + DAY, "2026-01").await;
+    };
+    let stopped = export_beside(&rig.db, of("2026-02", "02"), "events", removes).await;
+    let error = stopped.expect_err("a month went while it ran");
+    assert_eq!(error.exit_code(), 1);
+    let text = error.to_string();
+    assert!(text.contains("began while export ran"), "{text}");
+    let row = announced("2026-02", JULY + 2 * DAY, &four);
+    assert_eq!(rig.announced().await, row);
+    whole(
+        export(&rig.db, of("2026-02", "again"))
+            .await
+            .unwrap()
+            .0
+            .unwrap(),
+    );
+    rig.removes(&four, JULY + 2 * DAY, "2026-02").await;
 }
 
 // Property: `plan` and a round refuse a duration below 3 months with exit 2, and the round removes nothing; at 3 months

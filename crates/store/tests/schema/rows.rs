@@ -74,9 +74,8 @@ async fn wanted_of(pg: &tokio_postgres::Client, relay: i32) -> Vec<Wanted> {
     .collect()
 }
 
-// Property: wanted rows come back as written; a second announcement keeps the first row; the third failed attempt
-// removes an id and returns it, the first two only count; delete_in removes exactly the named pairs.
-// Source of truth: the rule "after 3 attempts the id leaves" of docs/spec/data.md#postgresql, and the rows written
+// Property: wanted rows come back as written; a second announcement keeps the first row; set_attempts writes the
+// attempts of exactly the named pairs, and delete_in removes exactly the named pairs. Source of truth: the rows written
 // here.
 #[tokio::test]
 async fn wanted_round_trip() {
@@ -125,26 +124,34 @@ async fn wanted_round_trip() {
         id: id(1),
         relay: a,
     };
-    // One key twice in one call is one attempt.
-    assert_eq!(wanted::attempt(pg, &[a1, a1]).await.unwrap(), []);
-    assert_eq!(wanted::attempt(pg, &[a1]).await.unwrap(), []);
-    assert_eq!(wanted_of(pg, a).await[0].attempts, 2);
     let b1 = Key {
         id: id(1),
         relay: b,
     };
-    assert_eq!(wanted::attempt(pg, &[a1, b1]).await.unwrap(), [a1]);
+    // The pair (id 9, relay a) is no row.
+    let none = Key {
+        id: id(9),
+        relay: a,
+    };
+    wanted::set_attempts(pg, &[(a1, 2), (none, 1), (b1, 1)])
+        .await
+        .unwrap();
     assert_eq!(
         wanted_of(pg, a).await,
-        [row(2, a, DAY_START, 0), row(3, a, DAY_START, 0)]
+        [
+            row(1, a, DAY_START, 2),
+            row(2, a, DAY_START, 0),
+            row(3, a, DAY_START, 0)
+        ]
     );
     assert_eq!(
         wanted_of(pg, b).await,
         [row(1, b, DAY_START + 5, 1), row(4, b, DAY_START + 5, 0)]
     );
 
-    // The pair (id 2, relay b) is no row: only the two named rows go.
+    // The pair (id 2, relay b) is no row: only the three named rows go.
     let gone = [
+        a1,
         Key {
             id: id(2),
             relay: a,
@@ -158,7 +165,7 @@ async fn wanted_round_trip() {
             relay: b,
         },
     ];
-    assert_eq!(wanted::delete_in(pg, &gone).await.unwrap(), 2);
+    assert_eq!(wanted::delete_in(pg, &gone).await.unwrap(), 3);
     assert_eq!(wanted_of(pg, a).await, [row(3, a, DAY_START, 0)]);
     assert_eq!(wanted_of(pg, b).await, [row(1, b, DAY_START + 5, 1)]);
     assert_eq!(wanted::count(pg).await.unwrap(), 2);

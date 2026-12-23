@@ -14,7 +14,7 @@ use bigbrotr_store::pg::rows::role_status::{Role, State};
 use bigbrotr_store::testkit::{self, TempDb};
 
 use super::*;
-use crate::alerts::notify::tests::{Answering, Got, courier, idle, receiver};
+use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
@@ -63,12 +63,14 @@ pub(in crate::maintain) async fn maintain<'a>(
         locked_ms: 0,
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
+        answered_ms: None,
         jobs: Jobs::new(
             &[],
             admin(db).await,
             db.postgres_url(),
             checked(),
             Facts::default(),
+            crate::maintain::keep(),
         ),
     }
 }
@@ -129,6 +131,104 @@ async fn answered(m: &mut Maintain<'_>) {
 
 fn doc(got: &Got) -> NotifyDoc {
     serde_json::from_slice(&got.body).unwrap()
+}
+
+// maintain::alert_metrics. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
+// it, and to 0 at the tick after a backup ended, while every other rule has its series at 0, also before the first
+// tick; the next maintain, whose first evaluation waits for collect, shows the alert that still fires. Each post that
+// the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is accepted adds none.
+// Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the rule list, the
+// requests that the two receivers read.
+#[tokio::test]
+async fn alert_metrics() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (hook, mut posts) = receiver(Answering::FailFirst(2)).await;
+    let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
+    let (registry, handles) = crate::metrics::registry();
+    let scrape = || {
+        let mut text = String::new();
+        prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+        text
+    };
+    let value = |name: &str| -> u64 {
+        let text = scrape();
+        let line = text.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+        line.trim().parse().unwrap()
+    };
+    let rules = || {
+        let text = scrape();
+        let series = |l: &str| {
+            let of = l.strip_prefix("bb_jobs_alerts_firing{alert=\"")?;
+            let (rule, fires) = of.split_once("\"} ")?;
+            Some((rule.to_owned(), fires.to_owned()))
+        };
+        let read: Vec<_> = text.lines().filter_map(series).collect();
+        assert_eq!(read.len(), alerts::RULES.len());
+        read.into_iter()
+            .filter(|(_, fires)| fires != "0")
+            .collect::<Vec<_>>()
+    };
+    let mut c = courier(Some(hook), Some(dead_man));
+    c.metrics = handles.alerts;
+    let mut m = maintain(&db, &db.postgres_url(), c).await;
+    m.target = Some("file");
+    assert_eq!(rules(), []);
+
+    // One tick, and the answers of what it sent: how many requests each target read.
+    let mut read = async |m: &mut Maintain<'_>, ms: i64| -> (usize, usize) {
+        row::upsert(pg, &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        while !all_answered(&m.courier) {
+            answered(m).await;
+        }
+        let count = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Got>| {
+            std::iter::from_fn(|| rx.try_recv().ok()).count()
+        };
+        (count(&mut posts), count(&mut beats))
+    };
+    let counted = || {
+        (
+            value("bb_jobs_notify_failed_total"),
+            value("bb_jobs_heartbeat_sent_total"),
+        )
+    };
+    let (_, beat) = read(&mut m, NOW).await;
+    assert_eq!(beat, 1);
+    assert_eq!((rules(), counted()), (vec![], (0, 1)));
+
+    let late = NOW + 26 * HOUR + 1;
+    let mut sent = (0, 1);
+    for (i, ms) in [late, late + 10 * 60_000].into_iter().enumerate() {
+        let (post, beat) = read(&mut m, ms).await;
+        assert_eq!(post, 1, "post {i}");
+        sent = (sent.0 + 1, sent.1 + u64::try_from(beat).unwrap());
+        assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
+        assert_eq!(counted(), sent);
+    }
+
+    // The next maintain, on the handles of a new process: collect is silent, so it evaluates no rule yet.
+    let mut c = courier(None, None);
+    c.metrics = m.courier.metrics.clone();
+    c.metrics.firing.set(&[]);
+    let mut next = maintain(&db, &db.postgres_url(), c).await;
+    next.target = Some("file");
+    next.tick(at(late + 11 * 60_000)).await;
+    assert!(next.loaded);
+    assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
+    next.stop(at(late + 11 * 60_000)).await;
+
+    pg.execute(
+        "INSERT INTO job (name, args, state, started, ended) \
+         VALUES ('backup', '{\"by\": \"backup run\"}', 'done', $1, $1)",
+        &[&at(late + 30 * 60_000)],
+    )
+    .await
+    .unwrap();
+    let (post, beat) = read(&mut m, late + 40 * 60_000).await;
+    assert!(post > 0);
+    assert_eq!(rules(), []);
+    assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time
@@ -239,14 +339,10 @@ async fn state_survives_a_restart() {
     m.tick(at(second)).await;
     let first = doc(&got.recv().await.unwrap());
     assert_eq!(
-        (first.kind, first.alert.as_str(), &first.since, &first.at),
-        (
-            Kind::Firing,
-            "RepeatedBodies",
-            &"2027-05-12T08:54:03Z".to_owned(),
-            &"2027-05-12T08:54:03Z".to_owned()
-        )
+        (first.kind, first.alert.as_str(), first.since.as_deref()),
+        (Kind::Firing, "RepeatedBodies", Some(first.at.as_str()))
     );
+    assert_eq!(first.at, "2027-05-12T08:54:03Z");
     answered(&mut m).await;
     m.stop(at(second + 5_000)).await;
     assert!(beat.try_recv().is_err(), "a heartbeat 60 s after the last");
@@ -1046,8 +1142,8 @@ async fn no_governor_row_waits() {
     m.tick(at(next)).await;
     let d = doc(&got.recv().await.unwrap());
     assert_eq!(
-        (d.alert.as_str(), d.kind, d.since.as_str()),
-        ("RepeatedBodies", Kind::Firing, "2027-05-12T08:53:03Z")
+        (d.alert.as_str(), d.kind, d.since.as_deref()),
+        ("RepeatedBodies", Kind::Firing, Some("2027-05-12T08:53:03Z"))
     );
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     assert_eq!(

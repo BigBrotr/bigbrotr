@@ -4,6 +4,7 @@
 //! (`eval`), at each tick, over the inputs that `inputs` reads from the rows.
 
 mod eval;
+pub(crate) mod metrics;
 pub(crate) mod notify;
 pub(crate) mod rules_file;
 

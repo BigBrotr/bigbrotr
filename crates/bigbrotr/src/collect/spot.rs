@@ -5,16 +5,18 @@
 //! the missing known ids of a walk's stretch (`missing_known`) and, for both, the ids held elsewhere, and gives the
 //! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The actor
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
-//! went.
+//! went and gives its `samples` rows, which wait in the stage for the final row of the session.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{EventId, Kind, Window};
-use bigbrotr_net::actor::Samples;
+use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
+use bigbrotr_net::actor::{CheckedId, IdOutcome, Samples};
 use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::KnownId;
+use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
 use super::scheduler::samples::{self, Known, Reservoir};
 use crate::metrics::{SpotKind, SpotResult};
@@ -83,6 +85,11 @@ impl Claims {
         Arc::make_mut(&mut self.announced).push(known);
     }
 
+    /// The ids that it holds, but for the sample.
+    pub(super) fn len(&self) -> usize {
+        self.announced.len() + self.arrived.len()
+    }
+
     /// The actor has not reported the end.
     pub(super) fn waits(&self) -> bool {
         self.verdict.is_none()
@@ -95,34 +102,30 @@ impl Claims {
         Arc::make_mut(&mut self.arrived).push(known);
     }
 
-    /// A have id with the kind of its body, `None` when the map does not know it: an unknown kind may be one of the
-    /// restricted set, so such an id is never sampled. The actor names each have id of a session once.
-    pub(super) fn have(&mut self, id: EventId, kind: Option<Kind>) {
-        if kind.is_some_and(|k| !k.is_restricted()) {
-            self.have.offer(id);
+    /// A have id that the map knows. One that it does not know may be of a kind of the restricted set, so it is never
+    /// sampled. The actor names each have id of a session once.
+    pub(super) fn have(&mut self, known: KnownId) {
+        if !known.kind().is_restricted() {
+            self.have.offer(of_map(&known));
         }
     }
 
     /// Two of the three samples of `Report::Samples`: at most 20 need ids whose body is known and 20 have ids, at
     /// random. The ids that the relay announced go with them: none of these is held elsewhere only.
-    pub(super) fn samples(&mut self) -> (Samples, Named) {
+    pub(super) fn samples(&mut self) -> (Sampled, Named) {
         let known: Vec<Known> = self
             .announced
             .iter()
             .chain(self.arrived.iter())
-            .map(|k| Known {
-                id: k.id(),
-                kind: k.kind(),
-            })
+            .map(of_map)
             .collect();
         let have = std::mem::replace(&mut self.have, Reservoir::new(self.seed));
-        let samples = Samples {
-            need: samples::random(&known, self.seed),
-            have: have.ids(),
-            elsewhere: Vec::new(),
-        };
+        let sampled = Sampled(vec![
+            (SpotKind::Need, samples::random(&known, self.seed)),
+            (SpotKind::Have, have.ids()),
+        ]);
         let named = Named::Announced([Arc::clone(&self.announced), Arc::clone(&self.arrived)]);
-        (samples, named)
+        (sampled, named)
     }
 
     /// The end that the actor reported with `status`, once: a second end, the final row of the session, gives
@@ -151,23 +154,46 @@ impl Claims {
     }
 }
 
+fn of_map(k: &KnownId) -> Known {
+    Known {
+        id: k.id(),
+        kind: k.kind(),
+        created_at: k.created_at(),
+    }
+}
+
 /// The ids that a relay gave or announced in a session, which no sample of the ids held elsewhere may ask. The record
 /// can still say that only other relays gave them: a sighting of the relay waits for its epoch or, by NIP-77, for the
 /// end of the session. By NIP-77 an id that the relay has and did not announce is in its local set, so in the record.
 #[derive(Debug)]
 pub(super) enum Named {
-    /// The ids that a walk returned in the stretch, with their `created_at`.
-    Returned(HashMap<EventId, u64>),
+    /// The ids that a walk returned in the stretch, as `hash` gives them, with their `created_at`. The key of the hash
+    /// is of this process, so no relay can choose an id that hides another one.
+    Returned {
+        ids: HashMap<u64, u64>,
+        hash: RandomState,
+    },
     /// The need ids of a NIP-77 session whose body is known, before and after it asked.
     Announced([Arc<Vec<KnownId>>; 2]),
 }
 
 impl Named {
+    /// The ids that a walk returned, with their `created_at`, under a hasher of their own.
+    #[cfg(test)]
+    pub(super) fn walked(ids: impl IntoIterator<Item = (EventId, u64)>) -> Named {
+        let hash = RandomState::new();
+        let ids = ids.into_iter();
+        Named::Returned {
+            ids: ids.map(|(id, at)| (hash.hash_one(id), at)).collect(),
+            hash,
+        }
+    }
+
     /// How many of them lie in `window`.
     pub(super) fn within(&self, window: Window) -> usize {
         let inside = |at: u64| window.contains(at);
         match self {
-            Named::Returned(ids) => ids.values().filter(|at| inside(**at)).count(),
+            Named::Returned { ids, .. } => ids.values().filter(|at| inside(**at)).count(),
             Named::Announced(lists) => lists
                 .iter()
                 .flat_map(|l| l.iter())
@@ -176,10 +202,18 @@ impl Named {
         }
     }
 
+    /// A walk returned `id`.
+    fn returned(&self, id: &EventId) -> bool {
+        match self {
+            Named::Returned { ids, hash } => ids.contains_key(&hash.hash_one(id)),
+            Named::Announced(_) => false,
+        }
+    }
+
     /// Takes them out of `held`.
     fn leave_out(&self, held: &mut Vec<Held>) {
         match self {
-            Named::Returned(ids) => held.retain(|h| !ids.contains_key(&h.id)),
+            Named::Returned { .. } => held.retain(|h| !self.returned(&h.id)),
             Named::Announced(lists) => {
                 // `held` is the short side: a session can announce 1,000,000 ids.
                 let asked: HashSet<EventId> = held.iter().map(|h| h.id).collect();
@@ -221,10 +255,25 @@ impl Stretch {
         }
     }
 
+    /// The ids of `known`, the ids that the relay gave this installation with their `created_at`, that a walk claims to
+    /// have read and did not return, but for their kind.
+    pub(super) fn missing<'a>(
+        &'a self,
+        known: &'a [(u64, EventId)],
+    ) -> impl Iterator<Item = &'a (u64, EventId)> {
+        known
+            .iter()
+            .filter(|(at, id)| self.read(*at) && !self.named.returned(id))
+    }
+
+    /// The session claims to have read the second `at`.
+    fn read(&self, at: u64) -> bool {
+        self.settled().contains(at) && !self.saturated.contains(&at)
+    }
+
     /// The session claims to have read every event of `kind` at the second `at`.
     fn claims(&self, at: u64, kind: Kind) -> bool {
-        self.settled().contains(at)
-            && !self.saturated.contains(&at)
+        self.read(at)
             && self.kinds.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self
                 .skipped
@@ -240,58 +289,57 @@ impl Stretch {
     }
 }
 
-/// The sample of the missing known ids of the stretch of a walk (docs/spec/collect.md#spot-checks): the ids of
-/// `known`, the ids that the relay gave this installation with their `created_at`, that the walk claims to have read
-/// and did not return, and whose kind `kind_of` names.
+/// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
+/// `missing`, the ids of `Stretch::missing` with their kinds. One of a kind of the restricted set is in neither: its
+/// absence says nothing, and the count is of the ids that the sample is drawn from.
 pub(super) fn missing_known(
-    known: &[(u64, EventId)],
+    mut missing: Vec<Known>,
     stretch: &Stretch,
-    kind_of: impl Fn(&EventId) -> Option<Kind>,
     seed: u64,
-) -> Vec<EventId> {
-    let returned = |id: &EventId| match &stretch.named {
-        Named::Returned(ids) => ids.contains_key(id),
-        Named::Announced(_) => false,
-    };
-    let missing: Vec<Known> = known
-        .iter()
-        .filter(|(_, id)| !returned(id))
-        .filter_map(|(at, id)| {
-            let kind = kind_of(id)?;
-            stretch.claims(*at, kind).then_some(Known { id: *id, kind })
-        })
-        .collect();
-    samples::random(&missing, seed)
+) -> (u64, Vec<Known>) {
+    missing.retain(|k| !k.kind.is_restricted() && stretch.claims(k.created_at, k.kind));
+    let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
+    (count, samples::random(&missing, seed))
 }
 
 /// The ids that one check asks, by their claim.
 #[derive(Debug)]
-pub(super) struct Sampled(pub(super) Vec<(SpotKind, Vec<EventId>)>);
-
-/// What came of the ids of one check whose request went out, as the actor reports it (`Report::Checked`).
-#[derive(Debug)]
-pub(super) struct Came {
-    pub(super) served: Vec<EventId>,
-    pub(super) not_served: Vec<EventId>,
-    pub(super) not_checkable: Vec<EventId>,
-}
+pub(super) struct Sampled(pub(super) Vec<(SpotKind, Vec<Known>)>);
 
 impl Sampled {
-    /// How each claim did (docs/spec/collect.md#spot-checks): a need sample fails with one id not served, every other
-    /// sample with one served; else one id that is not checkable leaves the claim untested. A claim with no id in
-    /// `came` is no check.
-    pub(super) fn results(&self, came: &Came) -> Vec<(SpotKind, SpotResult)> {
+    /// The ids of the claim `kind`.
+    pub(super) fn ids(&self, kind: SpotKind) -> Vec<EventId> {
+        let of = self.0.iter().filter(|(k, _)| *k == kind);
+        of.flat_map(|(_, ids)| ids.iter().map(|k| k.id)).collect()
+    }
+
+    /// The samples of a NIP-77 session, as its actor takes them.
+    pub(super) fn samples(&self) -> Samples {
+        Samples {
+            need: self.ids(SpotKind::Need),
+            have: self.ids(SpotKind::Have),
+            elsewhere: self.ids(SpotKind::Elsewhere),
+        }
+    }
+
+    /// How each claim did (docs/spec/collect.md#spot-checks), from what `came` of the ids whose request went out: a
+    /// need sample fails with one id not served, every other sample with one served; else one id that is not checkable
+    /// leaves the claim untested. A claim with no id in `came` is no check.
+    pub(super) fn results(&self, came: &[CheckedId]) -> Vec<(SpotKind, SpotResult)> {
         self.0
             .iter()
             .filter_map(|(kind, ids)| {
-                let any = |of: &[EventId]| ids.iter().any(|id| of.contains(id));
+                let any = |outcome| {
+                    let mut of = came.iter().filter(|c| c.outcome == outcome);
+                    of.any(|c| ids.iter().any(|k| k.id == c.id))
+                };
                 let (against, with) = match kind {
-                    SpotKind::Need => (&came.not_served, &came.served),
-                    _ => (&came.served, &came.not_served),
+                    SpotKind::Need => (IdOutcome::NotServed, IdOutcome::Served),
+                    _ => (IdOutcome::Served, IdOutcome::NotServed),
                 };
                 let result = if any(against) {
                     SpotResult::Failed
-                } else if any(&came.not_checkable) {
+                } else if any(IdOutcome::NotCheckable) {
                     SpotResult::NotCheckable
                 } else if any(with) {
                     SpotResult::Passed
@@ -302,11 +350,51 @@ impl Sampled {
             })
             .collect()
     }
+
+    /// The `samples` rows of the check in `session` of `relay` (docs/spec/data.md#samples): one for each id in `came`,
+    /// so none for an id whose request did not go out.
+    pub(super) fn rows(
+        &self,
+        relay: RelayId,
+        session: SessionId,
+        came: &[CheckedId],
+    ) -> Vec<SampleRow> {
+        let mut rows = Vec::with_capacity(came.len());
+        for (kind, ids) in &self.0 {
+            let claim = match kind {
+                SpotKind::Need => Claim::Announced,
+                SpotKind::Have | SpotKind::Walk => Claim::Known,
+                SpotKind::Elsewhere => Claim::Elsewhere,
+                // The probe is no session.
+                SpotKind::Probe => continue,
+            };
+            for k in ids {
+                let Some(c) = came.iter().find(|c| c.id == k.id) else {
+                    continue;
+                };
+                rows.push(SampleRow {
+                    relay,
+                    session,
+                    id: k.id,
+                    created_at: k.created_at,
+                    kind: k.kind,
+                    claim,
+                    outcome: match c.outcome {
+                        IdOutcome::Served => SampleOutcome::Served,
+                        IdOutcome::NotServed => SampleOutcome::NotServed,
+                        IdOutcome::NotCheckable => SampleOutcome::NotCheckable,
+                    },
+                    asked_at_ms: c.asked_ms,
+                });
+            }
+        }
+        rows
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::session::Status;
@@ -318,7 +406,9 @@ mod tests {
     use bigbrotr_store::coverage::Held;
     use bigbrotr_store::dedupe::{Hold, KnownId, Map};
 
-    use super::{Arc, Came, Claims, Ended, Named, Sampled, Stretch, Verdict, missing_known};
+    use super::{
+        Arc, CheckedId, Claims, Ended, IdOutcome, Known, Named, Sampled, Stretch, Verdict,
+    };
     use crate::metrics::{SpotKind, SpotResult};
 
     fn id(n: u32) -> EventId {
@@ -327,19 +417,24 @@ mod tests {
         EventId(b)
     }
 
+    fn ids(known: &[Known]) -> Vec<EventId> {
+        known.iter().map(|k| k.id).collect()
+    }
+
     /// The start of a session more than 1 h after every second of these tests.
     const LATER: u64 = 1_000_000;
 
     /// A walk returned the ids `ns`, each with its number as its second.
     fn returned(ns: &[u32]) -> Named {
-        Named::Returned(ns.iter().map(|n| (id(*n), u64::from(*n))).collect())
+        Named::walked(ns.iter().map(|n| (id(*n), u64::from(*n))))
     }
 
     // Property: the missing known ids of a stretch are the known ids in it, outside its saturated seconds, of an asked
     // kind outside the restricted set and the skipped kinds and of a known kind, created at least 1 h before the
-    // session started, that the walk did not return; all of them when there are 20 or fewer, else 20 of them.
+    // session started, that the walk did not return: the count is of all of them, the sample all of them when there are
+    // 20 or fewer, else 20 of them.
     // Source of truth: docs/spec/collect.md#spot-checks (the row "REQ walk", "at most 20, random; all if fewer", "Only
-    // settled ids"),
+    // settled ids", "the count of all missing known ids of its stretches, of which the check samples at most 20"),
     // #req-walk (a saturated second claims nothing), #restricted (rule 1); the cases written out here.
     #[test]
     fn missing_known_case_table() {
@@ -347,20 +442,21 @@ mod tests {
             t_from: 100,
             t_to: 200,
         };
-        // Id n at second n, of kind 1, but 4 and 1059 for ids 150 and 151, and no kind known for 152.
-        let kinds: HashMap<EventId, Kind> = (90..210)
-            .filter(|n| *n != 152)
-            .map(|n| {
-                let kind = match n {
+        // Id n at second n, of kind 1, but 4 and 1059 for ids 150 and 151, and no kind in the record for 152.
+        let known: Vec<(u64, EventId)> = (90..210).map(|n| (u64::from(n), id(n))).collect();
+        let missing_known = |stretch: &Stretch| {
+            let missing = stretch.missing(&known).filter(|(at, _)| *at != 152);
+            let missing = missing.map(|&(created_at, id)| Known {
+                id,
+                kind: Kind(match created_at {
                     150 => 4,
                     151 => 1059,
                     _ => 1,
-                };
-                (id(n), Kind(kind))
-            })
-            .collect();
-        let known: Vec<(u64, EventId)> = (90..210).map(|n| (u64::from(n), id(n))).collect();
-        let kind_of = |i: &EventId| kinds.get(i).copied();
+                }),
+                created_at,
+            });
+            super::missing_known(missing.collect(), stretch, 3)
+        };
         let stretch = Stretch {
             window: Window {
                 t_from: 140,
@@ -372,12 +468,13 @@ mod tests {
             skipped: Vec::new(),
             named: returned(&[142, 143, 199]),
         };
-        let mut got = missing_known(&known, &stretch, kind_of, 3);
+        let (count, sample) = missing_known(&stretch);
+        let mut got = ids(&sample);
         got.sort();
         let want: Vec<EventId> = [140, 144, 145, 146, 147, 148, 149, 153, 154, 156, 157]
             .map(id)
             .to_vec();
-        assert_eq!(got, want);
+        assert_eq!((count, got), (11, want));
 
         let whole = |kinds| Stretch {
             window: w,
@@ -387,9 +484,12 @@ mod tests {
             skipped: Vec::new(),
             named: returned(&[]),
         };
-        assert!(missing_known(&known, &whole(Some(vec![7])), kind_of, 3).is_empty());
-        let mut got = missing_known(&known, &whole(Some(vec![1, 4])), kind_of, 3);
-        assert_eq!(got.len(), 20);
+        let none = (0, Vec::new());
+        assert_eq!(missing_known(&whole(Some(vec![7]))), none);
+        let (count, sample) = missing_known(&whole(Some(vec![1, 4])));
+        let mut got = ids(&sample);
+        // 100 ids, less those of kinds 4 and 1059 and the one of no known kind.
+        assert_eq!((count, got.len()), (97, 20));
         got.retain(|i| *i == id(150));
         assert!(
             got.is_empty(),
@@ -397,14 +497,15 @@ mod tests {
         );
         let mut whole = whole(None);
         whole.skipped = vec![(1, 3)];
-        assert!(
-            missing_known(&known, &whole, kind_of, 3).is_empty(),
+        assert_eq!(
+            missing_known(&whole),
+            none,
             "a skipped kind, though the walk asked every kind"
         );
         whole.skipped = vec![(0, 0), (2, 9)];
-        let got = missing_known(&known, &whole, kind_of, 3);
-        let set: HashSet<EventId> = got.iter().copied().collect();
-        assert_eq!((got.len(), set.len()), (20, 20));
+        let (count, got) = missing_known(&whole);
+        let set: HashSet<EventId> = ids(&got).into_iter().collect();
+        assert_eq!((count, got.len(), set.len()), (97, 20, 20));
         assert!(set.iter().all(|i| {
             let n = u32::from_be_bytes(i.0[..4].try_into().unwrap());
             (100..200).contains(&n) && ![150, 151, 152].contains(&n)
@@ -487,13 +588,8 @@ mod tests {
             got.sort_unstable();
             got
         };
-        let walk = |ns: &[usize]| {
-            Named::Returned(
-                ns.iter()
-                    .map(|n| (events[*n].id, events[*n].created_at))
-                    .collect(),
-            )
-        };
+        let walk =
+            |ns: &[usize]| Named::walked(ns.iter().map(|n| (events[*n].id, events[*n].created_at)));
         let neg = |need: &[usize], arrived: &[usize]| {
             let list = |ns: &[usize]| Arc::new(ns.iter().map(|n| of_event[*n]).collect());
             Named::Announced([list(need), list(arrived)])
@@ -577,7 +673,14 @@ mod tests {
         use SpotResult::{Failed, NotCheckable, Passed};
         // The ids 1 to 3 are the need sample, 11 to 13 the have one, 21 to 23 the walk's, 31 to 33 those held
         // elsewhere.
-        let of = |ns: &[u32]| ns.iter().map(|n| id(*n)).collect::<Vec<_>>();
+        let of = |ns: &[u32]| {
+            let known = |n: &u32| Known {
+                id: id(*n),
+                kind: Kind(1),
+                created_at: u64::from(*n),
+            };
+            ns.iter().map(known).collect::<Vec<_>>()
+        };
         let all = Sampled(vec![
             (Need, of(&[1, 2, 3])),
             (Have, of(&[11, 12, 13])),
@@ -625,18 +728,25 @@ mod tests {
             ("not sent", [&[], &[], &[]], &[]),
         ];
         for (name, lists, want) in cases {
-            let [served, not_served, not_checkable] = lists.map(of);
-            let came = Came {
-                served,
-                not_served,
-                not_checkable,
-            };
+            let outcomes = [
+                IdOutcome::Served,
+                IdOutcome::NotServed,
+                IdOutcome::NotCheckable,
+            ];
+            let came: Vec<CheckedId> = (lists.iter().zip(outcomes))
+                .flat_map(|(ns, outcome)| ns.iter().map(move |n| (*n, outcome)))
+                .map(|(n, outcome)| CheckedId {
+                    id: id(n),
+                    outcome,
+                    asked_ms: i64::from(n),
+                })
+                .collect();
             assert_eq!(all.results(&came), *want, "{name}");
         }
     }
 
     // Property: the need sample is taken from the held need ids and the held arrivals, the have sample from the have
-    // ids, both without an id of a restricted kind or an id whose kind the map does not know. The end decides once:
+    // ids, both without an id of a restricted kind. The end decides once:
     // `ok` after the actor got its samples gives every held need id its `neg` sighting; `inconsistent` and `violation`
     // fail and give none; any other end, and `ok` with no samples asked, proves nothing and gives none. On every end
     // the held arrivals are handed on, so their rows can go (race: a body before the end; the end decides what it
@@ -658,9 +768,8 @@ mod tests {
                 c.need(*k);
             }
             for k in &held {
-                c.have(k.id(), Some(k.kind()));
+                c.have(*k);
             }
-            c.have(id(3), None);
             assert!(c.waits());
             c.hold(held[5]);
             let (s, named) = c.samples();
@@ -672,14 +781,14 @@ mod tests {
                 (&held[..5], &held[5..])
             );
             c.answered();
-            for sample in [&s.need, &s.have] {
-                let mut got = sample.clone();
+            for kind in [SpotKind::Need, SpotKind::Have] {
+                let mut got = s.ids(kind);
                 got.sort();
                 let mut want = kept.clone();
                 want.sort();
                 assert_eq!(got, want, "{status:?}");
             }
-            assert!(s.elsewhere.is_empty());
+            assert!(s.ids(SpotKind::Elsewhere).is_empty());
             let (verdict, ended) = c.verdict(status).unwrap();
             let want = match status {
                 Status::Ok => Verdict::Passed,

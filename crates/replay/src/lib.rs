@@ -10,7 +10,9 @@
 //! its NIP-11 document (`Handle::set_nip11`) or 404 (`http`).
 //! A hostile relay (`Hostile`) plays one mode of the table of docs/spec/code.md#replay among the normal ones.
 //! `Server::spawn_history_on` gives each relay the events of one relay of a history store on disk (`store`).
-//! `Stall` is no relay: a proxy before an engine that holds a large request.
+//! `Stall` is no relay: a proxy before an engine that holds a large request. Nor is `outage::Outage`: a proxy before a
+//! PostgreSQL that goes away and comes back. Nor is `tap::Tap`: a WebSocket tap before a relay, whose hooks see each
+//! text frame.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -37,9 +39,11 @@ mod hostile;
 mod http;
 pub mod loadtest;
 mod neg;
+pub mod outage;
 mod served;
 mod stall;
 mod store;
+pub mod tap;
 mod wire;
 
 use hostile::{Access, View};

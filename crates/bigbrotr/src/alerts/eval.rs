@@ -155,6 +155,18 @@ impl Previous {
             .collect()
     }
 
+    /// The names of the rules that fire, in the order of `RULES`.
+    pub(crate) fn firing(&self) -> Vec<&'static str> {
+        RULES
+            .iter()
+            .filter(|r| {
+                let row = self.rules.get(r.name).and_then(|held| held.row.as_ref());
+                row.is_some_and(|row| row.state == State::Firing)
+            })
+            .map(|r| r.name)
+            .collect()
+    }
+
     /// The answer of the post of the change of `alert` at `change_ms`, sent at `at_ms`: `notified_at` and
     /// `notify_error` of its row, the last delivery to `notify_url` (docs/spec/flow.md#alerts, the alert state). The
     /// post of the start of a rule that has ended since counts too: its time is before the end, so the end still
