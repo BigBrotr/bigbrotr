@@ -128,7 +128,7 @@ impl Reads<'_> {
             self.relay = self.relay_addresses(f).await?;
         }
         let path = match path {
-            Some(path) => path,
+            Some(path) => path.of_count(f),
             None => self.cheapest(f, None, None).await?,
         };
         self.plan = path.main.plan();

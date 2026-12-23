@@ -367,8 +367,10 @@ impl Rows {
                 let in_order = is_one == Some(true) && f.kinds.len() == 1;
                 let key = [kinds, authors].into_iter().flatten().collect::<Vec<_>>();
                 let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
-                let (key, pk) = (Some(key.join(" AND ")), Some("pubkey"));
-                ("events", key, tags, pk, "id", 32, in_order, None)
+                // prefixes, as a locator holds them: with whole keys the text of the read of 500 bodies is near `FIELD_BYTES`
+                let (pk, id) = (Some("substring(pubkey, 1, 8)"), "substring(id, 1, 8)");
+                let key = Some(key.join(" AND "));
+                ("events", key, tags, pk, id, 8, in_order, None)
             }
             Table::ByAuthor => {
                 let (key, is_one) = authors("pk8", 8).unzip();
@@ -450,11 +452,14 @@ impl Source {
             tags: f.tags.clone(),
             ..Filter::default()
         };
-        let of_sets = path.sets.iter().enumerate();
-        let of_sets = of_sets.map(|(i, set)| (*set, if i == 0 { f } else { &tags }));
-        let of_sets: Vec<(Table, Rows)> = of_sets
-            .map(|(set, f)| (set, Rows::of(set, f, relay)))
-            .collect();
+        let of_sets = path.sets.iter().enumerate().map(|(i, set)| {
+            let is_whole = i == 0 || *set == Table::ByAuthor;
+            (
+                *set,
+                Rows::of(*set, if is_whole { f } else { &tags }, relay),
+            )
+        });
+        let of_sets: Vec<(Table, Rows)> = of_sets.collect();
         let locators = main.locator.into_iter();
         let locators = locators.chain(of_sets.iter().filter_map(|(_, set)| set.locator));
         let mut locators: Vec<Locator> = locators.collect();
@@ -471,7 +476,22 @@ impl Source {
                         "(created_at, toFixedString(substring(id, 1, 8), 8))",
                         "created_at, id8",
                     ),
-                    _ => ("(created_at, kind, pk4, id4)", "created_at, kind, pk4, id4"),
+                    (main, set) => {
+                        let key = match main {
+                            Table::ByTime => {
+                                "(created_at, kind, pk4, toFixedString(substring(id8, 1, 4), 4))"
+                            }
+                            _ => "(created_at, kind, pk4, id4)",
+                        };
+                        let columns = match set {
+                            Table::ByAuthor => {
+                                "created_at, kind, toFixedString(substring(pk8, 1, 4), 4), \
+                                 toFixedString(substring(id8, 1, 4), 4)"
+                            }
+                            _ => "created_at, kind, pk4, id4",
+                        };
+                        (key, columns)
+                    }
                 };
                 (key, format!("SELECT {columns} {}", rows.from))
             })
@@ -836,7 +856,10 @@ impl<'q> Reads<'q> {
         page: Option<Key>,
         want: Option<usize>,
     ) -> Result<Path, ReadError> {
-        let paths = plan::paths(f);
+        let mut paths = plan::paths(f);
+        if want.is_none() {
+            paths = paths.into_iter().map(|path| path.of_count(f)).collect();
+        }
         let mut rows: HashMap<Table, u64> = HashMap::new();
         if paths.len() > 1 {
             let top = page.map(|k| k.at).into_iter().chain(f.until).min();
@@ -1003,7 +1026,7 @@ impl<'q> Reads<'q> {
         };
         if let (Some(whole), false) = (whole, is_lazy || halved)
             && let Some(rest) = self.rows_in(w, &whole, start).await?
-            && slicer.takes_rest(&whole, rest, rows)
+            && slicer.takes_rest(rest, rows)
             && self.has_room(rest)
         {
             slice = whole;
@@ -1762,9 +1785,9 @@ mod tests {
         );
 
         let fits = tagged((0..1_000).map(|i| format!("{i:064x}")).collect());
-        assert!(refused(Plan::Tags, &fits, Budget::OPERATOR).is_none());
+        assert!(refused(Some(Plan::Tags), &fits, Budget::OPERATOR).is_none());
         let long = tagged((0..1_000).map(|i| format!("{i:0200}")).collect());
-        match refused(Plan::Tags, &long, Budget::OPERATOR) {
+        match refused(Some(Plan::Tags), &long, Budget::OPERATOR) {
             Some(ReadError::InvalidFilter { errors }) => {
                 assert_eq!(errors.len(), 1);
                 assert_eq!(errors[0].field, "#t");
@@ -1773,13 +1796,13 @@ mod tests {
         }
         // at the limit and one byte over
         let one = |n: usize| tagged(vec!["x".repeat(n)]);
-        assert!(refused(Plan::Tags, &one(FIELD_BYTES - 4), Budget::OPERATOR).is_none());
-        assert!(refused(Plan::Tags, &one(FIELD_BYTES - 3), Budget::OPERATOR).is_some());
+        assert!(refused(Some(Plan::Tags), &one(FIELD_BYTES - 4), Budget::OPERATOR).is_none());
+        assert!(refused(Some(Plan::Tags), &one(FIELD_BYTES - 3), Budget::OPERATOR).is_some());
     }
 
     // Property: a refused slice names fewer values of each field of the key of its path that has several, in place of
     // a field to add, and with one value the fields to add; a field that is no part of the key is not named. Source of
-    // truth: docs/spec/api.md#read-paths ("The refusal") and the keys of the read path table.
+    // truth: docs/spec/api.md#read-paths ("A short page, and the refusal") and the keys of the read path table.
     #[test]
     fn fewer_values() {
         let author = |i: u8| bigbrotr_core::PubKey([i; 32]);
@@ -1789,22 +1812,22 @@ mod tests {
             ..tagged(vec!["a".to_owned(), "b".to_owned()])
         };
         let sql = "use SQL for scans";
-        for (plan, expected) in [
-            (Plan::EventsKey, vec!["fewer authors", "fewer kinds", sql]),
-            (Plan::ByAuthor, vec!["fewer authors", sql]),
-            (Plan::Tags, vec!["fewer #t values", sql]),
-            (Plan::ByTime, vec!["fewer kinds", sql]),
+        for (main, expected) in [
+            (Table::Events, vec!["fewer authors", "fewer kinds", sql]),
+            (Table::ByAuthor, vec!["fewer authors", sql]),
+            (Table::Tags('t'), vec!["fewer #t values", sql]),
+            (Table::ByTime, vec!["fewer kinds", sql]),
         ] {
-            assert_eq!(fewer(plan, &f), expected, "{plan:?}");
+            assert_eq!(fewer(main, &f), expected, "{main:?}");
         }
         let one = Filter {
             kinds: vec![1],
             ..Filter::default()
         };
         let narrow = "narrow since/until";
-        assert_eq!(fewer(Plan::ByTime, &one), ["add authors", narrow, sql]);
+        assert_eq!(fewer(Table::ByTime, &one), ["add authors", narrow, sql]);
         assert_eq!(
-            fewer(Plan::Window, &Filter::default()),
+            fewer(Table::ByTime, &Filter::default()),
             ["add authors", "add kinds", narrow, sql]
         );
     }
@@ -1816,6 +1839,7 @@ mod tests {
         let id = |created_at: u64, id: &str| Id {
             id: id.to_owned(),
             created_at,
+            kind: 1,
         };
         let rows = in_page_order(vec![
             id(5, "aa"),

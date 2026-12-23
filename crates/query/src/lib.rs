@@ -186,7 +186,7 @@ impl Query {
             count: None,
             basis: CountBasis::DistinctIds,
             by,
-            items: by.map(|_| None),
+            items: None,
             complete_to: None,
             cut: None,
             skipped_kinds: self.skipped(f),
@@ -201,15 +201,15 @@ impl Query {
             let counted = reads.count(f, by, path).await?;
             doc.count = Some(counted.count);
             doc.basis = counted.basis;
-            doc.items = counted.items.map(Some);
+            doc.items = counted.items;
             doc.plan = counted.plan.as_str().to_owned();
             (doc.complete_to, doc.cut) = counted.cut.unzip();
         }
         Ok(doc)
     }
 
-    /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks that hold before any
-    /// read.
+    /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks
+    /// that hold before any read.
     fn admit(
         &self,
         f: &Filter,

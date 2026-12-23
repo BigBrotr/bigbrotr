@@ -161,7 +161,7 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
             "1",
         ),
         (
-            Some(Locator::IdIndex),
+            None,
             format!(r#""relay": "{RELAY}", "sort": "arrived_ms""#),
             "1",
         ),
@@ -174,6 +174,11 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
     .map(|(of, fields, cond)| (of, format!("{{{fields}}}"), cond.to_owned()))
 }
 
+/// The count of `json` needs no body, and so no `id_index`: the sightings hold the whole ids of a relay.
+fn counts_sightings(json: &str) -> bool {
+    json.contains(r#""relay""#)
+}
+
 /// The page of `json` walks `by_arrival`.
 fn walks_arrival(json: &str) -> bool {
     json.contains(r#""sort": "arrived_ms""#)
@@ -181,7 +186,7 @@ fn walks_arrival(json: &str) -> bool {
 
 // Property: after a rebuild of a locator that stopped behind its first month, each read that goes through it and can
 // miss an event of the second month is `503 index-incomplete` with no insert day: one event, by id and by address, a
-// list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the count of each. An id of
+// list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the count of each but the relay. An id of
 // the month that is read is found, and the walks of the other locators give all their events. Once the rebuild has ended
 // an unknown id is `404`, and every read gives all its events. Source of truth: docs/spec/statistics.md#rebuild ("While
 // `state = 'rebuilding'`, a miss in the locator answers index incomplete"), a direct query over `events`, and
@@ -215,7 +220,8 @@ async fn stopped_rebuild_is_not_absent() {
         for (of, json, ids) in &reads {
             let want = gap(*of).map(|()| ids.clone());
             assert_eq!(page(&q, json).await, want, "{rebuilt:?}: {json}");
-            let want = gap(*of).map(|()| u64::try_from(ids.len()).ok());
+            let want = gap(of.filter(|_| !counts_sightings(json)));
+            let want = want.map(|()| u64::try_from(ids.len()).ok());
             assert_eq!(count(&q, json).await, want, "{rebuilt:?}: {json}");
         }
         for (name, input, of) in [
@@ -388,6 +394,7 @@ async fn rebuild_during_a_request() {
                 "{state}: {json}"
             );
             let got = count(&q, &json).await.map(|_| ());
+            let n = if counts_sightings(&json) { 0 } else { n };
             assert_eq!(
                 (got, looks(&db).await),
                 (want, n),

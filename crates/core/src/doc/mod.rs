@@ -143,7 +143,7 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         name: "status",
         major: 1,
-        schema: || schemars::schema_for!(StatusDoc),
+        schema: schema_of::<StatusDoc>,
     },
     Document {
         name: "event",
@@ -283,9 +283,9 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
-/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
+/// The JSON Schema of every document (`Document::schema`), as the binary writes it: `$id` is the name of its format, and every key that is always
 /// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
-fn schema_of<T: JsonSchema>() -> Schema {
+pub fn schema_of<T: JsonSchema>() -> Schema {
     let mut schema = SchemaSettings::draft2020_12()
         .for_serialize()
         .into_generator()

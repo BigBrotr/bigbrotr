@@ -56,6 +56,8 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
             "{DASH}  no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         );
+    } else if let Some(short) = short(doc) {
+        let _ = writeln!(s, "{short}");
     } else if listing.first() && doc.page.next.is_some() {
         let _ = writeln!(s, "no events in this part of the walk; it goes on");
     } else if listing.first() {
@@ -81,10 +83,21 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
     s
 }
 
+/// What a page says that its budget ended before it was full; `None` for any other page.
+pub(crate) fn short(doc: &EventsDoc) -> Option<String> {
+    let last = doc.items.iter().flatten().last();
+    let is_short = |to: &u64| last.is_none_or(|i| i.event.created_at > *to);
+    let to = second(secs_ms(doc.read_to.filter(is_short)?));
+    let read = if last.is_none() { "no events" } else { "read" };
+    Some(format!(
+        "{read} down to {to}, where the budget of the request ended; the walk goes on"
+    ))
+}
+
 /// The number, and on a terminal what it counts. With `--by` one row per group; a pipe and `--quiet` have the rows alone.
 pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     let n = or_dash(doc.count, |n| number(style, n));
-    let groups = doc.items.iter().flatten().flatten();
+    let groups = doc.items.iter().flatten();
     let rows: Vec<Vec<String>> = groups.map(|group| group_cells(group, style)).collect();
     let mut s = String::new();
     if !rows.is_empty() {
@@ -210,6 +223,24 @@ mod tests {
         assert_eq!(show(&doc, &quiet), "e1\n");
 
         assert_eq!(show(&page(json!([]), &[], None), &TTY), "no events\n");
+        // The budget ended the page: also when it has an event, and not when its last event is where it stopped.
+        let ended = |doc: EventsDoc, to: u64| EventsDoc {
+            read_to: Some(to),
+            ..doc
+        };
+        let none = show(
+            &ended(page(json!([]), &[], Some("abc")), 1_795_874_591),
+            &TTY,
+        );
+        let where_ended = "down to 2026-11-28 14:03:11, where the budget of the request ended; the walk goes on\n";
+        assert_eq!(none, format!("no events {where_ended}next: --cursor abc\n"));
+        let one = page(json!([item("e1", "gm")]), &[], Some("abc"));
+        assert_eq!(super::short(&ended(one.clone(), 1_795_874_591)), None);
+        let some = show(&ended(one, 1_795_874_590), &TTY);
+        assert!(
+            some.contains("\nread down to 2026-11-28 14:03:10, where"),
+            "{some}"
+        );
         // A walk by arrival can find none in a page and more in the next one.
         let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
         let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";
@@ -235,5 +266,34 @@ mod tests {
         let some = count(&doc(Some(12), &[4]), &TTY);
         assert_eq!(some, "12  events, each id once\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+    }
+
+    // Property: `--by` prints a row for each group, on a terminal under a header and with the whole number after them, in
+    // a pipe and with `--quiet` the rows alone; the group after the year 9999 has words for its date; a number from the
+    // statistics says up to which day it is complete. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md
+    // #output.
+    #[test]
+    fn a_count_of_groups() {
+        let doc = |by: &str, items: serde_json::Value| -> CountDoc {
+            serde_json::from_value(json!({
+                "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "missing": {}, "plan": "kind_day",
+                "as_of_ms": 1,
+            }))
+            .unwrap()
+        };
+        let days = doc(
+            "day",
+            json!([{ "start": "2026-11-01", "count": 1_230 }, { "start": null, "count": 4 }]),
+        );
+        let pipe = Style { tty: false, ..TTY };
+        assert_eq!(count(&days, &pipe), "2026-11-01\t1230\nafter 9999\t4\n");
+        let text = count(&days, &TTY);
+        assert!(text.starts_with("FROM (UTC)"), "{text}");
+        let whole = "1,234  events that arrived up to 2026-12-09, from the statistics\n";
+        assert!(text.ends_with(whole), "{text}");
+        let kinds = doc("kind", json!([{ "kind": 7, "count": 1_234 }]));
+        assert_eq!(count(&kinds, &pipe), "7\t1234\n");
+        assert_eq!(count(&doc("kind", json!([])), &pipe), "");
     }
 }

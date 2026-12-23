@@ -11,25 +11,21 @@ use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, fixture};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, database, direct, done, filter, query,
-    rebuild, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
+    query, rebuild, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
 /// 2026-11-01 00:00:00 UTC.
 const NOV: u64 = 1_793_491_200;
 
-fn number(n: usize) -> Option<u64> {
-    Some(u64::try_from(n).unwrap())
-}
-
 /// `[start or kind, count]` of each group of a count.
-fn groups(items: Option<Option<Vec<CountGroup>>>) -> Vec<(Option<String>, u64)> {
+fn groups(items: Option<Vec<CountGroup>>) -> Vec<(Option<String>, u64)> {
     let of = |group| match group {
         CountGroup::Day(day) => (day.start, day.count),
         CountGroup::Kind(kind) => (Some(kind.kind.to_string()), kind.count),
     };
-    items.unwrap().unwrap().into_iter().map(of).collect()
+    items.unwrap().into_iter().map(of).collect()
 }
 
 /// The groups of a direct query over `events`, by the SQL `key` over its columns; `''` is no date.
@@ -48,10 +44,11 @@ async fn direct_groups(db: &TempDb, key: &str, cond: &str) -> Vec<(Option<String
 }
 
 // Property: the count of each kind of filter that the locators hold reads no body and equals the number of the bodies:
-// a body stored twice and one stored at two levels count once, an event with two asked values of a tag once, two
-// events with one author and id prefix twice, a replaced version and a deleted event as any other. While a locator still
-// has the rows of events that a prune removed (its rebuild is queued), the bodies are counted. Source of truth: a direct
-// query over `events FINAL`, and `system.query_log` of the engine for the tables that were read.
+// a body stored twice and one stored at two levels count once, an event with two asked values of a tag once, a replaced
+// version and a deleted event as any other, and two events of one second whose ids share the bytes of a locator once.
+// While a locator still has the rows of events that a prune removed (its rebuild is queued), the bodies are counted.
+// Source of truth: a direct query over `events FINAL`, and `system.query_log` of the engine for the tables that were
+// read.
 #[tokio::test]
 async fn locator_equals_bodies() {
     let db = fixture().await;
@@ -59,70 +56,79 @@ async fn locator_equals_bodies() {
     let has = |name: &str, value: &str| {
         format!("arrayExists(t -> length(t) >= 2 AND t[1] = '{name}' AND t[2] IN ({value}), tags)")
     };
-    let on = |relays: &str| format!("id IN (SELECT id FROM sightings WHERE relay IN ({relays}))");
-    let author = format!("pubkey = unhex('{A1}')");
     let cases = [
-        ("{}".to_owned(), "1".to_owned(), CountBasis::Locator),
+        ("{}".to_owned(), "1".to_owned(), None, CountBasis::Locator),
         (
             r#"{"kinds": [1, 0]}"#.to_owned(),
             "kind IN (1, 0)".to_owned(),
+            None,
             CountBasis::Locator,
         ),
         (
             format!(r#"{{"authors": ["{A1}"]}}"#),
-            author.clone(),
+            by(A1),
+            None,
             CountBasis::Locator,
         ),
         (
             format!(r#"{{"authors": ["{A1}", "{A4}"], "since": {}}}"#, T0 + 4),
-            format!(
-                "pubkey IN (unhex('{A1}'), unhex('{A4}')) AND created_at >= {}",
-                T0 + 4
-            ),
+            format!("({} OR {}) AND created_at >= {}", by(A1), by(A4), T0 + 4),
+            None,
             CountBasis::Locator,
         ),
         (
             format!(r#"{{"authors": ["{A2}"], "kinds": [1]}}"#),
-            format!("pubkey = unhex('{A2}') AND kind = 1"),
+            format!("{} AND kind = 1", by(A2)),
+            None,
             CountBasis::DistinctIds,
         ),
         (
             r##"{"#t": ["nostr", "bitcoin"]}"##.to_owned(),
             has("t", "'nostr', 'bitcoin'"),
+            None,
             CountBasis::Locator,
         ),
         (
             r##"{"#t": ["nostr"], "#T": ["Up"]}"##.to_owned(),
             format!("{} AND {}", has("t", "'nostr'"), has("T", "'Up'")),
+            None,
+            CountBasis::Locator,
+        ),
+        (
+            format!(r##"{{"authors": ["{A1}"], "#t": ["nostr"]}}"##),
+            format!("{} AND {}", by(A1), has("t", "'nostr'")),
+            None,
             CountBasis::Locator,
         ),
         (
             r#"{"relay": "wss://r1.example.com", "kinds": [1, 7]}"#.to_owned(),
-            format!("kind IN (1, 7) AND {}", on("1, 3")),
+            "kind IN (1, 7)".to_owned(),
+            Some("1, 3"),
             CountBasis::DistinctIds,
         ),
         (
             format!(r#"{{"relay": "wss://r2.example.com", "authors": ["{A1}"]}}"#),
-            format!("{author} AND {}", on("2")),
+            by(A1),
+            Some("2"),
             CountBasis::Locator,
         ),
         (
             r##"{"relay": "wss://r1.example.com", "#t": ["nostr"]}"##.to_owned(),
-            format!("{} AND {}", has("t", "'nostr'"), on("1, 3")),
+            has("t", "'nostr'"),
+            Some("1, 3"),
             CountBasis::Locator,
         ),
     ];
     let log = Reads::from_now(&db).await;
-    for (json, cond, basis) in &cases {
-        let expected = direct(&db, cond).await.len();
-        assert!(expected > 0, "{json}");
+    for (json, cond, relays, basis) in &cases {
         let doc = q.count(&filter(json), None, ANSWER).await.unwrap();
         assert_eq!(
             (doc.count, doc.basis),
-            (number(expected), *basis),
+            (counted(&db, cond, *relays, *basis).await, *basis),
             "{json}: {}",
             doc.plan
         );
+        assert!(doc.count > Some(0), "{json}");
         assert_eq!((doc.by, doc.items), (None, None), "{json}");
     }
     let reads = log.so_far(&db).await;
@@ -132,15 +138,21 @@ async fn locator_equals_bodies() {
     assert_eq!(of_bodies.count(), 0, "{reads:?}");
 
     // a prune took the events of A1, and maintain has not rebuilt the locators yet
-    run(&db, &format!("DELETE FROM events WHERE {author}")).await;
+    run(
+        &db,
+        &format!("DELETE FROM events WHERE pubkey = unhex('{A1}')"),
+    )
+    .await;
     let queue = "INSERT INTO job (name, state, args) VALUES ('rebuild:tags', 'queued', '{}')";
     db.postgres().batch_execute(queue).await.unwrap();
     let tags = filter(r##"{"#t": ["nostr"]}"##);
-    let left = direct(&db, &has("t", "'nostr'")).await.len();
     let doc = q.count(&tags, None, ANSWER).await.unwrap();
     assert_eq!(
         (doc.count, doc.basis),
-        (number(left), CountBasis::DistinctIds)
+        (
+            counted(&db, &has("t", "'nostr'"), None, CountBasis::DistinctIds).await,
+            CountBasis::DistinctIds
+        )
     );
     rebuild(&db, &ALL).await;
 }

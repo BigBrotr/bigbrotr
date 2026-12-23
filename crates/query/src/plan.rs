@@ -118,6 +118,16 @@ impl Path {
         self
     }
 
+    /// The path of a count: no body decides, so `by_author` does where the tables hold 4 bytes of an author. As many
+    /// authors share those (docs/spec/data.md#locators), 8 are taken for a whole key, as the statistics do.
+    pub(crate) fn of_count(mut self, f: &Filter) -> Path {
+        let is_long = matches!(self.main, Table::Events | Table::ByAuthor);
+        if !f.authors.is_empty() && !is_long && !self.sets.contains(&Table::ByAuthor) {
+            self.sets.push(Table::ByAuthor);
+        }
+        self
+    }
+
     /// Whether each row of the tables is an event of the filter, but for what a prefix hides.
     pub(crate) fn holds_all(&self) -> bool {
         !self.has_open_tags && !self.has_open_relay

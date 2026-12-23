@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -56,7 +56,7 @@ pub const PART_BYTES: usize = 64 * 1024;
 pub const DOCUMENT: Document = Document {
     name: "sql",
     major: 1,
-    schema: || schemars::schema_for!(SqlDoc),
+    schema: schema_of::<SqlDoc>,
 };
 
 /// The text of `bigbrotr.sql/1` before its first item and after its last: the document of the rows is printed as they

@@ -428,6 +428,7 @@ mod tests {
             budget: Some(Budget::OPERATOR),
             cause: TooBroad::NoPath,
             fix: vec!["add authors".to_owned()],
+            fits: None,
         }
         .problem();
         for (doc, name) in [
@@ -563,6 +564,7 @@ mod tests {
                 budget: Some(Budget::OPERATOR),
                 cause,
                 fix: Vec::new(),
+                fits: None,
             }
             .problem();
             assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");

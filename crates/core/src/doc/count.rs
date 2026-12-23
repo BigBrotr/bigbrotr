@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cut, Missing, present};
+use super::{Cut, Missing};
 
 format_word!(CountFormat, "bigbrotr.count/1");
 
@@ -18,16 +18,12 @@ pub struct CountDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "GroupBy")]
     pub by: Option<GroupBy>,
-    /// Only with `by`: each group that has an event, the oldest first, or by kind. Their counts add up to `count`. Null
-    /// when `count` is.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<Vec<CountGroup>>")]
-    pub items: Option<Option<Vec<CountGroup>>>,
-    // A count from a statistics table says how complete it is and carries its cut; a key range has neither.
+    /// Only with `by`, and not when `count` is null: each group that has an event, the oldest first, or by kind. Their
+    /// counts add up to `count`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<CountGroup>")]
+    pub items: Option<Vec<CountGroup>>,
+    // A count from a statistics table says how complete it is and carries its cut; any other has neither.
     /// The last insert day that the job finished; only with a statistics table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
@@ -59,8 +55,9 @@ pub enum GroupBy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum CountGroup {
-    Day(DayCount),
+    // before `Day`, which reads an object with no `start`
     Kind(KindCount),
+    Day(DayCount),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

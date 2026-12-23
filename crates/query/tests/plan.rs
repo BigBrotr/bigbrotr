@@ -15,10 +15,10 @@ use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError, plan};
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
-use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events};
+use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::{
-    A1, ALL, ANSWER, INS, T0, database, direct, filter, ids_of, next_of, query, rebuild, run,
-    too_broad, with_limit,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
+    next_of, query, rebuild, rows, run, too_broad, with_limit,
 };
 
 /// The author of the 1,000 addresses of `limits_run`.
@@ -98,18 +98,20 @@ async fn paths_equal_direct() {
                 T0 + 15
             ),
             format!(
-                "pubkey IN (unhex('{A1}'), unhex('{A2}')) AND kind IN (1, 7) AND created_at BETWEEN {} AND {}",
+                "({} OR {}) AND kind IN (1, 7) AND created_at BETWEEN {} AND {}",
+                by(A1),
+                by(A2),
                 T0 + 3,
                 T0 + 15
             ),
         ),
         (
             format!(r##"{{"authors": ["{A1}"], "#t": ["nostr"]}}"##),
-            format!("pubkey = unhex('{A1}') AND {}", has_tag("t", "'nostr'")),
+            format!("{} AND {}", by(A1), has_tag("t", "'nostr'")),
         ),
         (
             format!(r#"{{"authors": ["{A4}", "{A3}"]}}"#),
-            format!("pubkey IN (unhex('{A4}'), unhex('{A3}'))"),
+            format!("({} OR {})", by(A4), by(A3)),
         ),
         (
             format!(
@@ -183,7 +185,10 @@ async fn paths_equal_direct() {
         ),
         (
             format!(r#"{{"authors": ["{A2}"], "relay": "wss://r2.example.com"}}"#),
-            format!("pubkey = unhex('{A2}') AND id IN (SELECT id FROM sightings WHERE relay = 2)"),
+            format!(
+                "{} AND id IN (SELECT id FROM sightings WHERE relay = 2)",
+                by(A2)
+            ),
         ),
     ];
     for (json, cond) in &cases {
@@ -215,7 +220,7 @@ async fn paths_equal_direct() {
         let count = q.count(&of_filter, None, ANSWER).await.unwrap();
         assert_eq!(
             count.count,
-            Some(u64::try_from(expected.len()).unwrap()),
+            counted(&db, cond, None, count.basis).await,
             "{json}"
         );
         assert!(
@@ -312,6 +317,103 @@ async fn paths_equal_direct() {
     }
 }
 
+/// 100,000 events of 30 days: 500 authors, the first with a tenth of them; kind 1 for most, 30023 for 100; the tag `t`
+/// is `many` on a third and `few` on 40, `p` is `many` on another third; relay 1 has every event, relay 2 one of 100.
+async fn mixed() -> TempDb {
+    let db = database().await;
+    let row = [
+        "multiIf(number % 1000 = 7, 30023, number % 5 = 0, 7, 1)",
+        "if(number % 10 = 0, unhex(repeat('11', 32)), SHA256(toString(number % 499)))",
+        "1793491200 + intDiv(number * 2592, 100)",
+        "arrayConcat(if(number % 3 = 0, [['t', 'many']], []), if(number % 2500 = 9, [['t', 'few']], []), \
+         if(number % 3 = 1, [['p', 'many']], []))",
+    ];
+    bodies(&db, "mixed", 100_000, row).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, arrayJoin(if(cityHash64(id) % 100 = 0, [1, 2], [1])), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    db
+}
+
+// Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
+// path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
+// the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one, and a direct
+// query over `events`.
+#[tokio::test]
+async fn cheapest_path() {
+    let db = mixed().await;
+    let q = query(&db).await;
+    let few = r##""#t": ["few"]"##;
+    let many = r##""#t": ["many"]"##;
+    let cited = r##""#p": ["many"]"##;
+    let author = format!(r#""authors": ["{A1}"]"#);
+    let authors: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(pubkey)) AS a FROM events ORDER BY a LIMIT 200")
+        .fetch_all()
+        .await
+        .unwrap();
+    let authors = format!(r#""authors": ["{}"]"#, authors.join(r#"", ""#));
+    let quiet = r#""relay": "wss://r2.example.com""#;
+    let loud = r#""relay": "wss://r1.example.com""#;
+    let (one, rare) = (r#""kinds": [1]"#, r#""kinds": [30023]"#);
+    let time = r#""since": 1794000000"#;
+    let mut table = Vec::new();
+    for fields in [
+        &[one][..],
+        &[&author],
+        &[few],
+        &[quiet],
+        &[&author, one],
+        &[&authors, one],
+        &[one, few],
+        &[rare, many],
+        &[many, cited],
+        &[few, cited],
+        &[one, quiet],
+        &[&author, quiet],
+        &[&authors, one, few],
+        &[&authors, rare, many],
+        &[one, many, loud],
+        &[few, quiet, time],
+        &[&author, one, many, quiet],
+        &[&authors, one, few, loud],
+        &[&author, rare, cited, time],
+    ] {
+        let f = filter(&format!(r#"{{{}, "limit": 20}}"#, fields.join(", ")));
+        let mut costs = Vec::new();
+        let mut pages = Vec::new();
+        for path in plan::paths(&f).into_iter().map(Some).chain([None]) {
+            let name = path
+                .as_ref()
+                .map_or("chosen".to_owned(), ToString::to_string);
+            let reads = Reads::from_now(&db).await;
+            pages.push(ids_of(&q.events_by(&f, None, path, ANSWER).await.unwrap()));
+            costs.push((name, rows(&reads.so_far(&db).await)));
+        }
+        let (_, chosen) = costs.pop().unwrap();
+        let best = costs.iter().map(|(_, rows)| *rows).min().unwrap();
+        table.push(format!(
+            "{chosen} of {best}: {costs:?}: {}",
+            fields.join(", ").chars().take(80).collect::<String>()
+        ));
+        assert!(pages.iter().all(|page| *page == pages[0]), "{table:#?}");
+        assert!(chosen <= 2 * best, "{table:#?}");
+    }
+    eprintln!("{table:#?}");
+}
+
 // Property: the filter `coordinates` finds an addressable event stored at `meta` by its address, as one stored at `full`:
 // the newest version of each asked `d`, never one of another `d` of the same author and kind, and the version with a
 // `["d"]` of no value for an empty `d`; an older version of the address is not in the answer, also when `ids` names it.
@@ -352,7 +454,7 @@ async fn addresses_at_meta() {
         let json = format!(r#"{{"coordinates": [{}]}}"#, list.join(", "));
         let (ids, plan) = walk(&q, &filter(&json)).await;
         let want: Vec<String> = want.iter().map(|i| id_of(*i)).collect();
-        assert_eq!((ids, plan.as_str()), (want, "address"), "{json}");
+        assert_eq!((ids, plan), (want, vec!["address".to_owned()]), "{json}");
     }
     let json = format!(
         r#"{{"ids": ["{}", "{}"], "coordinates": ["30023:{A1}:x"]}}"#,
@@ -840,17 +942,18 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            107,
+            97,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
     // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
-    // the hour and its 12 halves down to one second. A count: the whole range, 1970 to `until`, then its 31 halves down
-    // to one second, none of which fits. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the
-    // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, then the bodies and
-    // their marks, each estimated and read
+    // the hour and its 12 halves down to one second. A count: the whole range, 1970 to `until`, then
+    // its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule never does, and 21 to the
+    // last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
+    // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
+    // the range of `by_time`, its batch, then the bodies and their marks, each estimated and read
     let mut expected = vec!["query by_time estimate"; 1 + 13 + 1 + 31];
-    expected.extend(["query events_key estimate"; 1 + 13 + 1 + 31]);
+    expected.extend(["query events_key estimate"; 1 + 13 + 1 + 21]);
     expected.extend(["query address estimate"; 4]);
     expected.extend([
         "query id_index estimate",

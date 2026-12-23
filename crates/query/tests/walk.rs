@@ -9,8 +9,8 @@ mod common;
 use bigbrotr_query::{Filter, Path, Query, plan};
 use common::fixture::{A2, A3, A4, fixture};
 use common::{
-    A1, ALL, ANSWER, Reads, T0, bodies, budget, database, direct, filter, ids_of, next_of, query,
-    rebuild, rows,
+    A1, ALL, ANSWER, Reads, T0, bodies, budget, by, counted, database, direct, filter, ids_of,
+    next_of, query, rebuild, rows,
 };
 
 /// A row of numbers that looks random and is the same at each run (the multiplier of L'Ecuyer, 1999).
@@ -34,8 +34,8 @@ impl Numbers {
 }
 
 /// A filter of 1 to 5 fields over the values of the fixture, and the same filter as a condition of SQL, written from
-/// NIP-01 and the relay map of the fixture.
-fn any_filter(numbers: &mut Numbers) -> (String, String) {
+/// NIP-01, with the addresses of its relay.
+fn any_filter(numbers: &mut Numbers) -> (String, String, Option<&'static str>) {
     let (mut json, mut sql) = (Vec::new(), vec!["1".to_owned()]);
     let quoted = |values: &[&str], quote: &str| {
         let of = values.iter().map(|v| format!("{quote}{v}{quote}"));
@@ -44,7 +44,8 @@ fn any_filter(numbers: &mut Numbers) -> (String, String) {
     if numbers.below(2) == 0 {
         let authors = numbers.some(&[A1, A2, A3, A4]);
         json.push(format!(r#""authors": [{}]"#, quoted(&authors, "\"")));
-        sql.push(format!("lower(hex(pubkey)) IN ({})", quoted(&authors, "'")));
+        let any: Vec<String> = authors.iter().map(|a| by(a)).collect();
+        sql.push(format!("({})", any.join(" OR ")));
     }
     if numbers.below(2) == 0 {
         let kinds = numbers.some(&["1", "7", "0", "30023", "9999"]);
@@ -65,16 +66,14 @@ fn any_filter(numbers: &mut Numbers) -> (String, String) {
             ));
         }
     }
-    let relays = [
-        ("wss://r1.example.com", "1, 3"),
-        ("wss://r2.example.com", "2"),
-    ];
+    let mut relay = None;
     if numbers.below(3) == 0 {
-        let (url, ids) = relays[numbers.below(2)];
+        let (url, ids) = [
+            ("wss://r1.example.com", "1, 3"),
+            ("wss://r2.example.com", "2"),
+        ][numbers.below(2)];
         json.push(format!(r#""relay": "{url}""#));
-        sql.push(format!(
-            "id IN (SELECT id FROM sightings WHERE relay IN ({ids}))"
-        ));
+        relay = Some(ids);
     }
     if numbers.below(3) == 0 {
         let since = T0 + u64::try_from(numbers.below(12)).unwrap();
@@ -86,7 +85,7 @@ fn any_filter(numbers: &mut Numbers) -> (String, String) {
         json.push(format!(r#""until": {until}"#));
         sql.push(format!("created_at <= {until}"));
     }
-    (json.join(", "), sql.join(" AND "))
+    (json.join(", "), sql.join(" AND "), relay)
 }
 
 /// The ids of every page of `f` by `path`.
@@ -120,8 +119,10 @@ async fn same_events_by_every_path() {
     let mut found = 0;
     let mut several = 0;
     for _ in 0..60 {
-        let (json, sql) = any_filter(&mut numbers);
-        let expected = direct(&db, &sql).await;
+        let (json, sql, relay) = any_filter(&mut numbers);
+        let seen =
+            relay.map(|r| format!(" AND id IN (SELECT id FROM sightings WHERE relay IN ({r}))"));
+        let expected = direct(&db, &format!("{sql}{}", seen.unwrap_or_default())).await;
         let limit = [3, 500][numbers.below(2)];
         let comma = if json.is_empty() { "" } else { ", " };
         let f = filter(&format!(r#"{{{json}{comma}"limit": {limit}}}"#));
@@ -132,8 +133,12 @@ async fn same_events_by_every_path() {
             let ids = walked(&q, &f, &path).await;
             assert_eq!(ids, expected, "{path}, {json}");
             let count = q.count_by(&f, None, Some(path.clone()), ANSWER).await;
-            let n = u64::try_from(expected.len()).unwrap();
-            assert_eq!(count.unwrap().count, Some(n), "{path}, {json}");
+            let count = count.unwrap();
+            assert_eq!(
+                count.count,
+                counted(&db, &sql, relay, count.basis).await,
+                "{path}, {json}"
+            );
         }
     }
     assert!(
