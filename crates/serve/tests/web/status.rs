@@ -77,8 +77,12 @@ async fn status_clickhouse_down() {
         assert!(text.contains(role.as_str()), "{role}: {text}");
     }
     assert_eq!(doc["roles"].as_object().unwrap().len(), 3, "{doc}");
-    let at = web::fmt::instant(at_ms, web::fmt::To::Second);
-    assert!(page.text().contains(at.as_str()), "{at}: {}", page.text());
+    // the document holds the age of a row in whole seconds
+    let shown = |ms| {
+        let at = web::fmt::instant(ms, web::fmt::To::Second);
+        page.text().contains(at.as_str())
+    };
+    assert!(shown(at_ms) || shown(at_ms + 1_000), "{}", page.text());
 }
 
 // Property: the page is of the operator alone, the script asks for nothing but the page itself, and the one parameter

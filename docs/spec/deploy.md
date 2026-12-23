@@ -219,6 +219,7 @@ services:
     mem_limit: ${BIGBROTR_MEM_SERVE:?run bigbrotr config env}
     secrets: [ch_reader, ch_reader_public, pg_bigbrotr, serve_tokens, serve_cookie_key]
     environment: {<<: *bbenv, BIGBROTR_LISTEN: "0.0.0.0:7070", BIGBROTR_TOKENS_FILE: /run/secrets/serve_tokens,
+                  BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}",   # no identity key: empty
                   BIGBROTR_EDGE_SUBNET: "172.31.255.0/28",   # trust rule: security.md#public-mode
                   COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"}   # its start warns of public mode without a proxy
     networks: [default, edge]

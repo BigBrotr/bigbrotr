@@ -641,6 +641,19 @@ fn state_line_of_a_relay() {
     assert_eq!(state(&doc), gone.join("\n"));
 }
 
+/// Property (`meta::provenance_off_not_recorded`): an event of a period without provenance has its text without one
+/// count of relays, and says that they were not recorded. Source of truth: docs/spec/api.md#res-event ("Provenance
+/// `off`"), docs/spec/web.md#states.
+#[test]
+fn provenance_off_not_recorded() {
+    let (mut doc, page) = attic_event();
+    doc.provenance = bigbrotr_core::doc::Provenance::Off;
+    (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
+    let text = event(&doc, &page, &TTY);
+    let (_, after) = text.split_once("client nostrudel").unwrap();
+    assert_eq!(after.trim(), "provenance not recorded in this period");
+}
+
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
 /// presence at 2027-05-14 09:41:12 UTC over 100 collected relays, the author's write relays, and the page of the
 /// five relays that served or announced it. `references` is `null`, as before v0.4.

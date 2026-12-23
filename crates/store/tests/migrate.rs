@@ -1551,7 +1551,7 @@ async fn pre_backup_required() {
 
     // b. Record rows and no backup with the tag: refused, also with the hostile neighbours of one.
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1635,7 +1635,7 @@ async fn restored_installation_needs_no_pre_backup() {
         })
     };
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1742,7 +1742,7 @@ async fn pre_backup_suffix() {
         )
     };
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1955,7 +1955,7 @@ async fn heavy_waits_for_confirm() {
     for i in 0..3 {
         db.clickhouse()
             .query(
-                "INSERT INTO config_log VALUES (now64(3), repeat(toString(?), 32), 'all', '{}', 0)",
+                "INSERT INTO config_log VALUES (now64(3), repeat(toString(?), 32), 'all', '{}', 0, [])",
             )
             .bind(i)
             .execute()
@@ -2157,7 +2157,7 @@ async fn heavy_on_new_installation() {
     assert_eq!(state(&again), only("done"));
 
     let filled = TempDb::new().await;
-    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)";
+    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])";
     filled.clickhouse().query(row).execute().await.unwrap();
     for _ in 0..2 {
         assert_eq!(state(&run(&filled, None, false).await), only("waiting"));

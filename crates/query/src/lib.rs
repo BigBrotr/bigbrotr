@@ -11,6 +11,8 @@ mod doors;
 mod error;
 pub mod filter;
 mod installation;
+pub mod meta;
+pub mod missing;
 pub mod plan;
 mod presence;
 mod provenance;
@@ -48,7 +50,7 @@ pub use cursor::Cursor;
 pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
-pub use installation::{About, Installation};
+pub use installation::{Frame, Installation};
 pub use plan::Plan;
 
 use filter::invalid;

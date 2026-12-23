@@ -9,7 +9,8 @@ use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use bigbrotr_query::{Budget, Installation, Query};
+use bigbrotr_core::doc::CallerLimits;
+use bigbrotr_query::{Budget, Installation, Query, meta};
 
 use super::problem::Problem;
 use crate::access::{Access, Holder};
@@ -28,6 +29,8 @@ pub struct App {
     anonymous: Option<Arc<Query>>,
     /// What the operator resources read, also with ClickHouse down.
     pub installation: Installation,
+    /// The budget of one request with a token.
+    pub token_budget: Budget,
 }
 
 impl App {
@@ -39,6 +42,7 @@ impl App {
             ops: Arc::new(operator),
             anonymous: None,
             installation,
+            token_budget: Budget::OPERATOR,
         }
     }
 
@@ -71,12 +75,14 @@ impl App {
                     holder: Some(holder),
                     query: Arc::clone(if ops { &self.ops } else { &self.read }),
                     reader: Reader::Token { public, ops },
+                    budget: self.token_budget,
                 }
             }
             (None, Some(query)) => Caller {
                 holder: None,
                 query: Arc::clone(query),
                 reader: Reader::Visitor,
+                budget: Budget::ANONYMOUS,
             },
             (None, None) if web::is_open(path) => return Ok(None),
             (None, None) => return Err(Problem::token_required()),
@@ -102,6 +108,7 @@ pub struct Caller {
     holder: Option<Holder>,
     query: Arc<Query>,
     reader: Reader,
+    budget: Budget,
 }
 
 impl Caller {
@@ -112,11 +119,12 @@ impl Caller {
 
     /// The budget of one request of this caller (docs/spec/api.md#budget).
     pub fn budget(&self) -> Budget {
-        if self.has_token() {
-            Budget::OPERATOR
-        } else {
-            Budget::ANONYMOUS
-        }
+        self.budget
+    }
+
+    /// The limits that the documents of this caller name; a token has no limit of requests at once.
+    pub fn limits(&self) -> CallerLimits {
+        meta::limits(self.budget(), None, None)
     }
 
     /// The reader of a page for this caller.

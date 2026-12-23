@@ -74,7 +74,12 @@ pub use event::{
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use hidden::NamesRelays;
-pub use meta::{Nip85Surface, RankSurface};
+pub use meta::{
+    BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
+    CollectionScope, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface, PageLimits,
+    Quota, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
+    StatisticsState, Surfaces,
+};
 pub use page::{Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
@@ -146,6 +151,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "status",
         major: 1,
         schema: || schemars::schema_for!(StatusDoc),
+    },
+    Document {
+        name: "meta",
+        major: 1,
+        schema: schema_of::<MetaDoc>,
     },
     Document {
         name: "event",

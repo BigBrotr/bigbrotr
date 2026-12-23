@@ -22,15 +22,15 @@ use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
-    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
-    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
-    keys, params_slot,
+    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MetaDoc,
+    MonthRelayCounts, MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc,
+    NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts,
+    ProblemDoc, ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc,
+    RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication,
+    ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
+    WriteRelays, ZapsDoc, keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -129,6 +129,7 @@ fn round_trip(name: &str, text: &str) -> Result<String, serde_json::Error> {
 fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::Error> {
     match name {
         "status" => through::<StatusDoc>(text, pretty),
+        "meta" => through::<MetaDoc>(text, pretty),
         "event" => through::<EventDoc>(text, pretty),
         "event_relays" => through::<EventRelaysDoc>(text, pretty),
         "relays" => through::<RelaysDoc>(text, pretty),
@@ -4975,6 +4976,12 @@ fn rank_state_words() {
     assert!(!schema_errors("author", &doc).is_empty());
     let back = round_trip("author", &golden("author")).unwrap();
     assert!(!back.contains("rank_state"), "{back}");
+
+    for (word, reads) in [("no_seeds", true), ("no seeds", false)] {
+        let (doc, back) = golden_with("meta", |d| d["surfaces"]["rank"] = json!(word));
+        assert_eq!(back.is_ok(), reads, "{word}");
+        assert_eq!(schema_errors("meta", &doc).is_empty(), reads, "{word}");
+    }
 
     // The last run in the status document says the same word.
     let run = json!({ "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false, "in_force": 412,

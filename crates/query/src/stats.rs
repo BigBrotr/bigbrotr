@@ -21,3 +21,18 @@ pub use events::{EventsAsk, events};
 pub use overlap::{OverlapAsk, overlap};
 pub use relay::{RelayAsk, relay};
 pub use replication::{ReplicationAsk, replication};
+
+/// The tables that the job of a day fills for these questions: with one of them behind, the statistics of the last day
+/// are not complete.
+pub(crate) fn daily_tables() -> Vec<&'static str> {
+    let of = [
+        &authors::TABLES,
+        &deletions::TABLES,
+        &events::TABLES,
+        &relay::TABLES,
+        &replication::SEEN,
+    ];
+    let tables = of.iter().flat_map(|t| t.needed.iter().chain(t.daily));
+    let tables: std::collections::BTreeSet<&str> = tables.copied().collect();
+    tables.into_iter().collect()
+}

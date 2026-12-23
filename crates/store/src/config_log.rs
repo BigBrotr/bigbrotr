@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::policy::{KindClass, Kinds, Selector};
+use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -25,6 +26,7 @@ pub struct ConfigStart {
     pub levels: Value,
     /// The oldest `created_at` that history asks for; 0: all, `u64::MAX`: none.
     pub since: u64,
+    pub networks: Vec<Network>,
 }
 
 /// What history asks for with one configuration.
@@ -46,6 +48,7 @@ struct Row {
     provenance: i8,
     levels: String,
     since: u64,
+    networks: Vec<&'static str>,
 }
 
 impl Store {
@@ -63,6 +66,7 @@ impl Store {
             },
             levels: start.levels.to_string(),
             since: start.since,
+            networks: start.networks.iter().map(|n| n.as_str()).collect(),
         };
         let mut insert = self
             .clickhouse()

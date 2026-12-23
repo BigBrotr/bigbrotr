@@ -9,6 +9,8 @@ mod backup;
 mod common;
 #[path = "read/event.rs"]
 mod event;
+#[path = "read/meta.rs"]
+mod meta;
 #[path = "read/pages.rs"]
 mod pages;
 #[path = "read/query.rs"]

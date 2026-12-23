@@ -3,16 +3,17 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::{Source, StatusDoc};
+use bigbrotr_core::doc::{AccessMode, Software, Source, StatusDoc};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemorySplit, Threshold, TrafficPlan,
 };
+use bigbrotr_query::meta::About;
 use bigbrotr_query::status::{Limits, ScreenLine};
-use bigbrotr_query::{About, Collect, Installation, Query, Relays};
+use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Pages, Routes};
 use bigbrotr_serve::tokens;
@@ -57,7 +58,9 @@ pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
 pub(crate) async fn private(db: &TempDb) -> Arc<App> {
     let operator = query(db, db.store_as("bigbrotr").await).await;
     let installation = installation(&db.postgres_url(), NAME).await;
-    Arc::new(App::private(access(), operator, installation))
+    let mut app = App::private(access(), operator, installation);
+    app.token_budget = ANSWER;
+    Arc::new(app)
 }
 
 /// A serve in `public` mode, which reads through `operator` and `anonymous`.
@@ -66,7 +69,9 @@ pub(crate) async fn open_to_all(db: &TempDb, operator: Store, anonymous: Store) 
     let operator = Box::pin(query(db, operator)).await;
     let anonymous = Box::pin(query(db, anonymous)).await;
     let installation = Box::pin(installation(&db.postgres_url(), NAME)).await;
-    Arc::new(App::public(access(), operator, anonymous, installation))
+    let mut app = App::public(access(), operator, anonymous, installation);
+    app.token_budget = ANSWER;
+    Arc::new(app)
 }
 
 /// The query core over `store`, as serve opens it.
@@ -101,16 +106,28 @@ pub(crate) async fn installation(url: &str, name: Option<&str>) -> Installation 
         rules: &[],
     };
     let coordination = Coordination::connect(url).await.unwrap();
-    Installation::new(
-        coordination,
-        About {
-            limits,
-            loaded: loaded(),
-            name: name.map(str::to_owned),
-            config_hash: CONFIG_HASH.to_owned(),
-            screen,
+    let frame = Frame {
+        name: name.map(str::to_owned),
+        config_hash: CONFIG_HASH.to_owned(),
+        screen,
+    };
+    Installation::new(coordination, limits, loaded(), about(), frame)
+}
+
+/// The build and the file of a private serve with both surfaces.
+fn about() -> About {
+    About {
+        software: Software {
+            version: "0.6.0".to_owned(),
+            commit: None,
         },
-    )
+        access_mode: AccessMode::Private,
+        contact: Some("mailto:ops@example.org".to_owned()),
+        api: true,
+        web: true,
+        geo: false,
+        nip66: false,
+    }
 }
 
 /// Two lines in the place of the first screen of `bigbrotr status`, whose words are of the binary and tested there.
@@ -231,6 +248,14 @@ pub(crate) async fn with_proxy(db: &TempDb) -> (SocketAddr, JoinSet<()>) {
     });
     (proxy, clickhouse)
 }
+
+/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
+/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
+/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
+pub(crate) const ANSWER: Budget = Budget {
+    max_time: Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
 
 /// Serves `api` and `web` until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {

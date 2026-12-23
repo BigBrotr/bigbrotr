@@ -8,12 +8,13 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{EventId, Method, PubKey};
+use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
     self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
 };
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter,
-    Scope, SessionFilter, Sort,
+    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
+    SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::pg::rows::governor;
@@ -22,10 +23,10 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use crate::common::{app, as_ops, get, open_to_all, private, query, send, start, tick, with_proxy};
+use crate::common::{
+    ANSWER, app, as_ops, get, open_to_all, private, query, send, start, tick, with_proxy,
+};
 use crate::world::{AUTHOR, id, world};
-
-const BUDGET: Budget = Budget::OPERATOR;
 
 fn relay(n: u32) -> RelayUrl {
     canonical(&format!("wss://r{n}.example")).unwrap()
@@ -68,25 +69,26 @@ async fn same<T: Serialize>(
 #[tokio::test]
 async fn data_routes_equal_query() {
     let db = world().await;
-    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let app = app(&db).await;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
     let q = &query(&db, db.store_as(&db.reader().await).await).await;
     let one = Input::Hex(event_id(1));
 
-    let doc = q.event(&one, None, BUDGET).await;
+    let doc = q.event(&one, None, ANSWER).await;
     same(addr, &format!("/v1/events/{}", id(1)), doc, &id(1)).await;
     let doc = q
-        .event(&one, Some(1_796_774_400_000 + 7_200_000), BUDGET)
+        .event(&one, Some(1_796_774_400_000 + 7_200_000), ANSWER)
         .await;
     let target = format!("/v1/events/{}?at=2026-12-09T02:00:00Z", id(1));
     same(addr, &target, doc, "\"at_ms\":1796781600000").await;
     let article = format!("30023:{AUTHOR}:a,b");
     let named = bigbrotr_core::nip19::decode(&article).unwrap();
-    let doc = q.event(&named, None, BUDGET).await;
+    let doc = q.event(&named, None, ANSWER).await;
     same(addr, &format!("/v1/events/{article}"), doc, &id(40)).await;
 
     let all = EventRelayFilter::Words(vec![PresenceWord::Unknown, PresenceWord::Served]);
     let doc = q
-        .event_relays(&event_id(1), None, &all, 1, None, BUDGET)
+        .event_relays(&event_id(1), None, &all, 1, None, ANSWER)
         .await;
     let next = doc.as_ref().unwrap().next.clone().unwrap();
     let list = format!("/v1/events/{}/relays?presence=served,unknown", id(1));
@@ -98,19 +100,19 @@ async fn data_routes_equal_query() {
     )
     .await;
     let doc = q
-        .event_relays(&event_id(1), None, &all, 5, Some(&next), BUDGET)
+        .event_relays(&event_id(1), None, &all, 5, Some(&next), ANSWER)
         .await;
     let target = format!("{list}&limit=5&cursor={next}");
     same(addr, &target, doc, "wss://r2.example").await;
     let two = EventRelayFilter::Relay(relay(2));
     let doc = q
-        .event_relays(&event_id(1), None, &two, 100, None, BUDGET)
+        .event_relays(&event_id(1), None, &two, 100, None, ANSWER)
         .await;
     let target = format!("/v1/events/{}/relays?relay=wss://r2.example", id(1));
     same(addr, &target, doc, "wss://r2.example").await;
 
     let filter = Filter::parse(br##"{"#t":["a,b"],"kinds":[1],"limit":2}"##, 0).unwrap();
-    let doc = q.events(&filter, None, BUDGET).await;
+    let doc = q.events(&filter, None, ANSWER).await;
     same(
         addr,
         "/v1/events?%23t=a,b&kinds=1&limit=2",
@@ -118,7 +120,7 @@ async fn data_routes_equal_query() {
         "\"next\":\"",
     )
     .await;
-    let doc = q.count(&filter, BUDGET).await;
+    let doc = q.count(&filter, ANSWER).await;
     same(
         addr,
         "/v1/events/count?%23t=a,b&kinds=1",
@@ -127,8 +129,12 @@ async fn data_routes_equal_query() {
     )
     .await;
 
+    let limits = meta::limits(ANSWER, None, None);
+    let doc = q.meta(&app.installation.about, limits, ANSWER).await;
+    same(addr, "/v1/meta", doc, "\"first_insert_day\":\"2026-12-09\"").await;
+
     let author = PubKey(hex::decode(AUTHOR).unwrap().try_into().unwrap());
-    let doc = q.author(&author, BUDGET).await;
+    let doc = q.author(&author, ANSWER).await;
     same(addr, &format!("/v1/authors/{AUTHOR}"), doc, "30023").await;
 
     let f = CoverageFilter {
@@ -138,11 +144,11 @@ async fn data_routes_equal_query() {
         until: Some(1_796_083_199),
         ..CoverageFilter::default()
     };
-    let doc = q.coverage(By::Relay, &f, 100, None, BUDGET).await;
+    let doc = q.coverage(By::Relay, &f, 100, None, ANSWER).await;
     let target = "/v1/coverage?relay=wss://r1.example&method=req&month=2026-11";
     same(addr, target, doc, "\"covered_share\":1.0").await;
     let f = CoverageFilter::default();
-    let doc = q.coverage(By::Month, &f, 1, None, BUDGET).await;
+    let doc = q.coverage(By::Month, &f, 1, None, ANSWER).await;
     same(
         addr,
         "/v1/coverage?by=month&limit=1",
@@ -170,11 +176,11 @@ async fn stats_routes_equal_query() {
         period: Some(bigbrotr_core::doc::Period::Month),
         as_of: Some(20_796),
     };
-    let doc = stats::events(q, &ask, page, BUDGET).await;
+    let doc = stats::events(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/events?month=2026-11&kinds=1&period=month&as_of=2026-12-09";
     same(addr, target, doc, "\"events\":10").await;
     let first = Paging { limit: 1, ..page };
-    let doc = stats::events(q, &EventsAsk::default(), first, BUDGET).await;
+    let doc = stats::events(q, &EventsAsk::default(), first, ANSWER).await;
     let next = doc.as_ref().unwrap().page.next.clone().unwrap();
     same(
         addr,
@@ -187,7 +193,7 @@ async fn stats_routes_equal_query() {
         limit: 1,
         after: Some(&next),
     };
-    let doc = stats::events(q, &EventsAsk::default(), second, BUDGET).await;
+    let doc = stats::events(q, &EventsAsk::default(), second, ANSWER).await;
     let target = format!("/v1/stats/events?limit=1&cursor={next}");
     same(addr, &target, doc, "\"kind\":5").await;
 
@@ -195,7 +201,7 @@ async fn stats_routes_equal_query() {
         range: month,
         ..ReplicationAsk::default()
     };
-    let doc = stats::replication(q, &ask, page, BUDGET).await;
+    let doc = stats::replication(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/replication?since=2026-11&until=2026-11";
     same(addr, target, doc, "\"events\":10").await;
     let ask = ReplicationAsk {
@@ -204,7 +210,7 @@ async fn stats_routes_equal_query() {
         count_by: CountBy::ContentGroups,
         as_of: None,
     };
-    let doc = stats::replication(q, &ask, page, BUDGET).await;
+    let doc = stats::replication(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/replication?month=2026-11&kinds=5,1&count_by=content_groups";
     same(addr, target, doc, "\"events\":7").await;
 
@@ -213,11 +219,11 @@ async fn stats_routes_equal_query() {
         period: Some(bigbrotr_core::doc::Period::Month),
         as_of: None,
     };
-    let doc = stats::authors(q, &ask, page, BUDGET).await;
+    let doc = stats::authors(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/authors?month=2026-11&period=month";
     same(addr, target, doc, "\"authors\":5").await;
 
-    let doc = stats::deletions(q, &DeletionsAsk::default(), page, BUDGET).await;
+    let doc = stats::deletions(q, &DeletionsAsk::default(), page, ANSWER).await;
     same(addr, "/v1/stats/deletions", doc, "\"month\":\"2026-11\"").await;
 
     let ask = OverlapAsk {
@@ -227,7 +233,7 @@ async fn stats_routes_equal_query() {
         group_min_shared: 2,
         ..OverlapAsk::default()
     };
-    let doc = stats::overlap(q, &ask, page, BUDGET).await;
+    let doc = stats::overlap(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/overlap?month=2026-11&relay_a=wss://r1.example&relay_b=wss://r2.example\
                   &group_containment=0.3&group_min_shared=2";
     same(addr, target, doc, "\"shared\":3").await;
@@ -237,7 +243,7 @@ async fn stats_routes_equal_query() {
         range: month,
         as_of: None,
     };
-    let doc = stats::relay(q, &ask, BUDGET).await;
+    let doc = stats::relay(q, &ask, ANSWER).await;
     let target = "/v1/stats/relays/wss/r1.example?month=2026-11";
     same(addr, target, doc, "wss://r1.example").await;
 }
@@ -257,16 +263,16 @@ async fn relay_routes_equal_query() {
         sort: Sort::Url,
         ..RelayFilter::default()
     };
-    let doc = q.relays(&f, 4, None, BUDGET).await;
+    let doc = q.relays(&f, 4, None, ANSWER).await;
     let next = doc.as_ref().unwrap().next.clone().unwrap();
     let list = "/v1/relays?scope=known&state=active,dormant&q=r1&sort=url";
     same(addr, &format!("{list}&limit=4"), doc, "\"matching\":11").await;
-    let doc = q.relays(&f, 4, Some(&next), BUDGET).await;
+    let doc = q.relays(&f, 4, Some(&next), ANSWER).await;
     let target = format!("{list}&limit=4&cursor={next}");
     same(addr, &target, doc, "wss://r14.example").await;
 
     for n in 1..=20 {
-        let doc = q.relay(&relay(n), BUDGET).await;
+        let doc = q.relay(&relay(n), ANSWER).await;
         let target = format!("/v1/relays/wss/r{n}.example");
         same(addr, &target, doc, &format!("wss://r{n}.example")).await;
     }
@@ -276,7 +282,7 @@ async fn relay_routes_equal_query() {
         since: Some(Time::At(1_796_774_400_000)),
         until: Some(Time::At(1_796_860_799_999)),
     };
-    let doc = q.checks(&relay(1), &f, 100, None, BUDGET).await;
+    let doc = q.checks(&relay(1), &f, 100, None, ANSWER).await;
     let checks = "/v1/relays/wss/r1.example/-/checks";
     let target = format!("{checks}?type=read&since=2026-12-09&until=2026-12-09");
     same(addr, &target, doc, "\"events\":5").await;
@@ -284,7 +290,7 @@ async fn relay_routes_equal_query() {
         method: Some(Method::Req),
         ..SessionFilter::default()
     };
-    let doc = q.sessions(&relay(2), &f, 1, None, BUDGET).await;
+    let doc = q.sessions(&relay(2), &f, 1, None, ANSWER).await;
     let target = "/v1/relays/wss/r2.example/-/sessions?method=req&limit=1";
     same(addr, target, doc, "\"method\":\"req\"").await;
 }
@@ -414,8 +420,8 @@ async fn no_caller_no_answer() {
 }
 
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers
-// `200` with its verdict and the running role, from the rows of PostgreSQL, and `/v1/config` its document; a data route
-// answers `503 store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role: `query::status_without_clickhouse`).
+// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document and `/v1/meta` all
+// but its parts of the record, which are null; a data route answers `503 store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role: `query::status_without_clickhouse`).
 #[tokio::test]
 async fn status_without_clickhouse() {
     let db = TempDb::new().await;
@@ -439,6 +445,11 @@ async fn status_without_clickhouse() {
     assert_eq!(status["format"], "bigbrotr.status/1");
     assert_eq!(status["verdict"]["state"], "ok", "{status}");
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
+    let meta = get(addr, "/v1/meta").await.ok();
+    assert_eq!(meta["collection"]["roles"], json!(["collect"]));
+    for part in ["collect", "record", "imports", "statistics"] {
+        assert_eq!(meta[part], serde_json::Value::Null, "{part}: {meta}");
+    }
     let doc = Ok(app.installation.config());
     same(addr, "/v1/config", doc, "\"collect.since\"").await;
 }

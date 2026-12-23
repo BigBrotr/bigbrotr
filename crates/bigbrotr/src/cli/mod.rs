@@ -130,6 +130,8 @@ pub(crate) enum Command {
     },
     /// The verdict and what each role is doing now
     Status(StatusArgs),
+    /// What this installation is and has: its name, its version, its configuration, the span of its record
+    Meta,
     /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
     Health {
         /// The role to check

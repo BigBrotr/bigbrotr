@@ -8,13 +8,12 @@ use bigbrotr_store::coordination::Coordination;
 use tokio::sync::Mutex;
 
 use crate::config::{ConfigDoc, Loaded};
+use crate::meta::About;
 use crate::status::{Limits, ScreenLine};
 use crate::{Query, ReadError};
 
-/// What a serve knows of its installation from its start.
-pub struct About {
-    pub limits: Limits,
-    pub loaded: Loaded,
+/// What every page says of the installation around its own document.
+pub struct Frame {
     /// `[identity] name`.
     pub name: Option<String>,
     /// The hash of what this serve loaded (docs/spec/config.md#reload).
@@ -26,38 +25,51 @@ pub struct About {
 /// A `Query` needs both engines at its start, so this holds none.
 pub struct Installation {
     coordination: Mutex<Coordination>,
-    about: About,
+    limits: Limits,
+    loaded: Loaded,
+    /// What `Query::meta` takes of the file and the build.
+    pub about: About,
+    frame: Frame,
 }
 
 impl Installation {
-    pub fn new(coordination: Coordination, about: About) -> Installation {
+    pub fn new(
+        coordination: Coordination,
+        limits: Limits,
+        loaded: Loaded,
+        about: About,
+        frame: Frame,
+    ) -> Installation {
         Installation {
             coordination: Mutex::new(coordination),
+            limits,
+            loaded,
             about,
+            frame,
         }
     }
 
     pub fn name(&self) -> Option<&str> {
-        self.about.name.as_deref()
+        self.frame.name.as_deref()
     }
 
     pub fn config_hash(&self) -> &str {
-        &self.about.config_hash
+        &self.frame.config_hash
     }
 
     /// The lines of `bigbrotr status` for `doc`.
     pub fn screen(&self, doc: &StatusDoc) -> Vec<ScreenLine> {
-        (self.about.screen)(doc)
+        (self.frame.screen)(doc)
     }
 
     /// `bigbrotr.status/1` of now.
     pub async fn status(&self) -> Result<StatusDoc, ReadError> {
         let mut coordination = self.coordination.lock().await;
-        Query::status(&mut coordination, &self.about.limits, SystemTime::now()).await
+        Query::status(&mut coordination, &self.limits, SystemTime::now()).await
     }
 
     /// `bigbrotr.config/1`.
     pub fn config(&self) -> ConfigDoc {
-        Query::config(&self.about.loaded, SystemTime::now())
+        Query::config(&self.loaded, SystemTime::now())
     }
 }

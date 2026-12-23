@@ -1,6 +1,7 @@
 use askama::Template;
 use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
+use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{Asked, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
@@ -128,7 +129,14 @@ fn blocks(written: &Written, reader: Reader) -> Html {
         name,
         content: fmt::visible(&written.content),
         source: source.into(),
-        missing: state::block(&url, bigbrotr_core::doc::MissingWord::NotRecorded),
+        missing: state::block(
+            &url,
+            bigbrotr_core::doc::MissingWord::NotRecorded,
+            &Reason {
+                text: url.clone(),
+                fix: Some(missing::START_CENSUS),
+            },
+        ),
         value: state::unknown(&url),
         chart,
     };
