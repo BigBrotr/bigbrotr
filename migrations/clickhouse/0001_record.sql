@@ -2100,7 +2100,7 @@ CREATE OR REPLACE VIEW bb.coverage (
   t_from   UInt64         COMMENT 'Start of a covered created_at window, included, Unix seconds.',
   t_to     UInt64         COMMENT 'End of the window, excluded.',
   sessions UInt64         COMMENT 'Closed sessions whose written windows make up the window.',
-  as_of    Nullable(Date) COMMENT 'The insert day of the newest session in the windows of the relay, UTC.'
+  as_of    Nullable(Date) COMMENT 'The last UTC day that the windows of the relay were computed for: they hold the sessions that ended up to it.'
 ) AS
 WITH
   target AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
