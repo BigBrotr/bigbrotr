@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -71,7 +72,7 @@ pub struct Cut {
     pub base_sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filter {
     pub kinds: Option<Vec<u16>>,
     pub since: Option<u64>,
@@ -663,6 +664,23 @@ pub(super) fn extension(form: Form) -> &'static str {
     match form {
         Form::Parquet => "parquet",
         Form::Jsonl => "jsonl.zst",
+    }
+}
+
+/// SHA-256 and the length of a file. It gives way between two parts, so Ctrl-C stops the read of a large file.
+pub(super) async fn sha256(path: &Path) -> io::Result<(String, u64)> {
+    let mut file = File::open(path)?;
+    let mut sum = Sha256::new();
+    let mut part = vec![0; 1 << 20];
+    let mut bytes = 0;
+    loop {
+        let n = file.read(&mut part)?;
+        if n == 0 {
+            return Ok((hex::encode(sum.finalize()), bytes));
+        }
+        sum.update(part.get(..n).unwrap_or_default());
+        bytes += u64::try_from(n).unwrap_or(u64::MAX);
+        tokio::task::yield_now().await;
     }
 }
 

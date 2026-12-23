@@ -39,7 +39,7 @@ stage, not one wave). Read `ROADMAP.md`,
 
 Rules: inside `open_issues`; an open question is `blocked` with an "Open before
 claim" section, answered now, not guessed tasks; a wait is `needs-time` or
-`needs-owner`. One complete mechanism per issue, in one lane, with its `Lane:` line. `needs-owner` steps first, also those
+`needs-owner`. One complete mechanism per issue, in one lane, with its `Lane:` line and a line `Feature: <name>` (a name of `tools/subjects.json`: a PR is one large feature). `needs-owner` steps first, also those
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with

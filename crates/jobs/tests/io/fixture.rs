@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
-use bigbrotr_jobs::io::export::{ExportCmd, Run, Said};
+use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -581,6 +581,7 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
         kinds: Vec::new(),
         since: None,
         until: None,
+        month: None,
         relay: None,
         format: Form::Parquet,
         after: None,
@@ -622,6 +623,22 @@ async fn export_run(
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Option<Manifest>, String), Error> {
+    let (done, said) = Box::pin(run_beside(db, cmd, now_ms, at, then)).await?;
+    Ok((manifest(done), said))
+}
+
+/// Runs an export at `NOON`: its result and the text that it said.
+pub(crate) async fn run(db: &TempDb, cmd: ExportCmd) -> Result<(Done, String), Error> {
+    run_beside(db, cmd, NOON, "", async {}).await
+}
+
+async fn run_beside(
+    db: &TempDb,
+    cmd: ExportCmd,
+    now_ms: i64,
+    at: &str,
+    then: impl Future<Output = ()>,
+) -> Result<(Done, String), Error> {
     let mut then = Some(Box::pin(then));
     let mut said = String::new();
     let run = Run {
@@ -635,7 +652,7 @@ async fn export_run(
         commit: "3f9c2ab",
         now_ms,
     };
-    let manifest = cmd
+    let done = cmd
         .run(run, &mut |line| {
             said.push_str(&line.to_string());
             if matches!(line, Said::Table { name, .. } if name == at)
@@ -645,7 +662,15 @@ async fn export_run(
             }
         })
         .await?;
-    Ok((manifest, said))
+    Ok((done, said))
+}
+
+/// The manifest that an export gives; `None` for a plan.
+pub(crate) fn manifest(done: Done) -> Option<Manifest> {
+    match done {
+        Done::Folder(doc) => Some(doc.manifest),
+        Done::Plan(_) => None,
+    }
 }
 
 /// The files below a folder with `/`, sorted.

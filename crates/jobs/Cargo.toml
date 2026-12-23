@@ -13,20 +13,22 @@ publish.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-store.workspace = true
 clap.workspace = true
-# The query that `Store::job_query` opens and the row traits of a read; never a client of its own
-# (docs/spec/code.md#dependency-rules, rule 7).
+# The statements that `Store::job_query` and `Store::job_insert` open, and the row traits of a read; never a client of
+# its own (docs/spec/code.md#dependency-rules, rule 7).
 clickhouse.workspace = true
 # The ids of a part of one second, as parameters; the manifest of an export folder, and the SHA-256 of each file of it.
 hex.workspace = true
+# The JSON Schema of the documents of `import` and `export`.
+schemars.workspace = true
 serde.workspace = true
 # The values of the named parameters of a statement, and its inline rows.
 serde_json.workspace = true
 sha2.workspace = true
 # The wait for the go-ahead of the governor, and the connection of a job session.
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 # The session that holds the job locks (docs/spec/data.md#postgresql, "Job lock").
 tokio-postgres.workspace = true
-# The JSON lines of an export.
+# The JSON lines of an export and of a dump.
 zstd.workspace = true
 
 [dev-dependencies]

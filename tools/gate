@@ -260,8 +260,9 @@ prune() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 51112959930. Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
-# hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s.
+# slowest test. Here: the mean of the runs 51280840357, 51278156080 and 51273806494 (2026-12-23). Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
+# hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
+# on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
 # Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
@@ -270,67 +271,81 @@ prune() {
 # minutes. The check of a pull request (.github/workflows/pr-tests.yml) cuts by test all the same: it runs only the
 # crates of its diff, which these shares cannot choose, in at most 2 jobs.
 WEIGHTS='
---test ops 1268
---test collect 966
---bin bigbrotr 914
---test schema 765
---test loadtest 281
---test chain_1 269
---test cycle 256
---test chain_4 243
---test lookup 226
---test generate 222
---test deploy 208
---test bandwidth 169
---test chain_2 166
---test collect_lock 166
---test live_pause 135
---lib 126
---test pg 113
---test chain_3 113
---test dedupe_memory 93
---test neg 75
---test migrate 73
---test census 64
---test coverage 62
---test catch_all 60
---test governor 56
---test census_epoch 51
---test registry 48
---test logs 47
---test dedupe 46
---test cli 43
---test walk 42
---test plan 35
---test checks 31
---test testkit 27
---test sql 20
---test url 20
---test coordination 19
---test live 19
---test census_doors 17
---test config 17
---test status 16
---test rank 15
---test user_agent 14
---test differential 13
---test store 13
---test validate 13
---test canon 13
---test actor 12
---test recipes 11
---test probe 8
---test verify 8
---test run 7
---test read 7
---test fetch 7
---test disk 7
---test limit 7
---test rebuild 6
---test endpoints 5
---test replay 5
---test metrics 5
---test census_reads 5
+--bin bigbrotr 2352
+--test ops 2010
+--test stats 1905
+--test collect 863
+--test io 856
+--test deploy 560
+--test lookup 463
+--test arrival 460
+--test life 422
+--test schema 409
+--test slices 309
+--test chain_3 281
+--test loadtest 240
+--test generate 231
+--test chain_1 203
+--test chain_2 198
+--test chain_4 190
+--test rebuild 151
+--test read 139
+--test census_epoch 128
+--test collect_lock 119
+--test cycle 106
+--test plan 104
+--test checks 103
+--test migrate 98
+--lib 89
+--test testkit 87
+--test census 87
+--test governor 87
+--test dedupe_memory 81
+--test pg 80
+--test cli 73
+--test sql 71
+--test validate 68
+--test catch_all 67
+--test dedupe 66
+--test registry 62
+--test coverage 51
+--test live_pause 50
+--test walk 49
+--test page 45
+--test canon 42
+--test incomplete 42
+--test status 41
+--test logs 39
+--test query 38
+--test recipes 37
+--test values 37
+--test rank 34
+--test bandwidth 33
+--test verify 33
+--test census_doors 25
+--test differential 24
+--test replay 21
+--test config 20
+--test store 19
+--test neg 19
+--test window 18
+--test alerts 17
+--test http 17
+--test live 17
+--test coordination 14
+--test census_reads 13
+--test user_agent 13
+--test url 13
+--test disk 12
+--test limit 10
+--test web 10
+--test probe 9
+--test actor 9
+--test metrics 8
+--test run 8
+--test endpoints 7
+--test addr 5
+--test retry 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |

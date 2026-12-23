@@ -514,6 +514,7 @@ async fn a_table_that_waits_holds_the_export() {
             kinds: Vec::new(),
             since: None,
             until: None,
+            month: None,
             relay: None,
             format: Form::Parquet,
             after: None,

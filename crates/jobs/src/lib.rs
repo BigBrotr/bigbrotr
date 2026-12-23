@@ -1,6 +1,8 @@
 //! The jobs (docs/spec/code.md#workspace): `stats` (lane data) and `io` (lane data-io). Each lane adds its tables and
 //! commands in its own module, so the two never meet in this file.
 
+use bigbrotr_core::doc::Document;
+
 pub mod io;
 pub mod stats;
 
@@ -9,6 +11,24 @@ pub mod stats;
 pub enum JobsCmd {
     #[command(flatten)]
     Io(io::IoCmd),
+}
+
+impl JobsCmd {
+    /// The document types of these commands, for `bigbrotr schema json` (docs/spec/cli.md#json-contract).
+    pub fn documents() -> Vec<Document> {
+        vec![
+            Document {
+                name: "export.plan",
+                major: 1,
+                schema: || schemars::schema_for!(io::export::PlanDoc),
+            },
+            Document {
+                name: "import",
+                major: 1,
+                schema: || schemars::schema_for!(io::import::report::Report),
+            },
+        ]
+    }
 }
 
 #[derive(Debug)]
