@@ -69,6 +69,10 @@ pub const SLICE_MS: i64 = 300_000;
 pub const EVIDENCE_WAIT_MS: i64 = 60_000;
 /// How often the loop looks whether the clock was set back.
 const BACK_EVERY: Duration = Duration::from_secs(1);
+/// How long the own events of a round wait beside the checks of the next one for the chain to commit it: an epoch of up
+/// to 10 s and the engine. With a chain that stands still they wait for the next judgement, and the round and its probe
+/// keep their times.
+const COMMIT_WAIT: Duration = Duration::from_secs(30);
 /// The first wait before the last reads of a judged round are made again; each next one doubles, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -120,7 +124,8 @@ async fn set_back(clock: &dyn Clock, started: i64) {
 /// relay is due in each round until one of its checks counts (`Seen::keep`).
 ///
 /// With a publication (`Net::with_publication`), the own events of a judged round are signed beside the checks of the
-/// next one, once the chain has the round; an `unknown` round and one that is not stored give none (`own::Monitor`).
+/// next one, once the chain has the round, or before the next judgement when the chain is late (`COMMIT_WAIT`); an
+/// `unknown` round and one that is not stored give none (`own::Monitor`).
 ///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
 /// nothing is judged from it; a stop never cuts a judgement from its round. A round whose registry, evidence or copies
@@ -174,10 +179,7 @@ pub async fn rounds<R: Resolve + Sync>(
         let of = checks.installation();
         let told = std::mem::take(&mut judged);
         let closed = async {
-            let publish = async {
-                if !stored.await {
-                    return;
-                }
+            let publish = async || {
                 own::expire(store, clock.now_ms()).await;
                 if let (Some(monitor), Some(vantage)) = (&net.monitor, told.as_deref()) {
                     let judged = Judged {
@@ -188,8 +190,15 @@ pub async fn rounds<R: Resolve + Sync>(
                     monitor.round(net, store, clock, of, judged).await;
                 }
             };
-            let (checked, ()) =
-                tokio::join!(checks.round(store, clock, started, finished), publish);
+            let early = async {
+                let stored = tokio::time::timeout(COMMIT_WAIT, stored).await == Ok(true);
+                if stored {
+                    publish().await;
+                }
+                stored
+            };
+            let (checked, published) =
+                tokio::join!(checks.round(store, clock, started, finished), early);
             let delay = checks.installation().probe_delay_ms();
             clock.until(finished.saturating_add(delay)).await;
             let proved = std::mem::replace(&mut sound, false);
@@ -230,6 +239,9 @@ pub async fn rounds<R: Resolve + Sync>(
                 silent.for_each(canary::unknown);
             }
             let mut round = epochs.open().await?;
+            if !published {
+                publish().await;
+            }
             let mut found = judge.read(store, &span, rows).await?;
             let live = found.iter().filter(|(_, e)| !e.live.is_empty());
             checked.seen.live = (started, live.map(|(id, _)| *id).collect());

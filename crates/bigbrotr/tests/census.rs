@@ -429,7 +429,8 @@ mod role_status {
     }
 
     /// The `fields` of the census by the registry and `relay_latest`: the `active` relays by health; no relay here has
-    /// an address or a run of refused rounds.
+    /// an address or a run of refused rounds, and fewer than 10 hosts give no offset of the clock
+    /// (docs/spec/census.md#clock).
     async fn counted(db: &TempDb) -> Value {
         let mut relays = json!({"up": 0, "flaky": 0, "down": 0, "unknown": 0, "refusing": 0, "addresses": 0,
                                 "addresses_cdn": 0});
@@ -443,7 +444,7 @@ mod role_status {
             .fetch_one()
             .await
             .unwrap();
-        json!({"last_check_ms": last, "relays": relays})
+        json!({"last_check_ms": last, "clock_offset_s": null, "relays": relays})
     }
 
     /// Announces a `migrate` that waits (docs/spec/deploy.md#upgrade, step 1): its row, and its key "bbmigrat"

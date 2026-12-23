@@ -1139,10 +1139,10 @@ async fn no_gap_without_a_connection() {
     assert_eq!((starts, opens, passed), (vec![T0], Vec::new(), 1));
 }
 
-// Property: a candidate on an overlay network, which no census dials before v0.5, leaves no gap on its host: a pass over
-// two candidates of one onion host ends with the clock where it was, and each comes again 1 h later with no attempt
-// counted. Source of truth: docs/spec/census.md#networks (clearnet only before v0.5), docs/spec/census.md#pace, rule 2
-// (the gap is between two connection starts); tokio's paused clock, and the rows read with SQL.
+// Property: with Tor off, a pass takes no candidate of an onion host: it ends with the clock where it was, and each
+// stays due with no attempt counted. Source of truth: docs/spec/census.md#networks ("Tor off by default"),
+// docs/spec/census.md#pace, rule 2 (the gap is between two connection starts); tokio's paused clock, and the rows read
+// with SQL.
 #[tokio::test]
 async fn no_gap_on_an_overlay_host() {
     let db = TempDb::new().await;
@@ -1171,11 +1171,11 @@ async fn no_gap_on_an_overlay_host() {
     };
     let ended = paused.turns.ms();
     paused.end().await;
-    assert_eq!((tally.later, ended), (2, T0));
+    assert_eq!((tally, ended), (validate::Tally::default(), T0));
     for url in &urls {
         assert_eq!(
             candidate(&db, url).await,
-            Some((0, Some(T0 + 60 * MIN), None, "waiting".into())),
+            Some((0, Some(T0), None, "waiting".into())),
             "{url}"
         );
     }
