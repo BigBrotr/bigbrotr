@@ -229,8 +229,9 @@ async fn last_24h() {
         sql += &relay(id, &url, "clearnet", "active", "up", discovered);
     }
     sql += &format!(
-        "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
-           discovered_source) VALUES ('import:x', 1, NULL, 'import', 'dormant', 'unknown', {0}, {0}, 'import:7');",
+        "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+           discovered_source) OVERRIDING SYSTEM VALUE \
+         VALUES (7, 'import:x', 1, NULL, 'import', 'dormant', 'unknown', {0}, {0}, 'import:7');",
         at(ago(1))
     );
     for (name, status, discovered) in [
