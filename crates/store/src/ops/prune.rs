@@ -42,6 +42,7 @@ use crate::writer::{Rewrite, Runs};
 use crate::{Error, Store, ch_error};
 
 pub use self::import::ImportDoc;
+use self::import::Undo;
 pub use self::kinds::KindList;
 pub use crate::calendar::Month;
 
@@ -642,7 +643,7 @@ async fn carry_out(
 ) -> Result<Option<Stopped>, Error> {
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
-        let Some(form) = plan.form.clone() else {
+        let Some(mut form) = plan.form.clone() else {
             // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
             // it is done again whole by the next prune.
             if !plan.samples_months.is_empty() && !hooks.halted(|&s| s == 0).await {
@@ -667,6 +668,10 @@ async fn carry_out(
             ),
             None => None,
         };
+        if let Form::Import(undo) = &mut form {
+            // Under its lock: the run can have gone on since the plan.
+            *undo = Undo::of(store, undo.import).await?;
+        }
         let pause = Pause::of(store, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
         changed = true;
@@ -1533,7 +1538,7 @@ pub(super) enum Form {
     /// One kind of `--kinds`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
     Keys(Select),
     /// `--import`: the sightings of a run, and the events that only it brought, by their keys in `prune_keys`.
-    Import(NonZeroU16),
+    Import(Undo),
     /// One kind of `--kinds --to`: the rows of a kind above a level, written again at that level.
     Level(Rewrite),
 }
@@ -1557,7 +1562,7 @@ impl Form {
                 serde_json::to_string(self.months()).unwrap_or_default()
             }
             Form::Keys(select) => select.arg(),
-            Form::Import(run) => run.to_string(),
+            Form::Import(undo) => serde_json::to_string(undo).unwrap_or_default(),
             Form::Level(rewrite) => rewrite.arg(),
         }
     }
@@ -1569,7 +1574,7 @@ impl Form {
                 .ok()
                 .map(|[month]: [u32; 1]| Form::Keep(month)),
             "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
-            "import" => arg.parse().ok().map(Form::Import),
+            "import" => serde_json::from_str(arg).ok().map(Form::Import),
             "level" => Rewrite::parse(arg).map(Form::Level),
             _ => Select::parse(what, arg).map(Form::Keys),
         }
@@ -1600,7 +1605,7 @@ impl Form {
     /// The run of `--import`.
     fn import(&self) -> Option<NonZeroU16> {
         match self {
-            Form::Import(run) => Some(*run),
+            Form::Import(undo) => Some(undo.import),
             _ => None,
         }
     }
@@ -1633,7 +1638,7 @@ impl Form {
             Form::Keep(month) => format!("keep {}", partition_name(*month)),
             Form::Provenance(months) => format!("provenance {}", span(months)),
             Form::Keys(select) => select.describe(),
-            Form::Import(run) => format!("import {run}"),
+            Form::Import(undo) => format!("import {}", undo.import),
             Form::Level(rewrite) => rewrite.describe(),
         }
     }
@@ -1782,7 +1787,7 @@ async fn steps(
         pause.prove().await?;
     }
     let mut rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
-    if let Form::Import(import) = run.form {
+    if let Some(import) = run.form.import() {
         rebuilds.extend(import::forget(store, lock, run.id, import).await?);
     }
     if run.form.has_keys() {
@@ -1802,6 +1807,9 @@ async fn remove(
 ) -> Result<Option<Vec<u32>>, Stop> {
     if hooks.halted(|&s| run.step >= s).await {
         return Ok(None);
+    }
+    if let Some(import) = run.form.import() {
+        import::cut_off(store, lock, import).await?;
     }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {
@@ -1824,8 +1832,8 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             keys::write(store, lock, run.id, *select).await?;
             0
         }
-        (Form::Import(import), 1) => {
-            import::write(store, lock, run.id, *import).await?;
+        (Form::Import(undo), 1) => {
+            import::write(store, lock, run.id, *undo).await?;
             0
         }
         (Form::Keep(month), 2) => {
@@ -1845,7 +1853,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         }
         (Form::Provenance(months), 2) => drop_pointers(store, lock, months).await?,
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
-        (Form::Import(import), 2) => import::pointers(store, lock, run.id, *import).await?,
+        (Form::Import(undo), 2) => import::pointers(store, lock, run.id, undo.import).await?,
         (Form::Level(rewrite), 2) => {
             level::insert(store, lock, *rewrite).await?;
             0
@@ -1878,8 +1886,8 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
             run.rows += keys::pointers(store, lock, run.id).await?;
             keys::months(store, run.id).await?
         }
-        Form::Import(import) => {
-            run.rows += import::pointers(store, lock, run.id, *import).await?;
+        Form::Import(undo) => {
+            run.rows += import::pointers(store, lock, run.id, undo.import).await?;
             keys::months(store, run.id).await?
         }
         Form::Provenance(months) => months.clone(),
@@ -2195,6 +2203,7 @@ impl PruneDoc {
             import_id: run,
             sightings,
             events_kept: kept,
+            start_over,
             ..
         } = import;
         let mut lines = vec![match (&import.source, &import.day) {
@@ -2220,6 +2229,11 @@ impl PruneDoc {
             ));
         }
         lines.push("the relays that it added to the registry stay".to_owned());
+        for other in start_over {
+            lines.push(format!(
+                "import {other} did not end: it reads its source again when it goes on"
+            ));
+        }
         block(s, "plan", &lines);
         if !self.months.is_empty() {
             block(s, "frees", &self.compacted());

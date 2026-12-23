@@ -32,14 +32,7 @@ use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, interrupt, pg_error};
 
-/// The locators that a mark can name (docs/spec/data.md#locators): the chain skips them under load, and a power loss can
-/// drop their last rows. `by_arrival` is written with the bodies and synced, so it is not one of them.
-pub const LOCATORS: [Locator; 4] = [
-    Locator::IdIndex,
-    Locator::Tags,
-    Locator::ByTime,
-    Locator::ByAuthor,
-];
+pub use crate::pg::rows::marked_day::LOCATORS;
 
 /// The locators that a whole rebuild makes from `events`, the first one first when several need it: `LOCATORS`, then
 /// `by_arrival`.

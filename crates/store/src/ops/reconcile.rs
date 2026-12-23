@@ -364,7 +364,8 @@ pub struct SequenceMove {
 /// The highest number of an import that the record names, as SQL: a run that a restore cut can have sightings and no
 /// `imports` row, and of one that `prune --import` removed only the `prune_log` row is left.
 pub(crate) const HIGHEST_IMPORT: &str = "assumeNotNull((SELECT max(id) FROM (SELECT id FROM imports \
-     UNION ALL SELECT max(src) FROM sightings UNION ALL SELECT toUInt16OrZero(arg) FROM prune_log WHERE what = 'import')))";
+     UNION ALL SELECT max(src) FROM sightings UNION ALL SELECT toUInt16(JSONExtractUInt(arg, 'import')) \
+     FROM prune_log WHERE what = 'import')))";
 
 /// Moves the identity sequences above the highest id that either engine holds, so that no id is used twice
 /// (docs/spec/data.md#write-chain): `relay` above `relays.id` and `relay.id`, `host` above `relays.host` and

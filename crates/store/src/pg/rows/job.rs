@@ -111,10 +111,48 @@ pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, 
     Ok(runs)
 }
 
+/// A run that did not end and can count on an event with no sighting of its own yet: a folder brings every event before
+/// the first sighting, and a block of a file of events holds both (docs/spec/data.md#import).
+const COUNTS_ON_EVENTS: &str = "name LIKE 'import:%' AND state = 'running' \
+     AND NOT starts_with(coalesce(checkpoint -> 'source' ->> 'name', ''), 'jsonl:')";
+
+/// The imports of a folder that did not end, in the order of their ids, each running now or stopped.
+pub async fn open_folders(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
+    let at = "read the imports of a folder that did not end";
+    let mut runs = Vec::new();
+    for row in c
+        .query(
+            &format!("SELECT name FROM job WHERE {COUNTS_ON_EVENTS}"),
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?
+    {
+        if let BodyWriter::Import(run) = get(&row, 0, at)? {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    Ok(runs)
+}
+
+/// Sets the runs of `open_folders` `failed`: each reads its source from the start when it goes on (`Store::import`), so an
+/// event that is removed now comes back with it.
+pub async fn start_over(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        &format!("UPDATE job SET state = 'failed', ended = now() WHERE {COUNTS_ON_EVENTS}"),
+        &[],
+    )
+    .await
+    .map_err(pg_error("set the open imports back to their start"))?;
+    Ok(())
+}
+
 /// What the job row of an import run says of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportRow {
-    /// `running` also when the process of the run went before its end.
+    /// `running` also when the process of the run went before its end; `failed` when it reads its source again
+    /// (`start_over`).
     pub state: State,
     /// `imports.source`; `None` for a run that wrote no checkpoint yet.
     pub source: Option<String>,

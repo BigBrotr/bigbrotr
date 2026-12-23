@@ -141,7 +141,7 @@ async fn next_refusal(
 ) -> Result<Option<String>, Error> {
     let next = match form {
         Form::Keys(select) => keys::next(store, id, *select, step).await?,
-        Form::Import(run) => import::next(store, id, *run, step).await?,
+        Form::Import(undo) => import::next(store, id, *undo, step).await?,
         Form::Level(rewrite) => level::next(store, *rewrite, step)
             .await?
             .map(|p| ("events", p)),

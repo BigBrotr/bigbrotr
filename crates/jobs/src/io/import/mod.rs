@@ -20,7 +20,7 @@ use bigbrotr_core::doc::thousands;
 use bigbrotr_core::{KindPolicy, RelayId};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
-use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter};
+use bigbrotr_store::writer::{Block, BlockAck, Checkpoint, ImportWriter, Turn};
 use bigbrotr_store::{disk, interrupt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -215,6 +215,9 @@ impl Progress {
 struct Earlier {
     run: NonZeroU16,
     done: bool,
+    /// It goes on after its last block; else it reads the source from the start: it is done, or a `prune --import` of
+    /// another run took events that it counted on (docs/spec/data.md#prune-import).
+    goes_on: bool,
     progress: Progress,
 }
 
@@ -265,7 +268,7 @@ impl ImportCmd {
             said(Said::NothingToDo(report));
             return Ok(report.clone());
         }
-        let goes_on = earlier.as_ref().filter(|e| !e.done);
+        let goes_on = earlier.as_ref().filter(|e| e.goes_on);
         let read = goes_on.map_or(0, |e| e.progress.events.read);
         let number = earlier.as_ref().map(|e| e.run);
 
@@ -330,7 +333,7 @@ impl ImportCmd {
             number,
             rejects: Rejects::new(run.home, number.get(), progress.rejects)
                 .map_err(|e| stopped(Stop::Disk(e)))?,
-            writer,
+            writer: &writer,
             progress,
             admission: Admission::new(run.policy, run.max_event_size),
             told: Instant::now(),
@@ -339,7 +342,7 @@ impl ImportCmd {
         };
         let done = work.all(&source, &mut session.pg, &found, said).await;
         let report = done.map_err(stopped)?;
-        work.writer.finish().await.map_err(|e| stopped(e.into()))?;
+        writer.finish().await.map_err(|e| stopped(e.into()))?;
         said(Said::Done(&report));
         Ok(report)
     }
@@ -439,7 +442,8 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
     let at = "read the earlier runs of an import";
     let row = pg
         .query_opt(
-            "SELECT substring(name FROM '^import:([0-9]+)$')::integer, state = 'done', checkpoint::text FROM job \
+            "SELECT substring(name FROM '^import:([0-9]+)$')::integer, state = 'done', state = 'running', checkpoint::text \
+             FROM job \
              WHERE name LIKE 'import:%' AND checkpoint -> 'source' ->> 'sha256' = $1 \
                AND checkpoint -> 'source' ->> 'name' = $2 ORDER BY id DESC LIMIT 1",
             &[&key.sha256, &key.name],
@@ -450,7 +454,8 @@ async fn earlier(pg: &Client, key: &Key) -> Result<Option<Earlier>, Error> {
         Some(Earlier {
             run: number(row.get::<_, Option<i32>>(0)?.into())?,
             done: row.get(1),
-            progress: serde_json::from_str(row.get(2)).ok()?,
+            goes_on: row.get(2),
+            progress: serde_json::from_str(row.get(3)).ok()?,
         })
     }))
 }
@@ -542,7 +547,7 @@ fn steps(export: &Export) -> impl Iterator<Item = Step<'_>> {
 struct Work<'s> {
     run: Run<'s>,
     number: NonZeroU16,
-    writer: ImportWriter,
+    writer: &'s ImportWriter,
     progress: Progress,
     rejects: Rejects,
     admission: Admission,
@@ -554,7 +559,7 @@ struct Work<'s> {
     aliases: bool,
 }
 
-impl Work<'_> {
+impl<'s> Work<'s> {
     /// Everything of the run but the end of its job row.
     async fn all(
         &mut self,
@@ -682,11 +687,11 @@ impl Work<'_> {
     }
 
     async fn events(&mut self, export: &Export, file: &FileEntry, n: u64) -> Result<(), Stop> {
-        self.may_start().await?;
+        let turn = self.turn().await?;
         let (block, tally) = export
             .events(self.run.job, file, &self.admission, &mut self.rejects)
             .await?;
-        self.block(block, n, |next, ack| next.events.add(&tally, ack))
+        self.block(turn, block, n, |next, ack| next.events.add(&tally, ack))
             .await
     }
 
@@ -698,11 +703,11 @@ impl Work<'_> {
         placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
-        self.may_start().await?;
+        let turn = self.turn().await?;
         let (block, rows) = export
             .sightings(self.run.job, file, relays, placeholder)
             .await?;
-        self.block(block, n, |next, _| {
+        self.block(turn, block, n, |next, _| {
             next.sightings.left_out += rows.left_out;
             next.stated_on_placeholder += rows.on_placeholder;
         })
@@ -719,7 +724,7 @@ impl Work<'_> {
         placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
-        self.may_start().await?;
+        let turn = self.turn().await?;
         let events = export.unseen(self.run.job, file).await?;
         let mut block = Block::default();
         if !events.is_empty() {
@@ -729,7 +734,7 @@ impl Work<'_> {
                 block.push_sighting(placeholder_sighting(e.key, e.created_at, e.kind, relay, at));
             }
         }
-        self.block(block, n, |_, _| {}).await
+        self.block(turn, block, n, |_, _| {}).await
     }
 
     async fn file(
@@ -743,7 +748,7 @@ impl Work<'_> {
             .await
             .map_err(Stop::Disk)?;
         loop {
-            self.may_start().await?;
+            let turn = self.turn().await?;
             let block = lines
                 .block(
                     &self.admission,
@@ -754,7 +759,7 @@ impl Work<'_> {
                 )
                 .await?;
             let Some((block, tally)) = block else { break };
-            self.block(block, lines.at, |next, ack| {
+            self.block(turn, block, lines.at, |next, ack| {
                 next.events.add(&tally, ack);
             })
             .await?;
@@ -784,20 +789,26 @@ impl Work<'_> {
         Ok(rows.first().copied().unwrap_or_default())
     }
 
-    /// Waits for the go-ahead before a block. The wait has no bound under a disk guard, and the run holds its job lock: so it
-    /// gives way to each prune, which is the way out of a full disk (docs/spec/flow.md#disk).
-    async fn may_start(&self) -> Result<(), Stop> {
-        let job = self.run.job;
-        while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
-            self.writer.give_way().await?;
+    /// The turn of the next block, with the go-ahead of the governor. The load of the block is inside it: a file of
+    /// sightings is read beside the events of the record, and no prune may take one of them before the write. The wait for
+    /// the go-ahead has no bound under a disk guard: each try is a turn of its own, so the run gives way to each prune,
+    /// which is the way out of a full disk (docs/spec/flow.md#disk).
+    async fn turn(&self) -> Result<Turn<'s>, Stop> {
+        let (job, writer) = (self.run.job, self.writer);
+        loop {
+            let turn = writer.turn().await?;
+            if governor::go_ahead(job.store, job.disk_free_min).await == Bulk::MayStart {
+                return Ok(turn);
+            }
+            drop(turn);
             tokio::time::sleep(run::GO_AHEAD_POLL).await;
         }
-        Ok(())
     }
 
-    /// Writes `block` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.
+    /// Writes `block` in its `turn` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.
     async fn block(
         &mut self,
+        turn: Turn<'s>,
         block: Block,
         done: u64,
         add: impl FnOnce(&mut Progress, &BlockAck),
@@ -806,7 +817,7 @@ impl Work<'_> {
         next.done = done;
         next.rejects = self.rejects.sync()?;
         let _whole = self.run.writing.0.lock().await;
-        let written = self.writer.block(block, |ack| {
+        let written = turn.block(block, |ack| {
             add(&mut next, ack);
             next.checkpoint()
         });

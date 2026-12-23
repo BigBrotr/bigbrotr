@@ -713,6 +713,7 @@ fn prune_import_of_cli_md() {
             day: Some("2027-05-20".to_owned()),
             sightings: 9_879_959,
             events_kept: 0,
+            start_over: Vec::new(),
         }),
         author: None,
         event: None,

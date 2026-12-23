@@ -64,23 +64,6 @@ pub(crate) async fn last_of_days(c: &impl GenericClient) -> Result<Vec<(i32, i64
     .collect()
 }
 
-/// The numbers of the epochs of `writer`: the acknowledged ones, and those that are still open.
-pub(crate) async fn epochs_of(
-    c: &impl GenericClient,
-    writer: BodyWriter,
-) -> Result<Vec<i64>, Error> {
-    let at = "read the epochs of a writer";
-    c.query(
-        "SELECT epoch FROM batch WHERE writer = $1 UNION SELECT epoch FROM open_epoch WHERE writer = $1",
-        &[&writer.to_string()],
-    )
-    .await
-    .map_err(pg_error(at))?
-    .iter()
-    .map(|r| get(r, 0, at))
-    .collect()
-}
-
 /// The `n` rows of `writer` with the highest epochs, the highest first. The first epoch after a restart can have a
 /// lower `w` than the one before it (`pg::w_ms`), so the order is by epoch, never by `w`.
 pub async fn newest(c: &impl GenericClient, writer: &str, n: u32) -> Result<Vec<Batch>, Error> {

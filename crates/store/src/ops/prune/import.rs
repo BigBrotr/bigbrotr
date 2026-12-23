@@ -4,23 +4,23 @@
 //! queues the rebuild of each statistics table: an import is not an observation.
 //!
 //! Every step after the first names the keys that have no sighting left. So an event that collect or another import saw
-//! again, after an action that stopped in the middle, stays with its new sighting.
+//! again, after an action that stopped in the middle, stays with its new sighting. An import of a folder that did not end
+//! counts on events with no sighting of its own yet, so each other one reads its source again from the start (`cut_off`).
 
 use std::num::NonZeroU16;
-use std::time::UNIX_EPOCH;
 
+use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::keys::{self, PARTITION, Rows};
 use super::{Form, Lock, POINTERS, Plan, Stop, freed, parts, room, window};
-use crate::calendar::date;
+use crate::calendar::{date, day};
 use crate::ops::{OFF_DAYS, rebuild};
 use crate::pg::lock::{JobLock, Key};
-use crate::pg::rows::batch;
 use crate::pg::rows::job::{self, State};
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::open_epoch::BodyWriter;
+use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::Table;
 use crate::writer::Runs;
 use crate::{Error, Store, ch_error};
@@ -40,6 +40,30 @@ pub struct ImportDoc {
     /// The events with no sighting but its own that stay: they were here with provenance off, or `prune --provenance`
     /// took their sightings, so collect can have brought them.
     pub events_kept: u64,
+    /// The other imports of a folder that did not end. The prune can take events that they count on, so each of them reads
+    /// its source again from the start when it goes on.
+    pub start_over: Vec<u16>,
+}
+
+/// What `--import` undoes, as `arg` of its `prune_log` row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::ops) struct Undo {
+    pub(super) import: NonZeroU16,
+    /// The insert day on which a run that did not end started: it can have events with no sighting, as an export folder
+    /// brings every event before the first sighting. `None` for a run that is done: each of its events has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<u16>,
+}
+
+impl Undo {
+    /// The run `import` as its job row says it, which the steps delete.
+    pub(super) async fn of(store: &Store, import: NonZeroU16) -> Result<Undo, Error> {
+        let row = job::import(store.postgres(), import).await?;
+        let open = row.filter(|row| row.state != State::Done);
+        // `Store::import` alone writes the row, with the time of its start; day 0 takes every event with no sighting.
+        let since = open.map(|row| row.started.map_or(0, |at| day(unix_ms(at))));
+        Ok(Undo { import, since })
+    }
 }
 
 /// The error of `--import` while a process writes the run `run`: it would write more rows after the prune.
@@ -79,47 +103,36 @@ fn local(p: u32) -> String {
     )
 }
 
-/// The events of the partition `p` that a run which did not end stored under one of `epochs` and gave no sighting yet:
-/// an export folder brings every event before the first sighting.
-fn unseen(epochs: &[i64], p: u32) -> String {
-    let window = window(p);
-    let brought = format!(
-        "{window} AND (created_at, substring(id, 1, 8)) IN \
-           (SELECT created_at, id8 FROM by_arrival WHERE epoch IN {epochs:?} AND {window})"
-    );
+/// The events of the partition `p` with no sighting that came on the insert day `since` or later, and whether each is
+/// `local`. Inside the pause those that are not are of the run that is undone: collect ends an epoch with a sighting of
+/// each body, and another import that did not end writes its own again (`cut_off`).
+fn unseen(since: u16, p: u32) -> String {
+    let rows = format!("{} AND ins >= {since}", window(p));
     format!(
-        "SELECT DISTINCT created_at, id FROM events WHERE {brought} AND NOT {local} \
-           AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {brought})",
+        "SELECT created_at, id, max({local}) AS local FROM events WHERE {rows} \
+           AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings WHERE {rows}) GROUP BY created_at, id",
         local = local(p),
     )
 }
 
-/// The keys of the events of the partition `p` that go with the run `run`.
-fn keys_sql(run: NonZeroU16, epochs: &[i64], p: u32) -> String {
+/// The keys of the events of the partition `p` that go with the run of `undo`.
+fn keys_sql(undo: Undo, p: u32) -> String {
     let seen = format!(
         "SELECT created_at, id FROM ({}) WHERE only AND NOT local",
-        by_event(run, p)
+        by_event(undo.import, p)
     );
-    if epochs.is_empty() {
-        return seen;
+    match undo.since {
+        None => seen,
+        Some(since) => format!(
+            "{seen} UNION ALL SELECT created_at, id FROM ({}) WHERE NOT local",
+            unseen(since, p)
+        ),
     }
-    format!("{seen} UNION ALL {}", unseen(epochs, p))
 }
 
 /// The key of `sightings` is the order of its rows, so a partition of any size is grouped as it is read
 /// (docs/spec/statistics.md#rebuild).
 const IN_ORDER: &str = "SETTINGS optimize_aggregation_in_order = 1";
-
-/// The epochs of a run that did not end; none of one that is done, whose events all have a sighting.
-async fn open_epochs(store: &Store, run: NonZeroU16) -> Result<Vec<i64>, Error> {
-    let pg = store.postgres();
-    match job::import(pg, run).await? {
-        Some(row) if row.state != State::Done => {
-            batch::epochs_of(pg, BodyWriter::Import(run)).await
-        }
-        _ => Ok(Vec::new()),
-    }
-}
 
 /// The partitions with a sighting of the run `run`.
 async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
@@ -134,14 +147,14 @@ async fn sighted(store: &Store, run: NonZeroU16) -> Result<Vec<u32>, Error> {
         .map_err(ch_error("read the partitions of the import"))
 }
 
-/// The partitions with a sighting of the run `run`, or an event of one of `epochs`.
-async fn partitions(store: &Store, run: NonZeroU16, epochs: &[i64]) -> Result<Vec<u32>, Error> {
-    let mut all = sighted(store, run).await?;
-    if !epochs.is_empty() {
+/// The partitions with a sighting of the run of `undo`, or an event that it can have brought with none.
+async fn partitions(store: &Store, undo: Undo) -> Result<Vec<u32>, Error> {
+    let mut all = sighted(store, undo.import).await?;
+    if let Some(since) = undo.since {
         let brought: Vec<u32> = store
             .clickhouse()
             .query(&format!(
-                "SELECT DISTINCT {PARTITION} AS p FROM by_arrival WHERE epoch IN {epochs:?}"
+                "SELECT DISTINCT {PARTITION} AS p FROM events WHERE ins >= {since}"
             ))
             .fetch_all()
             .await
@@ -168,10 +181,29 @@ async fn named(store: &Store, run: NonZeroU16) -> Result<Option<(String, i64)>, 
         return Ok(row);
     }
     let job = job::import(store.postgres(), run).await?;
-    Ok(job.and_then(|job| {
-        let since = job.started?.duration_since(UNIX_EPOCH).ok()?;
-        Some((job.source?, i64::try_from(since.as_millis()).ok()?))
-    }))
+    Ok(job.and_then(|job| Some((job.source?, unix_ms(job.started?)))))
+}
+
+/// The other imports that `--import run` sets back to their start (`cut_off`); refused while a process writes one.
+async fn others(store: &Store, run: NonZeroU16) -> Result<Vec<u16>, Error> {
+    let mut others = Vec::new();
+    for other in job::open_folders(store.postgres()).await? {
+        if other == run {
+            continue;
+        }
+        if store.what_runs(BodyWriter::Import(other)).await? == Runs::Lock {
+            return Err(Error::CollectNotStopped {
+                detail: format!(
+                    "import {other} runs now, in another process, and can count on events that go with import {run}"
+                ),
+                fix: format!(
+                    "let import {other} end, or stop it with Ctrl-C; then run the prune again"
+                ),
+            });
+        }
+        others.push(other.get());
+    }
+    Ok(others)
 }
 
 /// What goes with the run `run`: its sightings, the events that only it brought and their transitions, per partition,
@@ -180,25 +212,16 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     if store.what_runs(BodyWriter::Import(run)).await? == Runs::Lock {
         return Err(runs_now(run));
     }
+    let start_over = others(store, run).await?;
     let named = named(store, run).await?;
-    let epochs = open_epochs(store, run).await?;
-    if !epochs.is_empty() && store.look(Locator::ByArrival).await?.complete().is_err() {
-        return Err(Error::PruneIndexIncomplete {
-            detail: format!(
-                "import {run} did not end, and only by_arrival names the events that it stored before their \
-                 sightings; by_arrival is incomplete now; nothing was changed"
-            ),
-            fix: "bigbrotr rebuild by_arrival, if no rebuild of it runs; then the same prune"
-                .to_owned(),
-        });
-    }
+    let undo = Undo::of(store, run).await?;
     let audited = parts(store, &["transitions"]).await?;
     let ch = store.clickhouse();
     let (mut events, mut sightings, mut transitions) = (Vec::new(), Vec::new(), Vec::new());
     let at = "count the rows of the import";
     let mut kept = 0;
-    for p in partitions(store, run, &epochs).await? {
-        let (seen, mut n, stay): (u64, u64, u64) = ch
+    for p in partitions(store, undo).await? {
+        let (seen, mut n, mut stay): (u64, u64, u64) = ch
             .query(&format!(
                 "SELECT sum(n), countIf(only AND NOT local), countIf(local) FROM ({}) {IN_ORDER}",
                 by_event(run, p)
@@ -206,12 +229,17 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
             .fetch_one()
             .await
             .map_err(ch_error(at))?;
-        if !epochs.is_empty() {
-            n += ch
-                .query(&format!("SELECT count() FROM ({})", unseen(&epochs, p)))
-                .fetch_one::<u64>()
+        if let Some(since) = undo.since {
+            let (goes, stays): (u64, u64) = ch
+                .query(&format!(
+                    "SELECT countIf(NOT local), countIf(local) FROM ({})",
+                    unseen(since, p)
+                ))
+                .fetch_one()
                 .await
                 .map_err(ch_error(at))?;
+            n += goes;
+            stay += stays;
         }
         sightings.push((p, seen));
         events.push((p, n));
@@ -223,7 +251,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
                     "SELECT uniqExact({key}) FROM {} WHERE {} AND (created_at, id) IN ({}) {IN_ORDER}",
                     table.as_str(),
                     window(p),
-                    keys_sql(run, &epochs, p)
+                    keys_sql(undo, p)
                 ))
                 .fetch_one()
                 .await
@@ -245,7 +273,7 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
         .map(|(source, ms)| (source, date(u64::try_from(ms).unwrap_or(0) / 86_400_000)))
         .unzip();
     Ok(Plan {
-        form: (source.is_some() || !months.is_empty()).then_some(Form::Import(run)),
+        form: (source.is_some() || !months.is_empty()).then_some(Form::Import(undo)),
         months,
         rows: of(&events) + of(&sightings) + of(&transitions),
         bytes,
@@ -256,26 +284,30 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
             day,
             sightings: of(&sightings),
             events_kept: kept,
+            start_over,
         }),
         ..Plan::default()
     })
 }
 
+/// Before the first step, and before the next one of an action that stopped: no process goes on with a run whose rows go.
+/// The job row of `run` is deleted, so the same source is a new run from here on; each other import of a folder that did not
+/// end reads its source from the start, and writes again what it counted on.
+pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Result<(), Error> {
+    lock.prove().await?;
+    job::forget_import(store.postgres(), run).await?;
+    job::start_over(store.postgres()).await
+}
+
 /// Step 1: the keys of the events that go, into `prune_keys` with `run` = `id`, one partition at a time.
-pub(super) async fn write(
-    store: &Store,
-    lock: &Lock,
-    id: u64,
-    run: NonZeroU16,
-) -> Result<(), Error> {
-    let epochs = open_epochs(store, run).await?;
-    for p in partitions(store, run, &epochs).await? {
+pub(super) async fn write(store: &Store, lock: &Lock, id: u64, undo: Undo) -> Result<(), Error> {
+    for p in partitions(store, undo).await? {
         lock.prove().await?;
         store
             .clickhouse()
             .query(&format!(
                 "INSERT INTO prune_keys (run, created_at, id) SELECT {id}, created_at, id FROM ({}) {IN_ORDER}",
-                keys_sql(run, &epochs, p)
+                keys_sql(undo, p)
             ))
             .execute()
             .await
@@ -311,16 +343,13 @@ async fn pointer_rows(
     ])
 }
 
-/// Step 2, and again at the end. The job row goes first: from here on the same source is a new run, so no process goes
-/// on with this one. Returns the rows removed, each key once.
+/// Step 2, and again at the end. Returns the rows removed, each key once.
 pub(super) async fn pointers(
     store: &Store,
     lock: &Lock,
     id: u64,
     run: NonZeroU16,
 ) -> Result<u64, Stop> {
-    lock.prove().await?;
-    job::forget_import(store.postgres(), run).await?;
     let months = keys::months(store, id).await?;
     let mut removed = 0;
     for rows in pointer_rows(store, id, run, &months).await? {
@@ -342,16 +371,16 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
 pub(super) async fn next(
     store: &Store,
     id: u64,
-    run: NonZeroU16,
+    undo: Undo,
     step: u8,
 ) -> Result<Option<(&'static str, u32)>, Error> {
     if step == 0 {
-        let found = sighted(store, run).await?;
+        let found = partitions(store, undo).await?;
         let first = room::smallest_first(store, "events", found).await?;
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = keys::months(store, id).await?;
-    let [sightings, transitions] = pointer_rows(store, id, run, &months).await?;
+    let [sightings, transitions] = pointer_rows(store, id, undo.import, &months).await?;
     let events = gone(id, &months, Table::Events, "id");
     let steps = match step {
         1 => vec![sightings, transitions, events],
@@ -362,7 +391,7 @@ pub(super) async fn next(
 }
 
 /// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
-/// the run. Returns the names of the jobs.
+/// the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names of the jobs.
 pub(super) async fn forget(
     store: &Store,
     lock: &Lock,
@@ -380,6 +409,7 @@ pub(super) async fn forget(
         .execute()
         .await
         .map_err(ch_error("delete the imports row"))?;
+    part_snapshot::forget(store.postgres(), "imports", &["all"]).await?;
     Ok(statistics
         .queued
         .iter()

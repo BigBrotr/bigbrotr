@@ -41,7 +41,7 @@ async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWr
 
 /// An epoch of collect sealed at `sealed` under a number that it takes, with a copy of each event at its level.
 async fn collected(db: &TempDb, copies: &[(&Event, Level)], relay: RelayId, sealed: i64) -> Epoch {
-    let number = open_epoch::take(&session(db).await, BodyWriter::Collect, sealed)
+    let number = open_epoch::take(&session(db).await, BodyWriter::Collect, sealed, &[])
         .await
         .unwrap();
     let mut epoch = testkit::epoch(number);
