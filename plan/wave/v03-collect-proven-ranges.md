@@ -15,6 +15,6 @@ Depends on: #2270, #2556, #2555, #2135
 - [ ] `dedupe::proven_range_lacks_no_body` and `dedupe::live_range_moves`, as `#proven-ranges` states them. `dedupe::stored_without_sighting_is_known` keeps its three cases and its end (a sighting, no second body row); only the call of `lookup` and the answer after the window load change (`Known`, was `Unsure`)
 - [ ] `collect::new_event_takes_no_read`, counted in `system.query_log`, also for a copy that comes while its window loads
 - [ ] `collect::import_ends_the_proof` and `import_writer::waits_for_two_ticks`, also for a run that goes on after the pause of a prune
-- [ ] The fallback statement is that of `#dedupe-map`: a test reads `pread` in its `Settings` in `system.query_log`. At 14 M events, with 5 and with 15 parts, the PR gives its CPU a key, its memory with 50,000 keys, and the CPU of the loads of one hour of staging (54 windows of 60 s in the live range, 2 months below it): under 1% of the reads of today for the same new events
+- [ ] The fallback statement is that of `#dedupe-map`: a test reads `pread` in its `Settings` in `system.query_log`. At 14 M events, with 5 and 15 parts, the PR gives its CPU a key, its memory with 50,000 keys, and the CPU of the loads of one hour of staging (54 windows of 60 s in the live range, 2 months below it): under 1% of the reads of today for the same new events
 - [ ] `status collect` prints `unproven` (`stages.dedupe.unproven_share`), equal to the count of a test with new events inside and outside the ranges
-- [ ] Owner: after the merge the lead writes here `unproven` and the cores of the read on staging at 5 MB/s and at 20 MB/s
+- [ ] Owner: after the merge the lead writes here `unproven` and the cores of the read on staging at 5 and 20 MB/s
