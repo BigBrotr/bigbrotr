@@ -14,7 +14,7 @@ use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
 use bigbrotr_store::ops::doctor::check_day;
-use bigbrotr_store::ops::{bulk, rebuild, repair, scrub};
+use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
@@ -464,7 +464,13 @@ async fn every_bulk_statement_has_an_id() {
     marked_day::mark(db.postgres(), Locator::IdIndex, ins, SystemTime::now())
         .await
         .unwrap();
-    assert_eq!(repair::rebuild_marked(db.store()).await.unwrap().len(), 1);
+    assert_eq!(
+        repair::rebuild_marked_with(db.store(), None, Hooks::default())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let doc = scrub::sample(db.store(), std::num::NonZeroU64::new(5).unwrap())
         .await
         .unwrap();
