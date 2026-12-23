@@ -467,9 +467,10 @@ async fn prune_before(rig: &Rig, month: &str) {
 
 // Property: for each table, the months and the rows that `leaving` names are those that a rebuild without these months
 // takes away: as many rows as it names are gone or, for a week that lies in October and in November, count less, no row
-// of another month changes but in `author_cohort`, and a second plan names nothing. The tables whose rows have no month lose nothing by the
-// plan, and their rebuild names both months as not counted. The plan changes nothing and writes no `governor` row. With
-// no removed month it is empty. Source of truth: the rows before and after, and the events written here.
+// of another month changes but in `author_cohort`, and a second plan names nothing. That of `author_day` alone names
+// tables that lose them too. The tables whose rows have no month lose nothing by the plan; it names both months for those
+// made from the record, and so does their rebuild. The plan changes nothing and writes no `governor` row. With no removed
+// month it is empty. Source of truth: the rows before and after, and the events written here.
 #[tokio::test]
 async fn leaving_is_what_goes() {
     let rig = rig().await;
@@ -487,7 +488,11 @@ async fn leaving_is_what_goes() {
     months(&rig).await;
     for table in all() {
         let leaving = rebuild::leaving(rig.job(), table).await.unwrap();
-        assert_eq!(leaving, Leaving::default(), "{table}");
+        let none = Leaving {
+            made_from: leaving.made_from.clone(),
+            ..Leaving::default()
+        };
+        assert_eq!(leaving, none, "{table}");
     }
     prune_before(&rig, "2026-11").await;
     // Two rows of one key, as two insert days leave them until a merge, are one row for a reader.
@@ -496,14 +501,33 @@ async fn leaving_is_what_goes() {
     let start = every_row(&rig).await;
     // The ticks of the jobs above.
     rig.pg("DELETE FROM governor").await;
+    let of_the_record = [
+        "relay_span",
+        "author_kind",
+        "current",
+        "deletion",
+        "author_relay",
+    ];
     let mut of_months = Vec::new();
     let mut plans = BTreeMap::new();
     for table in all() {
         let leaving = rebuild::leaving(rig.job(), table).await.unwrap();
-        if leaving != Leaving::default() {
+        if !leaving.months.is_empty() {
             assert_eq!(leaving.months, [202_609, 202_610], "{table}");
             of_months.push(table);
         }
+        let with: &[&str] = if table == "author_day" {
+            &["active_authors", "relay_list_stats", "author_cohort"]
+        } else {
+            &[]
+        };
+        assert_eq!(leaving.tables, with, "{table}");
+        let uncounted: &[u32] = if of_the_record.contains(&table) {
+            &[202_609, 202_610]
+        } else {
+            &[]
+        };
+        assert_eq!(leaving.uncounted, uncounted, "{table}");
         plans.insert(table, leaving);
     }
     assert_eq!(every_row(&rig).await, start);
@@ -537,6 +561,7 @@ async fn leaving_is_what_goes() {
         let Leaving {
             months,
             rows: named,
+            ..
         } = &plans[table];
         let ((ended, count), _) = asked(&rig, table, months, D).await;
         let left = rows(&rig, table).await;
@@ -555,13 +580,6 @@ async fn leaving_is_what_goes() {
             assert_eq!(again.rows, 0, "{table}");
             assert_eq!(&ended.not_counted, months, "{table}");
         }
-        let of_the_record = [
-            "relay_span",
-            "author_kind",
-            "current",
-            "deletion",
-            "author_relay",
-        ];
         if of_the_record.contains(&table) {
             assert_eq!(ended.not_counted, [202_609, 202_610], "{table}");
         }
@@ -572,6 +590,64 @@ async fn leaving_is_what_goes() {
     }
     let weeks = "SELECT start, n FROM active_authors FINAL WHERE period = 'week'";
     assert_eq!(rig.read(weeks).await, ["2026-10-26 1"]);
+}
+
+// Property: with the removed months gone from the tables that others are made from, a rebuild that drops nothing takes them
+// away only where the plan of the source said so. The monthly tables made from `relay_day`, `kind_day` and `overlap` keep
+// every row. `active_authors` and `author_cohort` keep theirs while `author_day` has the months; after it lost them, they
+// lose them too, and `uncounted` names them before and the run after. The next rebuild loses nothing. Source of truth: the
+// rows before each rebuild.
+#[tokio::test]
+async fn a_month_goes_only_with_its_source() {
+    let rig = rig().await;
+    for (at, n) in [(START - 40 * DAY, 1), (START - 5 * DAY, 3), (START, 5)] {
+        rig.write(&on_three_and_one(at, n)).await;
+    }
+    rig.run(D).await;
+    months(&rig).await;
+    prune_before(&rig, "2026-11").await;
+    let gone = [202_609, 202_610];
+    let start = every_row(&rig).await;
+    let of_authors = ["active_authors", "author_cohort"];
+    let of_the_rest = [
+        "seen_only_here",
+        "replication_month",
+        "holder_month",
+        "author_volume_month",
+    ];
+    let keeps = async |tables: &[&'static str]| {
+        for table in tables {
+            let lost = rebuild::uncounted(rig.job(), table).await.unwrap();
+            assert_eq!(lost, Vec::<u32>::new(), "{table}");
+            let ((ended, _), _) = asked(&rig, table, &[], D).await;
+            assert_eq!(ended.not_counted, Vec::<u32>::new(), "{table}");
+            assert_eq!(rows(&rig, table).await, start[table], "{table}");
+        }
+    };
+    for source in ["relay_day", "kind_day", "overlap"] {
+        asked(&rig, source, &gone, D).await;
+        assert_ne!(rows(&rig, source).await, start[source], "{source}");
+    }
+    keeps(&of_the_rest).await;
+    keeps(&of_authors).await;
+    for table in of_authors {
+        let plan = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!(plan.made_from, ["author_day"], "{table}");
+    }
+
+    asked(&rig, "author_day", &gone, D).await;
+    for table in of_authors {
+        let plan = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!((plan.months, plan.made_from), (gone.to_vec(), vec![]));
+        let lost = rebuild::uncounted(rig.job(), table).await.unwrap();
+        assert_eq!(lost, gone, "{table}");
+        let ((ended, _), _) = asked(&rig, table, &[], D).await;
+        assert_eq!(ended.not_counted, gone, "{table}");
+        let left = rebuild::leaving(rig.job(), table).await.unwrap();
+        assert_eq!(left, Leaving::default(), "{table}");
+        let ((ended, _), _) = asked(&rig, table, &[], D).await;
+        assert_eq!(ended.not_counted, Vec::<u32>::new(), "{table}");
+    }
 }
 
 // Property: a month that a prune removes after the plan was read keeps its rows, in a table that is read month by month,
@@ -642,7 +718,15 @@ async fn asked_loads_the_relay_map() {
     };
 
     let (_, said) = asked(&rig, "kind_day", &[], D).await;
-    assert_eq!(said, [begins(4, Some(1)), read_month(202_610)]);
+    assert_eq!(
+        said,
+        [
+            begins(4, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
     // A version that was written and never loaded: the relay 1 as an alias of 2.
     rig.ch("INSERT INTO relay_canon VALUES (1, 2, 2, now64(3), 'never loaded')")
         .await;
@@ -651,13 +735,30 @@ async fn asked_loads_the_relay_map() {
         version: 3,
         changes: 1,
     };
-    assert_eq!(said, [loaded, begins(4, Some(1)), read_month(202_610)]);
+    assert_eq!(
+        said,
+        [
+            loaded,
+            begins(4, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
     assert_eq!((ended.epoch, ended.day, count), (4, D, 2));
     assert_eq!(rig.read(pairs).await, ["1 2", "2 2"]);
     let map = "SELECT relay, canonical, reason FROM relay_canon WHERE version = 3 ORDER BY relay";
     assert_eq!(rig.read(map).await, ["1 1 rebuild", "3 2 rebuild"]);
     let (_, said) = asked(&rig, "relay_day", &[], D).await;
-    assert_eq!(said, [begins(5, Some(1)), read_month(202_610)]);
+    assert_eq!(
+        said,
+        [
+            begins(5, Some(1)),
+            read_month(202_610),
+            Said::InPlace,
+            Said::Ended
+        ]
+    );
 
     asked(&rig, "replication_month", &[], D).await;
     let canon = async |table: &str| {

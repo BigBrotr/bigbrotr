@@ -898,16 +898,28 @@ async fn statistics_interrupted_then_again() {
 /// record.
 async fn pruned() -> (TempDb, CollectLock) {
     let (db, collect) = observed().await;
-    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "-q"]).await;
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    ran(&db, &collect, &["rebuild", "relay_day", "-q"]).await;
+    let collect = prune_2024(&db, collect).await;
+    (db, collect)
+}
+
+/// `with_go_ahead` of a command that ends well. Returns what it printed.
+async fn ran(db: &TempDb, collect: &CollectLock, args: &'static [&'static str]) -> String {
+    let out = with_go_ahead(db, collect, args).await;
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// `prune --before 2025-01` with collect stopped, and collect after it.
+async fn prune_2024(db: &TempDb, collect: CollectLock) -> CollectLock {
     drop(collect);
     let month = Month::parse("2025-01").unwrap();
     prune::before(db.store(), month, History::LiveOnly, Some("2025-01"), false)
         .await
         .unwrap();
     let collect = db.store().collect_lock().await.unwrap();
-    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
-    (db, collect)
+    record::pg(db, "UPDATE collect_stop SET clean = true").await;
+    collect
 }
 
 /// The whole command that a refusal prints.
@@ -950,10 +962,7 @@ async fn drop_removed_asks() {
     let out = run(&["--dry-run", "--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
-    assert_eq!(
-        doc["drop"],
-        serde_json::json!({ "months": ["2024-11", "2024-12"], "rows": 4 })
-    );
+    assert_eq!(doc["drop"], plan_of(4));
     assert_eq!(
         (&doc["dry_run"], &doc["statistics"]),
         (&Value::Bool(true), &Value::Null)
@@ -969,6 +978,14 @@ async fn drop_removed_asks() {
         assert!(shown.contains(WAY_ON), "{shown}");
     }
     assert_eq!((relay_day(&db).await, traces(&db).await), before);
+}
+
+/// The `drop` of a document whose plan is the two removed months with `rows` rows, in a table that no other one loses
+/// them with.
+fn plan_of(rows: u64) -> Value {
+    serde_json::json!({
+        "months": ["2024-11", "2024-12"], "rows": rows, "tables": [], "not_counted": [], "made_from": []
+    })
 }
 
 /// `rebuild <table> --drop-removed` on a terminal where a person types `answer`.
@@ -1025,10 +1042,7 @@ async fn drop_removed_confirmed() {
     assert_eq!(relay_day(&db).await, january);
     let doc = json(&out);
     let months = serde_json::json!(["2024-11", "2024-12"]);
-    assert_eq!(
-        doc["drop"],
-        serde_json::json!({ "months": months, "rows": 4 })
-    );
+    assert_eq!(doc["drop"], plan_of(4));
     assert_eq!(doc["statistics"]["not_counted"], months);
     assert_eq!(doc["statistics"]["rows"], 4);
     let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "--drop-removed"]).await;
@@ -1058,6 +1072,226 @@ async fn drop_removed_confirmed() {
         rows(&db, left).await,
         BTreeSet::from(["2025-01-05 2".to_owned()])
     );
+}
+
+// Property: a plain rebuild takes no removed month away that no plan named. `active_authors` and `author_cohort`, made
+// from `author_day`, keep the two months after the prune. The plan of `author_day --drop-removed` names both in its text
+// and in its document, and takes nothing without an answer. After the answer their plain rebuilds lose the months, and
+// say so before they start and at their end; the next ones say nothing. Source of truth: docs/spec/cli.md#rebuild, the
+// months of the tables by this test's SQL.
+#[tokio::test]
+async fn months_go_with_the_table_that_lost_them() {
+    let (db, collect) = observed().await;
+    let of_authors: [&[&str]; 2] = [
+        &["rebuild", "active_authors"],
+        &["rebuild", "author_cohort"],
+    ];
+    ran(&db, &collect, &["rebuild", "author_day", "-q"]).await;
+    for args in of_authors {
+        ran(&db, &collect, args).await;
+    }
+    let collect = prune_2024(&db, collect).await;
+    let months = async || {
+        let active =
+            "SELECT toString(toYYYYMM(start)) FROM active_authors FINAL WHERE period = 'month'";
+        let cohort = "SELECT toString(toYYYYMM(month)) FROM author_cohort WHERE class = 'days'";
+        [rows(&db, active).await, rows(&db, cohort).await]
+    };
+    let every = BTreeSet::from(["202411", "202412", "202501"].map(str::to_owned));
+    let will = "will count no more";
+    for args in of_authors {
+        let text = ran(&db, &collect, args).await;
+        assert!(
+            !text.contains(will) && !text.contains("not counted"),
+            "{text}"
+        );
+    }
+    assert_eq!(months().await, [every.clone(), every.clone()]);
+
+    let asks = &["rebuild", "author_day", "--drop-removed"];
+    let out = with_go_ahead(&db, &collect, asks).await;
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let with = "active_authors, relay_list_stats and author_cohort are made from author_day: they lose these months \
+                too, when they are counted again\n";
+    assert!(text.contains(with), "{text}");
+    let dry = &[
+        "rebuild",
+        "author_day",
+        "--drop-removed",
+        "--dry-run",
+        "--json",
+    ];
+    let doc: Value = serde_json::from_str(&ran(&db, &collect, dry).await).unwrap();
+    assert_eq!(
+        doc["drop"]["tables"],
+        serde_json::json!(["active_authors", "relay_list_stats", "author_cohort"])
+    );
+    let drop = &[
+        "rebuild",
+        "author_day",
+        "--drop-removed",
+        "--confirm=author_day",
+    ];
+    ran(&db, &collect, drop).await;
+    assert_eq!(months().await, [every.clone(), every]);
+
+    for args in of_authors {
+        let text = ran(&db, &collect, args).await;
+        let first = format!(
+            "removed months that {} {will}: 2024-11 → 2024-12\n",
+            args[1]
+        );
+        assert!(text.starts_with(&first), "{text}");
+        assert!(text.ends_with("\nnot counted\t2024-11,2024-12\n"), "{text}");
+    }
+    let left = BTreeSet::from(["202501".to_owned()]);
+    assert_eq!(months().await, [left.clone(), left.clone()]);
+    for args in of_authors {
+        let text = ran(&db, &collect, args).await;
+        assert!(
+            !text.contains(will) && !text.contains("not counted"),
+            "{text}"
+        );
+    }
+    assert_eq!(months().await, [left.clone(), left]);
+}
+
+// Property: `author_kind` has no month in its rows, so every rebuild of it counts the record as it is, with no question:
+// `--drop-removed` names the removed months before the run, and `--dry-run` alone; a plain rebuild names them too. None of
+// them says that the rows stay, and each run ends with the months. A table made from it says which tables it counts.
+// Source of truth: docs/spec/cli.md#rebuild, the events of the two authors written here.
+#[tokio::test]
+async fn a_table_with_no_month_says_what_goes() {
+    let (db, collect) = observed().await;
+    ran(&db, &collect, &["rebuild", "author_kind", "-q"]).await;
+    let collect = prune_2024(&db, collect).await;
+    let events = async || {
+        let sql = "SELECT concat(toString(sum(n)), ' ', toString(toDate(toDateTime(min(first_ca), 'UTC')))) \
+                   FROM author_kind GROUP BY pubkey";
+        rows(&db, sql).await
+    };
+    let before = BTreeSet::from(["3 2024-11-05".to_owned()]);
+    assert_eq!(events().await, before);
+    let plan = "author_kind has no month in its rows: every rebuild counts the record as it is, without the removed \
+                months 2024-11 → 2024-12, and what it counted of them cannot be computed again\n";
+    let dry = &["rebuild", "author_kind", "--drop-removed", "--dry-run"];
+    let text = ran(&db, &collect, dry).await;
+    assert_eq!(text, format!("{plan}dry run: nothing was changed\n"));
+    assert_eq!(events().await, before);
+    let drop = &["rebuild", "author_kind", "--drop-removed"];
+    let text = ran(&db, &collect, drop).await;
+    assert!(text.starts_with(plan), "{text}");
+    assert!(text.ends_with("\nnot counted\t2024-11,2024-12\n"), "{text}");
+    let after = BTreeSet::from(["1 2025-01-05".to_owned()]);
+    assert_eq!(events().await, after);
+    let text = ran(&db, &collect, &["rebuild", "author_kind"]).await;
+    let first = "removed months that author_kind will count no more: 2024-11 → 2024-12\n";
+    assert!(text.starts_with(first), "{text}");
+    assert_eq!(events().await, after);
+
+    let dry = &["rebuild", "author_dist", "--drop-removed", "--dry-run"];
+    let text = ran(&db, &collect, dry).await;
+    let first = "author_dist has no month in its rows: it counts what author_kind and author_relay hold now\n";
+    assert!(text.starts_with(first), "{text}");
+}
+
+// Property: SIGINT after the new table went in the place of the old one ends `rebuild relay_day --drop-removed` with exit
+// 130 and says so: the rows of the removed months are gone, and the state is `rebuilding`. The same command then has no
+// month to ask for, and ends the rebuild. The governor holds the run at its last ask, that of the merge after the
+// exchange: the asks of a whole run are counted before. Source of truth: docs/spec/cli.md#output (`stop`), the rows of the
+// table by this test's SQL.
+#[tokio::test]
+async fn statistics_stopped_with_the_new_table_in_place() {
+    let (db, _collect) = pruned().await;
+    let january = pairs(&db, "relay").await;
+    let args = [
+        "rebuild",
+        "relay_day",
+        "--drop-removed",
+        "--confirm=relay_day",
+    ];
+    record::ch(&db, "CREATE TABLE kept AS relay_day").await;
+    record::ch(&db, "INSERT INTO kept SELECT * FROM relay_day").await;
+    count_asks(&db, "now()", "'may_start'").await;
+    let out = bigbrotr(db.name(), &config(&db, None), &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let last = asks(&db).await;
+    assert_eq!(relay_day(&db).await, january);
+    record::ch(
+        &db,
+        "INSERT INTO relay_day SELECT * FROM kept WHERE toYYYYMM(day) < 202501",
+    )
+    .await;
+
+    let held = format!("CASE WHEN currval('asks') < {last} THEN 'may_start' ELSE 'pause' END");
+    let restart = "ALTER SEQUENCE asks RESTART; ";
+    record::pg(&db, &format!("{restart}{}", governor("now()", &held))).await;
+    let child = spawned(&db, &args);
+    tokio::time::timeout(DEADLINE, async { while asks(&db).await < last + 1 {} })
+        .await
+        .unwrap();
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
+    let said = "rebuild relay_day stopped at its last step: the new table is in place, without the removed months of the \
+                plan";
+    assert!(stderr(&out).contains(said), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("old table"), "{}", stderr(&out));
+    assert_eq!(relay_day(&db).await, january);
+    let left = traces(&db).await;
+    assert!(
+        left.iter()
+            .any(|row| row.starts_with("relay_day ") && row.ends_with(" rebuilding")),
+        "{left:?}"
+    );
+
+    record::pg(&db, &governor("now()", "'may_start'")).await;
+    let args = ["rebuild", "relay_day", "--drop-removed"];
+    let out = bigbrotr(db.name(), &config(&db, None), &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(relay_day(&db).await, january);
+}
+
+// Property: an event of a removed month that came again is no lost number: the record has it, and the rebuild counts it in
+// `readded`. So after its months went, `rebuild relay_day --drop-removed` asks nothing, and says that there is no removed
+// month; the row of that event stays. The same for `kind_day`, which counted only such an event. Source of truth:
+// docs/spec/data.md#prune ("Re-added rows of a removed month"), the event written here.
+#[tokio::test]
+async fn events_that_came_again_ask_nothing() {
+    let (db, collect) = pruned().await;
+    observe(&db, 1, NOVEMBER, &[(1, INS + 5)]).await;
+    let drop = &[
+        "rebuild",
+        "relay_day",
+        "--drop-removed",
+        "--confirm=relay_day",
+        "--json",
+    ];
+    let doc: Value = serde_json::from_str(&ran(&db, &collect, drop).await).unwrap();
+    assert_eq!(doc["drop"], plan_of(4));
+    ran(&db, &collect, &["rebuild", "kind_day", "-q"]).await;
+    let again = async || {
+        let sql = "SELECT concat(toString(day), ' ', toString(n), ' ', toString(readded)) FROM relay_day FINAL \
+                   WHERE day < '2025-01-01' \
+                   UNION ALL SELECT concat('kind ', toString(day), ' ', toString(n), ' ', toString(readded)) \
+                   FROM kind_day FINAL WHERE day < '2025-01-01'";
+        rows(&db, sql).await
+    };
+    let want = BTreeSet::from(["2024-11-05 0 1", "kind 2024-11-05 0 1"].map(str::to_owned));
+    assert_eq!(again().await, want);
+    let of: [(&str, &[&str]); 2] = [
+        ("relay_day", &["rebuild", "relay_day", "--drop-removed"]),
+        ("kind_day", &["rebuild", "kind_day", "--drop-removed"]),
+    ];
+    for (table, args) in of {
+        let text = ran(&db, &collect, args).await;
+        let first = format!("no removed month in {table}: every row of it stays\n");
+        assert!(text.starts_with(&first), "{text}");
+    }
+    assert_eq!(again().await, want);
 }
 
 // Property: after `relay alias` of b to a, `rebuild kind_day` leaves the relay map as it is, and `rebuild relay_day`

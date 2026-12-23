@@ -71,10 +71,18 @@ pub(crate) struct Statistics {
 /// The plan of `--drop-removed`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct Dropped {
-    /// The months that `prune` or `keep` removed from the record and that the table still counts, oldest first.
+    /// The months that `prune` or `keep` removed from the record and that the table still counts, oldest first. A month
+    /// of which it has only events that came again is not one of them.
     pub(crate) months: Vec<String>,
     /// The rows of those months in the table.
     pub(crate) rows: u64,
+    /// The tables made from this one that lose those months too, when they are counted again.
+    pub(crate) tables: Vec<String>,
+    /// For a table whose rows have no month: the removed months, which no rebuild of it counts. No question is asked.
+    pub(crate) not_counted: Vec<String>,
+    /// The tables that this one is made from and whose numbers it counts: with no month in its rows, what they hold now;
+    /// else those that still count every one of `months`, so that nothing goes for good.
+    pub(crate) made_from: Vec<String>,
 }
 
 /// One month of a rebuild.
@@ -239,8 +247,18 @@ struct Run<'a> {
 /// How far a rebuild of a statistics table is.
 #[derive(Default)]
 struct Progress {
-    began: bool,
+    stage: Stage,
     months: Vec<Month>,
+}
+
+/// What a stop leaves (`Said`).
+#[derive(Clone, Copy, Default)]
+enum Stage {
+    #[default]
+    NotBegun,
+    Began,
+    InPlace,
+    Ended,
 }
 
 impl Run<'_> {
@@ -306,6 +324,18 @@ impl Run<'_> {
             self.agreed(&leaving, args)
                 .map_err(|failure| failure.print(self.out))?;
             started = Instant::now();
+        } else {
+            let lost = self
+                .runtime
+                .block_on(statistics::uncounted(job, name))
+                .map_err(|e| self.failed(&e))?;
+            if !lost.is_empty() {
+                self.out.step(|style| {
+                    let months = runs(&labels(lost));
+                    let text = format!("removed months that {name} will count no more: {months}");
+                    sentence(&text, style)
+                });
+            }
         }
         let progress = Mutex::new(Progress::default());
         let tell = |said: Said| self.said(said, &progress);
@@ -337,7 +367,8 @@ impl Run<'_> {
                 } else {
                     ""
                 };
-                Err(self.interrupted(stopped(self.table, &progress), flag))
+                let done = stopped(self.table, &progress, !leaving.months.is_empty());
+                Err(self.interrupted(done, flag))
             }
         }
     }
@@ -367,6 +398,7 @@ impl Run<'_> {
         let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
         let name = self.table.name();
         self.out.step(|style| match said {
+            Said::InPlace | Said::Ended => String::new(),
             Said::Waits => "waits: the daily job or another rebuild runs now\n".to_owned(),
             Said::MapLoaded { version, changes } => {
                 format!("relay map{DOT}version {version} loaded{DOT}changes: {changes}\n")
@@ -386,7 +418,9 @@ impl Run<'_> {
             }
         });
         match said {
-            Said::Begins { .. } => progress.began = true,
+            Said::Begins { .. } => progress.stage = Stage::Began,
+            Said::InPlace => progress.stage = Stage::InPlace,
+            Said::Ended => progress.stage = Stage::Ended,
             Said::Month { month, took } => progress.months.push(Month {
                 month: label(month),
                 took_s: seconds(millis(took)),
@@ -488,27 +522,52 @@ pub(crate) fn stop(table: Table) -> Stop {
     })
 }
 
-/// What a stopped rebuild of a statistics table leaves.
-fn stopped(table: Table, progress: &Progress) -> String {
+/// What a stopped rebuild of a statistics table leaves. `drops`: it takes removed months out.
+fn stopped(table: Table, progress: &Progress, drops: bool) -> String {
     let name = table.name();
-    if !progress.began {
-        return format!("rebuild {name} stopped before it began: the table was not changed");
-    }
     let months = match progress.months.len() {
-        1 => "1 month".to_owned(),
-        n => format!("{n} months"),
+        1 => "after 1 month".to_owned(),
+        n => format!("after {n} months"),
     };
-    let left = match table {
-        Table::Monthly(_) => "those have their new rows, and the other months their old ones",
-        _ => "the old table answers, as rebuilding, until a rebuild of it ends",
+    let (at, left) = match (progress.stage, table) {
+        (Stage::NotBegun, _) => ("before it began", "the table was not changed"),
+        (Stage::Began, Table::Monthly(_)) => (
+            months.as_str(),
+            "those have their new rows, and the other months their old ones",
+        ),
+        (Stage::Began, _) => (
+            months.as_str(),
+            "the old table answers, as rebuilding, until a rebuild of it ends",
+        ),
+        (Stage::InPlace, Table::Monthly(_)) => (
+            "at its last step",
+            "every month has its new rows, and removed months of the plan can be gone",
+        ),
+        (Stage::InPlace, _) if drops => (
+            "at its last step",
+            "the new table is in place, without the removed months of the plan, and answers, as rebuilding, until a \
+             rebuild of it ends",
+        ),
+        (Stage::InPlace, _) => (
+            "at its last step",
+            "the new table is in place and answers, as rebuilding, until a rebuild of it ends",
+        ),
+        (Stage::Ended, _) => (
+            "when it had ended",
+            "the table is whole, and only the count of its rows is missing",
+        ),
     };
-    format!("rebuild {name} stopped after {months}: {left}")
+    format!("rebuild {name} stopped {at}: {left}")
 }
 
 fn dropped(leaving: &Leaving) -> Dropped {
+    let names = |tables: &[&str]| tables.iter().map(|&name| name.to_owned()).collect();
     Dropped {
         months: labels(leaving.months.clone()),
         rows: leaving.rows,
+        tables: names(&leaving.tables),
+        not_counted: labels(leaving.uncounted.clone()),
+        made_from: names(&leaving.made_from),
     }
 }
 
@@ -610,19 +669,75 @@ fn runs(months: &[String]) -> String {
     runs.join(", ")
 }
 
-/// The plan of `--drop-removed` (docs/spec/cli.md#rebuild): the table, each month, its rows, and that they go for good.
+/// `text` in lines of a terminal, and as one line in a pipe.
+fn sentence(text: &str, style: &Style) -> String {
+    if style.tty {
+        words(text, 80).join("\n") + "\n"
+    } else {
+        format!("{text}\n")
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The plan of `--drop-removed` (docs/spec/cli.md#rebuild): the table, each month, its rows, the tables that lose them
+/// with it, and that they go for good, or which table still has them. A plan with no month asks nothing, and says what the
+/// run counts.
 pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
     const FOR_GOOD: &str =
         "these numbers cannot be computed again: the record rows of these months are gone";
     if drop.months.is_empty() {
-        return format!("no removed month in {table}: every row of it stays\n");
+        let no_month = format!("{table} has no month in its rows");
+        let text = if !drop.not_counted.is_empty() {
+            format!(
+                "{no_month}: every rebuild counts the record as it is, without the removed months {}, and what it \
+                 counted of them cannot be computed again",
+                runs(&drop.not_counted)
+            )
+        } else if !drop.made_from.is_empty() {
+            let from = list(&drop.made_from);
+            let hold = if drop.made_from.len() == 1 {
+                "holds"
+            } else {
+                "hold"
+            };
+            format!("{no_month}: it counts what {from} {hold} now")
+        } else {
+            format!("no removed month in {table}: every row of it stays")
+        };
+        return sentence(&text, style);
     }
+    let with = match drop.tables.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "{one} is made from {table}: it loses these months too, when it is counted again"
+        )),
+        tables => Some(format!(
+            "{} are made from {table}: they lose these months too, when they are counted again",
+            list(tables)
+        )),
+    };
+    let last = if drop.made_from.is_empty() {
+        FOR_GOOD.to_owned()
+    } else {
+        let from = list(&drop.made_from);
+        format!("these months are still in {from}: a later run of {table} counts them again")
+    };
+    let mut s = String::new();
     if !style.tty {
-        return format!(
-            "plan\tdrop\t{table}\t{}\t{}\n{FOR_GOOD}\n",
-            drop.months.join(","),
-            drop.rows
-        );
+        let (months, rows) = (drop.months.join(","), drop.rows);
+        let _ = writeln!(s, "plan\tdrop\t{table}\t{months}\t{rows}");
+        for text in with.iter().chain([&last]) {
+            let _ = writeln!(s, "{text}");
+        }
+        return s;
     }
     let n = drop.months.len();
     let what = format!(
@@ -632,9 +747,9 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
         if drop.rows == 1 { "" } else { "s" },
         runs(&drop.months)
     );
-    let mut s = String::new();
-    let lines = [what.as_str(), FOR_GOOD].map(|text| words(text, 71));
-    for (i, line) in lines.iter().flatten().enumerate() {
+    let texts = [Some(what.as_str()), with.as_deref(), Some(last.as_str())];
+    let lines = texts.into_iter().flatten().flat_map(|text| words(text, 71));
+    for (i, line) in lines.enumerate() {
         let _ = writeln!(s, "{:<9}{line}", if i == 0 { "plan" } else { "" });
     }
     s
@@ -676,9 +791,7 @@ pub(crate) fn rebuilt_text(doc: &RebuildDoc, style: &Style) -> String {
     );
     if let Some(months) = not_counted {
         let text = format!("removed months that it counts no more: {}", runs(months));
-        for line in words(&text, 80) {
-            let _ = writeln!(s, "{line}");
-        }
+        s.push_str(&sentence(&text, style));
     }
     if let Some(day) = doc.statistics.as_ref().and_then(next_day) {
         let _ = writeln!(s, "daily job continues at {day}");

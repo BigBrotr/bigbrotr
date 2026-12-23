@@ -58,8 +58,8 @@ pub struct Ended {
     pub epoch: i32,
     /// The last insert day that the table holds.
     pub day: Day,
-    /// The removed months that the table counts no more, but for what came again: those that `Removed::Drop` named, and
-    /// every one for a table whose rows have no month (docs/spec/statistics.md#rebuild, step 5).
+    /// The removed months that the table counts no more, but for what came again: those that `Removed::Drop` named and
+    /// those of `uncounted`.
     pub not_counted: Vec<u32>,
 }
 
@@ -77,8 +77,14 @@ pub enum Said {
         day: Day,
         months: Option<usize>,
     },
-    /// The rows of a month are made, in this time. A removed month that keeps its rows is not said.
+    /// The rows of a month are made, in this time: for a removed month that the record has rows of again, those of the
+    /// rows that came since the last run.
     Month { month: u32, took: Duration },
+    /// The new table is in the place of the old one, or the rows of the removed months begin to leave a monthly table: a
+    /// run that stops now does not leave the old rows.
+    InPlace,
+    /// The table is whole, and only its rows are counted.
+    Ended,
     /// A prune action removed months while the run read the record: it reads every month again.
     Again,
 }
@@ -86,13 +92,22 @@ pub enum Said {
 /// Who hears what a run says.
 type Tell<'a> = &'a (dyn Fn(Said) + Sync);
 
-/// The rows of a table that count events of removed months: what `Removed::Drop` with these months takes away.
+/// What a rebuild that drops every removed month takes away.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leaving {
+    /// The removed months that the table still counts: those to give to `Removed::Drop`. A month of which it has only
+    /// what came again is none of them, because the record has that.
     pub months: Vec<u32>,
-    /// Beside them, a row of another month can count less: `active_authors` has weeks of two months, and `author_cohort`
-    /// says what the authors of a month did before it.
+    /// The rows of these months. Beside them, a row of another month can count less: `active_authors` has weeks of two
+    /// months, and `author_cohort` says what the authors of a month did before it.
     pub rows: u64,
+    /// The tables that are made from this one and lose these months too when they are counted again, whoever starts that.
+    pub tables: Vec<&'static str>,
+    /// For a table whose rows have no month: the removed months, which no rebuild of it counts.
+    pub uncounted: Vec<u32>,
+    /// The tables that this one is made from and whose numbers it counts: with no month in its rows, what they hold now;
+    /// else those that still hold every one of `months`, so nothing goes for good.
+    pub made_from: Vec<&'static str>,
 }
 
 impl Report {
@@ -180,6 +195,16 @@ impl Table {
             Table::Month(table) => table.removals(),
         }
     }
+
+    /// Whether a rebuild keeps the rows of a removed month. Another table counts what is in the record, or in the tables
+    /// that it reads, now.
+    fn keeps(self) -> bool {
+        match self {
+            Table::Day(step) => step.by_month() && step.month.is_some(),
+            Table::Month(_) => true,
+            Table::Whole(_) => false,
+        }
+    }
 }
 
 fn find(name: &str) -> Result<Table, Error> {
@@ -198,24 +223,85 @@ pub fn names() -> Result<Vec<&'static str>, Error> {
 /// no lock, waits for no go-ahead and changes nothing.
 pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     let table = find(name)?;
-    let Some((month, counts)) = table.of_months() else {
-        return Ok(Leaving::default());
-    };
     let gone = months_of(job, table.removals()).await?;
-    if gone.is_empty() {
-        return Ok(Leaving::default());
+    let (months, rows) = counted(job, table, &gone).await?;
+    let mut leaving = Leaving {
+        months,
+        rows,
+        ..Leaving::default()
+    };
+    if !leaving.months.is_empty() {
+        leaving.tables = losing_with(table)?;
+        for read in table.after().iter().filter(|_| !table.keeps()) {
+            if counted(job, find(read)?, &gone).await?.0 == leaving.months {
+                leaving.made_from.push(read);
+            }
+        }
+    } else if table.of_months().is_none() {
+        leaving.uncounted = uncounted(job, name).await?;
+        leaving.made_from = table.after().to_vec();
     }
+    Ok(leaving)
+}
+
+/// The removed months that every rebuild of the table `name` stops to count, asked or not. The rows of a table with no
+/// month are counted from the record as it is. A table with months that is made from another one loses those that the
+/// other one lost, and the plan of that one named it (`Leaving::tables`).
+pub async fn uncounted(job: Job<'_>, name: &str) -> Result<Vec<u32>, Error> {
+    let table = find(name)?;
+    let gone = months_of(job, table.removals()).await?;
+    if gone.is_empty() || table.keeps() {
+        return Ok(Vec::new());
+    }
+    if matches!(table, Table::Day(step) if step.by_month()) {
+        return Ok(gone);
+    }
+    let (mut lost, _) = counted(job, table, &gone).await?;
+    for read in table.after() {
+        let (held, _) = counted(job, find(read)?, &gone).await?;
+        lost.retain(|month| !held.contains(month));
+    }
+    Ok(lost)
+}
+
+/// The tables that lose a month when `table` loses it: they are made from it, or from one of them, and keep no removed
+/// month.
+fn losing_with(table: Table) -> Result<Vec<&'static str>, Error> {
+    let mut lose = Vec::new();
+    for other in tables()? {
+        let from = |read: &&str| *read == table.name() || lose.contains(read);
+        if !other.keeps() && other.after().iter().any(from) {
+            lose.push(other.name());
+        }
+    }
+    Ok(lose)
+}
+
+/// The months of `gone` that rows of `table` count, and how many rows do.
+async fn counted(job: Job<'_>, table: Table, gone: &[u32]) -> Result<(Vec<u32>, u64), Error> {
+    let Some((month, counts)) = table.of_months().filter(|_| !gone.is_empty()) else {
+        return Ok((Vec::new(), 0));
+    };
+    let name = table.name();
+    // What came again counts in `readded` alone, and the record has it.
+    const READDED: &str = "SELECT count() FROM system.columns \
+                           WHERE database = currentDatabase() AND table = {table:String} AND name = 'readded'";
+    let params = [("table", name.into())];
+    let readded: Vec<u64> = run::read(job, READDED, &params, "readded_column").await?;
+    let first = if readded == [0] { "" } else { "AND n != 0" };
     // Two rows of one key that are not merged yet are one row; `final` leaves out a table whose engine merges none.
     let sql = format!(
         "SELECT arraySort(groupUniqArrayIf(toUInt32({month}), {month} IN {{gone:Array(UInt32)}})), count() \
-         FROM {name} WHERE {counts} SETTINGS final = 1"
+         FROM {name} WHERE {counts} {first} SETTINGS final = 1"
     );
-    let kind = format!("{name}.leaving");
-    let found: Vec<(Vec<u32>, u64)> = run::read(job, &sql, &[("gone", gone.into())], &kind).await?;
-    Ok(found
-        .into_iter()
-        .next()
-        .map_or_else(Leaving::default, |(months, rows)| Leaving { months, rows }))
+    let found: Vec<(Vec<u32>, u64)> = run::read(
+        job,
+        &sql,
+        &[("gone", gone.into())],
+        &format!("{name}.counted"),
+    )
+    .await?;
+    Ok(found.into_iter().next().unwrap_or_default())
 }
 
 /// The months that the prune actions `what` removed whole.
@@ -259,6 +345,7 @@ pub async fn asked(
     if let Some(failure) = report.failed.pop() {
         return Err(failure.error);
     }
+    tell(Said::Ended);
     // The table is in its place already, so its count waits for no go-ahead.
     let sql = format!("SELECT count() FROM {name} SETTINGS final = 1");
     let rows: Vec<u64> = run::read(job, &sql, &[], &format!("{name}.rows")).await?;
@@ -720,6 +807,7 @@ impl Rebuild<'_> {
         }
         self.session.prove().await?;
         place::exchange(self.job.store, filled.next).await?;
+        (self.tell)(Said::InPlace);
         if summed(name).is_some() {
             place::drop_part(self.job.store, name).await?;
         }
@@ -727,7 +815,8 @@ impl Rebuild<'_> {
         let kind = format!("{name}.optimize");
         run::statement(self.job, self.session, &fold, &[], &kind).await?;
         let read = self.read(&[]).await?;
-        self.end(Table::Day(filled.step), read, filled.canon_removed)
+        let lost = uncounted(self.job, name).await?;
+        self.end(Table::Day(filled.step), read, filled.canon_removed, lost)
             .await
     }
 
@@ -736,6 +825,7 @@ impl Rebuild<'_> {
     async fn by_step(&self, step: &'static Step, old: &Derived) -> Result<Ended, Error> {
         let read = self.read(step.after).await?;
         self.begins(old, read.done, None);
+        let lost = uncounted(self.job, step.table).await?;
         let without = self.without().await?;
         let rows = Rows {
             days: (0, insert_day(read.done)?),
@@ -746,7 +836,8 @@ impl Rebuild<'_> {
         step::fill(self.job, self.session, step, rows).await?;
         self.session.prove().await?;
         place::exchange(self.job.store, next).await?;
-        self.end(Table::Day(step), read, None).await
+        (self.tell)(Said::InPlace);
+        self.end(Table::Day(step), read, None, lost).await
     }
 
     /// The removed months whose rows a table that is made from other ones leaves out.
@@ -770,7 +861,8 @@ impl Rebuild<'_> {
         let canon_removed = self
             .canon_removed(old, table.name, table.month(), &kept)
             .await?;
-        self.end(Table::Month(table), read, canon_removed).await
+        self.end(Table::Month(table), read, canon_removed, Vec::new())
+            .await
     }
 
     /// Returns the removed months whose rows stay.
@@ -802,6 +894,7 @@ impl Rebuild<'_> {
             {
                 let none = place::next(self.job.store, table.name).await?;
                 self.session.prove().await?;
+                (self.tell)(Said::InPlace);
                 place::replace_partition(self.job.store, none, partition).await?;
             }
         }
@@ -813,11 +906,13 @@ impl Rebuild<'_> {
     async fn whole(&self, table: whole::Table, old: &Derived) -> Result<Ended, Error> {
         let mut read = self.read(table.reads).await?;
         self.begins(old, read.done, None);
+        let lost = uncounted(self.job, table.name).await?;
         let without = self.without().await?;
         match whole::run(self.job, self.session, table, &without, self.k).await {
             Ok(Some(done)) => {
+                (self.tell)(Said::InPlace);
                 read.done = done;
-                self.end(Table::Whole(table), read, None).await
+                self.end(Table::Whole(table), read, None, lost).await
             }
             Ok(None) => Err(Error::Waits {
                 table: table.name.to_owned(),
@@ -856,12 +951,13 @@ impl Rebuild<'_> {
         Ok(read)
     }
 
-    /// Step 7.
+    /// Step 7. `lost`: `uncounted` of the table before its rows went in place.
     async fn end(
         &self,
         table: Table,
         read: Read,
         canon_removed: Option<i32>,
+        lost: Vec<u32>,
     ) -> Result<Ended, Error> {
         let name = table.name();
         let mut epoch = 0;
@@ -875,11 +971,8 @@ impl Rebuild<'_> {
             })
             .await?;
         let mut not_counted = months_of(self.job, table.removals()).await?;
-        not_counted.retain(|&month| match table {
-            _ if table.of_months().is_some() => self.removed.drops(month),
-            Table::Day(step) => step.by_month(),
-            Table::Month(_) | Table::Whole(_) => false,
-        });
+        let dated = table.of_months().is_some();
+        not_counted.retain(|month| lost.contains(month) || (dated && self.removed.drops(*month)));
         Ok(Ended {
             table: name,
             epoch,
