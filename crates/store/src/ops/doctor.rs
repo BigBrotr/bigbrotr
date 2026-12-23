@@ -141,8 +141,8 @@ pub struct Invariants {
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
-    /// `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id` and
-    /// `sightings.src`.
+    /// `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,
+    /// `sightings.src` and the runs that `prune --import` removed.
     pub identity_sequences_behind_data: u64,
 }
 
@@ -152,7 +152,8 @@ pub struct Invariants {
 pub struct PruneInProgress {
     /// The `prune_log` id.
     pub id: u64,
-    /// The form: the `what` of its row, `months` (`--before`), `provenance`, `kind`, `level`, `author` or `id`.
+    /// The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or
+    /// `import`.
     pub what: String,
     /// The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the
     /// other forms.

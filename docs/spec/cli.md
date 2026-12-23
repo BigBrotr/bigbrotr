@@ -1560,16 +1560,26 @@ after    collect.marked = full: events that become marked from now on keep the l
 Type marked to confirm: marked
 ✓ lowered 1,204,772 events to lean · queued 61 partitions · progress: bigbrotr status
 $ ./bigbrotr prune --import 2
-plan     import 2 (archive-2024, 2027-05-20) · 3,103,208 events only from it · 9,879,959 sightings with src = 2
-         events also seen by this installation or another import stay; only their src = 2 sightings go
-         statistics: every table is rebuilt without import 2 (an import is not an observation)
+plan     import 2 · jsonl:archive-2024 · 2027-05-20
+         9,879,959 sightings go: each one with src = 2
+         3,103,208 events go: no other source saw them
+         the relays that it added to the registry stay
+frees    about 2.1 GB (estimate), as maintain compacts
+         14 partitions (2023-11 → 2024-12),
+         one at a time at its daily heavy hour, above the history guard
+rebuild  every statistics table, without import 2:
+         an import is not an observation
 Type the import number to confirm: 2
-✓ removed import 2 · space returns as maintain compacts 14 partitions · statistics rebuild started: bigbrotr status
+✓ removed import 2: 9,879,959 sightings, 3,103,208 events
+queued 14 partitions for compaction and 27 statistics tables for rebuild
+progress: bigbrotr status
 ```
+
+`--import` removes a run that ended and one that stopped, never one that runs: while a process writes import N, the command, a dry run too, exits 1 with the problem `collect-not-stopped` and changes nothing. An event stays when any other source saw it, and also when this installation can have brought it with no sighting to say so (provenance `off` on its insert day, or its month under `--provenance`); the plan then adds the line `<n> events without provenance stay: collect can have brought them`. After it the same file is a new import with a new number.
 
 `--id` finds its event through `id_index`. While the index is incomplete ([data.md#locators](data.md#locators)), an id that it does not find can still be stored, so the command exits 1 with the problem `index-incomplete` ([Exit codes](#exit-codes)): the same prune can succeed later. Its fix names `bigbrotr rebuild id_index`, for an index that no rebuild fills now. At the plan, a dry run too, nothing is changed and no row is written. When a rebuild of the index begins after the plan and hides the event from step 1, the detail says that nothing is removed and that the event is still stored, and names its `prune_log` row, which stays `running`. The next prune or start of maintain goes on from there once the index is complete ([data.md#prune-restart](data.md#prune-restart)).
 
-A rewrite (`--kinds`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
+A rewrite (`--import`, `--kinds`, `--marked`, `--author`, `--id`) with no room for its next partition exits 1 with the problem `prune-no-room` (status 507), as for any lack of disk ([Exit codes](#exit-codes)). Refused before step 0, it has changed nothing. Stopped later, the detail names its `prune_log` row, which stays `running` at its step, and the next prune or start of maintain with room goes on from there ([data.md#prune](data.md#prune), "Rewrites under a full disk"). `--marked` asks only for the room of the rows it writes; the compaction after it has the room rule of every compaction. The first `prune --marked`, as the first day with `[collect] marked` below `"full"`, touches almost every month, and all of them are due together: at 10 G events 2.8 TB (default levels) to 11.5 TB (heavy) to write, 8 to 32 h at 99 MB/s, one partition at a time (estimate). With a list of kinds, a kind that was done stays done: the problem names the kinds done and the kinds left, and the same command goes on. The plan of `--kinds` prints one line per kind (rows, partitions, what goes) and one `check` line per kind, all before the one question. The fix: `bigbrotr prune --before YYYY-MM` frees space under every guard, then the same prune again.
 
 Release: v0.3 (`--before`), v0.4 (`--import`), v0.5 (the other forms)
 
