@@ -11,7 +11,7 @@ use super::{Config, Relays};
 /// what the row says.
 pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
-        "identity.licence" => Some("this build writes no export folder (#2397)"),
+        "identity.licence" => Some("the export of this build names no licence (#2397)"),
         "resources.connections" => Some(
             "collect of this build opens a live socket to every listed relay and caps no socket count (#645)",
         ),
