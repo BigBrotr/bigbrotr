@@ -12,11 +12,11 @@
   "worker_start": 15,
   "worker_full_after": 0,
   "lane_cap": {
-    "default": 3,
-    "store": 4,
-    "app": 5,
-    "collect": 4,
-    "store-schema": 2
+    "default": 5,
+    "store": 7,
+    "app": 9,
+    "collect": 5,
+    "store-schema": 4
   },
   "project": 0,
   "owner": "VincenzoImp",
