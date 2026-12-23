@@ -40,6 +40,15 @@ impl Kind {
             _ => None,
         }
     }
+
+    /// An event of the kind can be a version that a newer one replaced (NIP-01): a relay lists the newest version only,
+    /// and can serve an older one by id until it deletes it.
+    pub fn has_versions(self) -> bool {
+        matches!(
+            self.class(),
+            Some(KindClass::Replaceable | KindClass::Addressable)
+        )
+    }
 }
 
 impl Level {

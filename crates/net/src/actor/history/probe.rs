@@ -259,7 +259,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             // `refused`: the relay refused, or the host pause began; `no_credit`: no credit, so it did not go out.
             Reconciled::End(Status::Refused | Status::NoCredit) => return Err(NoResult),
             _ if self.stopping() => return Err(NoResult),
-            Reconciled::Blocked(_) | Reconciled::Above | Reconciled::End(_) => None,
+            Reconciled::Blocked(_)
+            | Reconciled::Above
+            | Reconciled::Silent
+            | Reconciled::End(_) => None,
         };
         Ok(ms.map(|ms| Step::Nip77 { done, ms }))
     }

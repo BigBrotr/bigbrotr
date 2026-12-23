@@ -409,6 +409,8 @@ fn class_follows_nip01() {
             None
         };
         assert_eq!(Kind(n).class(), want, "kind {n}");
+        let versions = matches!(n, 0 | 3 | 10_000..20_000 | 30_000..40_000);
+        assert_eq!(Kind(n).has_versions(), versions, "kind {n}");
     }
 }
 

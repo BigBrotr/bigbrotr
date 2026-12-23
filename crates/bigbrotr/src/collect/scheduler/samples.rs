@@ -77,6 +77,12 @@ impl Reservoir {
     }
 }
 
+/// A check of an absence can ask ids of `kind`: none of the restricted set, and none that can be a replaced version. A
+/// relay lists the newest version only (NIP-01) and can serve an older one by id, which hides nothing.
+pub(crate) fn checked(kind: Kind) -> bool {
+    !kind.is_restricted() && !kind.has_versions()
+}
+
 /// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
 /// ties in a random order. The caller leaves out the ids of the relay's local set, its need list and the walk's
 /// pages, and the kinds not asked.
@@ -84,7 +90,7 @@ pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> 
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held
         .iter()
-        .filter(|h| window.contains(h.created_at) && !h.kind.is_restricted())
+        .filter(|h| window.contains(h.created_at) && checked(h.kind))
         .copied()
         .collect();
     // One entry per id, the one with the most copies: a repeated id would ask the relay the same id twice.
