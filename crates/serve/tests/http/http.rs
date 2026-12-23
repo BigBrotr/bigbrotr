@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::api::{answer, in_time};
 use crate::common::{ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
@@ -651,47 +652,44 @@ async fn log_has_route_template() {
     }
 }
 
-// Property: a filter as parameters and as a JSON body gives one page and one cursor, on the engines. Source of truth:
-// docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows of the fixture.
+// Property (`http::post_equals_get`): a filter as parameters and as a JSON body gives one page: the same items, `next` and
+// `plan`. Source of truth: docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows
+// of the fixture.
 #[tokio::test]
-async fn get_and_post_ask_the_same() {
+async fn post_equals_get() {
     let db = TempDb::new().await;
     events(&db).await;
-    let addr = start(
-        app(&db).await,
-        Routes::default().public(__path_list, list),
-        Pages::default(),
-    )
-    .await;
-    let id = |i: u8| format!("{i:064x}");
-    let post = async |target: &str, body: &str| send(addr, "POST", target, &[], body).await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let ids = |page: &Value| -> Vec<Value> {
+        let items = page["items"].as_array().unwrap().iter();
+        items.map(|item| item["event"]["id"].clone()).collect()
+    };
+    let id = |i: u8| json!(format!("{i:064x}"));
+    let post = async |target: &str, body: &str| {
+        in_time(async || send(addr, "POST", target, &[], body).await).await
+    };
 
-    let first = get(addr, "/v1/probe/events?%23t=a,b&limit=2").await.ok();
-    assert_eq!(first["ids"], json!([id(3), id(2)]));
+    let first = answer(addr, "/v1/events?%23t=a,b&limit=2").await.ok();
+    assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"limit":2}"##;
-    assert_eq!(post("/v1/probe/events", body).await.ok(), first);
+    assert_eq!(post("/v1/events/query", body).await.ok(), first);
 
     let next = first["next"].as_str().unwrap();
-    let rest = get(addr, &format!("/v1/probe/events?%23t=a,b&cursor={next}")).await;
-    assert_eq!(rest.ok()["ids"], json!([id(1)]));
-    let rest = post(
-        &format!("/v1/probe/events?cursor={next}"),
-        r##"{"#t":["a,b"]}"##,
-    )
-    .await;
-    assert_eq!(rest.ok()["ids"], json!([id(1)]));
+    let rest = answer(addr, &format!("/v1/events?%23t=a,b&cursor={next}")).await;
+    let rest = rest.ok();
+    assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
+    let target = format!("/v1/events/query?cursor={next}");
+    assert_eq!(post(&target, r##"{"#t":["a,b"]}"##).await.ok(), rest);
 
-    assert_eq!(
-        get(addr, "/v1/probe/events?%23t=a&%23t=b").await.ok()["ids"],
-        json!([])
-    );
+    let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
+    assert_eq!(ids(&split), Vec::<Value>::new());
     for (target, body) in [
-        ("/v1/probe/events?limit=1", "{}"),
-        ("/v1/probe/events?cursor=a&cursor=b", "{}"),
-        ("/v1/probe/events?cursor=", "{}"),
-        ("/v1/probe/events", "[]"),
-        ("/v1/probe/events", "{\"kinds\":[1]} {}"),
-        ("/v1/probe/events", ""),
+        ("/v1/events/query?limit=1", "{}"),
+        ("/v1/events/query?cursor=a&cursor=b", "{}"),
+        ("/v1/events/query?cursor=", "{}"),
+        ("/v1/events/query", "[]"),
+        ("/v1/events/query", "{\"kinds\":[1]} {}"),
+        ("/v1/events/query", ""),
     ] {
         let answer = post(target, body).await;
         assert_eq!(answer.status, 400, "{target} {body}: {}", answer.text());

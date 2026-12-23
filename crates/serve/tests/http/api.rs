@@ -53,7 +53,7 @@ fn timeless(text: &str) -> String {
 }
 
 /// `answer_to` the token `ops`.
-async fn answer(addr: SocketAddr, target: &str) -> Answer {
+pub(crate) async fn answer(addr: SocketAddr, target: &str) -> Answer {
     answer_to(addr, target, OPS).await
 }
 
