@@ -1,5 +1,5 @@
-//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): one stack of the release
-//! Compose with an object store beside it, on which each case makes an edit and runs the commands of an operator.
+//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): two stacks of the release
+//! Compose, one with an object store beside it; each case makes an edit and runs the commands of an operator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -162,38 +162,13 @@ fn up_recreates_only_changed_roles(release: &Release) {
     assert_eq!(file_of(release, "collect"), first);
 }
 
-fn restart_keeps_the_applied_file(release: &Release) {
-    let files = || ROLES.map(|role| file_of(release, role));
-    let (applied, limit) = (files(), reader_limit(release));
-    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
-    let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
-    let nothing_changes = |case: &str| {
-        restart(release);
-        assert_eq!(files(), applied, "{case}");
-        assert_eq!(reader_limit(release), limit, "{case}");
-    };
-    for (key, value) in [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")] {
-        fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
-        set(release, key, value);
-        nothing_changes(key);
-        let made = made_by(release, || up_alone(release));
-        assert_eq!(made, BTreeSet::new(), "{key}");
-        until("migrate ended", || {
-            release.inspect("migrate")["State"]["Running"] == false
-        });
-        assert_eq!(reader_limit(release), limit, "{key}: up alone");
-    }
-    release.bigbrotr(&["config", "env"]);
-    nothing_changes("config env alone");
-
-    one_way(release);
-    assert_ne!(files(), applied);
-    assert_ne!(reader_limit(release), limit);
-    assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
+/// The file that each role has as its configuration.
+fn files_of_roles(release: &Release) -> [String; 3] {
+    ROLES.map(|role| file_of(release, role))
 }
 
 fn role_files_stay(release: &Release) {
-    let before = role_files(release);
+    let (before, applied) = (role_files(release), files_of_roles(release));
     for since in ["\"4 days\"", "\"5 days\"", "\"6 days\""] {
         set(release, "since", since);
         release.bigbrotr(&["config", "env"]);
@@ -201,14 +176,46 @@ fn role_files_stay(release: &Release) {
     let after = role_files(release);
     assert_eq!(after.len(), before.len() + 3);
     restart(release);
+    assert_eq!(files_of_roles(release), applied, "config env alone");
     for (name, file) in &before {
         assert_eq!(after.get(name), Some(file), "{name}");
     }
     assert_eq!(role_files(release), after);
+    one_way(release);
+}
+
+fn restart_keeps_the_applied_file(release: &Release) {
+    let (applied, limit) = (files_of_roles(release), reader_limit(release));
+    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
+    let nothing_changed = |case: &str| {
+        assert_eq!(files_of_roles(release), applied, "{case}");
+        assert_eq!(reader_limit(release), limit, "{case}");
+    };
+    let edits = [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")];
+    for (key, value) in edits {
+        set(release, key, value);
+    }
+    restart(release);
+    nothing_changed("a restart");
+    for (key, value) in edits {
+        fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
+        set(release, key, value);
+        let made = made_by(release, || up_alone(release));
+        assert_eq!(made, BTreeSet::new(), "{key}");
+        until("migrate ended", || {
+            release.inspect("migrate")["State"]["Running"] == false
+        });
+        nothing_changed(key);
+    }
+
+    one_way(release);
+    assert_ne!(files_of_roles(release), applied);
+    assert_ne!(reader_limit(release), limit);
+    assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
 }
 
 fn missing_role_file(release: &Release) {
-    one_way(release);
     let file = file_of(release, "collect");
     let file = Path::new(&file);
     let bytes = fs::read(file).unwrap();
@@ -281,22 +288,27 @@ fn run_copies_the_install_files(release: &Release) {
     assert_eq!(release.container("maintain"), maintain);
 }
 
+type Case = (&'static str, fn(&Release));
+
+fn run(release: &Release, all: &[Case]) {
+    let mut cases = Cases::default();
+    for (name, case) in all {
+        cases.run(name, || case(release));
+    }
+}
+
 /// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
-/// services that read a change are made again. A restart, or `up` alone, after an edit (a value with an error, another
-/// `memory`) keeps the file of each role and the reader limits of `migrate`; every file of an earlier `config env`
-/// stays, and one that is gone stops `up`, makes no folder and comes back with the next run. An edit of
-/// BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same way, and a value with a space, `$`, `"` and `#` reaches
-/// maintain and the `cli` as it is. A backup, that of maintain and one by hand in its container, holds the two files
-/// that the last `config env` read. After a changed line of `.env` `status` names maintain until both commands have
-/// run. Sources of truth: the ids, the mounts and the variables that `docker inspect` gives, the files on the host, the
-/// settings of ClickHouse, the objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
+/// services that read a change are made again. An edit of BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same
+/// way, and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. A backup, that of maintain
+/// and one by hand in its container, holds the two files that the last `config env` read. After a changed line of
+/// `.env` `status` names maintain until both commands have run. Sources of truth: the ids, the mounts and the variables
+/// that `docker inspect` gives, the files on the host, the objects of the backup, docs/spec/config.md#reload,
+/// docs/spec/deploy.md#install-files.
 #[test]
 fn the_one_way_applies_a_change() {
     let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
     release.up();
-    let mut cases = Cases::default();
-    type Case = (&'static str, fn(&Release));
-    let all: [Case; 8] = [
+    let all: [Case; 5] = [
         (
             "nightly_copies_the_install_files",
             nightly_copies_the_install_files,
@@ -305,17 +317,28 @@ fn the_one_way_applies_a_change() {
             "up_recreates_only_changed_roles",
             up_recreates_only_changed_roles,
         ),
-        (
-            "restart_keeps_the_applied_file",
-            restart_keeps_the_applied_file,
-        ),
-        ("role_files_stay", role_files_stay),
-        ("missing_role_file", missing_role_file),
         ("env_lines_through_config_env", env_lines_through_config_env),
         ("env_value_as_written", env_value_as_written),
         ("run_copies_the_install_files", run_copies_the_install_files),
     ];
-    for (name, case) in all {
-        cases.run(name, || case(&release));
-    }
+    run(&release, &all);
+}
+
+/// Property: a restart, or `up` alone, after an edit (a value with an error, another `memory`) keeps the file of each
+/// role and the reader limits of `migrate`; every file of an earlier `config env` stays, and one that is gone stops
+/// `up`, makes no folder and comes back with the next run. Sources of truth: the mounts that `docker inspect` gives, the
+/// files on the host, the settings of ClickHouse, docs/spec/config.md#reload.
+#[test]
+fn only_the_one_way_applies_a_change() {
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    release.up();
+    let all: [Case; 3] = [
+        ("role_files_stay", role_files_stay),
+        (
+            "restart_keeps_the_applied_file",
+            restart_keeps_the_applied_file,
+        ),
+        ("missing_role_file", missing_role_file),
+    ];
+    run(&release, &all);
 }
