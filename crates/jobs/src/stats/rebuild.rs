@@ -328,9 +328,10 @@ fn lock_of(table: &str) -> String {
     format!("rebuild:{table}")
 }
 
-/// Writes the tables `names`, and those of one step with them, again from the record rows up to the last closed insert day
-/// at `now`, within `limits`, and ends the waiting job rows `rebuild:<table>` of each. Tables that read the working tables share one fill
-/// per month. `None`: another process rebuilds one of them, and nothing changed. It waits while a day of the day job runs.
+/// Writes the tables `names`, and those of one step with them, again from the record rows up to the last closed insert
+/// day at `now`, within `limits`, and ends the waiting job rows `rebuild:<table>` of each. Tables that read the working
+/// tables share one fill per month. `None`: another process rebuilds one of them, and nothing changed. It waits while a
+/// day of the day job runs.
 pub async fn run(
     job: Job<'_>,
     names: &[&str],
@@ -458,8 +459,8 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
 /// relays by another relay map than the loaded one, one with a level raise after its wait, and one with a queued job row
-/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed (for `relay_reach`: no day has
-/// ended for the census), or another process rebuilds one of them.
+/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed (for `relay_reach`: no day has ended for the
+/// census), or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
     now: SystemTime,
@@ -762,8 +763,7 @@ impl Rebuild<'_> {
         Ok(())
     }
 
-    /// Steps 2, 4 and 5 for the tables of `steps`. A table whose statement fails is in the
-    /// report, and the others go on.
+    /// Steps 2, 4 and 5 for the tables of `steps`. A table whose statement fails is in the report, and the others go on.
     async fn fill(
         &self,
         steps: &[&'static Step],

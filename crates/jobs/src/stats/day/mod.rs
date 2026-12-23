@@ -85,8 +85,8 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// Whether a table lacks a day at `now` that `run` can bring it: a closed insert day, or one that ended for the census. As a run does, it queues the rebuild of a
-/// failed `sum` table, which gets its days no other way.
+/// Whether a table lacks a day at `now` that `run` can bring it: a closed insert day, or one that ended for the census.
+/// As a run does, it queues the rebuild of a failed `sum` table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     Ok(tables(job, &session, now).await?.1.next_day().is_some())
