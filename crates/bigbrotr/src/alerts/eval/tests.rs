@@ -29,15 +29,23 @@ fn row<'a>(prev: &'a Previous, name: &str) -> &'a Alert {
     prev.rows().into_iter().find(|r| r.alert == name).unwrap()
 }
 
-/// One tick of the evaluation over the rows in PostgreSQL at `now_ms`, with `beside`.
+/// One tick of the evaluation over the rows in PostgreSQL at `now_ms`, with `beside`. At each change its rows go
+/// through `alert_state`, where they are as evaluated.
 async fn tick(c: &mut Coordination, beside: &Beside, prev: &Previous, now_ms: i64) -> Evaluation {
     let rows = read(c).await.unwrap();
     let relays = c.relay_statuses().await.unwrap();
-    evaluate(
+    let e = evaluate(
         &inputs(&rows, &relays, &derived(), beside, now_ms).unwrap(),
         prev,
         now_ms,
-    )
+    );
+    if !e.changes.is_empty() {
+        let mut want: Vec<Alert> = e.next.rows().into_iter().cloned().collect();
+        c.put_alerts(&want).await.unwrap();
+        want.sort_by(|a, b| a.alert.cmp(&b.alert));
+        assert_eq!(c.alerts().await.unwrap(), want);
+    }
+    e
 }
 
 /// The `governor` row of a collect that ticks at `ms`, with `credit` and the limit of the epoch transaction; the same
@@ -51,7 +59,8 @@ fn ticking(ms: i64, credit: i64, limit_ms: u64) -> row::Governor {
     g
 }
 
-// alerts::state_rows_follow_rules. Property: over 45 min of injected time at 10 s ticks, from the rows in PostgreSQL:
+// alerts::state_rows_follow_rules. Property: over 45 min of injected time at 10 s ticks, from the rows in PostgreSQL to
+// the rows of `alert_state`:
 // credit 0 for 29 min 50 s fires nothing, and at 30 min fires `HistoryCreditZero` with the verdict `warn`; an epoch
 // transaction limit of 15 s fires `CommitSlow` after 10 min and not before; `since` of a firing rule never moves; each
 // cleared condition makes its row `resolved` with `resolved_at` at the first tick it fails, and the verdict `ok` again;
@@ -197,6 +206,7 @@ async fn state_rows_follow_rules() {
         let target = Beside {
             backup: Some(Backup {
                 age_ms: Some(age_h * 3_600_000),
+                none_done: false,
                 chain_bad: None,
             }),
             ..Beside::default()
@@ -242,15 +252,19 @@ fn time_left_disk_low() {
             "{days} days"
         );
     }
-    let unknown = Inputs {
-        disk_free: Some(free),
-        growth_per_day: None,
-        ..base.clone()
-    };
-    assert_eq!(
-        firing(&evaluate(&unknown, &Previous::default(), NOW).next),
-        Vec::<&str>::new()
-    );
+    // Not known, and known with nothing added in 7 days: no days left to give.
+    for growth_per_day in [None, Some(0)] {
+        let i = Inputs {
+            disk_free: Some(free),
+            growth_per_day,
+            ..base.clone()
+        };
+        assert_eq!(
+            firing(&evaluate(&i, &Previous::default(), NOW).next),
+            Vec::<&str>::new(),
+            "{growth_per_day:?}"
+        );
+    }
 
     let low = Inputs {
         disk_free: Some(alert - 1),
@@ -425,6 +439,7 @@ fn verdict_and_a_rule_that_goes() {
     i.record_parts_broken = Some(2);
     i.backup = Some(Backup {
         age_ms: Some(30 * 3_600_000),
+        none_done: false,
         chain_bad: None,
     });
     let mut prev = Previous::default();
@@ -455,4 +470,367 @@ fn verdict_and_a_rule_that_goes() {
     assert_eq!((r.state, r.resolved_at), (State::Resolved, Some(at(gone))));
     assert!(e.changes.iter().any(|c| c.rule.name == "BackupLate"));
     assert_eq!(unix_ms(r.since.unwrap()), NOW);
+}
+
+/// A stored row of `alert`: `since` and the rest from the instants in ms, `state` from `resolved`.
+fn stored(
+    alert: &str,
+    since: Option<i64>,
+    resolved: Option<i64>,
+    sent: Option<(i64, Option<&str>)>,
+) -> Alert {
+    Alert {
+        alert: alert.to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: if since.is_some() && resolved.is_none() {
+            State::Firing
+        } else {
+            State::Resolved
+        },
+        since: since.map(at),
+        value: Some("v".to_owned()),
+        resolved_at: resolved.map(at),
+        notified_at: sent.map(|(t, _)| at(t)),
+        notify_error: sent.and_then(|(_, e)| e.map(str::to_owned)),
+        reading: None,
+    }
+}
+
+// alerts::undelivered_changes. Property: after a start, the changes to post are the rule that fires and was never
+// posted (`notify_url` was off, or the process died first) or whose last post failed, and the rule that ended when its
+// start was posted, or tried, and its end was not. A change that was delivered, a rule that never fired, and a rule
+// that started and ended with no post are none. Source of truth: docs/spec/flow.md#alerts (one post when an alert
+// starts and when it ends), the rows written here.
+#[test]
+fn undelivered_changes() {
+    let (t1, t2, t3) = (NOW, NOW + MIN, NOW + 2 * MIN);
+    let failed = Some("HTTP 503");
+    for (since, resolved, sent, posts) in [
+        (None, None, None, false),
+        (Some(t1), None, None, true),
+        (Some(t1), None, Some((t1, None)), false),
+        (Some(t1), None, Some((t1, failed)), true),
+        // The delivery is that of an earlier firing of the rule.
+        (Some(t2), None, Some((t1, None)), true),
+        (Some(t1), Some(t2), None, false),
+        (Some(t1), Some(t2), Some((t1, None)), true),
+        (Some(t1), Some(t2), Some((t1, failed)), true),
+        (Some(t1), Some(t2), Some((t2, None)), false),
+        (Some(t1), Some(t2), Some((t3, failed)), true),
+        // The rule fired again with `notify_url` off: the last delivery is older than its start.
+        (Some(t2), Some(t3), Some((t1, None)), false),
+    ] {
+        let row = stored("DiskLow", since, resolved, sent);
+        let changes = Previous::restore(vec![row.clone()]).undelivered();
+        let rows: Vec<Alert> = changes.into_iter().map(|c| c.row).collect();
+        let want = if posts { vec![row] } else { Vec::new() };
+        assert_eq!(rows, want, "{since:?} {resolved:?} {sent:?}");
+    }
+}
+
+// alerts::restore_takes_only_rules. Property: of the rows of `alert_state` a start takes those of the rules of this
+// build, whatever else is there: a rule of another build, the row `heartbeat`, and a name with control characters give
+// no rule, no verdict and no post. The reading of `InsertRejected` counts from the stored one; a reading below 0, or on
+// the row of another rule, counts nothing. A rule that fires through the start keeps its `since`, and one that no
+// longer holds ends. Source of truth: docs/spec/flow.md#alerts (the alert state) and #status (`InsertRejected`), the
+// rows written here.
+#[test]
+fn restore_takes_only_rules() {
+    let odd = ["RelayGone", "heartbeat", "\u{1b}[31mDiskLow", ""];
+    let mut rows: Vec<Alert> = odd
+        .iter()
+        .map(|name| stored(name, Some(NOW - MIN), None, None))
+        .collect();
+    rows.push(stored("RepeatedBodies", Some(NOW - MIN), None, None));
+    rows.push(stored("SeenOnNoOtherHigh", Some(NOW - MIN), None, None));
+    let with = |reading: Option<i64>, on: &str| {
+        let mut rows = rows.clone();
+        rows.push(Alert {
+            reading,
+            ..stored(on, None, None, None)
+        });
+        Previous::restore(rows)
+    };
+    let i = Inputs {
+        rejected_total: Some(7),
+        repeated_bodies: Some(0.02),
+        ..calm()
+    };
+    for (reading, on, rejected) in [
+        (Some(5), "InsertRejected", Some("2")),
+        (Some(7), "InsertRejected", None),
+        // The engine started again: its counter is below the reading.
+        (Some(9), "InsertRejected", Some("7")),
+        (Some(-1), "InsertRejected", None),
+        (None, "InsertRejected", None),
+        (Some(5), "DiskLow", None),
+    ] {
+        let prev = with(reading, on);
+        assert_eq!(firing(&prev), ["RepeatedBodies", "SeenOnNoOtherHigh"]);
+        let e = evaluate(&i, &prev, NOW);
+        let mut want = vec!["RepeatedBodies"];
+        if rejected.is_some() {
+            want.insert(0, "InsertRejected");
+        }
+        assert_eq!(firing(&e.next), want, "{reading:?} on {on}");
+        let kept = row(&e.next, "RepeatedBodies");
+        assert_eq!(kept.since, Some(at(NOW - MIN)));
+        assert_eq!(
+            row(&e.next, "SeenOnNoOtherHigh").resolved_at,
+            Some(at(NOW)),
+            "{reading:?} on {on}"
+        );
+        let r = row(&e.next, "InsertRejected");
+        assert_eq!(
+            r.value,
+            rejected
+                .map(|n| format!("rejected inserts since the last tick: {n}"))
+                .or_else(|| (on == "InsertRejected").then(|| "v".to_owned()))
+        );
+        assert_eq!(r.reading, Some(7), "{reading:?} on {on}");
+        // An old `governor` row gives no reading: the row keeps the last one, for the start after this tick.
+        let stale = Inputs {
+            rejected_total: None,
+            ..i.clone()
+        };
+        let e = evaluate(&stale, &with(reading, on), NOW);
+        assert_eq!(
+            row(&e.next, "InsertRejected").reading,
+            reading.filter(|n| *n >= 0 && on == "InsertRejected"),
+            "{reading:?} on {on}"
+        );
+    }
+}
+
+type Edit = fn(&mut Inputs);
+
+/// The backup facts of a backup of `age_ms`, with `chain_bad` bad chains.
+fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
+    Some(Backup {
+        age_ms,
+        none_done: false,
+        chain_bad,
+    })
+}
+
+/// Each rule whose value can be missing at a tick that evaluates: the input that fires it, that input not read, and
+/// read with nothing wrong. `DiskLow` has two inputs, one for each clause.
+const INPUTS: [(&str, Edit, Edit, Edit); 16] = [
+    (
+        "LiveLagHigh",
+        |i| i.live_lag_p95_s = Some(9.0),
+        |i| i.live_lag_p95_s = None,
+        |i| i.live_lag_p95_s = Some(1.0),
+    ),
+    (
+        "HistoryCreditZero",
+        |i| i.credit = Some(0),
+        |i| i.credit = None,
+        |i| i.credit = Some(1),
+    ),
+    (
+        "InsertRejected",
+        |i| i.rejected_total = Some(2),
+        |i| i.rejected_total = None,
+        |i| i.rejected_total = Some(2),
+    ),
+    (
+        "RepeatedBodies",
+        |i| i.repeated_bodies = Some(0.02),
+        |i| i.repeated_bodies = None,
+        |i| i.repeated_bodies = Some(0.0),
+    ),
+    (
+        "DiskLow",
+        |i| i.disk_free = Some(19_000_000_000),
+        |i| i.disk_free = None,
+        |i| i.disk_free = Some(3_000_000_000_000),
+    ),
+    (
+        "DiskLow",
+        |i| i.growth_per_day = Some(1_000_000_000_000),
+        |i| i.growth_per_day = None,
+        |i| i.growth_per_day = Some(1),
+    ),
+    (
+        "ClockOffset",
+        |i| i.clock_offset_s = Some(0.5),
+        |i| i.clock_offset_s = None,
+        |i| i.clock_offset_s = Some(0.0),
+    ),
+    (
+        "SeenOnNoOtherHigh",
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.5))]),
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, None)]),
+        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.25))]),
+    ),
+    // collect asks its relay no more: `relay block`.
+    (
+        "SeenOnNoOtherHigh",
+        |i| i.shares = BTreeMap::from([(8, None), (9, Some(0.5))]),
+        |i| i.shares = BTreeMap::from([(8, None), (9, None)]),
+        |i| i.shares = BTreeMap::from([(8, None)]),
+    ),
+    (
+        "BackupLate",
+        |i| i.backup = backup(Some(27 * 3_600_000), Some(0)),
+        |i| i.backup = backup(None, Some(0)),
+        |i| i.backup = backup(Some(0), Some(0)),
+    ),
+    (
+        "BackupVerifyFailed",
+        |i| i.backup = backup(Some(0), Some(1)),
+        |i| i.backup = backup(Some(0), None),
+        |i| i.backup = backup(Some(0), Some(0)),
+    ),
+    (
+        "RecordPartBroken",
+        |i| i.record_parts_broken = Some(2),
+        |i| i.record_parts_broken = None,
+        |i| i.record_parts_broken = Some(0),
+    ),
+    (
+        "ScrubFailed",
+        |i| i.scrub_failed = Some(1),
+        |i| i.scrub_failed = None,
+        |i| i.scrub_failed = Some(0),
+    ),
+    // A fresh row with no key is a reading: no writer uses a limit.
+    (
+        "CommitSlow",
+        |i| i.commit_limit_ms = Some(15_000),
+        |i| (i.fresh, i.commit_limit_ms) = (false, None),
+        |i| (i.fresh, i.commit_limit_ms) = (true, None),
+    ),
+    (
+        "PartsHigh",
+        |i| i.parts = Some(400.0),
+        |i| i.parts = None,
+        |i| i.parts = Some(87.0),
+    ),
+    (
+        "ChainSlow",
+        |i| i.chain = Some(0.6),
+        |i| i.chain = None,
+        |i| i.chain = Some(0.1),
+    ),
+];
+
+// alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
+// its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
+// is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
+// fire starts at no such tick. Every rule is in the table but three: the rows of `RefusedHigh` and `ListedRelayDown`
+// always hold a value, and `RoleDown` has `a_restart_of_maintain_ends_no_restarts_alert`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
+#[test]
+fn a_reading_that_fails_ends_no_alert() {
+    let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
+    names.extend(["RefusedHigh", "ListedRelayDown", "RoleDown"]);
+    names.sort_unstable();
+    names.dedup();
+    let mut all: Vec<&str> = RULES.iter().map(|r| r.name).collect();
+    all.sort_unstable();
+    assert_eq!(names, all, "a rule that says nothing of its input");
+
+    for (name, fire, unread, fine) in INPUTS {
+        let mut i = calm();
+        unread(&mut i);
+        let blank = evaluate(&i, &Previous::default(), NOW);
+        assert_eq!(firing(&blank.next), Vec::<&str>::new(), "{name}");
+        let mut i = calm();
+        let mut fired = evaluate(&i, &Previous::default(), NOW);
+        fire(&mut i);
+        let hold_ms = i64::try_from(rule(name).unwrap().hold_s).unwrap() * 1_000;
+        let mut now = NOW + 10_000;
+        fired = evaluate(&i, &fired.next, now);
+        if firing(&fired.next).is_empty() {
+            now += hold_ms;
+            fired = evaluate(&i, &fired.next, now);
+        }
+        assert_eq!(firing(&fired.next), [name]);
+        let before = row(&fired.next, name).clone();
+
+        unread(&mut i);
+        let rows = fired.next.rows().into_iter().cloned().collect();
+        for start in [fired.next.clone(), Previous::restore(rows)] {
+            let mut prev = start;
+            for k in 1..=3 {
+                let e = evaluate(&i, &prev, now + k * 10_000);
+                assert_eq!(row(&e.next, name), &before, "{name}, tick {k}");
+                assert!(e.changes.is_empty(), "{name}, tick {k}");
+                assert_eq!(e.verdict, fired.verdict, "{name}, tick {k}");
+                prev = e.next;
+            }
+            let mut i = i.clone();
+            fine(&mut i);
+            let end = now + 40_000;
+            let e = evaluate(&i, &prev, end);
+            assert_eq!(row(&e.next, name).resolved_at, Some(at(end)), "{name}");
+            assert_eq!(e.changes.len(), 1, "{name}");
+        }
+    }
+}
+
+// alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the
+// restarts of a role goes on while this maintain has not seen the last 10 min of a role that started in them, with its
+// `since`, its value and no change, so no `resolved` post goes out on a count that nobody made; it ends when no role
+// started in the last 10 min, or after 10 min of this maintain, also while a role is younger than that by one start.
+// The start of maintain itself does not keep it. One that a stale row fired ends at the first tick with a fresh row, so
+// a role that its operator repaired is not down for 10 min more; and a role stale now fires in any case. Source of
+// truth: docs/spec/flow.md#alerts (`RoleDown`, the alert state).
+#[test]
+fn a_restart_of_maintain_ends_no_restarts_alert() {
+    let restarts = "census restarted 4 times in 10 min";
+    let left = |value: &str| {
+        Previous::restore(vec![Alert {
+            value: Some(value.to_owned()),
+            ..stored("RoleDown", Some(NOW - MIN), None, None)
+        }])
+    };
+    let run = |prev: &Previous, now: i64, age: i64, since: i64| {
+        let own = RoleStatus {
+            role: Role::Maintain,
+            ..census(now, NOW, false)
+        };
+        let i = Inputs {
+            roles: role_rows(&[census(now - age, since, false), own], now),
+            ..calm()
+        };
+        evaluate(&i, prev, now)
+    };
+
+    let mut e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
+    for k in 1..=48 {
+        assert_eq!((firing(&e.next), e.changes.len()), (vec!["RoleDown"], 0));
+        let kept = row(&e.next, "RoleDown");
+        assert_eq!(kept.since, Some(at(NOW - MIN)));
+        assert_eq!(kept.value.as_deref(), Some(restarts));
+        e = run(&e.next, NOW + k * 10_000, 0, NOW - 2 * MIN);
+    }
+    assert_eq!(
+        firing(&e.next),
+        ["RoleDown"],
+        "the run is 10 min old, not more"
+    );
+    e = run(&e.next, NOW + 490_000, 0, NOW - 2 * MIN);
+    assert_eq!(
+        row(&e.next, "RoleDown").resolved_at,
+        Some(at(NOW + 490_000))
+    );
+
+    // One more start at +9 min: after 10 min this maintain has seen every start that counts, one.
+    let e = run(&left(restarts), NOW, 0, NOW - 2 * MIN);
+    let e = run(&e.next, NOW + 9 * MIN, 0, NOW + 9 * MIN);
+    let e = run(&e.next, NOW + 10 * MIN, 0, NOW + 9 * MIN);
+    assert_eq!(firing(&e.next), ["RoleDown"]);
+    let e = run(&e.next, NOW + 10 * MIN + 1, 0, NOW + 9 * MIN);
+    assert_eq!(firing(&e.next), Vec::<&str>::new());
+
+    let e = run(&left("census status row 900 s old"), NOW, 0, NOW - MIN);
+    assert_eq!(firing(&e.next), Vec::<&str>::new());
+    let e = run(&left(restarts), NOW, 31_000, NOW - 2 * MIN);
+    assert_eq!(
+        row(&e.next, "RoleDown").value.as_deref(),
+        Some("census status row 31 s old")
+    );
 }

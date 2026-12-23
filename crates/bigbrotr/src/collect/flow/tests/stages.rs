@@ -10,7 +10,7 @@ use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
-use crate::status::stages::Collect;
+use crate::status::stages::{Collect, MaintainSeen, NoOther};
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
 async fn part(db: &TempDb) -> Collect {
@@ -489,4 +489,133 @@ async fn copies_against_replay() {
         (0.0, 0.0)
     );
     assert_eq!(c.ingest.repeated_bodies_ratio, 0.0);
+}
+
+/// The `role_status` row of maintain at `at`, of the run that started at `since`.
+fn maintain_row(
+    at: SystemTime,
+    since: SystemTime,
+    state: rows::role_status::State,
+) -> rows::role_status::RoleStatus {
+    rows::role_status::RoleStatus {
+        role: rows::role_status::Role::Maintain,
+        at,
+        state,
+        since,
+        fields: serde_json::Map::new(),
+    }
+}
+
+// alerts::collect_judges_maintain. Property: collect evaluates `RoleDown` for maintain at its own tick and carries its
+// value in its part of the `governor` row. With the row of maintain 31 s old the part names it, and `status` gives the
+// verdict `fail`, the reason `RoleDown` and the fix with the name of maintain; with the row 30 s old, a row `stopped` a
+// day ago, no row, or only an old row of census, the part names nothing and the verdict is `ok`. The fourth start of
+// maintain that collect sees in 10 min is down too, also while each row is fresh, and 10 min after the last it is not.
+// The part gives that count once no start can be missing from it, and before that only past the limit. Race: maintain
+// writes its row while collect reads it; the read sees one of the two rows whole. Restricted: a tick that cannot read
+// the table says what the last one said, and still writes its part. Source of truth: docs/spec/flow.md#alerts (collect
+// evaluates only `RoleDown` for maintain; the 30 s, `stopped`, more than 3 restarts in 10 min; the fix), the rows here.
+#[tokio::test]
+async fn collect_judges_maintain() {
+    use crate::status;
+    use bigbrotr_core::doc::VerdictState;
+    use rows::role_status::{Role as Name, RoleStatus, State, upsert};
+    let db = TempDb::new().await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    let derived = status::tests::derived();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let base = SystemTime::now();
+    let s = Duration::from_secs;
+    let hour_ago = base - s(3_600);
+    let put = async |row: RoleStatus| upsert(db.postgres(), &row).await.unwrap();
+
+    put(RoleStatus {
+        role: Name::Census,
+        ..maintain_row(base - s(900), hour_ago, State::Running)
+    })
+    .await;
+    role.tick(base).await;
+    let first = part(&db).await;
+    let nothing = MaintainSeen::default();
+    assert_eq!(first.maintain, nothing, "no row of maintain");
+    // The sample of the shares counts since the first tick, with no id yet.
+    let sample = Some(NoOther {
+        since_ms: unix_ms(base),
+        enough: false,
+    });
+    assert_eq!(first.no_other, sample);
+
+    let at = base + s(10);
+    for (age_s, state, down) in [
+        (30, State::Running, None),
+        (31, State::Running, Some("maintain status row 31 s old")),
+        (86_400, State::Stopped, None),
+    ] {
+        put(maintain_row(at - s(age_s), hour_ago, state)).await;
+        role.tick(at).await;
+        let p = part(&db).await;
+        assert_eq!(p.no_other, sample, "{age_s} s {state:?}");
+        let seen = p.maintain;
+        assert_eq!(
+            (seen.down.as_deref(), seen.restarts),
+            (down, Some(0)),
+            "{age_s} s {state:?}"
+        );
+        let rows = status::read(&mut c).await.unwrap();
+        let v = status::build(&rows, &derived, unix_ms(at))
+            .unwrap()
+            .doc
+            .verdict;
+        if down.is_some() {
+            assert_eq!(
+                (v.state, v.reason.as_deref()),
+                (VerdictState::Fail, Some("RoleDown"))
+            );
+            assert_eq!(v.fix, ["docker compose ps", "docker compose logs maintain"]);
+        } else {
+            assert_eq!(v.state, VerdictState::Ok, "{age_s} s {state:?}");
+        }
+    }
+
+    // Four starts, one per tick, each with a fresh row.
+    for n in 1..=4 {
+        let at = at + s(10 * n);
+        put(maintain_row(at, at, State::Running)).await;
+        role.tick(at).await;
+        let down = (n == 4).then(|| "maintain restarted 4 times in 10 min".to_owned());
+        let restarts = (n == 4).then_some(4);
+        assert_eq!(
+            part(&db).await.maintain,
+            MaintainSeen { down, restarts },
+            "start {n}"
+        );
+    }
+    let later = at + s(40 + 601);
+    put(maintain_row(later, at + s(40), State::Running)).await;
+    role.tick(later).await;
+    let seen = part(&db).await.maintain;
+    assert_eq!((seen.down, seen.restarts), (None, Some(0)));
+
+    let at = later + s(100);
+    let ticked = maintain_row(at, hour_ago, State::Running);
+    let (wrote, ()) = tokio::join!(upsert(db.postgres(), &ticked), role.tick(at));
+    wrote.unwrap();
+    let carried = part(&db).await.maintain.down;
+    assert!(
+        [None, Some("maintain status row 100 s old".to_owned())].contains(&carried),
+        "{carried:?}"
+    );
+
+    put(maintain_row(at - s(31), hour_ago, State::Running)).await;
+    role.tick(at).await;
+    db.postgres()
+        .batch_execute("ALTER TABLE role_status RENAME TO away")
+        .await
+        .unwrap();
+    role.tick(at + s(10)).await;
+    let c = part(&db).await;
+    assert_eq!(c.at_ms, unix_ms(at + s(10)));
+    let last = Some("maintain status row 31 s old");
+    assert_eq!(c.maintain.down.as_deref(), last);
+    role.stop().await;
 }

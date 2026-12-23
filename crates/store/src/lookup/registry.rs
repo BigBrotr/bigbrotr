@@ -99,25 +99,31 @@ impl Registered {
     }
 }
 
-const COLUMNS: &str = "r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
-     r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-     s.seen_on_no_other, \
-     s.auth_required, t.at \
-     FROM relay r \
-     JOIN host h ON h.id = r.host \
-     LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
-     LEFT JOIN relay_status s ON s.relay = r.id \
-     LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped' \
-     LEFT JOIN LATERAL (SELECT g.reason FROM relay_state_log g \
-                        WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state \
-                        ORDER BY g.at DESC LIMIT 1) l ON true";
+/// The reason of the state of the relay row `r`: of the newest row of its log that changed the state.
+pub(crate) const STATE_REASON: &str = "SELECT g.reason FROM relay_state_log g \
+     WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
+
+/// `SELECT` of the columns that `registered` reads, from every relay `r` with a host.
+fn select() -> String {
+    format!(
+        "SELECT r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
+           r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
+           s.seen_on_no_other, s.auth_required, t.at \
+         FROM relay r \
+         JOIN host h ON h.id = r.host \
+         LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
+         LEFT JOIN relay_status s ON s.relay = r.id \
+         LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped' \
+         LEFT JOIN LATERAL ({STATE_REASON}) l ON true"
+    )
+}
 
 /// Every relay of the registry, the pseudo relays of the imports left out (they have no host), in id order.
 pub(super) async fn all(store: &Store) -> Result<Vec<Registered>, Error> {
     let at = "read the registry";
     let rows = store
         .postgres_run(Again::Always, |c| async move {
-            c.query(&format!("SELECT {COLUMNS} ORDER BY r.id"), &[])
+            c.query(&format!("{} ORDER BY r.id", select()), &[])
                 .await
                 .map_err(pg_error(at))
         })
@@ -130,7 +136,7 @@ pub(super) async fn one(store: &Store, url: &str) -> Result<Option<Registered>, 
     let at = "read a relay of the registry";
     let row = store
         .postgres_run(Again::Always, |c| async move {
-            c.query_opt(&format!("SELECT {COLUMNS} WHERE r.url = $1"), &[&url])
+            c.query_opt(&format!("{} WHERE r.url = $1", select()), &[&url])
                 .await
                 .map_err(pg_error(at))
         })

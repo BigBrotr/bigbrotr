@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::{Future, pending};
 use std::time::{Duration, SystemTime};
 
 use futures_util::SinkExt;
@@ -23,9 +24,10 @@ use crate::migrations;
 use crate::ops::bulk::{self, Ids};
 use crate::ops::progress::Bar;
 use crate::ops::scrub;
+use crate::ops::stop::Stop;
 use crate::ops::{Hooks, Marks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
-use crate::{Error, Store, ch_error, pg_error};
+use crate::{Error, Store, ch_error, interrupt, pg_error};
 
 /// The rows of `events` whose id and signature a step computes again (start value, docs/spec/deploy.md#backup-verify).
 pub const SAMPLE: u64 = 10_000;
@@ -63,6 +65,9 @@ pub struct VerifyDoc {
     pub format: VerifyFormat,
     /// Every proof of this run passed, and the target holds every config file of the backup.
     pub ok: bool,
+    /// Whether a person may stop the run, and what a stop leaves; only with `--all`, which runs long (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Stop>,
     /// The backup id.
     pub backup: String,
     pub partitions: Vec<PartitionProof>,
@@ -179,6 +184,14 @@ impl Ended {
 pub enum Point {
     /// After the `RESTORE` of a partition, before its count.
     Restored,
+    /// After the proof of partition `n` of the run, counted from 1, is written.
+    Proven(usize),
+}
+
+/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `order` puts the partitions
+/// with none first, then the oldest proof.
+pub fn stop() -> Stop {
+    Stop::safe("the proofs of the partitions done stay; run again, it proves the others first")
 }
 
 /// One run on the backup `id` (the newest with `None`) at `target`.
@@ -189,7 +202,7 @@ pub async fn run(
     scope: Scope,
     v: &Verify,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, Hooks::default()).await
+    act(store, target, id, scope, v, Hooks::default(), pending()).await
 }
 
 /// `run` with the hooks of a test: an `Await` at a `Point` measures or stops a step in the middle. Verify has no
@@ -202,7 +215,21 @@ pub async fn run_with(
     v: &Verify,
     hooks: Hooks<'_, Point>,
 ) -> Result<Ended, Error> {
-    act(store, target, id, scope, v, hooks).await
+    act(store, target, id, scope, v, hooks, pending()).await
+}
+
+/// `run_with` until `stop` ends: Ctrl-C in the binary. The partition in hand is then dropped, and what it left in the
+/// scratch database goes with the next step (`Scratch::clean`).
+pub async fn run_until(
+    store: &Store,
+    target: &Target,
+    id: Option<&str>,
+    scope: Scope,
+    v: &Verify,
+    hooks: Hooks<'_, Point>,
+    stop: impl Future<Output = ()>,
+) -> Result<Ended, Error> {
+    act(store, target, id, scope, v, hooks, stop).await
 }
 
 async fn act(
@@ -212,10 +239,11 @@ async fn act(
     scope: Scope,
     v: &Verify,
     mut hooks: Hooks<'_, Point>,
+    stop: impl Future<Output = ()>,
 ) -> Result<Ended, Error> {
     let (all, _) = manifests(target).await?;
     let m = match id {
-        Some(id) => named(&all, id, target, "backup list")?,
+        Some(id) => named(&all, id, target)?,
         None => all.last().ok_or_else(|| Error::BackupFailed {
             detail: "no complete backup at the target; nothing was restored".to_owned(),
             fix: "bigbrotr backup run makes one".to_owned(),
@@ -224,32 +252,10 @@ async fn act(
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
     m.same_schema_files()?;
     let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
-    // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no mark.
-    let result = match target.write_collection(store.clickhouse()).await {
-        Ok(()) => verify(store, target, m, scope, v, &lock, &mut hooks).await,
-        Err(e) => Err(e),
-    };
-    let ended = lock.end(result.is_ok()).await;
-    let out = result?;
-    ended?;
-    Ok(out)
-}
-
-async fn verify(
-    store: &Store,
-    target: &Target,
-    m: &Manifest,
-    scope: Scope,
-    v: &Verify,
-    lock: &Lock,
-    hooks: &mut Hooks<'_, Point>,
-) -> Result<Ended, Error> {
-    let scratch = Scratch::clean(store, lock.pg()).await?;
-    let proofs = proofs(lock.pg()).await?;
-    let order = order(m, &proofs);
     let mut doc = VerifyDoc {
         format: VerifyFormat::V1,
         ok: true,
+        stop: None,
         backup: m.id.clone(),
         partitions: Vec::new(),
         postgres: Vec::new(),
@@ -258,44 +264,77 @@ async fn verify(
         cycle_done: 0,
         cycle_total: 0,
     };
-    let take = if scope == Scope::All { order.len() } else { 1 };
-    for e in order.into_iter().take(take) {
-        if let Some(wait) = room(store, e, v.disk_free_min).await? {
-            cycle(lock.pg(), m, &mut doc).await?;
-            return Ok(Ended::Waits { wait, done: doc });
+    let work = async {
+        // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
+        // mark.
+        target.write_collection(store.clickhouse()).await?;
+        let scratch = Scratch::clean(store, lock.pg()).await?;
+        let order = order(m, &proofs(lock.pg()).await?);
+        let take = if scope == Scope::All { order.len() } else { 1 };
+        for (i, e) in order.into_iter().take(take).enumerate() {
+            if let Some(wait) = room(store, e, v.disk_free_min).await? {
+                cycle(lock.pg(), m, &mut doc).await?;
+                return Ok(Some(wait));
+            }
+            let proof = scratch
+                .prove(store, target, m, e, v.sample, &mut hooks)
+                .await?;
+            let cycle_now = next_cycle(lock.pg(), m).await?;
+            backup_proof::put(
+                lock.pg(),
+                &Proof {
+                    tbl: e.table.clone(),
+                    partition: e.partition.clone(),
+                    backup: m.id.clone(),
+                    piece: e.piece.clone(),
+                    cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
+                    proven_at: SystemTime::now(),
+                    result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
+                    detail: proof.detail.clone(),
+                },
+            )
+            .await?;
+            doc.ok &= proof.ok;
+            doc.partitions.push(proof);
+            hooks.reached(|p| *p == Point::Proven(i + 1)).await;
         }
-        let proof = scratch.prove(store, target, m, e, v.sample, hooks).await?;
-        let cycle_now = next_cycle(lock.pg(), m).await?;
-        backup_proof::put(
-            lock.pg(),
-            &Proof {
-                tbl: e.table.clone(),
-                partition: e.partition.clone(),
-                backup: m.id.clone(),
-                piece: e.piece.clone(),
-                cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
-                proven_at: SystemTime::now(),
-                result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
-                detail: proof.detail.clone(),
-            },
-        )
-        .await?;
-        doc.ok &= proof.ok;
-        doc.partitions.push(proof);
-    }
-    doc.postgres = postgres(lock.pg(), target, m).await?;
-    for rel in &m.config {
-        if target
-            .get(&format!("backups/{}/{rel}", m.id))
-            .await?
-            .is_none()
-        {
-            doc.config_missing.push(rel.clone());
+        doc.postgres = postgres(lock.pg(), target, m).await?;
+        for rel in &m.config {
+            if target
+                .get(&format!("backups/{}/{rel}", m.id))
+                .await?
+                .is_none()
+            {
+                doc.config_missing.push(rel.clone());
+            }
         }
+        doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
+        cycle(lock.pg(), m, &mut doc).await?;
+        Ok(None)
+    };
+    let result = interrupt::until(stop, Box::pin(work)).await;
+    let result = result.unwrap_or_else(|| Err(stopped(&doc)));
+    let ended = lock.end(result.is_ok()).await;
+    let wait = result?;
+    ended?;
+    Ok(match wait {
+        Some(wait) => Ended::Waits { wait, done: doc },
+        None => Ended::Done(doc),
+    })
+}
+
+/// What a stopped run had written: the proofs of its partitions.
+fn stopped(doc: &VerifyDoc) -> Error {
+    Error::Interrupted {
+        done: format!(
+            "backup verify stopped: this run proved {} partition{} of backup {}, and the proofs stay; the scratch copy \
+             of the partition in hand goes with the next verify",
+            doc.partitions.len(),
+            if doc.partitions.len() == 1 { "" } else { "s" },
+            doc.backup
+        ),
+        fix: "run it again".to_owned(),
     }
-    doc.ok &= doc.postgres.iter().all(|p| p.ok) && doc.config_missing.is_empty();
-    cycle(lock.pg(), m, &mut doc).await?;
-    Ok(Ended::Done(doc))
 }
 
 /// The last proof of each partition of a record table: its piece, its time and its cycle.

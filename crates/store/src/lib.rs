@@ -14,6 +14,7 @@ pub mod coverage;
 pub mod dedupe;
 pub mod disk;
 pub mod governor;
+pub mod interrupt;
 pub mod lookup;
 pub mod metrics;
 pub mod migrations;
@@ -112,8 +113,10 @@ pub enum Error {
     /// A ledger is behind this binary, so the tables of the command can be missing and it ran nothing: one detail per
     /// engine behind, the text of `doctor` (docs/spec/cli.md#short-commands).
     Behind { details: Vec<String> },
-    /// `backup run` refused before it wrote anything: no target or credentials that cannot be read, or a `file://`
-    /// target on the file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
+    /// `BIGBROTR_BACKUP_URL` names no backup target (docs/spec/cli.md#backup).
+    NoBackupTarget,
+    /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the
+    /// file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
     BackupRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
@@ -159,8 +162,9 @@ pub enum Error {
     /// disk, an I/O error): `reason` names the file and the cause. The file is written whole or not at all, so nothing
     /// was written there. `fix` is the way on.
     SqlOutFailed { reason: String, fix: String },
-    /// Ctrl-C stopped the command (docs/spec/cli.md#exit-codes, exit 130): `done` says what it had already written.
-    Interrupted { done: String },
+    /// Ctrl-C stopped the command (docs/spec/cli.md#exit-codes, exit 130): `done` says what it had already written,
+    /// `fix` is the way on.
+    Interrupted { done: String, fix: String },
     /// `bigbrotr sql` cannot run as asked: the secret file `ch_reader` breaks a file rule, ClickHouse refused the login
     /// of `reader`, the statement chooses the form of its own answer or has no result set for `--out`, or no ClickHouse
     /// client is on `PATH`. `fix` is the way on.
@@ -175,6 +179,7 @@ impl Error {
             Error::Url { .. }
             | Error::Changed { .. }
             | Error::Newer { .. }
+            | Error::NoBackupTarget
             | Error::BackupRefused { .. }
             | Error::PruneRefused { .. }
             | Error::MigrateRefused { .. }
@@ -215,7 +220,7 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: another build made this database, and no build before 0.10.0 keeps \
+                "migrations/{engine}/{file}: another build made this database, and no build before the release 0.1.0 keeps \
                  data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
@@ -242,6 +247,9 @@ impl fmt::Display for Error {
                  events written and its sightings not yet, so the events without sighting cannot be counted now"
             ),
             Error::Behind { details } => write!(f, "{}; nothing was changed", details.join("; ")),
+            Error::NoBackupTarget => f.write_str(
+                "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
+            ),
             Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
             Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
@@ -269,7 +277,7 @@ impl fmt::Display for Error {
             Error::SqlFailed { detail, .. } => f.write_str(detail),
             Error::SqlOutFailed { reason, .. } => write!(f, "{reason}; nothing was written to it"),
             Error::SqlRefused { reason, .. } => f.write_str(reason),
-            Error::Interrupted { done } => f.write_str(done),
+            Error::Interrupted { done, .. } => f.write_str(done),
         }
     }
 }
@@ -301,6 +309,7 @@ impl std::error::Error for Error {
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::Behind { .. }
+            | Error::NoBackupTarget
             | Error::BackupRefused { .. }
             | Error::BackupFailed { .. }
             | Error::BackupNotFound { .. }

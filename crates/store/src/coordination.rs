@@ -62,6 +62,16 @@ pub enum RelayLookup {
     Row(Box<RelayStatus>),
 }
 
+impl From<Option<Option<RelayStatus>>> for RelayLookup {
+    fn from(row: Option<Option<RelayStatus>>) -> RelayLookup {
+        match row {
+            None => RelayLookup::NoRelay,
+            Some(None) => RelayLookup::NoRow,
+            Some(Some(row)) => RelayLookup::Row(Box::new(row)),
+        }
+    }
+}
+
 impl Coordination {
     /// `postgres_url`: a libpq URL, as for `Store::connect`. No ClickHouse request: the connection is the only I/O.
     pub async fn connect(postgres_url: &str) -> Result<Coordination, Error> {
@@ -98,11 +108,20 @@ impl Coordination {
                 (c, row)
             })
             .await?;
-        Ok(match row {
-            None => RelayLookup::NoRelay,
-            Some(None) => RelayLookup::NoRow,
-            Some(Some(row)) => RelayLookup::Row(Box::new(row)),
-        })
+        Ok(row.into())
+    }
+
+    /// As `relay`, of the relay `relay` while the census measures it (`active` or `dormant`): `NoRelay` once it is an
+    /// alias or blocked. What a check reads right before it dials.
+    pub async fn measured(&self, relay: RelayId) -> Result<RelayLookup, Error> {
+        let key = relay_key(relay)?;
+        let row = self
+            .run(Again::Always, |c| async move {
+                let row = relay_status::read_measured(&c, key).await;
+                (c, row)
+            })
+            .await?;
+        Ok(row.into())
     }
 
     /// The URL of the relay with the number `relay`, for a command that names a relay by the number that logs and

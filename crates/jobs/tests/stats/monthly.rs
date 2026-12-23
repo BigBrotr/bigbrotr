@@ -12,6 +12,7 @@ use crate::run::{apart, limited, memory, sent, slice};
 pub(crate) const TABLE: Table = Table {
     name: "relay_month",
     sql: include_str!("relay_month.sql"),
+    reads: None,
 };
 
 /// The first day of 2026-11, 2026-12 and 2027-01.

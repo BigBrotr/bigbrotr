@@ -103,6 +103,21 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &drop, table, "drop_old").await
 }
 
+/// Makes `<table>_part` new: the columns of `table` and no engine that folds rows, so two rows of one `key` stay apart
+/// until a statement sums them (docs/spec/statistics.md#rebuild, step 4).
+pub(crate) async fn part(store: &Store, table: &str, key: &str) -> Result<(), Error> {
+    drop_part(store, table).await?;
+    let create = format!(
+        "CREATE TABLE {table}_part AS {table} ENGINE = MergeTree ORDER BY ({key}) SETTINGS storage_policy = 'derived'"
+    );
+    run(store, &create, table, "create_part").await
+}
+
+pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_part {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_part").await
+}
+
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).

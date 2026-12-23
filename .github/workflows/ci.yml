@@ -210,7 +210,7 @@ jobs:
           save-if: false
       # The fast gate runs the design check when design/ differs from origin/dev, and always with no origin/dev
       # (tools/gate). The checkout of a train branch has only that branch.
-      - name: The dev that a train stands on, for the design check
+      - name: The dev that a train stands on, for the design check and the self-test of tools/longrun
         if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
         run: git fetch --quiet --depth 1 origin +refs/heads/dev:refs/remotes/origin/dev
       - name: The full gate without the tests, with no status

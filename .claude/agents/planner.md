@@ -44,7 +44,7 @@ of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
 an issue that records the baseline on real data. Before the settle (the tag
-`0.10.0`) and before v1.0, read every later row and reserve what it needs.
+`0.1.0`) and before v1.0, read every later row and reserve what it needs.
 At stakes high: an issue of a critical lane
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
 row.

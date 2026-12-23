@@ -77,6 +77,7 @@ problem_types! {
     HostPaused = "host-paused", 429;
     ProbeLimit = "probe-limit", 429;
     Interrupted = "interrupted", 499;
+    NoBackupTarget = "no-backup-target", 400;
     BackupRefused = "backup-refused", 400;
     PruneRefused = "prune-refused", 400;
     MigrateRefused = "migrate-refused", 400;
