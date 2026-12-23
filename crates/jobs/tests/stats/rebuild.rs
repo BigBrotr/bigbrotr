@@ -148,8 +148,9 @@ async fn every_table(rig: &Rig) {
 // after them, though each table is empty before it; an event with no sighting, a late sighting of an old event, a second
 // address of a relay and a local row that came after an imported one are in them. Each checkpoint is at the last closed
 // insert day, with the loaded relay map and the next epoch, in ClickHouse too, and no table of the rebuild stays. The
-// day job has nothing left to do. Source of truth: the rows of the jobs, which the other tests of this binary compare
-// with the record.
+// first build of an installation, with no `derived` row and no run of a month, gives the same rows by the trigger, and
+// the day job has nothing left to do. Source of truth: the rows of the jobs, which the other tests of this binary
+// compare with the record.
 #[tokio::test]
 async fn equals_day_job() {
     let rig = rig().await;
@@ -157,16 +158,21 @@ async fn equals_day_job() {
     rig.run(D + 2).await;
     months(&rig).await;
     let before = every_row(&rig).await;
+    let empty = async || {
+        for table in all() {
+            rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+        }
+    };
     for (table, rows) in &before {
         assert!(!rows.is_empty(), "{table} has no row to compare");
-        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
     }
+    empty().await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
     assert_eq!(read, [0, 202_609, 202_610, 202_612, 1]);
     let after = every_row(&rig).await;
-    for (table, rows) in before {
-        assert_eq!(after[table], rows, "{table}");
+    for (table, rows) in &before {
+        assert_eq!(&after[table], rows, "{table}");
     }
     let stands = format!("4 {} 0 0 ok", D + 2);
     for (table, checkpoint) in checkpoints(&rig).await {
@@ -180,6 +186,19 @@ async fn equals_day_job() {
         "SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ({made})"
     );
     assert_eq!(rig.read(&left).await, Vec::<String>::new());
+
+    empty().await;
+    rig.pg("DELETE FROM derived; DELETE FROM job").await;
+    let report = trigger(&rig, D + 2).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let first = every_row(&rig).await;
+    for (table, rows) in &before {
+        assert_eq!(&first[table], rows, "{table}");
+    }
+    let at = checkpoints(&rig).await;
+    assert_eq!(at.len(), before.len());
+    let stands = format!("1 {} 0 0 ok", D + 2);
+    assert!(at.values().all(|at| *at == stands), "{at:?}");
     assert!(rig.run(D + 2).await.days.is_empty());
 }
 

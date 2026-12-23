@@ -399,7 +399,7 @@ Measured: top 1,000, densest month 2026-03, the pair count as a self join of the
 
 The v0.8 tables `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author` follow the same rules, each for its own month M: they run for M on the first closed day after M ends, and again for M when the last run is at least 30 days old and its inputs grew by at least 1% since then (start values): the sightings of M (`relay_day`), the `transitions`, `retention` and `samples` rows that name events of M, and the `ok` history sessions whose windows hold M. They read M in the same slices. A run replaces the month as [above](#month-replace): every cell of M with `as_of` = the day, and no cell of an earlier run.
 
-Open: the re-run values (30 days, 1%) are start values; the first live month sets them. The cost of `seen_only_here` and `replication_month` in the slice read, and the time of a month step of the v0.8 tables, are not measured.
+Open: the re-run values (30 days, 1%) are start values; the first live month sets them. The time of a whole month of `seen_only_here` and `replication_month` and of a month step of the v0.8 tables is not measured. One slice of 2.0 M events with 10.0 M sightings on 1,000 relays peaked at 487 MiB for `overlap`, 650 MiB for `seen_only_here` and 168 MiB for `replication_month`, each in under 3 s (measured on synthetic rows, ClickHouse 26.8.59.11, 4 threads, a limit of 763 MiB, a loaded host).
 
 Release: v0.4; the v0.8 tables v0.8
 
