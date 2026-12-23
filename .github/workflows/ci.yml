@@ -156,7 +156,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.154
       - name: Share ${{ matrix.part }}/${{ strategy.job-total }} of the test binaries, on engines of its own, with no status
-        timeout-minutes: 27                   # a cold build takes 3 to 6 min of it, after a change of a build profile
+        timeout-minutes: 26                   # a cold build takes 3 to 6 min of it, after a change of a build profile
         env:
           GATE_TARGET_DIR: ${{ github.workspace }}/target
         run: |
