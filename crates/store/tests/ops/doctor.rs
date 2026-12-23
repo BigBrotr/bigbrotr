@@ -2080,8 +2080,7 @@ async fn check_over_its_memory_fails_alone() {
     .unwrap_err();
     let text = e.to_string();
     assert!(
-        text.contains("read the sightings without event with a memory limit of 1 B")
-            && text.contains("MEMORY_LIMIT_EXCEEDED"),
+        text.contains("count the events") && text.contains("maximum: 1.00 B"),
         "{text}"
     );
 
@@ -2596,8 +2595,8 @@ async fn full_reads_in_the_room_of_the_governor() {
     let collect = another_store(&db).await;
     let _live = collect.collect_lock().await.unwrap();
     let row = |bulk: &'static str| {
-        let sql = "INSERT INTO governor (id, at, credit, epoch_ms, live, neg, bulk, reason) \
-                   VALUES (1, now() + interval '20 s', 0, 2000, 'normal', 'may_start', $1, '') \
+        let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 2000, 'reading', $1, 'none', 0, 0, 0, 0, 0, 0, 0, '', \
+                     '{}') \
                    ON CONFLICT (id) DO UPDATE SET at = excluded.at, bulk = excluded.bulk";
         let pg = db.postgres();
         async move { pg.execute(sql, &[&bulk]).await.unwrap() }

@@ -210,7 +210,7 @@ async fn stored(
     let ch = store.clickhouse();
     let stored: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT (created_at, id), ins > {after} AND {} AND {} FROM events WHERE {}",
+            "SELECT created_at, id, ins > {after} AND {} AND {} FROM events WHERE {}",
             sighted(),
             kept::unnamed(&format!("created_at IN ({times})")),
             any(&|b| format!(
@@ -225,7 +225,7 @@ async fn stored(
         .map_err(ch_error("read the bodies of a sample"))?;
     let seen: Vec<(Key, u8)> = ch
         .query(&limits.on(&format!(
-            "SELECT (created_at, id), min(ins) > {after} FROM sightings WHERE {} GROUP BY created_at, id",
+            "SELECT created_at, id, min(ins) > {after} FROM sightings WHERE {} GROUP BY created_at, id",
             any(&|b| format!("({})", key(b))),
         )))
         .fetch_all()

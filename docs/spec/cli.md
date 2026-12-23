@@ -1381,7 +1381,7 @@ Release: v0.4
 
 `status` says what happens; `doctor` says whether the installation is healthy. It reads engines, users, schema, configuration and generated files, the owner of every bind folder, record invariants, ClickHouse's detached parts and the daily part snapshot, derived indexes, disk, memory, clock, census, backup, keys and the alert path, and changes nothing. Exit 0 with warnings, 3 with a problem; `--strict` also counts warnings. A role that is not running is a warning (`roles stopped: collect, …`), never a problem: `doctor` judges the data, the schema and the files, and `status` with the alert `RoleDown` judges the roles. So right after `migrate` on a new installation, with only the engines up, `doctor` exits 0 ([../EXIT.md#upgrades](../EXIT.md#upgrades)). A bind folder not owned by `BIGBROTR_UID` is exit 2, a configuration error, with the `chown` command ([deploy.md#data-folder](deploy.md#data-folder)). Setup gaps (no backup target, `notify_url` or `heartbeat_url` off) are printed on a `setup` line, as in `status`; they are neither warnings nor problems ([deploy.md#setup-gaps](deploy.md#setup-gaps)).
 
-Each line starts with the mark of its checks: `✓` when all of them passed, `!` with a warning, `✗` with a problem; a line of facts with no check (`data`, `keys`) has none ([the first screen](#first-screen)). `doctor` answers in seconds at any size. The one exception is its wait for an epoch of collect in flight: seconds beside a healthy collect, at most 300 s (below). The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert day. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
+Each line starts with the mark of its checks: `✓` when all of them passed, `!` with a warning, `✗` with a problem; a line of facts with no check (`data`, `keys`) has none ([the first screen](#first-screen)). `doctor` answers in seconds at any size ([its bound](#doctor-bound)). The one exception is its wait for an epoch of collect in flight: seconds beside a healthy collect, at most 300 s (below). The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert days. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
 
 ```
 $ ./bigbrotr doctor
@@ -1427,7 +1427,7 @@ $ ./bigbrotr doctor --json
   "engines": { "clickhouse": { "reachable": true, "version": "26.8.59.11" }, "postgres": { "reachable": true, "version": "18.1" } },
   "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
               "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
-  "data": { "events": 857204118, "sightings": 8301557004, "relays_with_sightings": 1688,
+  "data": { "exact": true, "events": 857204118, "sightings": 8301557004, "relays_with_sightings": 1688,
             "first_seen_min": "2027-05-12T09:11:41Z", "first_seen_max": "2027-05-18T07:40:09Z", "span_s": 512308 },
   "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                   "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0, "identity_sequences_behind_data": 0 },
@@ -1446,6 +1446,16 @@ $ ./bigbrotr doctor --json
   "findings": [],
   "summary": { "ok": 19, "warn": 0, "fail": 0 } }
 ```
+
+<a id="doctor-bound"></a>**A look takes no engine from the writer.** The open insert days of a busy installation hold 10 M events and more, and a check of all of them slows the inserts of the same minutes. So each read of the record without `--full` runs in the workload of the reads of the operator, with 2 threads, and ends at 4 M rows or 30 s (start values). A read that would pass this bound is not made; `doctor` reads less in its place and says so:
+
+- **The two checks of the open days** (`sightings_without_event`, `events_without_sighting`) read a sample: 16 acknowledged epochs in even steps over the open days, the newest one always in, and 32 events of each, neighbours in `created_at`, in at most 5 s (start values). The document has `invariants_part`, `{"epochs", "epochs_checked", "events_checked"}`, and the text the line `open day    epochs 4,012 · epochs checked 16`, then `events checked 512 (a sample; bigbrotr doctor --full checks all)`. The key and the line are absent when every event was checked. A sample waits for no epoch in flight: an acknowledged epoch has all its rows. It finds the loss of a part or of an epoch, not of one row, and not a sighting whose event was never written: the check of the closed day by maintain and `--full` find these.
+- **The counts of `data`** are the rows of the active parts, `exact` is `false`, the text says `about`, and the relays and the times are `null`.
+- **`relays_missing_in_clickhouse`** reads the relays of `sessions` alone: a relay gives a sighting only in a session.
+
+`--full` reads every row, in parts that are ranges of the key of `sightings`, and before each part it waits, for at most 60 s, while the governor of a live collect holds bulk work.
+
+Tests: `doctor::open_day_is_bounded`, `doctor::finds_a_missing_sighting_with_full`, `doctor::a_sample_keeps_the_rule_of_the_checks`, `doctor::full_reads_in_the_room_of_the_governor`.
 
 The v0.1 acceptance test reads its invariants (`tests/acceptance/v0.1-collect.sh`). It counts events, sightings, relays and the span with its own SQL on the record, never through `doctor` ([code.md#acceptance](code.md#acceptance)):
 
@@ -1503,7 +1513,7 @@ At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at 
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)); the text has the `setup` line of `status` before the count, and none when every part is set. `doctor` reads the gaps from its own environment, so it names them also before maintain has run, and counts none as a warning or a problem.
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, the bound of a run without it, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
 
 <a id="backup"></a>
 ## backup and restore
@@ -2013,19 +2023,18 @@ A statement of `doctor` over the memory that other reads share:
 
 ```
 $ bigbrotr doctor
-error: ClickHouse refused a statement of doctor
-code 241, memory limit: it would use 2.13 GiB, and the limit is 1.98 GiB
-(the count of sightings without event)
+error: ClickHouse refused a statement: over its memory limit
+code 241: User memory limit exceeded: would use 2.13 GiB, maximum: 1.98 GiB. (MEMORY_LIMIT_EXCEEDED)
+(count the relays missing in clickhouse)
 ways forward:
-    bigbrotr doctor   once more: other reads share the limit
+    run the same command again: other reads share the limit
     bigbrotr status collect
                       the memory of ClickHouse against its limit
-Nothing was changed.
 $ echo $?
 1
 ```
 
-Tests: `errors::engine_down_names_address_and_cause` (a closed port: the address without its password, `connection refused`, three tries in 6 s of an injected clock, the three ways forward), `errors::engine_refusal_is_store_refused` (a statement of `doctor` over a memory limit of 1 MiB: type `store-refused`, the code of the engine, exit 1, no `docker compose ps` line).
+Tests: `errors::engine_down_names_address_and_cause` (a closed port: the address without its password, `connection refused`, three tries in 6 s, the three ways forward), `errors::engine_refusal_is_store_refused` (a statement of `doctor` over a memory limit of 1 MiB: type `store-refused`, the code of the engine, exit 1, no `docker compose ps` line).
 
 Meanwhile collect stops acknowledging. A live pause longer than 10 s ends the live sessions at the instant reading stopped, so coverage never claims the gap; when ClickHouse answers, each relay asks its gap as `req` from that instant minus 120 s, or from the start of an older gap that no recovery answered ([collect.md#live](collect.md#live)). No acknowledged epoch is lost.
 
