@@ -437,7 +437,7 @@ async fn probe_and_publish() {
             "SELECT (SELECT count(*) FROM own_events WHERE pubkey = {key}), \
                count(*) FILTER (WHERE sent_at IS NOT NULL), \
                count(*) FILTER (WHERE sent_at IS NULL AND send_until > {}) \
-             FROM own_event_send JOIN own_events ON id = event WHERE pubkey = {key}",
+             FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE pubkey = {key}",
             at(T0),
             key = "decode(repeat('01', 32), 'hex')"
         ),
