@@ -1591,14 +1591,14 @@ async fn sweep_reads_at_steps() {
         "the session of the newest window ended, 16 pages",
         || async {
             let t = tapped.lock().unwrap();
-            t.ended.iter().any(|e| e.0 == c) && t.pages.len() == SWEEP_READS
+            t.ended.iter().any(|e| e.0 == c) && t.pages.len() >= SWEEP_READS
         },
     )
     .await;
     role.step().await;
     role.until("the need list of C held, 16 more pages", || async {
         let t = tapped.lock().unwrap();
-        !t.held_from.is_empty() && t.pages.len() == 2 * SWEEP_READS
+        !t.held_from.is_empty() && t.pages.len() >= 2 * SWEEP_READS
     })
     .await;
     role.release(c);
@@ -1617,7 +1617,10 @@ async fn sweep_reads_at_steps() {
         assert_eq!(t.pages.len(), 2 * SWEEP_READS, "a page between steps");
         assert_eq!(role.steps(), 2);
     }
+    // The third pass starts at step 13 or 14.
     while passes(&tapped.lock().unwrap().pages).len() < 3 {
+        let steps = role.steps();
+        assert!(steps < 20, "no third pass of the sweep after {steps} steps");
         role.step().await;
     }
     role.stop().await;
