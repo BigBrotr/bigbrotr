@@ -25,7 +25,9 @@ use serde::Serialize;
 use self::github::GitHub;
 pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
-use crate::cli::{Action, Class, Confirm, Failure, Global, Out, UpgradeArgs};
+use crate::cli::{
+    Action, COPY_FOLDER, Class, Confirm, Failure, Global, Out, UpgradeArgs, out_of_sight,
+};
 use crate::{config, deploy, render};
 
 const COMPOSE: &str = "compose.yaml";
@@ -420,11 +422,8 @@ fn candidate(here: &Here<'_>, folder: &Path, name: &str) -> Result<Vec<u8>, Fail
             &format!("{e}; the folder of --from holds {COMPOSE} and {SUMS}"),
             Vec::new(),
         );
-        // docs/spec/cli.md#rules: a folder that is on the host can be out of the sight of the service.
-        if here.in_service && !folder.exists() {
-            failure.problem.detail.push_str(
-                "\nthis command runs in a container that sees only the install folder: copy the folder into it",
-            );
+        if let Some(why) = out_of_sight(here.in_service, folder, COPY_FOLDER) {
+            failure.problem.detail.push_str(&format!("\n{why}"));
         }
         failure
     })

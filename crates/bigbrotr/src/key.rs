@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::sign::SecretKey;
-use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use bigbrotr_jobs::io::in_cli_service;
+use bigbrotr_store::migrations::secret::{Refused, most, read_secret};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
+use crate::cli::{
+    Action, COPY_OR_GIVE, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style, out_of_sight,
+};
 use crate::date::{Date, unix_ms};
 use crate::render::form::minute;
 use crate::render::inert::inert;
@@ -303,7 +306,7 @@ pub(crate) struct WrittenDoc<F> {
     mode: String,
     /// The form of the key in the file: `nsec` or `hex`.
     form: String,
-    /// The permission bits of the imported file, as checked; `null` for a new key.
+    /// The permission bits of the imported file, as checked; `null` for a new key and for one from standard input.
     source_mode: Option<String>,
     /// The old file kept beside it; `null` when there was none.
     old_file: Option<String>,
@@ -445,15 +448,14 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
         generated: named(global, path, &key, old.as_deref())?,
         notes,
     };
-    Ok(out.document(&doc, |style| written_text(&doc, style)))
+    Ok(out.document(&doc, |style| written_text(&doc, "new", style)))
 }
 
 fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Failure> {
     // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
-    let secret = read_secret(from).map_err(|why| unusable(from, why))?;
-    let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
-    let old =
-        install(path, secret.bytes(), crate::date::today()).map_err(|e| not_written(path, e))?;
+    let (bytes, source_mode) = source(from).map_err(|why| unusable(from, why))?;
+    let (key, form) = parse_key(&bytes).map_err(|why| bad_format(from, why))?;
+    let old = install(path, &bytes, crate::date::today()).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,
@@ -462,13 +464,24 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
         file: shown(path),
         mode: mode(KEY_MODE),
         form: form.as_str().into(),
-        source_mode: Some(mode(secret.metadata().mode() & 0o777)),
+        source_mode,
         old_file: old.as_deref().map(shown),
         generated: named(global, path, &key, old.as_deref())?,
         // The key came from a file off this host: the copy exists.
         notes: vec![RESTART.into()],
     };
-    Ok(out.document(&doc, |style| written_text(&doc, style)))
+    Ok(out.document(&doc, |style| written_text(&doc, "imported", style)))
+}
+
+/// The bytes of the key to import and the mode of its file. `-` is standard input, which has no mode and the same limit.
+fn source(from: &Path) -> Result<(Vec<u8>, Option<String>), Refused> {
+    if from.as_os_str() != "-" {
+        let secret = read_secret(from)?;
+        let mode = mode(secret.metadata().mode() & 0o777);
+        return Ok((secret.bytes().to_vec(), Some(mode)));
+    }
+    let bytes = most(std::io::stdin().lock())?;
+    Ok((bytes, None))
 }
 
 /// The question of `key new identity` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who
@@ -540,9 +553,9 @@ fn show_text(doc: &ShowDoc, style: &Style) -> String {
     s.end()
 }
 
-/// The lines of `key new` and of `key import` (docs/spec/cli.md#key): an import has the form and the mode of its
-/// source file.
-fn written_text<F>(doc: &WrittenDoc<F>, style: &Style) -> String {
+/// The lines of `key new` and of `key import` (docs/spec/cli.md#key): `how` is `new` or `imported`, and an import has
+/// the form of the key and the mode of its file.
+fn written_text<F>(doc: &WrittenDoc<F>, how: &str, style: &Style) -> String {
     let mut s = Screen::new(style, AT);
     if !style.tty {
         let old = doc.old_file.clone().unwrap_or_default();
@@ -554,18 +567,18 @@ fn written_text<F>(doc: &WrittenDoc<F>, style: &Style) -> String {
         );
         return s.end();
     }
-    let how = match doc.source_mode {
-        Some(_) => "imported",
-        None => "new",
-    };
     s.done(
         doc.ok,
         &inert(&format!("{how} {} key {}", doc.name, doc.npub)),
     );
-    if let Some(source) = &doc.source_mode {
+    if how == "imported" {
+        let source = match &doc.source_mode {
+            Some(mode) => format!("mode {mode}"),
+            None => "from standard input".to_owned(),
+        };
         s.whole(
             "checked",
-            &inert(&format!("{}, one line, mode {source}", doc.form)),
+            &inert(&format!("{}, one line, {source}", doc.form)),
         );
     }
     s.whole("file", &inert(&format!("{}, mode {}", doc.file, doc.mode)));
@@ -646,6 +659,10 @@ pub(crate) fn shown(path: &Path) -> String {
 
 /// A secret file that breaks a file rule: exit 2 with the reason, the file named, nothing changed.
 fn unusable(path: &Path, why: Refused) -> Failure {
+    let sight = match why {
+        Refused::Missing => out_of_sight(in_cli_service(), path, COPY_OR_GIVE),
+        _ => None,
+    };
     let fix = match why {
         Refused::Missing => {
             "bigbrotr key new identity, or bigbrotr key import identity <file>".to_owned()
@@ -654,20 +671,32 @@ fn unusable(path: &Path, why: Refused) -> Failure {
         _ => "write it again as a file of one line, of at most 4 KiB, that only you can read"
             .to_owned(),
     };
+    let mut detail = format!("{}: {why}; nothing was changed", named_path(path));
+    if let Some(sight) = sight {
+        detail.push_str(&format!("\n{sight}"));
+    }
     Failure::config(
-        format!("the secret file {} cannot be used", shown(path)),
-        format!("{}: {why}; nothing was changed", path.display()),
+        format!("the secret file {} cannot be used", named_path(path)),
+        detail,
         vec![fix],
     )
 }
 
+/// The file as a text names it; `-` is standard input.
+fn named_path(path: &Path) -> String {
+    match path.as_os_str() == "-" {
+        true => "standard input".to_owned(),
+        false => path.display().to_string(),
+    }
+}
+
 /// A key file that breaks the key format: exit 2 with the rule, never a byte of the file.
 fn bad_format(path: &Path, why: BadKey) -> Failure {
+    let path = named_path(path);
     Failure::config(
-        format!("{} is not a key file", shown(path)),
+        format!("{path} is not a key file"),
         format!(
-            "{}: {why}; a key file holds one line, nsec1… or 64 hex characters; nothing was changed",
-            path.display()
+            "{path}: {why}; a key file holds one line, nsec1… or 64 hex characters; nothing was changed"
         ),
         vec!["bigbrotr key new identity".into()],
     )

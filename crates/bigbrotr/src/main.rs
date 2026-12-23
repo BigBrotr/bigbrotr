@@ -254,7 +254,10 @@ fn event_reference(text: &str) -> Result<bigbrotr_core::nip19::Input, Failure> {
             "an author reference names no event: bigbrotr author takes it (v0.4)".into(),
         )),
         Ok(input) => Ok(input),
-        Err(bad) => Err(refuse(format!("the reference is refused: {bad}"))),
+        Err(bad) => {
+            let forms = ["an id", "note1…, nevent1… or naddr1…"];
+            Err(refuse(read::refused_reference(text.trim(), bad, forms)))
+        }
     }
 }
 

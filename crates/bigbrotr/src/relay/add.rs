@@ -19,6 +19,7 @@ use bigbrotr_census::checks::{HOST_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::{RelayUrl, typed};
+use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -32,7 +33,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::normalize::rejection;
-use crate::cli::{Failure, Global, Out, RelayAddArgs, Style};
+use crate::cli::{COPY_OR_GIVE, Failure, Global, Out, RelayAddArgs, Style, out_of_sight};
 use crate::config::Relays;
 use crate::date::unix_ms;
 use crate::host::{Resolver, engine_addresses, no_address};
@@ -199,7 +200,10 @@ pub(crate) fn inputs(args: &RelayAddArgs) -> Result<Vec<String>, Failure> {
         let text = read_file(file).map_err(|e| {
             Failure::usage(
                 "the file of URLs cannot be read".into(),
-                format!("{}: {e}; nothing was written", file.display()),
+                match out_of_sight(in_cli_service(), file, COPY_OR_GIVE) {
+                    Some(why) => format!("{}: {e}; nothing was written\n{why}", file.display()),
+                    None => format!("{}: {e}; nothing was written", file.display()),
+                },
                 vec!["give a readable UTF-8 file of URLs, one a line".into()],
             )
         })?;

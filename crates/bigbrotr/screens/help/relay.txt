@@ -13,11 +13,9 @@ Commands:
   normalize  Print the canonical form of URLs under URL rules v1; writes nothing
 
 Global options:
-  -c, --config <FILE>        The configuration file [env: BIGBROTR_CONFIG]
-      --json                 Print one JSON document on stdout
-  -q, --quiet                Print only the result; on stderr only errors
-  -v, --verbose...           More detail on stderr; -vv adds the engine queries
-      --color <WHEN>         auto, always or never; NO_COLOR is respected
-      --progress <PROGRESS>  Progress and symbols: plain prints ASCII only
-                             [auto, plain]
-  -h, --help                 Print help
+  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
+      --json           Print one JSON document on stdout
+  -q, --quiet          Print only the result; on stderr only errors
+  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+      --color <WHEN>   auto, always or never; NO_COLOR is respected
+  -h, --help           Print help

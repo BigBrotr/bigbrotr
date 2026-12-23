@@ -312,8 +312,11 @@ class Build(unittest.TestCase):
         # The source of truth: the version of Cargo.toml and the commit of the tree, as git prints it.
         version, commit = guide.workspace_version(ROOT), guide.git(ROOT, "rev-parse", "HEAD").strip()
         other = "".join("1" if c == "0" else "0" for c in commit[:7])
+        for good in (version, version + "+" + commit[:7]):
+            for after in ("", " · x86_64-linux-musl", " · schema ch 0014 pg 0009 · x86_64-linux-musl"):
+                guide.same_build(self.fake(version=good + after), ROOT, commit)
         for bad in ("9.9.9", "9.9.9+" + commit[:7], version + "+" + other, version + "+" + commit[:6], version + "+",
-                    version + "+" + commit):
+                    version + "+" + commit, "9.9.9 · x86_64-linux-musl"):
             with self.subTest(bad):
                 with self.assertRaises(SystemExit) as e:
                     guide.build(earlier, self.fake(version=bad), [], MDBOOK)

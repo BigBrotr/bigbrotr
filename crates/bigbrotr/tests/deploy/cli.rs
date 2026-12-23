@@ -286,6 +286,13 @@ fn restore_sets_each_user_from_its_file() {
     // The old host: the schema and its users through the cli, one row of the record, a backup.
     let (code, text) = ended(&bb(&dir, &["migrate"]).output().unwrap());
     assert_eq!(code, Some(0), "migrate in the cli: {text}");
+    // A file of the host that the service does not see (docs/spec/cli.md#rules).
+    let import = ["key", "import", "identity", "/nonexistent"];
+    let (code, text) = ended(&bb(&dir, &import).output().unwrap());
+    assert_eq!(code, Some(2), "{text}");
+    let why =
+        "sees only the install folder: copy the file into it, or give it on standard input (-)";
+    assert!(text.contains(why), "{text}");
     project.query(
         "INSERT INTO bigbrotr.config_log (at, config_hash, provenance, levels) \
          VALUES (now64(3) - 86400 * 400, '', 'all', '{}')",

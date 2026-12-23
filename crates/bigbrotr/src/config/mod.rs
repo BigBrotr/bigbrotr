@@ -26,6 +26,7 @@ use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
+use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -34,6 +35,7 @@ use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+use crate::cli::{COPY_FILE, out_of_sight};
 use crate::date::Date;
 use crate::init::answers::shown;
 use crate::key::KeyFile;
@@ -527,9 +529,11 @@ impl File {
             }
             Err(e) => {
                 let (rule, message) = if e.kind() == std::io::ErrorKind::NotFound {
+                    let message = format!("no configuration file at {}", path.display());
+                    let why = out_of_sight(in_cli_service(), path, COPY_FILE);
                     (
                         NO_FILE,
-                        format!("no configuration file at {}", path.display()),
+                        why.map_or(message.clone(), |why| format!("{message}; {why}")),
                     )
                 } else {
                     ("file", format!("cannot read {}: {e}", path.display()))

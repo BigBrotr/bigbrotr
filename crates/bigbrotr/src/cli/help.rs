@@ -3,10 +3,14 @@
 //! groups of the first help and the examples are the two tables here.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
+use bigbrotr_store::Engine;
+use bigbrotr_store::migrations::list;
 use clap::{Arg, Command, CommandFactory};
 
 use super::Cli;
+use crate::render::form::DOT;
 use crate::render::screen::{WIDTH, pad, width, words};
 use crate::site::docs;
 
@@ -278,7 +282,37 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 
 /// The command tree with the help and the usage line of each command.
 pub(crate) fn command() -> Command {
-    of(env!("CARGO_PKG_VERSION"))
+    // The `cli` service names its engines; a binary beside no installation has no schema to name.
+    static VERSION: LazyLock<String> = LazyLock::new(|| {
+        let engine = |name| std::env::var_os(name).is_some();
+        long_version(engine("BIGBROTR_CLICKHOUSE_URL") || engine("BIGBROTR_POSTGRES_URL"))
+    });
+    of(env!("CARGO_PKG_VERSION")).version(VERSION.as_str())
+}
+
+/// `0.5.0 · schema ch 0014 pg 0009 · x86_64-linux-musl`: the version that relays see, in an installation the schema to
+/// which `migrate` of this binary brings each engine, and the target of the build.
+fn long_version(installed: bool) -> String {
+    let mut parts = vec![bigbrotr_net::VERSION.to_owned()];
+    if installed {
+        let newest = |engine| list(engine).last().map_or(0, |m| m.version);
+        parts.push(format!(
+            "schema ch {:04} pg {:04}",
+            newest(Engine::ClickHouse),
+            newest(Engine::Postgres)
+        ));
+    }
+    let libc = if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "gnu"
+    };
+    parts.push(format!(
+        "{}-{}-{libc}",
+        std::env::consts::ARCH,
+        std::env::consts::OS
+    ));
+    parts.join(DOT)
 }
 
 /// The command tree of the release `version`, whose pages the first help names.

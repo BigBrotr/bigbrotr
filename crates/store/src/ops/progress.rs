@@ -24,9 +24,29 @@ pub(crate) fn shown() -> bool {
             >= tracing::level_filters::LevelFilter::WARN
 }
 
+/// The terminal takes ASCII only: it is a dumb one, or its encoding is not UTF-8. The first of `LC_ALL`, `LC_CTYPE` and
+/// `LANG` that is set and not empty names the encoding (POSIX locale precedence). With none set it is UTF-8: the `cli`
+/// service of Compose gets no locale from the host, and the terminals that run it are UTF-8.
+pub fn ascii_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
+    dumb_terminal(env)
+        || ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .find_map(|name| env(name).filter(|v| !v.is_empty()))
+            .is_some_and(|v| {
+                let v = v.to_ascii_lowercase();
+                !v.contains("utf-8") && !v.contains("utf8")
+            })
+}
+
+/// `TERM=dumb`: a terminal that shows neither the symbols nor a color sequence.
+pub fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
+    env("TERM").as_deref() == Some("dumb")
+}
+
 /// One phase of `total` items, drawn on `out` over its last frame.
 pub struct Bar<W: Write> {
     out: W,
+    ascii: bool,
     phase: &'static str,
     unit: &'static str,
     total: u64,
@@ -40,6 +60,7 @@ impl<W: Write> Bar<W> {
     pub fn new(out: W, phase: &'static str, unit: &'static str, total: u64) -> Self {
         Bar {
             out,
+            ascii: ascii_terminal(&|name| std::env::var(name).ok()),
             phase,
             unit,
             total,
@@ -65,7 +86,7 @@ impl<W: Write> Bar<W> {
     }
 
     fn draw(&mut self, finished: bool) {
-        let [first, second] = frame(
+        let lines = frame(
             self.phase,
             self.unit,
             self.done,
@@ -73,6 +94,7 @@ impl<W: Write> Bar<W> {
             self.start.elapsed(),
             finished,
         );
+        let [first, second] = if self.ascii { lines.map(plain) } else { lines };
         // From the second line of the last frame to its first one.
         let back = if self.frames > 0 { "\r\x1b[A" } else { "" };
         self.frames += 1;
@@ -80,6 +102,11 @@ impl<W: Write> Bar<W> {
         let _ = write!(self.out, "{back}{first}\x1b[K\n{second}\x1b[K");
         let _ = self.out.flush();
     }
+}
+
+/// The ASCII form of a line of the bar (docs/spec/cli.md#first-screen, "Marks").
+fn plain(line: String) -> String {
+    line.replace('█', "#").replace('▁', ".").replace('·', "|")
 }
 
 /// One frame of the bar, as the examples of docs/spec/cli.md#output; a finished bar has no second line.
@@ -160,7 +187,7 @@ fn minutes(ms: u128) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{Bar, duration, frame};
+    use super::{Bar, duration, frame, plain};
 
     // Property: a running bar is the two lines of the example, a finished one is one line, and each frame is drawn over
     // the last one. Source of truth: the lines of docs/spec/cli.md#output, with the elapsed time that gives their speed
@@ -184,6 +211,21 @@ mod tests {
         let drawn = String::from_utf8(out).unwrap();
         assert_eq!(drawn.matches('\n').count(), 2, "{drawn}");
         assert_eq!(drawn.matches("\r\x1b[A").count(), 1, "{drawn}");
+    }
+
+    // Property: the bar of a terminal that takes ASCII only holds ASCII only. Source of truth: the marks `#` and `.` of
+    // docs/spec/cli.md#first-screen.
+    #[test]
+    fn plain_bar() {
+        let elapsed = Duration::from_secs(41);
+        let lines = frame("events", "events", 1, 2, elapsed, false).map(plain);
+        assert_eq!(
+            lines,
+            [
+                "events      ########........  1 of 2 events",
+                "            50 % | 0 events/s | 41 s"
+            ]
+        );
     }
 
     // Property: with the largest numbers a line has at most 80 columns. Source of truth: docs/spec/cli.md#first-screen,

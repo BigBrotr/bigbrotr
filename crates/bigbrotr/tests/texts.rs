@@ -238,6 +238,19 @@ fn no_repository_path() {
     );
 }
 
+// Property: no text of the binary speaks of the phase of the build: the profile of a release and any other one hold the
+// same texts. Source of truth: the bytes of the binary.
+#[test]
+fn no_build_phase_text() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_bigbrotr")).unwrap();
+    let has = |words: &str| {
+        let words = words.as_bytes();
+        binary.windows(words.len()).any(|at| at == words)
+    };
+    assert!(has("does not run yet"), "the search finds a text");
+    assert!(!has("in this build"));
+}
+
 // Property: the address of the site is written in one place, `bigbrotr_net::site!`, and each page of it comes from
 // `site.rs`, whose list `site::texts` holds. Source of truth: the source files.
 #[test]

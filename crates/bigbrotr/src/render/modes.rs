@@ -10,8 +10,9 @@ use super::event::event;
 use super::examples::{checks, event_relays, golden, relays, sessions};
 use super::relay::relay;
 use super::status::status;
-use crate::cli::{Style, dumb_terminal, terminal_width, utf8_locale};
+use crate::cli::{Style, terminal_width};
 use crate::relay::RelayShown;
+use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 
 /// `relay show` of the relay of api.md.
 fn shown() -> RelayShown {
@@ -179,17 +180,27 @@ fn dumb_terminal_is_ascii() {
         }
     };
     assert!(dumb_terminal(&env(&[("TERM", "dumb")])));
+    assert!(ascii_terminal(&env(&[
+        ("TERM", "dumb"),
+        ("LANG", "C.UTF-8")
+    ])));
     assert!(!dumb_terminal(&env(&[("TERM", "xterm-256color")])));
     // POSIX precedence: LC_ALL, then LC_CTYPE, then LANG; the first set and not empty names the encoding.
-    assert!(utf8_locale(&env(&[("LANG", "en_US.UTF-8")])));
-    assert!(utf8_locale(&env(&[("LC_ALL", "C.utf8"), ("LANG", "C")])));
-    assert!(!utf8_locale(&env(&[
+    assert!(!ascii_terminal(&env(&[("LANG", "en_US.UTF-8")])));
+    assert!(!ascii_terminal(&env(&[
+        ("LC_ALL", "C.utf8"),
+        ("LANG", "C")
+    ])));
+    assert!(ascii_terminal(&env(&[
         ("LC_ALL", "C"),
         ("LANG", "en_US.UTF-8")
     ])));
-    assert!(!utf8_locale(&env(&[("LC_ALL", ""), ("LC_CTYPE", "POSIX")])));
-    assert!(!utf8_locale(&env(&[("LANG", "de_DE.ISO-8859-1")])));
-    assert!(utf8_locale(&env(&[])));
+    assert!(ascii_terminal(&env(&[
+        ("LC_ALL", ""),
+        ("LC_CTYPE", "POSIX")
+    ])));
+    assert!(ascii_terminal(&env(&[("LANG", "de_DE.ISO-8859-1")])));
+    assert!(!ascii_terminal(&env(&[])));
     // The ASCII form of every text, on a terminal and in a pipe, holds ASCII only.
     for style in [TTY, PIPE] {
         for (command, text) in texts(&style) {

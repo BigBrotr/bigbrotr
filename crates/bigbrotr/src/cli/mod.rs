@@ -10,6 +10,7 @@ use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::progress::{ascii_terminal, dumb_terminal};
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
@@ -27,7 +28,9 @@ pub(crate) use args::{
     EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
     RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
 };
-pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
+pub(crate) use fail::{
+    Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
+};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 
@@ -71,15 +74,6 @@ pub(crate) struct Global {
         default_value_t = Color::Auto
     )]
     pub(crate) color: Color,
-    /// Progress and symbols: plain prints ASCII only
-    #[arg(long, global = true, value_enum, default_value_t = Progress::Auto)]
-    pub(crate) progress: Progress,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Progress {
-    Auto,
-    Plain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -366,7 +360,7 @@ impl Out {
         let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
             json: global.json,
-            ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
+            ascii: ascii_terminal(&env),
             clears: out_tty && !dumb,
             style: Style {
                 tty: out_tty,
@@ -570,7 +564,7 @@ fn closed(e: &std::io::Error) -> u8 {
 /// The help or the version, printed before a command is known.
 pub(crate) fn own_text(text: &str) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
-    if dumb_terminal(&env) || !utf8_locale(&env) {
+    if ascii_terminal(&env) {
         stdout(&render::ascii(text))
     } else {
         stdout(text)
@@ -612,24 +606,6 @@ pub(crate) fn usage_doc(problem: &ProblemDoc) {
 /// (docs/spec/security.md#output).
 pub(crate) fn json_line<T: Serialize>(doc: &T) -> serde_json::Result<String> {
     serde_json::to_string(doc).map(|json| format!("{}\n", render::inert::inert_json(&json)))
-}
-
-/// The encoding of the terminal is UTF-8: the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty
-/// names it (POSIX locale precedence). With none set the answer is yes: the `cli` service of Compose gets no locale
-/// from the host, and the terminals that run it are UTF-8; `TERM=dumb` and `--progress plain` still give ASCII.
-pub(crate) fn utf8_locale(env: &impl Fn(&str) -> Option<String>) -> bool {
-    ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|name| env(name).filter(|v| !v.is_empty()))
-        .is_none_or(|v| {
-            let v = v.to_ascii_lowercase();
-            v.contains("utf-8") || v.contains("utf8")
-        })
-}
-
-/// `TERM=dumb`: a terminal that shows neither the symbols nor a color sequence.
-pub(crate) fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
-    env("TERM").as_deref() == Some("dumb")
 }
 
 /// The columns of a terminal of `size` columns: `COLUMNS` when it is a number, else the size, else 80. A narrower one

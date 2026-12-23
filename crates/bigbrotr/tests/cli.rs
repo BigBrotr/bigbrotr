@@ -1499,21 +1499,17 @@ fn problem_on_stdout() {
     }
 }
 
-/// Property: with `TERM=dumb`, a locale that is not UTF-8, or `--progress plain`, stdout and stderr hold ASCII only,
-/// and a UTF-8 terminal still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is
-/// not UTF-8, with `TERM=dumb` or with `--progress plain`) and the bytes of each run.
+/// Property: with `TERM=dumb` or a locale that is not UTF-8, stdout and stderr hold ASCII only, and a UTF-8 terminal
+/// still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is not UTF-8 and with
+/// `TERM=dumb`) and the bytes of each run.
 #[test]
 fn plain_terminal_is_ascii() {
     let config = example();
     let runs: [&[&str]; 2] = [&["config", "check", &config], &["event", "abc"]];
     let utf8 = [("LC_ALL", "C.UTF-8"), ("TERM", "xterm")];
-    let plain: [(&[&str], Env); 3] = [
-        (&[], &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")]),
-        (
-            &[],
-            &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
-        ),
-        (&["--progress", "plain"], &utf8),
+    let plain: [Env; 2] = [
+        &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")],
+        &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
     ];
     for args in runs {
         let out = bigbrotr(args, &utf8);
@@ -1522,17 +1518,44 @@ fn plain_terminal_is_ascii() {
             !all.is_ascii(),
             "{args:?}: the UTF-8 run has no symbol to test"
         );
-        for (flags, env) in plain {
-            let out = bigbrotr(&[args, flags].concat(), env);
+        for env in plain {
+            let out = bigbrotr(args, env);
             for (name, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
                 assert!(
                     bytes.is_ascii(),
-                    "{args:?} {flags:?} {env:?} {name}: {}",
+                    "{args:?} {env:?} {name}: {}",
                     String::from_utf8_lossy(bytes)
                 );
             }
         }
     }
+}
+
+/// Property: `--progress` is no flag, and the bar of a command on a terminal whose encoding is not UTF-8 has `#` for its
+/// full part and ASCII only. Source of truth: docs/spec/cli.md#command-tree (the global options) and #first-screen (the
+/// marks), on a database with one event.
+#[tokio::test]
+async fn no_progress_flag() {
+    let out = bigbrotr(&["status", "--progress", "plain"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+
+    let db = TempDb::new().await;
+    one_of(&db, 1).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("LC_ALL", ""),
+        ("LC_CTYPE", ""),
+        ("LANG", "C"),
+        ("TERM", "xterm"),
+    ];
+    let (_, text) = common::terminal::run(&["scrub"], "", |script| only(script, &env));
+    assert!(
+        text.contains("events      ################  1 events in "),
+        "{text}"
+    );
+    assert!(text.is_ascii(), "{text}");
 }
 
 /// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not

@@ -262,6 +262,9 @@ pub(crate) fn references() -> Vec<Reference> {
     used.keys[0].file = format!("/{}/identity_key", "f".repeat(120));
     used.keys[0].used_by = ["collect", "census"].map(str::to_owned).to_vec();
     used.keys[0].used_from = None;
+    let new = |doc: &WrittenDoc<NewFormat>, style: &Style| written_text(doc, "new", style);
+    let imported =
+        |doc: &WrittenDoc<ImportFormat>, style: &Style| written_text(doc, "imported", style);
     let mut largest = written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]);
     largest.file.clone_from(&used.keys[0].file);
     largest.old_file = Some(format!("{}.old-2027-05-18", largest.file));
@@ -277,19 +280,25 @@ pub(crate) fn references() -> Vec<Reference> {
             "key/new",
             "bigbrotr key new identity --confirm=identity",
             &written(NewFormat::V1, None, &[ALLOW_LISTED, OFF_HOST, RESTART]),
-            written_text,
+            new,
         ),
         Reference::new(
             "key/new-largest",
             "bigbrotr key new identity --confirm=identity",
             &largest,
-            written_text,
+            new,
         ),
         Reference::new(
             "key/import",
             "bigbrotr key import identity ./registered.nsec",
             &written(ImportFormat::V1, Some("0600"), &[RESTART]),
-            written_text,
+            imported,
+        ),
+        Reference::new(
+            "key/import-stdin",
+            "bigbrotr key import identity -",
+            &written(ImportFormat::V1, None, &[RESTART]),
+            imported,
         ),
     ]
 }
@@ -304,7 +313,7 @@ fn rows_in_a_pipe() {
         format!("identity\t{npub}\tsecrets/identity_key\t0600\tused from v0.5 (AUTH, NIP-66)\n")
     );
     assert_eq!(
-        written_text(&written(NewFormat::V1, None, &[RESTART]), &PIPE),
+        written_text(&written(NewFormat::V1, None, &[RESTART]), "new", &PIPE),
         format!(
             "identity\t{npub}\tsecrets/identity_key\t0600\tsecrets/identity_key.old-2027-05-18\n"
         )

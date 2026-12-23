@@ -379,7 +379,8 @@ def same_build(binary, root, commit):
     #user-agent): a plain version passes, and the check of every command catches one of another commit."""
     plain = "bigbrotr %s" % workspace_version(root)
     want = "%s+%s" % (plain, commit[:7])
-    got = run(binary, "--version").strip()
+    # The schema and the target follow the version (docs/spec/cli.md).
+    got = " ".join(run(binary, "--version").split()[:2])
     if got not in (plain, want):
         raise SystemExit("build: the binary prints %r but the guide is of %r: build both from one commit" % (got, want))
 

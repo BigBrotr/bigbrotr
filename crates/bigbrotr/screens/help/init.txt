@@ -4,38 +4,35 @@ Ask four questions, then write the install folder
 Usage: bigbrotr init [OPTIONS]
 
 Options:
-      --relays <WHICH>       Which relays: discovered, or the best N of the seed
-                             list as seeds:N
-      --relay <URL>          Only this relay; repeat it for more than one
-      --store <LEVEL>        What to store of each event [full, lean, meta]
-      --since <SINCE>        How far back history goes: all, 180d, 2025-01,
-                             2025-01-01 or none
-      --memory <SIZE>        The memory of the whole installation, as 11GB;
-                             default: the computed need
-      --kinds <LIST>         Only these kinds: numbers and ranges, as
-                             0,3,30000-30099
-      --encrypted <LEVEL>    The level of the encrypted kinds; full keeps the
-                             ciphertext [full, lean, meta, skip]
-      --provenance <off>     off: no record of which relay sent which event
-                             [off]
-      --data <DIR>           The data folder; default: ./data
-      --backup <URL>         The backup target: file:///<folder> or
-                             s3://<bucket>/<prefix>
-      --yes                  Ask nothing: every question without its flag takes
-                             its default
-      --force                Write the files on a machine below the smallest
-                             supported memory, for another host
-      --secrets              Write only the secret files that are missing
+      --relays <WHICH>     Which relays: discovered, or the best N of the seed
+                           list as seeds:N
+      --relay <URL>        Only this relay; repeat it for more than one
+      --store <LEVEL>      What to store of each event [full, lean, meta]
+      --since <SINCE>      How far back history goes: all, 180d, 2025-01,
+                           2025-01-01 or none
+      --memory <SIZE>      The memory of the whole installation, as 11GB;
+                           default: the computed need
+      --kinds <LIST>       Only these kinds: numbers and ranges, as
+                           0,3,30000-30099
+      --encrypted <LEVEL>  The level of the encrypted kinds; full keeps the
+                           ciphertext [full, lean, meta, skip]
+      --provenance <off>   off: no record of which relay sent which event [off]
+      --data <DIR>         The data folder; default: ./data
+      --backup <URL>       The backup target: file:///<folder> or
+                           s3://<bucket>/<prefix>
+      --yes                Ask nothing: every question without its flag takes
+                           its default
+      --force              Write the files on a machine below the smallest
+                           supported memory, for another host
+      --secrets            Write only the secret files that are missing
 
 Global options:
-  -c, --config <FILE>        The configuration file [env: BIGBROTR_CONFIG]
-      --json                 Print one JSON document on stdout
-  -q, --quiet                Print only the result; on stderr only errors
-  -v, --verbose...           More detail on stderr; -vv adds the engine queries
-      --color <WHEN>         auto, always or never; NO_COLOR is respected
-      --progress <PROGRESS>  Progress and symbols: plain prints ASCII only
-                             [auto, plain]
-  -h, --help                 Print help
+  -c, --config <FILE>      The configuration file [env: BIGBROTR_CONFIG]
+      --json               Print one JSON document on stdout
+  -q, --quiet              Print only the result; on stderr only errors
+  -v, --verbose...         More detail on stderr; -vv adds the engine queries
+      --color <WHEN>       auto, always or never; NO_COLOR is respected
+  -h, --help               Print help
 
 Examples:
   bigbrotr init                                the whole network, all history

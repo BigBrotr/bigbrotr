@@ -846,7 +846,7 @@ The first line is the answer: the count of errors and of warnings, and what to d
 
 Screens, the default installation, then with `-v`: [config/check.txt](../../crates/bigbrotr/screens/config/check.txt), [config/check-detail.txt](../../crates/bigbrotr/screens/config/check-detail.txt). Two parts come later: from v0.6 the block `exposed`, whose text for a private installation is the line `pages, api    with a token only`, and from v0.10 the tables `[rank]` and `[rank.publish]`, with `seeds         none: no ranking`.
 
-While a role of a build does not apply a value yet, the line `not applied in this build: <what it does instead>` stands under the value; under a default there is none.
+While a role of a build does not apply a value yet, the line `not applied yet: <what it does instead>` stands under the value; under a default there is none.
 
 With `keep` set, a block follows the estimate. The months come from the record; without the engines the first line says `the first month kept is not known here`, and an engine that does not answer is a note. With a size it also gives the bytes of removed months that wait for the rebuild of the locators, when there are some, and the free space against the history guard ([keep](#keep)):
 

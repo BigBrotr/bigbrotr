@@ -353,7 +353,7 @@ pub(crate) enum KeyCmd {
         /// The key
         #[arg(value_enum)]
         key: ImportKey,
-        /// The key file
+        /// The key file; - reads stdin
         file: PathBuf,
     },
 }

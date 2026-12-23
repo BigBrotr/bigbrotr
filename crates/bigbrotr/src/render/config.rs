@@ -123,7 +123,7 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             let value = std::iter::once(value).chain(below).collect::<Vec<_>>();
             let _ = write!(s, "{}\t{}\t{}", v.key, value.join(" "), v.origin);
             let _ = match &v.not_applied {
-                Some(why) => writeln!(s, "{DOT}not applied in this build: {why}"),
+                Some(why) => writeln!(s, "{DOT}not applied yet: {why}"),
                 None => writeln!(s),
             };
             continue;
@@ -148,7 +148,7 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         below.extend(
             v.not_applied
                 .iter()
-                .map(|why| format!("not applied in this build: {why}")),
+                .map(|why| format!("not applied yet: {why}")),
         );
         row(s, key, &value, origin, &below);
     }

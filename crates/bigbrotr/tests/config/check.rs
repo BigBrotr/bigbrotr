@@ -1325,7 +1325,7 @@ fn live_first_under_memory() {
 }
 
 /// Property: `[identity] name` and `licence` are keys of this release: each prints with its line, and an empty or
-/// absent one has no row; the row of a name carries no "not applied in this build", because the posts of maintain hold
+/// absent one has no row; the row of a name carries no "not applied yet", because the posts of maintain hold
 /// it; a name has at most 64 characters on one line; a licence is an identifier of the SPDX list, in its letters;
 /// `contact` and `nip05` are refused with the release that reads them. Source of truth: the table, the `instance` field
 /// and the Release line of docs/spec/config.md#identity; the identifiers it gives as examples, and four that
