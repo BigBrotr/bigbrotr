@@ -27,10 +27,11 @@ mod history_dial {
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::refusal::Pause;
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::url::RelayUrl;
     use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{LocalSet, Report, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot,
+        CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot, Table,
     };
     use bigbrotr_net::neg::ListRoom;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
@@ -901,6 +902,77 @@ mod history_dial {
             assert_eq!((end, s.upgrades()), (unsent, 1), "{work:?}, {waited} ms");
             assert!(waited < 60_000, "{work:?} waited {waited} ms");
             assert!(s.run.asked.is_empty(), "{work:?}");
+        }
+    }
+
+    /// Restricted: a relay leaves the `NEG-OPEN` of 4 h without an answer, and another role takes the last connections of
+    /// its hour meanwhile. The silence ends the socket, so the next piece needs a dial: the session ends at once, covers
+    /// nothing and holds its month for no next hour. It has its row, as the relay was asked. With a connection left it
+    /// goes on with shorter pieces and covers its window. The next piece starts with its `COUNT`, or with its `NEG-OPEN`
+    /// on a relay without `COUNT`. Source of truth: docs/spec/collect.md#history-reach; the clock of the test and the
+    /// upgrades that the relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn silent_piece_waits_for_no_hour() {
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 4 * 3_600,
+        };
+        for (counts, left) in [(true, false), (false, false), (true, true), (false, true)] {
+            let what = format!("COUNT: {counts}, a connection left: {left}");
+            let net = replay(config(fixtures::synthetic(EVENTS), 1, Vec::new())).await;
+            let silent = AtomicUsize::new(0);
+            let table: Arc<OnceLock<_>> = Arc::default();
+            let of_run = table.clone();
+            let play = Play {
+                up: Box::new(move |text| {
+                    if text.starts_with(r#"["COUNT""#) && !counts {
+                        let sub = text.split('"').nth(3).unwrap();
+                        return Up::Answer(format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#));
+                    }
+                    if text.starts_with(r#"["NEG-OPEN""#)
+                        && silent.fetch_add(1, Ordering::SeqCst) == 0
+                    {
+                        if !left {
+                            let (table, url, hour): &(Table, RelayUrl, i64) = of_run.get().unwrap();
+                            table.others(url, *hour, CONNECTIONS_PER_RELAY, 0);
+                        }
+                        return Up::Later(Vec::new());
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_probe(tap.addr);
+            let at = run.clock.unix_ms();
+            let hour = at - at.rem_euclid(3_600_000);
+            let told = (run.table.clone(), run.url.clone(), hour);
+            assert!(table.set(told).is_ok());
+            let local = Some(LocalSet::from(Vec::new()));
+            run.actor.history(w, Class::Nip77, SESSION, local);
+            let end = loop {
+                if let Report::SessionEnd(e) = run.next().await {
+                    break e;
+                }
+            };
+            let waited = run.clock.unix_ms() - at;
+            assert!(end.asked, "{what}");
+            let upgrades = net.counters(0).upgrades.len();
+            if left {
+                assert_eq!(
+                    (end.status, end.window, upgrades),
+                    (Status::Ok, w, 2),
+                    "{what}"
+                );
+            } else {
+                assert_eq!(
+                    (end.status, upgrades),
+                    (Status::Interrupted, 1),
+                    "{what}, {waited} ms"
+                );
+                assert!(end.window.is_empty(), "{what}");
+                assert!(waited < 60_000, "{what}: waited {waited} ms");
+            }
         }
     }
 

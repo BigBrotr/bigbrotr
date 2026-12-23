@@ -1081,8 +1081,8 @@ struct Running {
     /// A body fetch: how many messages above the message limit its request reads past, one for each id asked. Such a
     /// message holds an event that the record does not keep, and the other ids of the request come after it.
     past: usize,
-    /// A history session with no request out yet (`Report::Asked`).
-    unasked: bool,
+    /// A history session: it had its `Report::Asked`. `None` in every other session.
+    asked: Option<bool>,
     span: Span,
 }
 
@@ -1273,7 +1273,7 @@ impl<R> Ctx<R> {
             sent: None,
             sent_ms: 0,
             within: None,
-            unasked: false,
+            asked: None,
             span,
         }
     }
@@ -1289,7 +1289,7 @@ impl<R> Ctx<R> {
             filter: s.filter_json(),
             started_ms: s.started_ms,
             retries: s.retries,
-            asked: !s.unasked,
+            asked: s.asked != Some(false),
         })
     }
 
@@ -1335,7 +1335,7 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
-            asked: !s.unasked,
+            asked: s.asked != Some(false),
             gap_from_ms,
         })
     }

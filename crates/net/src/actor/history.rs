@@ -644,7 +644,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self.ctx.running(session, access, method, asked, at);
         s.retries = retries;
         s.revisit = revisit;
-        s.unasked = true;
+        s.asked = Some(false);
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {
             t_from: w.t_to,
@@ -1147,7 +1147,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             // The permits of the request and of the samples are held from here on, also while it waits for the budget
             // and its slot on an open socket.
             self.credit(reserve);
-            let mut socket = self.open(reserve).await?;
+            let mut socket = self.open(s.as_deref(), reserve).await?;
             let stood = std::mem::take(&mut self.stood);
             let received = self.ctx.shared.table.metrics().received(r.method);
             let limit = socket.ws.get_mut();
@@ -1196,8 +1196,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(socket)
     }
 
-    /// A request that found its socket closed goes out again only on a connection of this hour: the wait for the next one
-    /// would hold the session, its window and its month till then (docs/spec/collect.md#history-reach).
+    /// Whether the relay has a connection of this hour left. A request that found its socket closed, and the next request
+    /// of a session whose socket ended, go out only on such a one: the wait for the next hour would hold the session, its
+    /// window and its month till then (docs/spec/collect.md#history-reach).
     fn redials(&self) -> bool {
         self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
     }
@@ -1259,11 +1260,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // The first read after its first request: here the actor knows that the request did not go into a closed socket.
         // A stop that comes first says nothing of the relay.
         if let Some(s) = s
-            && s.unasked
+            && s.asked == Some(false)
             && s.sent.is_some()
             && !matches!(read, Read::Stopped)
         {
-            s.unasked = false;
+            s.asked = Some(true);
             self.ctx.report(Report::Asked { session: s.id }).await;
         }
         read
@@ -1447,15 +1448,23 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// answers of the samples give their bytes back for the dial and take them again once the socket is open, so the
     /// request still goes out with the permit of its answer (docs/spec/flow.md#permits, item 3). That take is a new
     /// take under the credit (`reserve`): it ends at credit 0, so no request waits for credit there
-    /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). `Err` as `dial`; `NoPermit` at
+    /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
+    /// `Report::Asked` waits for no next hour (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
     /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
-    async fn open(&mut self, reserve: &mut Option<Permit>) -> Result<Socket, Answer> {
+    async fn open(
+        &mut self,
+        s: Option<&Running>,
+        reserve: &mut Option<Permit>,
+    ) -> Result<Socket, Answer> {
         if let Some(socket) = self.socket.take() {
             return Ok(socket);
         }
         if self.nip42.sent() {
             return Err(Answer::Lost);
+        }
+        if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
+            return Err(Answer::Unsent);
         }
         // The permits drop here, their bytes back in the pool for the dial.
         let held = reserve.take().map(|p| p.bytes());

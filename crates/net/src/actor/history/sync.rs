@@ -683,7 +683,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// it is given. When the relay closed the socket while the session waited for our room, one more dial goes out with
     /// the room in hand, so the wait was not for nothing, for at most the time of an answer.
     async fn room(&mut self, ids: usize, s: &mut Running) -> Result<ListPermit, Status> {
-        let socket = self.open(&mut None).await.map_err(|a| unsent(&a))?;
+        let socket = self
+            .open(Some(s), &mut None)
+            .await
+            .map_err(|a| unsent(&a))?;
         self.keep(socket);
         let free = self.unheld(Table::history_request_room).await;
         free.ok_or(Status::Interrupted)?;
@@ -966,6 +969,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut r = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
+        r.asked = s.asked;
         let mut sub = self.sub();
         let mut check = Check {
             sub: &mut sub,
