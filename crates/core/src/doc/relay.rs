@@ -18,6 +18,9 @@ format_word!(RelaysFormat, "bigbrotr.relays/1");
 format_word!(RelayFormat, "bigbrotr.relay/1");
 format_word!(SessionsFormat, "bigbrotr.sessions/1");
 format_word!(ChecksFormat, "bigbrotr.checks/1");
+format_word!(RelayCountsFormat, "bigbrotr.relay_counts/1");
+format_word!(Nip11Format, "bigbrotr.nip11/1");
+format_word!(Nip11DocFormat, "bigbrotr.nip11_doc/1");
 
 /// A page of the relays that match a filter, with the registry totals whatever the filter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +57,60 @@ pub struct AddressCounts {
     pub collected_cdn: u64,
     pub known: u64,
     pub known_cdn: u64,
+}
+
+/// Which relays a list or a count holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayScope {
+    /// The relays with `collected` true.
+    #[default]
+    Collected,
+    /// Every relay of the registry.
+    Known,
+}
+
+/// The field whose values `bigbrotr.relay_counts/1` counts the relays by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelaysBy {
+    State,
+    Health,
+    Network,
+    /// `cdn` for a relay on an address in the CDN ranges, never a country.
+    Country,
+}
+
+/// The relays of a filter by the values of one field, the value of the most relays first and `null` last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelayCountsDoc {
+    pub format: RelayCountsFormat,
+    pub by: RelaysBy,
+    pub scope: RelayScope,
+    pub items: Vec<RelayCount>,
+    /// The relays that match the filter: the sum of the items.
+    pub total: u64,
+    /// The distinct addresses of all of them outside the CDN ranges: an address that two values share counts once here.
+    pub addresses: u64,
+    pub addresses_cdn: u64,
+    /// The relays of each scope, whatever the filter.
+    pub scopes: ScopeCounts,
+    pub as_of_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelayCount {
+    /// Null for the relays without a value.
+    pub value: Option<String>,
+    pub relays: u64,
+    pub addresses: u64,
+    pub addresses_cdn: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScopeCounts {
+    pub collected: u64,
+    pub known: u64,
 }
 
 /// One relay of the list.
@@ -912,7 +969,7 @@ pub struct DayEvents {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayLinks {
     pub checks: String,
-    pub docs: String,
+    pub nip11: String,
     pub sessions: String,
 }
 
@@ -953,6 +1010,39 @@ pub struct ChecksDoc {
     pub next: Option<String>,
     pub plan: String,
     pub as_of_ms: i64,
+}
+
+/// A page of the versions of the NIP-11 document of one relay, over all its addresses, the one it gave last first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Nip11VersionsDoc {
+    pub format: Nip11Format,
+    pub relay: String,
+    pub items: Vec<Nip11Version>,
+    pub next: Option<String>,
+    pub plan: String,
+    pub as_of_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Nip11Version {
+    /// SHA-256 of the body.
+    pub sha256: String,
+    pub first_fetched_ms: i64,
+    pub last_fetched_ms: i64,
+}
+
+/// One version of the NIP-11 document of one relay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Nip11VersionDoc {
+    pub format: Nip11DocFormat,
+    pub relay: String,
+    pub sha256: String,
+    /// The last time that the relay gave it.
+    pub fetched_ms: i64,
+    /// The parsed body; null when it is not valid JSON.
+    pub document: Option<serde_json::Value>,
+    /// The body when it is not valid JSON, each byte that is no UTF-8 as U+FFFD; else null.
+    pub raw: Option<String>,
 }
 
 /// One `checks` row. The fields of one check type have the names of its entry in [`Latest`] and are null on a row of

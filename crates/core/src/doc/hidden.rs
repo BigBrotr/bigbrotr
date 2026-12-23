@@ -1,18 +1,17 @@
 //! The documents for a reader who sees no secret relay path (docs/spec/api.md#access): every caller of serve without an
 //! `ops` token. What an event holds stays as its author signed it.
 
-use std::cmp::Reverse;
-
 use super::{
-    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, OverlapDoc, RelayDoc,
-    RelaysDoc, SessionsDoc, StatsRelayDoc,
+    AuthorDoc, ChecksDoc, CoverageDoc, CoverageItems, EventRelaysDoc, Nip11VersionDoc,
+    Nip11VersionsDoc, OverlapDoc, RelayDoc, RelaysDoc, SessionsDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
 /// A document that names relays.
 pub trait NamesRelays {
-    /// Writes each relay with a secret path in its `/…` form and takes its links away. A list in the order of the URLs
-    /// gets the order of what it shows, for the place of an item would tell a part of its path.
+    /// Writes each relay with a secret path in its `/…` form and takes its links away. A set in the order of its
+    /// URLs (the addresses of a relay, a content group) gets the order of what it shows, for the place of an item would
+    /// tell a part of its path.
     fn hide_paths(&mut self);
 }
 
@@ -65,6 +64,18 @@ impl NamesRelays for SessionsDoc {
     }
 }
 
+impl NamesRelays for Nip11VersionsDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
+impl NamesRelays for Nip11VersionDoc {
+    fn hide_paths(&mut self) {
+        hide(&mut self.relay);
+    }
+}
+
 impl NamesRelays for EventRelaysDoc {
     fn hide_paths(&mut self) {
         for item in &mut self.items {
@@ -79,11 +90,7 @@ impl NamesRelays for AuthorDoc {
         // The order of `relay_list` stays: the list itself is an event, which everybody reads.
         let list = self.relay_list.iter_mut().flatten();
         hide_all(list.map(|declared| declared.relay_mut()));
-        if let Some(found_on) = &mut self.found_on {
-            hide_all(found_on.iter_mut().map(|f| &mut f.relay));
-            found_on
-                .sort_by(|a, b| (Reverse(a.events), &a.relay).cmp(&(Reverse(b.events), &b.relay)));
-        }
+        hide_all(self.found_on.iter_mut().flatten().map(|f| &mut f.relay));
     }
 }
 

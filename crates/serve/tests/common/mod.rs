@@ -15,7 +15,7 @@ use bigbrotr_query::meta::About;
 use bigbrotr_query::status::{Limits, ScreenLine};
 use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
 use bigbrotr_serve::access::Access;
-use bigbrotr_serve::http::{self, App, Pages, Routes};
+use bigbrotr_serve::http::{self, App, Budgets, Pages, Routes};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
@@ -45,37 +45,39 @@ pub(crate) fn access() -> Access {
 /// `reader`, so the test chooses its budget.
 pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     let reader = db.reader().await;
-    open_to_all(db, db.store_as(&reader).await, db.store_as(&reader).await).await
+    open_to_all(db, &reader).await
 }
 
 /// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
-    let user = "bigbrotr";
-    open_to_all(db, db.store_as(user).await, db.store_as(user).await).await
+    open_to_all(db, "bigbrotr").await
 }
 
-/// A serve in `private` mode on an empty pair of databases.
-pub(crate) async fn private(db: &TempDb) -> Arc<App> {
-    let operator = query(db, db.store_as("bigbrotr").await).await;
-    let installation = installation(&db.postgres_url(), NAME).await;
-    let mut app = App::private(access(), operator, installation);
-    app.token_budget = ANSWER;
-    Arc::new(app)
-}
-
-/// A serve in `public` mode, which reads through `operator` and `anonymous`.
-pub(crate) async fn open_to_all(db: &TempDb, operator: Store, anonymous: Store) -> Arc<App> {
+async fn open_to_all(db: &TempDb, user: &str) -> Arc<App> {
     // each on the heap: together they are more than a future of a test may hold
-    let operator = Box::pin(query(db, operator)).await;
-    let anonymous = Box::pin(query(db, anonymous)).await;
-    let installation = Box::pin(installation(&db.postgres_url(), NAME)).await;
-    let mut app = App::public(access(), operator, anonymous, installation);
-    app.token_budget = ANSWER;
+    let operator = Box::pin(query(db, user)).await;
+    let visitor = Box::pin(query(db, user)).await;
+    let installation = Box::pin(installation(&db.postgres_url())).await;
+    let mut app = App::public(access(), operator, visitor, installation);
+    app.budgets = answering();
     Arc::new(app)
 }
 
-/// The query core over `store`, as serve opens it.
-pub(crate) async fn query(db: &TempDb, store: Store) -> Query {
+/// A serve in `private` mode whose `operator` reads.
+pub(crate) async fn private(db: &TempDb, operator: Query) -> Arc<App> {
+    let installation = Box::pin(installation(&db.postgres_url())).await;
+    let mut app = App::private(access(), operator, installation);
+    app.budgets = answering();
+    Arc::new(app)
+}
+
+/// The query core as the ClickHouse user `user`, as serve opens it.
+pub(crate) async fn query(db: &TempDb, user: &str) -> Query {
+    query_over(db, db.store_as(user).await).await
+}
+
+/// The query core over `store`.
+pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
@@ -92,7 +94,12 @@ pub(crate) async fn query(db: &TempDb, store: Store) -> Query {
 }
 
 /// What a serve says of itself, over a connection of its own to PostgreSQL at `url`.
-pub(crate) async fn installation(url: &str, name: Option<&str>) -> Installation {
+pub(crate) async fn installation(url: &str) -> Installation {
+    named(url, NAME).await
+}
+
+/// `installation` with the `identity.name` `name`.
+pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
     let limits = Limits {
         bandwidth: None,
         live_pool: 16_000_000,
@@ -257,6 +264,17 @@ pub(crate) const ANSWER: Budget = Budget {
     ..Budget::OPERATOR
 };
 
+/// The rows of each caller, with the time of `ANSWER`.
+fn answering() -> Budgets {
+    Budgets {
+        token: ANSWER,
+        anonymous: Budget {
+            max_time: ANSWER.max_time,
+            ..Budget::ANONYMOUS
+        },
+    }
+}
+
 /// Serves `api` and `web` until the runtime of the test ends.
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -344,12 +362,12 @@ pub(crate) async fn send(
     Answer::parse(&answer)
 }
 
-pub(crate) async fn get(addr: SocketAddr, target: &str) -> Answer {
-    send(addr, "GET", target, &[], "").await
+/// `get` with the token of `secret`.
+pub(crate) async fn asked(addr: SocketAddr, target: &str, secret: &str) -> Answer {
+    let bearer = format!("authorization: Bearer {secret}");
+    send(addr, "GET", target, &[&bearer], "").await
 }
 
-/// `GET target` with the token of the scope `ops`.
-pub(crate) async fn as_ops(addr: SocketAddr, target: &str) -> Answer {
-    let bearer = format!("authorization: Bearer {OPS}");
-    send(addr, "GET", target, &[&bearer], "").await
+pub(crate) async fn get(addr: SocketAddr, target: &str) -> Answer {
+    send(addr, "GET", target, &[], "").await
 }

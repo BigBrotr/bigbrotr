@@ -415,6 +415,8 @@ async fn text_renders_from_document() {
         nip: None,
         software: None,
         requires: None,
+        country: Vec::new(),
+        count_by: None,
         sort: None,
         page: Page::default(),
         candidates: false,
@@ -433,11 +435,17 @@ async fn text_renders_from_document() {
         );
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
-    for (sessions, checks) in [(false, false), (true, false), (false, true)] {
+    for (sessions, checks, nip11) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let show = RelayShowArgs {
             relay: url.as_str().to_owned(),
             sessions,
             checks,
+            nip11,
             check_type: None,
             since: None,
             until: None,
@@ -457,6 +465,7 @@ async fn text_renders_from_document() {
                     assert_eq!(d.items.len(), 6, "{d:?}");
                     super::Shown::Checks(Box::new(saved(d.as_ref())))
                 }
+                super::Shown::Nip11(d) => super::Shown::Nip11(Box::new(saved(d.as_ref()))),
             };
             let [a, b] = [&shown, &copy].map(|s| s.text(&style, &mut Listing::default()));
             assert!(!a.is_empty());
@@ -486,6 +495,7 @@ async fn later_page_keeps_the_range() {
         relay: url.as_str().to_owned(),
         sessions: false,
         checks: true,
+        nip11: false,
         check_type: None,
         since: Some(Time::Back(Span::Hours(24))),
         until: Some(Time::At(u64::try_from(now - DAY + 30 * MIN).unwrap())),

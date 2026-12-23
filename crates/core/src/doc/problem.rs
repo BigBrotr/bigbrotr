@@ -281,6 +281,9 @@ pub enum Sought {
     Coordinate,
     Author,
     Relay,
+    /// A version of the NIP-11 document of a relay.
+    #[serde(rename = "nip11")]
+    Nip11,
     /// A statistics question.
     Question,
     Backup,
@@ -300,6 +303,7 @@ impl Sought {
             Sought::Coordinate => "coordinate",
             Sought::Author => "author",
             Sought::Relay => "relay",
+            Sought::Nip11 => "nip11",
             Sought::Question => "question",
             Sought::Backup => "backup",
             Sought::Token => "token",

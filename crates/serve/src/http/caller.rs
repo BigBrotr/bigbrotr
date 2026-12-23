@@ -17,6 +17,14 @@ use crate::access::{Access, Holder};
 use crate::tokens::Scope;
 use crate::web::{self, Reader};
 
+/// The most that one request reads (docs/spec/api.md#budget).
+#[derive(Clone, Copy, Debug)]
+pub struct Budgets {
+    /// For a caller with a token.
+    pub token: Budget,
+    pub anonymous: Budget,
+}
+
 /// The state of the surfaces: who may ask, and a query core for each class of caller. It gives no core by itself; a
 /// handler gets one from its `Caller`.
 pub struct App {
@@ -27,10 +35,9 @@ pub struct App {
     read: Arc<Query>,
     /// As `reader_public`; `None` in `private` mode, in which nobody asks without a token.
     anonymous: Option<Arc<Query>>,
-    /// What the operator resources read, also with ClickHouse down.
+    /// What this serve is and runs with, for the resources about the installation.
     pub installation: Installation,
-    /// The budget of one request with a token.
-    pub token_budget: Budget,
+    pub budgets: Budgets,
 }
 
 impl App {
@@ -38,11 +45,14 @@ impl App {
     pub fn private(access: Access, operator: Query, installation: Installation) -> App {
         App {
             access,
+            installation,
             read: Arc::new(operator.hiding_paths()),
             ops: Arc::new(operator),
             anonymous: None,
-            installation,
-            token_budget: Budget::OPERATOR,
+            budgets: Budgets {
+                token: Budget::OPERATOR,
+                anonymous: Budget::ANONYMOUS,
+            },
         }
     }
 
@@ -75,14 +85,14 @@ impl App {
                     holder: Some(holder),
                     query: Arc::clone(if ops { &self.ops } else { &self.read }),
                     reader: Reader::Token { public, ops },
-                    budget: self.token_budget,
+                    budget: self.budgets.token,
                 }
             }
             (None, Some(query)) => Caller {
                 holder: None,
                 query: Arc::clone(query),
                 reader: Reader::Visitor,
-                budget: Budget::ANONYMOUS,
+                budget: self.budgets.anonymous,
             },
             (None, None) if web::is_open(path) => return Ok(None),
             (None, None) => return Err(Problem::token_required()),
@@ -124,7 +134,8 @@ impl Caller {
 
     /// The limits that the documents of this caller name; a token has no limit of requests at once.
     pub fn limits(&self) -> CallerLimits {
-        meta::limits(self.budget(), None, None)
+        let per_minute = self.holder.as_ref().and_then(|h| h.rows_per_minute);
+        meta::limits(self.budget(), per_minute, None)
     }
 
     /// The reader of a page for this caller.

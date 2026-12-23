@@ -86,7 +86,7 @@ pub(super) async fn event(
                 is_whole: whole.is_some(),
                 tables: tables.unwrap_or_default(),
             };
-            one(&visit, doc, &view).await?
+            Box::pin(one(&visit, doc, &view)).await?
         }
     };
     Ok(page.into_response())

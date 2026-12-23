@@ -3,7 +3,7 @@
 
 use bigbrotr_store::testkit::TempDb;
 
-use crate::world::{AUTHOR, D, world_with};
+use crate::recorded::{AUTHOR, D, world_with};
 
 /// The note whose relays have every word.
 pub(crate) const NOTE: u32 = 101;

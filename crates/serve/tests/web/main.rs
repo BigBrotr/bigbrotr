@@ -11,11 +11,11 @@ mod event;
 mod frame;
 mod markup;
 #[allow(dead_code)]
-#[path = "../../../store/tests/lookup/world.rs"]
-mod registry;
+#[path = "../http/recorded.rs"]
+mod recorded;
 mod status;
 mod story;
 mod web;
 #[allow(dead_code)]
-#[path = "../http/world.rs"]
+#[path = "../../../store/tests/lookup/world.rs"]
 mod world;

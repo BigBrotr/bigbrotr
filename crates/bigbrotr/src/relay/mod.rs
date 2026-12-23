@@ -1,5 +1,6 @@
 //! The relay commands of v0.3 (docs/spec/cli.md#relay): `relay list` and `relay show` read `store::lookup` and print
-//! `bigbrotr.relays/1`, `bigbrotr.relay/1` and the pages of its sessions and checks; `relay add` validates in this
+//! `bigbrotr.relays/1`, `bigbrotr.relay_counts/1`, `bigbrotr.relay/1` and the pages of its sessions, checks and NIP-11
+//! versions; `relay add` validates in this
 //! process (`add`); `relay block` and `relay unblock` write the user transitions of the store
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
 
@@ -25,7 +26,9 @@ use serde::Serialize;
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
-use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};
+use crate::cli::args::{
+    CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State,
+};
 use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Style, relay_reference,
@@ -69,6 +72,9 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let filter = filter(args);
+    if let Some(by) = args.count_by {
+        return counts(&filter, by, &collect(&config), out);
+    }
     // The two questions about the socket: what the filter of the socket gives, and why a relay is down.
     let text = if !args.socket.is_empty() || args.health == [Health::Down] {
         render::relay::sockets
@@ -88,6 +94,23 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
             text,
         )
         .await
+    })
+    .unwrap_or_else(|code| code)
+}
+
+/// `relay list --count-by`: `bigbrotr.relay_counts/1` of the relays of the filter.
+fn counts(filter: &RelayFilter, by: RelaysBy, collect: &lookup::Collect, out: &Out) -> u8 {
+    let by = match by {
+        RelaysBy::State => d::RelaysBy::State,
+        RelaysBy::Health => d::RelaysBy::Health,
+        RelaysBy::Network => d::RelaysBy::Network,
+        RelaysBy::Country => d::RelaysBy::Country,
+    };
+    crate::with_store(out, async |store| {
+        let now_ms = crate::date::now_ms();
+        let doc = lookup::relay_counts(&store, collect, filter, by, now_ms).await;
+        let doc = doc.map_err(|e| refused(&e, None))?;
+        Ok(out.document(&doc, |style| render::relay::counts(&doc, style)))
     })
     .unwrap_or_else(|code| code)
 }
@@ -133,6 +156,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
             Requires::Auth => lookup::Requires::Auth,
             Requires::Payment => lookup::Requires::Payment,
         }),
+        country: args.country.clone(),
         q: None,
         sort: match args.sort {
             // `list` refused `UnexplainedShare`.
@@ -181,16 +205,17 @@ fn network(n: Network) -> d::Network {
     }
 }
 
-/// What `relay show` read: the relay document, or a page of its sessions or of its checks.
+/// What `relay show` read: the relay document, or a page of its sessions, of its checks or of its NIP-11 versions.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Shown {
     Relay(Box<d::RelayDoc>),
     Sessions(Box<d::SessionsDoc>),
     Checks(Box<d::ChecksDoc>),
+    Nip11(Box<d::Nip11VersionsDoc>),
 }
 
-/// `relay show <relay>`: `bigbrotr.relay/1`, or with `--sessions` and `--checks` a page under the relay
+/// `relay show <relay>`: `bigbrotr.relay/1`, or with `--sessions`, `--checks` and `--nip11` a page under the relay
 /// (docs/spec/api.md#res-relay). A URL that the registry does not hold exits 4.
 pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     let url = match relay_reference(&args.relay, out) {
@@ -198,7 +223,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     // The file says which relays collect reads: only the relay document has that field.
-    let collect = if args.sessions || args.checks {
+    let collect = if args.sessions || args.checks || args.nip11 {
         collect(&config::Config::default())
     } else {
         match file(global, out, "relay show") {
@@ -208,7 +233,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
     };
     crate::with_store(out, async |store| {
         let now_ms = crate::date::now_ms();
-        // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
+        // The relay document is a list of one page: clap takes the page flags with the flag of a page only.
         out.pages(
             &args.page,
             async |cursor| shown(&store, &url, args, &collect, now_ms, cursor).await,
@@ -226,6 +251,7 @@ impl Shown {
             Shown::Relay(_) => None,
             Shown::Sessions(page) => page.next.as_ref(),
             Shown::Checks(page) => page.next.as_ref(),
+            Shown::Nip11(page) => page.next.as_ref(),
         }
     }
 
@@ -234,6 +260,7 @@ impl Shown {
             Shown::Relay(doc) => render::relay::relay(doc, style),
             Shown::Sessions(page) => render::relay::sessions(page, style, listing),
             Shown::Checks(page) => render::relay::checks(page, style, listing),
+            Shown::Nip11(page) => render::relay::nip11(page, style, listing),
         }
     }
 }
@@ -272,6 +299,10 @@ pub(crate) async fn shown(
         lookup::checks(store, url, &filter, limit, cursor, now_ms)
             .await
             .map(|p| Shown::Checks(Box::new(p)))
+    } else if args.nip11 {
+        lookup::nip11(store, url, limit, cursor, now_ms)
+            .await
+            .map(|p| Shown::Nip11(Box::new(p)))
     } else {
         lookup::relay(store, url, collect, now_ms)
             .await

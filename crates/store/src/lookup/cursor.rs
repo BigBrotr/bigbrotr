@@ -19,7 +19,34 @@ pub(crate) type Fields = BTreeMap<&'static str, Value>;
 /// by their registry numbers (docs/spec/api.md#access): a cursor is text that a client reads and can write, so with
 /// the path in it, or in the order alone, a walk would find the path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 pub struct RelayPlace(String, u32);
+
+/// A place in a cursor: the URL alone, and the number beside it where the URL does not tell the relay.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Url(String),
+    Hidden(String, u32),
+}
+
+impl From<RelayPlace> for Written {
+    fn from(RelayPlace(url, id): RelayPlace) -> Written {
+        match id {
+            0 => Written::Url(url),
+            id => Written::Hidden(url, id),
+        }
+    }
+}
+
+impl From<Written> for RelayPlace {
+    fn from(written: Written) -> RelayPlace {
+        match written {
+            Written::Url(url) => RelayPlace(url, 0),
+            Written::Hidden(url, id) => RelayPlace(url, id),
+        }
+    }
+}
 
 impl RelayPlace {
     /// The place of the relay of `url` with the registry number `id`.

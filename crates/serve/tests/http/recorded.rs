@@ -7,7 +7,7 @@ use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::registry::{self, R};
+use crate::world::{self, R};
 
 /// The insert day of every row, 2026-12-09, the newest closed one.
 pub(crate) const D: u16 = 20_796;
@@ -138,7 +138,7 @@ async fn relays(db: &TempDb) {
             }
         })
         .collect();
-    registry::registry(db, &relays).await;
+    world::registry(db, &relays).await;
 }
 
 /// The rows of the jobs of the day `D`, of the relays 1 and 2 and of the kinds 1 and 5.

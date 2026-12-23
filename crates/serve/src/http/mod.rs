@@ -22,7 +22,7 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use tokio::net::TcpListener;
 
 pub use api::api;
-pub use caller::{App, Caller};
+pub use caller::{App, Budgets, Caller};
 pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;

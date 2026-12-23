@@ -5,13 +5,13 @@ use std::net::SocketAddr;
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
-use crate::common::{Answer, app, as_ops, get, start};
+use crate::common::{Answer, OPS, app, asked, get, start};
 use crate::markup::{Tag, said, tags, within};
+use crate::recorded::AUTHOR;
 use crate::story::{
     ARTICLE, DELETED, FIRST, LIST, LOWERED, MESSAGE, NOTE, REACTION, REQUEST, SECRET, VERSION,
     WRITTEN, id, story,
 };
-use crate::world::AUTHOR;
 
 /// The words that a reader sees, one space between two of them: a cell, an item and a paragraph stand apart.
 fn words(tags: &[Tag]) -> String {
@@ -30,7 +30,7 @@ fn words(tags: &[Tag]) -> String {
 }
 
 async fn page(addr: SocketAddr, target: &str) -> (Answer, Vec<Tag>) {
-    let page = as_ops(addr, target).await;
+    let page = asked(addr, target, OPS).await;
     assert_eq!(page.status, 200, "{target}: {}", page.text());
     let tags = tags(page.text());
     (page, tags)
@@ -54,7 +54,7 @@ async fn event_presence_line() {
         .to_owned();
     let at = instant.split_once("?at=").unwrap().1;
 
-    let doc = as_ops(addr, &format!("/v1/events/{note}?at={at}"))
+    let doc = asked(addr, &format!("/v1/events/{note}?at={at}"), OPS)
         .await
         .ok();
     let p = &doc["presence"];
@@ -142,7 +142,7 @@ async fn event_presence_line() {
     // the list of the relays of a word is that of the document, with its proofs
     for word in ["absent", "unknown", "served,announced"] {
         let query = format!("{note}/relays?presence={word}&at={at}");
-        let doc = as_ops(addr, &format!("/v1/events/{query}")).await.ok();
+        let doc = asked(addr, &format!("/v1/events/{query}"), OPS).await.ok();
         let (_, shown) = page(addr, &format!("/events/{note}?presence={word}&at={at}")).await;
         let list = within(&shown, "list");
         let relays: Vec<String> = list
@@ -286,7 +286,7 @@ async fn one_url_per_thing() {
         .iter()
         .find_map(|t| t.get("title").filter(|t| t.starts_with("note1")))
         .unwrap();
-    let moved = as_ops(addr, &format!("/events/{note}?content=all")).await;
+    let moved = asked(addr, &format!("/events/{note}?content=all"), OPS).await;
     assert_eq!(moved.status, 308);
     assert_eq!(
         moved.header("location"),
@@ -322,7 +322,7 @@ async fn one_url_per_thing() {
         (format!("/events/{}?limit=5", id(NOTE)), 400),
         (format!("/events/{}?presence=gone", id(NOTE)), 400),
     ] {
-        let answer = as_ops(addr, &target).await;
+        let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, status, "{target}");
         assert!(
             answer

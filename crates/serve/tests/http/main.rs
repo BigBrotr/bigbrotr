@@ -5,10 +5,13 @@
 
 #[path = "../common/mod.rs"]
 mod common;
-
-mod api;
-mod http;
+#[path = "../../../query/tests/common/mod.rs"]
+mod record;
 #[allow(dead_code)]
 #[path = "../../../store/tests/lookup/world.rs"]
-mod registry;
 mod world;
+
+mod access;
+mod api;
+mod http;
+mod recorded;

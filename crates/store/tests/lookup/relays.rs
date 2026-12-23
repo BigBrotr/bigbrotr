@@ -2510,8 +2510,8 @@ async fn relay_links_follow_the_relay_path() {
             .await
             .unwrap();
         assert_eq!(
-            [doc.links.checks, doc.links.docs, doc.links.sessions],
-            ["checks", "docs", "sessions"].map(|s| format!("{path}/-/{s}"))
+            [doc.links.checks, doc.links.nip11, doc.links.sessions],
+            ["checks", "nip11", "sessions"].map(|s| format!("{path}/-/{s}"))
         );
     }
 }

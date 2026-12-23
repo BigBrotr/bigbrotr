@@ -235,10 +235,15 @@ impl ReadError {
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
-                format!(
-                    "no {} with this reference, and the index is complete",
-                    what.as_str()
-                ),
+                match what {
+                    Sought::Nip11 => {
+                        "this relay never gave a NIP-11 document with this sha256".to_owned()
+                    }
+                    what => format!(
+                        "no {} with this reference, and the index is complete",
+                        what.as_str()
+                    ),
+                },
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {

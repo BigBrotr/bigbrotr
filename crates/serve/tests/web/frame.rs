@@ -11,12 +11,11 @@ use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 
 use crate::common::{
-    Answer, CONFIG_HASH, OPS, READ, access, as_ops, get, installation, private, query, send, start,
-    tick,
+    Answer, CONFIG_HASH, OPS, READ, access, asked, get, named, private, query, send, start, tick,
 };
 use crate::markup::{Tag, tags};
-use crate::registry::{self, R};
-use crate::world::canon_loader;
+use crate::recorded::canon_loader;
+use crate::world::{self, R};
 
 /// 2026-12-09 10:42:17 UTC.
 const AS_OF_MS: i64 = 1_796_812_937_104;
@@ -74,15 +73,10 @@ async fn serve(app: Arc<App>) -> SocketAddr {
 /// `public` mode over `db`, of an installation with `name`.
 async fn public(db: &TempDb, name: Option<&str>) -> Arc<App> {
     let user = "bigbrotr";
-    let operator = query(db, db.store_as(user).await).await;
-    let anonymous = query(db, db.store_as(user).await).await;
-    let installation = installation(&db.postgres_url(), name).await;
+    let operator = query(db, user).await;
+    let anonymous = query(db, user).await;
+    let installation = named(&db.postgres_url(), name).await;
     Arc::new(App::public(access(), operator, anonymous, installation))
-}
-
-async fn with_token(addr: SocketAddr, target: &str, token: &str) -> Answer {
-    let bearer = format!("authorization: Bearer {token}");
-    send(addr, "GET", target, &[&bearer], "").await
 }
 
 /// The text of the element with `class` as a reader sees it, up to the end of the element `name` around it.
@@ -148,19 +142,22 @@ async fn context_line() {
         "A BigBrotr installation · data as of 2026-12-09 10:42 UTC · About"
     );
 
-    for addr in [named, serve(private(&db).await).await] {
-        let page = with_token(addr, "/probe/coverage", READ).await;
+    for addr in [
+        named,
+        serve(private(&db, query(&db, "bigbrotr").await).await).await,
+    ] {
+        let page = asked(addr, "/probe/coverage", READ).await;
         assert_eq!(
             words(&page, "ctx", "section"),
             format!("BigBrotr {version} · data as of 2026-12-09 10:42 UTClog out")
         );
         assert!(!page.text().contains(hash), "{}", page.text());
 
-        let status = as_ops(addr, "/v1/status").await.ok();
+        let status = asked(addr, "/v1/status", OPS).await.ok();
         let state = status["verdict"]["state"].as_str().unwrap();
         let reason = status["verdict"]["reason"].as_str();
         let verdict = reason.map_or(state.to_owned(), |reason| format!("{state} {reason}"));
-        let page = with_token(addr, "/probe/coverage", OPS).await;
+        let page = asked(addr, "/probe/coverage", OPS).await;
         assert_eq!(
             words(&page, "ctx", "section"),
             format!(
@@ -198,8 +195,8 @@ async fn share_tags() {
     );
     assert!(card.body == std::fs::read(file).unwrap());
 
-    let addr = serve(private(&db).await).await;
-    let page = with_token(addr, "/probe/coverage", OPS).await;
+    let addr = serve(private(&db, query(&db, "bigbrotr").await).await).await;
+    let page = asked(addr, "/probe/coverage", OPS).await;
     let found = tags(page.text());
     let title = found.iter().find(|t| t.name == "title").unwrap();
     assert_eq!(title.text, "Coverage · BigBrotr");
@@ -240,7 +237,7 @@ fn allows(robots: &str, target: &str) -> bool {
 async fn robots_and_noindex() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
-    registry::registry(
+    world::registry(
         &db,
         &[
             R::active(1, "wss://b.example", 1, "up"),
@@ -251,7 +248,7 @@ async fn robots_and_noindex() {
     )
     .await;
 
-    let addr = serve(private(&db).await).await;
+    let addr = serve(private(&db, query(&db, "bigbrotr").await).await).await;
     let robots = get(addr, "/robots.txt").await;
     assert_eq!(robots.status, 200);
     assert_eq!(robots.text(), "User-agent: *\nDisallow: /\n");
@@ -262,12 +259,12 @@ async fn robots_and_noindex() {
         "/login",
         "/none",
     ] {
-        for answer in [get(addr, target).await, as_ops(addr, target).await] {
+        for answer in [get(addr, target).await, asked(addr, target, OPS).await] {
             let tag = answer.header("x-robots-tag");
             assert_eq!(tag, Some("noindex, nofollow"), "{target}");
         }
     }
-    assert_eq!(as_ops(addr, "/sitemap.xml").await.status, 404);
+    assert_eq!(asked(addr, "/sitemap.xml", OPS).await.status, 404);
 
     let addr = serve(public(&db, None).await).await;
     let robots = get(addr, "/robots.txt").await;
@@ -358,7 +355,7 @@ async fn cache_headers() {
         ("/probe/coverage", OPS),
         ("/probe/status", OPS),
     ] {
-        let answer = with_token(addr, target, token).await;
+        let answer = asked(addr, target, token).await;
         assert_eq!(answer.status, 200);
         assert_eq!(answer.header("cache-control"), Some("no-store"), "{target}");
         assert_eq!(answer.header("etag"), None, "{target}");
@@ -370,8 +367,8 @@ async fn cache_headers() {
         );
     }
 
-    let addr = serve(private(&db).await).await;
-    let page = as_ops(addr, "/probe/coverage").await;
+    let addr = serve(private(&db, query(&db, "bigbrotr").await).await).await;
+    let page = asked(addr, "/probe/coverage", OPS).await;
     assert_eq!(page.header("cache-control"), Some("no-store"));
     assert_eq!(page.header("etag"), None);
 }

@@ -98,9 +98,11 @@ pub use relay::{
     AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
     Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
     Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
-    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
-    Received, Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
-    RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
+    Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck,
+    OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck, Received,
+    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
+    RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
 };
@@ -186,6 +188,21 @@ pub const DOCUMENTS: &[Document] = &[
         name: "checks",
         major: 1,
         schema: schema_of::<ChecksDoc>,
+    },
+    Document {
+        name: "relay_counts",
+        major: 1,
+        schema: schema_of::<RelayCountsDoc>,
+    },
+    Document {
+        name: "nip11",
+        major: 1,
+        schema: schema_of::<Nip11VersionsDoc>,
+    },
+    Document {
+        name: "nip11_doc",
+        major: 1,
+        schema: schema_of::<Nip11VersionDoc>,
     },
     Document {
         name: "problem",

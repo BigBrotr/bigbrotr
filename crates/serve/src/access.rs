@@ -30,6 +30,8 @@ struct Known {
 pub(crate) struct Holder {
     pub(crate) name: String,
     pub(crate) scope: Scope,
+    /// `None`: unlimited.
+    pub(crate) rows_per_minute: Option<u64>,
 }
 
 impl Holder {
@@ -37,6 +39,7 @@ impl Holder {
         Holder {
             name: token.name.clone(),
             scope: token.scope,
+            rows_per_minute: token.rows_per_minute,
         }
     }
 }
@@ -157,14 +160,14 @@ fn bearer(value: &HeaderValue) -> Option<&[u8]> {
         .then(|| secret.trim_ascii())
 }
 
-/// The values of the session cookie: a browser can send two of one name.
+/// The values of the session cookie: a browser can send two of one name. Each cookie is read alone: a browser sends
+/// those of every other service of this host in the same line, and one of them can hold any byte.
 fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
     headers
         .get_all(header::COOKIE)
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|pair| pair.trim().split_once('='))
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
+        .filter_map(|pair| std::str::from_utf8(pair).ok()?.trim().split_once('='))
         .filter(|(name, _)| *name == COOKIE)
         .map(|(_, value)| value)
 }
@@ -269,6 +272,14 @@ mod tests {
             name(&access, &format!("{COOKIE}=old; {cookie}"), NOW_S),
             some
         );
+
+        for other in [&b"name=Jos\xc3\xa9"[..], b"name=Jos\xe9"] {
+            let line = [other, b"; ", cookie.as_bytes()].concat();
+            let line = HeaderValue::from_bytes(&line).unwrap();
+            let headers = HeaderMap::from_iter([(header::COOKIE, line)]);
+            let holder = access.holder(&headers, NOW_S).unwrap();
+            assert_eq!(holder.map(|h| h.name), some, "beside {other:?}");
+        }
 
         let until = (NOW_S + 12 * 3600).to_string();
         let later = (NOW_S + 24 * 3600).to_string();

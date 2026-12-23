@@ -6,7 +6,8 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
+    RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -568,6 +569,60 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) 
         right: &[5, 6],
         from: &[(6, 96), (3, 120), (8, 120)],
         cut: Some(4),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
+    listing.next(&mut s, style, doc.next.as_ref());
+    s
+}
+
+/// `relay list --count-by`: one row per value, the most relays first, and on a terminal the total, whose addresses are
+/// distinct, so they are no sum.
+pub(crate) fn counts(doc: &RelayCountsDoc, style: &Style) -> String {
+    let row = |value: String, numbers: [u64; 3]| -> Vec<String> {
+        let numbers = numbers.map(|n| count(style, n));
+        std::iter::once(value).chain(numbers).collect()
+    };
+    let items = doc.items.iter().map(|i| {
+        let value = or_dash(i.value.as_ref(), |v| inert(v));
+        row(value, [i.relays, i.addresses, i.addresses_cdn])
+    });
+    let total = [doc.total, doc.addresses, doc.addresses_cdn];
+    let total = style.tty.then(|| row("total".to_owned(), total));
+    let rows: Vec<Vec<String>> = items.chain(total).collect();
+    let by = match doc.by {
+        RelaysBy::State => "STATE",
+        RelaysBy::Health => "HEALTH",
+        RelaysBy::Network => "NETWORK",
+        RelaysBy::Country => "COUNTRY",
+    };
+    let columns = Columns {
+        header: &[by, "RELAYS", "ADDRESSES", "ON A CDN"],
+        right: &[1, 2, 3],
+        from: &[],
+        cut: None,
+    };
+    let mut s = String::new();
+    Listing::default().rows(&mut s, style, &columns, &rows);
+    s
+}
+
+/// `relay show --nip11`: one row per version, the one that the relay gave last first.
+pub(crate) fn nip11(doc: &Nip11VersionsDoc, style: &Style, listing: &mut Listing) -> String {
+    let mut s = String::new();
+    if style.tty && doc.items.is_empty() {
+        let _ = writeln!(s, "no NIP-11 document of this relay is stored");
+        return s;
+    }
+    let items = doc.items.iter().map(|v| {
+        let [last, first] = [v.last_fetched_ms, v.first_fetched_ms].map(minute);
+        vec![last, first, inert(&v.sha256)]
+    });
+    let rows: Vec<Vec<String>> = items.collect();
+    let columns = Columns {
+        header: &["LAST FETCHED (UTC)", "FIRST FETCHED (UTC)", "SHA-256"],
+        right: &[],
+        from: &[],
+        cut: None,
     };
     listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());

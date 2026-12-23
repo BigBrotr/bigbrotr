@@ -7,7 +7,9 @@ use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use crate::common::{READ, as_ops, get, open_to_all, private, send, start, tick, with_proxy};
+use crate::common::{
+    OPS, READ, asked, get, private, query, query_over, send, start, tick, with_proxy,
+};
 use crate::markup::tags;
 
 const ROLES: &str = r#"
@@ -53,17 +55,16 @@ async fn status_clickhouse_down() {
     governor::upsert(db.postgres(), &row).await.unwrap();
     db.postgres().batch_execute(ROLES).await.unwrap();
     let (proxy, mut clickhouse) = with_proxy(&db).await;
-    let reader = db.reader().await;
-    let through = async || db.store_through(&reader, proxy).await;
-    let app = open_to_all(&db, through().await, through().await).await;
+    let store = db.store_through(&db.reader().await, proxy).await;
+    let app = private(&db, query_over(&db, store).await).await;
     let addr = start(app, http::api(), web::pages()).await;
     clickhouse.shutdown().await;
 
-    let gone = as_ops(addr, "/v1/events/count?kinds=1").await;
+    let gone = asked(addr, "/v1/events/count?kinds=1", OPS).await;
     assert_eq!(gone.status, 503, "{}", gone.text());
-    let page = as_ops(addr, "/status").await;
+    let page = asked(addr, "/status", OPS).await;
     assert_eq!(page.status, 200, "{}", page.text());
-    let doc = as_ops(addr, "/v1/status").await.ok();
+    let doc = asked(addr, "/v1/status", OPS).await.ok();
     let tags = tags(page.text());
     let sizes = |bytes: u64| {
         let exact = bigbrotr_core::doc::thousands(bytes);
@@ -91,13 +92,18 @@ async fn status_clickhouse_down() {
 async fn status_is_for_the_operator() {
     let db = TempDb::new().await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
-    let addr = start(private(&db).await, http::api(), web::pages()).await;
+    let addr = start(
+        private(&db, query(&db, "bigbrotr").await).await,
+        http::api(),
+        web::pages(),
+    )
+    .await;
     assert_eq!(get(addr, "/status").await.status, 401);
     let bearer = format!("authorization: Bearer {READ}");
     let read = send(addr, "GET", "/status", &[&bearer], "").await;
     assert_eq!(read.status, 403);
 
-    let page = as_ops(addr, "/status").await;
+    let page = asked(addr, "/status", OPS).await;
     assert_eq!(page.header("cache-control"), Some("no-store"));
     let script = tags(page.text())
         .iter()
@@ -117,9 +123,9 @@ async fn status_is_for_the_operator() {
         assert!(!script.contains(other), "{other}");
     }
 
-    let paused = as_ops(addr, "/status?refresh=off").await;
+    let paused = asked(addr, "/status?refresh=off", OPS).await;
     assert!(!paused.text().contains("<script"), "{}", paused.text());
     for target in ["/status?refresh=on", "/status?pause=1"] {
-        assert_eq!(as_ops(addr, target).await.status, 400, "{target}");
+        assert_eq!(asked(addr, target, OPS).await.status, 400, "{target}");
     }
 }

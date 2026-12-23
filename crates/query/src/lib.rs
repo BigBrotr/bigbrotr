@@ -47,7 +47,7 @@ pub use bigbrotr_store::lookup::{
 };
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::Rest;
+pub use doors::{Rest, country_code};
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use installation::{Frame, Installation};

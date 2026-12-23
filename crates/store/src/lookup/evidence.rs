@@ -5,7 +5,7 @@
 //! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
 //! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer};
@@ -270,6 +270,34 @@ pub(super) async fn facts(
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// An address, and the country where the census placed it.
+#[derive(clickhouse::Row, Deserialize)]
+struct Placed {
+    address: [u8; 16],
+    country: String,
+}
+
+/// The country of each address that the census placed outside the CDN ranges, by its newest `geo` row that ran, of any
+/// age: an address is looked up when it is new and when the edition of the database changes, not in every round
+/// (docs/spec/census.md#checks).
+pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], String>, Error> {
+    let rows: Vec<Placed> = reads
+        .query(&format!(
+            "SELECT g.address AS address, p.country AS country \
+             FROM (SELECT assumeNotNull(ip) AS address, CAST(argMax(ifNull(ip_edition, ''), at) AS String) AS edition \
+                   FROM checks WHERE type = 'geo' AND relay = 0 AND method < {COLLECT_METHOD} AND status != 'skip' \
+                     AND ip IS NOT NULL GROUP BY address) AS g \
+             INNER JOIN (SELECT ip, CAST(edition AS String) AS edition, toStringCutToZero(country) AS country \
+                         FROM ip_info FINAL WHERE cdn = '') AS p \
+               ON g.address = p.ip AND g.edition = p.edition \
+             WHERE p.country != ''"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the countries of the addresses"))?;
+    Ok(rows.into_iter().map(|r| (r.address, r.country)).collect())
 }
 
 /// The `limited` rounds of 24 h of a set of relays, and the relays that had them.
