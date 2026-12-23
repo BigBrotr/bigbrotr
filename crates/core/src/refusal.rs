@@ -11,7 +11,7 @@ use crate::session::Status;
 /// "The relay refused us". Every other close is a failure or a violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refusal {
-    /// HTTP 429 or 403 on the WebSocket upgrade, or 503 with a `Retry-After` header.
+    /// HTTP 429 or one of `NO` on the WebSocket upgrade, or 503 with a `Retry-After` header.
     Http(u16),
     /// `CLOSED` with the prefix `rate-limited:`.
     ClosedRateLimited,
@@ -22,12 +22,17 @@ pub enum Refusal {
 /// A `NOTICE` that contains one of these, in any ASCII case, is a refusal.
 const NOTICE_WORDS: [&str; 3] = ["rate", "limit", "slow"];
 
+/// The HTTP statuses by which a server that is alive says no to this installation, whatever its rate: a login, a
+/// payment, a block, a legal reason.
+const NO: [u16; 4] = [401, 402, 403, 451];
+
 impl Refusal {
-    /// The class of the HTTP status of a failed upgrade: 429 and 403 always, 503 only with `Retry-After`. Every other
+    /// The class of the HTTP status of a failed upgrade: 429 and `NO` always, 503 only with `Retry-After`. Every other
     /// status (`3xx`, 502, 503 without `Retry-After`) is a failure: `None`.
     pub fn from_upgrade(status: u16, has_retry_after: bool) -> Option<Refusal> {
         match status {
-            429 | 403 => Some(Refusal::Http(status)),
+            429 => Some(Refusal::Http(status)),
+            _ if NO.contains(&status) => Some(Refusal::Http(status)),
             503 if has_retry_after => Some(Refusal::Http(status)),
             _ => None,
         }
@@ -51,6 +56,21 @@ impl Refusal {
                 .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
         });
         found.then_some(Refusal::Notice)
+    }
+
+    /// A flat no: a run of 7 days of nothing else puts the relay under the 403 rule (docs/spec/census.md#refusals).
+    pub fn is_no(self) -> bool {
+        matches!(self, Refusal::Http(status) if NO.contains(&status))
+    }
+
+    /// The name of the answer in the refusal measure (docs/spec/collect.md#limits): the HTTP status, `rate-limited` or
+    /// `notice`.
+    pub fn name(self) -> String {
+        match self {
+            Refusal::Http(status) => status.to_string(),
+            Refusal::ClosedRateLimited => "rate-limited".to_owned(),
+            Refusal::Notice => "notice".to_owned(),
+        }
     }
 
     /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` carries none.

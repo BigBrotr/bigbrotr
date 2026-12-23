@@ -473,7 +473,7 @@ fn refused_answer(answer: &Answer<'_>, unix_ms: i64) -> Option<(Refusal, Option<
     refused::classify(answer).map(|r| (r, refused::own_wait_s(answer, unix_ms)))
 }
 
-/// The read of the answer to `["REQ", SUB, {"limit":1}]`, one text frame at a time. A frame of another subscription
+/// The read of the answer to the `REQ` of a check, one text frame at a time. A frame of another subscription
 /// is read past; an `AUTH` challenge is noted and not answered (the census reads as an anonymous client).
 #[derive(Debug)]
 pub struct Reader {

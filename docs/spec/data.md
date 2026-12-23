@@ -1316,7 +1316,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
   refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
-  refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of HTTP 403 alone (collect.md#backoff, rule 7), not one that the relay asked for
+  refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of the 403 rule (collect.md#backoff, rule 7), not one that the relay asked for
   refused_since  timestamptz,            -- first refused round of the current run of refusals; NULL after an answer or a failure
   outcome        text CHECK (outcome IN ('answered', 'failed', 'refused')),  -- last new connection, any role; a status counter (the census evidence is the checks rows)
   outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer
@@ -1327,7 +1327,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer, each once: 429, 403, 503, rate-limited, blocked, notice_rate, notice_limit, notice_slow
+  refusals_day   jsonb,                  -- refusals by answer, each once: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   refused_after_success integer NOT NULL DEFAULT 0,  -- refused connections with a success in the last 24 h (collect.md#limits)
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed

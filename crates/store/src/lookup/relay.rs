@@ -26,7 +26,7 @@ use crate::pg::rows::relay_status::Socket;
 use crate::writer::{COLLECT_METHOD, Families};
 use crate::{Error, Store, ch_error};
 
-/// The interval of a `dormant` relay and of an `active` one that refuses with HTTP 403 for 7 days: once a day.
+/// The interval of a `dormant` relay and of an `active` one under the 403 rule: once a day.
 const DAILY_S: u32 = 86_400;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
@@ -216,7 +216,7 @@ impl Measured {
         let rounds = Store::rounds_by(&ch, system_time(from), system_time(now_ms)).await?;
         let judged = evidence::judge(&rounds, &lines, now_ms)?;
         let words = r.words(
-            judged.relay.refused_403_only,
+            judged.relay.refused_no_only,
             judged.relay.cf_mitigated,
             now_ms,
         );

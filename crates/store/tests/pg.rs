@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, RelayId};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
@@ -16,7 +17,7 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::pg::Probe;
-use bigbrotr_store::pg::rows::relay_status::{Refusal, Tick};
+use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
 use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
@@ -2603,12 +2604,12 @@ async fn no_second_count() {
     c.count_request(a, t(DAY_START + 5)).await.unwrap();
     assert_eq!(requests_refusals(&db, a).await, (3, 0));
 
-    c.count_refusal(a, t(DAY_START + 6), Refusal::Http429, false)
+    c.count_refusal(a, t(DAY_START + 6), Refusal::Http(429), false)
         .await
         .unwrap();
     proxy.set(Fault::DropAnswer(COUNT_STATEMENT));
     lost(
-        c.count_refusal(a, t(DAY_START + 7), Refusal::Http429, false)
+        c.count_refusal(a, t(DAY_START + 7), Refusal::Http(429), false)
             .await
             .unwrap_err(),
     );
@@ -2617,7 +2618,7 @@ async fn no_second_count() {
         (3, 2),
         "a lost refusal counted once"
     );
-    c.count_refusal(a, t(DAY_START + 8), Refusal::Http429, false)
+    c.count_refusal(a, t(DAY_START + 8), Refusal::Http(429), false)
         .await
         .unwrap();
     assert_eq!(requests_refusals(&db, a).await, (3, 3));

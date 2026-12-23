@@ -207,8 +207,7 @@ impl<R: Resolve + Sync> Net<R> {
         let [slot, other] = slots.map_err(|pause| Held::Later(system_time(pause.until_ms)))?;
         let filter = Filter {
             until: u64::try_from(until).ok(),
-            limit: Some(LIMIT),
-            ..Filter::default()
+            ..Filter::newest(LIMIT)
         };
         let ((a, a_sent), (b, b_sent)) = tokio::join!(
             ask(url, slot, filter.clone(), of_url),

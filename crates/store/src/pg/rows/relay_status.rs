@@ -14,6 +14,7 @@
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+use bigbrotr_core::refusal::Refusal;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
 
@@ -73,46 +74,6 @@ text_enum! {
         Public = "public",
         /// Every kind: the relay takes no list.
         All = "all",
-    }
-}
-
-/// The refusal answers of docs/spec/collect.md#limits: the keys of `refusals_day`. Only written: a read gives the
-/// keys back as JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Http429,
-    Http403,
-    /// 503 with `Retry-After`.
-    Http503,
-    /// `CLOSED` or `OK` with `rate-limited:`.
-    RateLimited,
-    /// A refused-class `NOTICE`.
-    Notice,
-}
-
-impl Refusal {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Refusal::Http429 => "429",
-            Refusal::Http403 => "403",
-            Refusal::Http503 => "503",
-            Refusal::RateLimited => "rate-limited",
-            Refusal::Notice => "notice",
-        }
-    }
-}
-
-impl From<bigbrotr_core::refusal::Refusal> for Refusal {
-    fn from(refusal: bigbrotr_core::refusal::Refusal) -> Refusal {
-        use bigbrotr_core::refusal::Refusal as Answer;
-        match refusal {
-            Answer::Http(429) => Refusal::Http429,
-            Answer::Http(403) => Refusal::Http403,
-            // The refused class holds one more status: 503 with `Retry-After` (`Answer::from_upgrade`).
-            Answer::Http(_) => Refusal::Http503,
-            Answer::ClosedRateLimited => Refusal::RateLimited,
-            Answer::Notice => Refusal::Notice,
-        }
     }
 }
 
@@ -252,7 +213,7 @@ pub struct RelayStatus {
     pub day: Option<i32>,
     pub conns_day: i32,
     pub requests_day: i32,
-    /// Refusals by answer (`Refusal::as_str`).
+    /// Refusals by answer (`Refusal::name`).
     pub refusals_day: Option<serde_json::Value>,
     pub refused_after_success: i32,
 }
@@ -708,13 +669,13 @@ async fn count(
     at: SystemTime,
     what: Count,
 ) -> Result<(), Error> {
-    let (conns, requests, answer, after_success): (i32, i32, Option<&str>, i32) = match what {
+    let (conns, requests, answer, after_success): (i32, i32, Option<String>, i32) = match what {
         Count::Connection => (1, 0, None, 0),
         Count::Request => (0, 1, None, 0),
         Count::Refusal {
             answer,
             after_success,
-        } => (0, 0, Some(answer.as_str()), i32::from(after_success)),
+        } => (0, 0, Some(answer.name()), i32::from(after_success)),
     };
     c.execute(
         "INSERT INTO relay_status AS s (relay, at, socket, attempts, hour_start, conns_hour, day, conns_day, \

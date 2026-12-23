@@ -831,7 +831,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         None => (None, None),
         Some(Outcome::Answered) => (Some(relay_status::Outcome::Answered), None),
         Some(Outcome::Failed(r)) => (Some(relay_status::Outcome::Failed), reason(r)),
-        Some(Outcome::Refused(r)) => (Some(relay_status::Outcome::Refused), Some(answer(r))),
+        Some(Outcome::Refused(r)) => (Some(relay_status::Outcome::Refused), Some(r.name())),
     };
     t.outcome_at = s.outcome_at_ms.and_then(time);
     t.failed_run = i16::try_from(s.failed_run).unwrap_or(i16::MAX);
@@ -878,19 +878,6 @@ fn reason(r: CheckReason) -> Option<String> {
     serde_json::to_value(r)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
-}
-
-/// The refused answer, as the keys of `refusals_day` name it.
-fn answer(r: Refusal) -> String {
-    let word = match r {
-        Refusal::Http(429) => relay_status::Refusal::Http429,
-        Refusal::Http(403) => relay_status::Refusal::Http403,
-        Refusal::Http(503) => relay_status::Refusal::Http503,
-        Refusal::Http(status) => return status.to_string(),
-        Refusal::ClosedRateLimited => relay_status::Refusal::RateLimited,
-        Refusal::Notice => relay_status::Refusal::Notice,
-    };
-    word.as_str().to_owned()
 }
 
 fn time(unix_ms: i64) -> Option<SystemTime> {

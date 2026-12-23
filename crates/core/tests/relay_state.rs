@@ -734,7 +734,8 @@ fn refusal_run() {
     assert_eq!(words(&r, t + 7 * DAY), Some(Words::Refuses));
     assert_eq!(words(&u, t), None);
 
-    // One connection a day only when every refused round is HTTP 403, bot_protection only when each has cf-mitigated.
+    // One connection a day only when every refused round is a flat no (HTTP 401, 402, 403 or 451), bot_protection only
+    // when each is a 403 with cf-mitigated.
     let cases = [
         (
             vec![
@@ -774,11 +775,21 @@ fn refusal_run() {
             false,
         ),
         (vec![http(t, 503, true, true, 0)], Words::Refuses, false),
+        (vec![http(t, 401, false, false, 0)], Words::RefusesDaily, true),
+        (
+            vec![
+                http(t, 402, false, true, 0),
+                http(t + DAY, 403, false, true, 0),
+                http(t + 2 * DAY, 451, false, true, 0),
+            ],
+            Words::RefusesDaily,
+            true,
+        ),
     ];
-    for (attempts, expected, only_403) in cases {
+    for (attempts, expected, only_no) in cases {
         let (r, _) = steps(&u, &attempts);
         assert_eq!(words(&r, t + 7 * DAY), Some(expected), "{attempts:?}");
-        assert_eq!(expected.daily(), only_403, "{attempts:?}");
+        assert_eq!(expected.daily(), only_no, "{attempts:?}");
         assert!(expected.refuses(), "{attempts:?}");
     }
     // `CLOSED rate-limited:` or a rate `NOTICE` on the read is refused too.
@@ -1026,7 +1037,7 @@ fn table_outcome(a: &Attempt) -> Option<Outcome> {
         CheckStatus::Unknown => Some(Outcome::Unknown),
         CheckStatus::Fail => Some(
             match (a.open.reason, a.open.http_status, a.open.retry_after) {
-                (Some(Http), Some(403 | 429), _) | (Some(Http), Some(503), true) => {
+                (Some(Http), Some(401 | 402 | 403 | 429 | 451), _) | (Some(Http), Some(503), true) => {
                     Outcome::Refused
                 }
                 _ => Outcome::Failed,

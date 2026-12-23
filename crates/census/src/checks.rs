@@ -1206,10 +1206,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             self.net.requests(s.relay, s.at_ms, 1).await;
         }
         let refused = monitor::refusal(open, read, s.at_ms);
-        // The first answer that is no 403 after the 403 rule ends the run of refusals of the host, and a refusal among
-        // them is the first of a new run (docs/spec/collect.md#backoff, rule 7).
+        // The first answer that is no flat no after the 403 rule ends the run of refusals of the host, and a refusal
+        // among them is the first of a new run (docs/spec/collect.md#backoff, rule 7).
         let ruled = status.is_some_and(|s| s.refused_daily);
-        if ruled && !matches!(refused, Some((Refusal::Http(403), _))) {
+        if ruled && !refused.is_some_and(|(refusal, _)| refusal.is_no()) {
             table.end_refusals(url);
         }
         if let Some((refusal, own)) = refused {
@@ -1319,7 +1319,7 @@ impl<R: Resolve + Sync> Net<R> {
         }
         let counted = self
             .coordination
-            .count_refusal(relay, at, refusal.into(), after_success);
+            .count_refusal(relay, at, refusal, after_success);
         if let Err(e) = counted.await {
             tracing::warn!(relay = relay.0, error = %e, "a refusal is not counted");
         }
@@ -1432,18 +1432,14 @@ pub(crate) fn document(fetched: Result<Fetched, Fail>) -> Result<(Document, Stri
     Ok((document, body))
 }
 
-/// `["REQ", SUB, {"limit":1}]` with a request slot of the host, then its answer until `READ_TIMEOUT` after the send;
+/// The `REQ` of `Filter::newest(1)` with a request slot of the host, then its answer until `READ_TIMEOUT` after the send;
 /// and whether the `REQ` went out.
 async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl) -> (Read, bool) {
     let mut reader = Reader::default();
     let Ok(slot) = table.request(url).await else {
         return (reader.read(ReadEnd::Paused), false);
     };
-    let filter = Filter {
-        limit: Some(1),
-        ..Filter::default()
-    };
-    ask(socket, slot, filter, &mut reader).await
+    ask(socket, slot, Filter::newest(1), &mut reader).await
 }
 
 /// The `REQ` of `filter` with the request `slot`, then its answer until `READ_TIMEOUT` after the send, through `reader`;

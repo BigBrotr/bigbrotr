@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
@@ -9,7 +10,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, LiveFilter, Outcome, Refusal, Socket, Tick,
+    self, Class, LiveFilter, Outcome, Socket, Tick,
 };
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
@@ -393,10 +394,10 @@ async fn host_pause_reaches_every_relay() {
     relay_status::count_request(pg, r[2], t(noon))
         .await
         .unwrap();
-    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http429, true)
+    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http(429), true)
         .await
         .unwrap();
-    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http429, false)
+    relay_status::count_refusal(pg, r[0], t(noon), Refusal::Http(429), false)
         .await
         .unwrap();
     relay_status::count_refusal(pg, r[1], t(noon), Refusal::Notice, false)

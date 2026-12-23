@@ -68,7 +68,7 @@ impl Failure {
 /// Steps 1 to 3 on `url` (docs/spec/census.md#candidates):
 ///
 /// 1. the upgrade, through `dial::dial` with the guard and the per-address table, must answer `101`;
-/// 2. `["REQ", SUB, {"limit":1}]` must get `EOSE`, an `EVENT` of `SUB`, `CLOSED` of `SUB` with a message, or an
+/// 2. the `REQ` of `Filter::newest(1)` must get `EOSE`, an `EVENT` of `SUB`, `CLOSED` of `SUB` with a message, or an
 ///    `AUTH` challenge, within `READ_TIMEOUT`. A `NOTICE` alone fails `protocol`; silence fails `timeout`;
 ///    a socket that ends with no answer, or a frame that is no NIP-01 message, fails `protocol`;
 /// 3. every `EVENT` read, of any subscription, must have a valid id and signature (`core::verify`): one forged event
@@ -104,10 +104,7 @@ pub async fn attempt(
     };
     let req = ClientMsg::Req {
         sub: SUB.to_owned(),
-        filter: Filter {
-            limit: Some(1),
-            ..Filter::default()
-        },
+        filter: Filter::newest(1),
     };
     let got = if actor::request(&mut socket, slot, req.encode())
         .await

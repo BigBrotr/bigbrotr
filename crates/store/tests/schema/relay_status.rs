@@ -1,5 +1,6 @@
 //! `relay_status::list` and the reads that share its columns and decoder (docs/spec/flow.md#status).
 
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
@@ -119,7 +120,7 @@ async fn list_equals_read() {
             pg,
             r,
             t(DAY_START + 13),
-            relay_status::Refusal::Http429,
+            Refusal::Http(429),
             true,
         )
         .await

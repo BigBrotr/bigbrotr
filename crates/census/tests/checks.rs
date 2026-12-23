@@ -348,6 +348,39 @@ mod monitor {
         assert!(checked.rows.iter().all(|r| r.at_ms == T0 && r.host != 0));
     }
 
+    // Property: the `read` of a check asks for kinds, as a client does: a relay that refuses a filter with no kinds
+    // with `CLOSED blocked:` gives a `read` `ok` with its time, the time of `rtt-read`, and its one event. Source of
+    // truth: the `read` row of docs/spec/census.md#checks; the filter that the relay read, from its counters; the
+    // relay refuses the open filter by the policy of khatru.
+    #[tokio::test]
+    async fn read_asks_with_kinds() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(Config {
+            corpus: bigbrotr_replay::fixtures::synthetic(3),
+            ..config(0, vec![Hostile::RefuseOpen])
+        })
+        .await
+        .unwrap();
+        let hosts = Fixed(HashMap::from([(
+            "haven.test".to_owned(),
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )]));
+        let url = format!("ws://haven.test:{}", net.addr(0).port());
+        let id = relay(&db, &url, "active", "unknown").await;
+        let clock = Manual::new(T0);
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let mut census = Checks::new(&dialer, STILL, None);
+        let store = db.store_as("census").await;
+        let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
+        let read = by_relay(&checked)[&id.0][1];
+        assert_eq!((read.kind, read.status), (CheckKind::Read, CheckStatus::Ok));
+        assert_eq!((read.ms.is_some(), read.events), (true, Some(1)));
+        let asked = &net.counters(0).reqs[0].filters[0];
+        let kinds = asked.kinds.as_ref().unwrap();
+        assert_eq!(kinds.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 1, 3, 10002]);
+        assert_eq!(asked.limit, Some(1));
+    }
+
     // Property: the `open` `fail` row of a dial that connected TCP and then failed (HTTP 429; an answer to the
     // `ClientHello` that is no TLS) holds the address that the relay serves on, its family, and the provider of the CDN
     // range that holds it, empty outside every range; a dial that reached no address (a closed port, a name that does

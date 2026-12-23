@@ -78,8 +78,8 @@ impl Line {
         census_reads::reason(&self.reason, AT)
     }
 
-    /// An answer of the `refused` class (docs/spec/census.md#refused): HTTP 429 or 403 on the upgrade, 503 with a
-    /// `Retry-After` header, or a `read` that failed with `rate-limited`.
+    /// An answer of the `refused` class (docs/spec/census.md#refused): a refused upgrade
+    /// (`Refusal::from_upgrade`), or a `read` that failed with `rate-limited`.
     fn refused(&self) -> bool {
         match (
             self.kind.as_str(),

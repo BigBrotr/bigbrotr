@@ -47,7 +47,7 @@ pub fn refused(r: &Refused, form: &Form) -> Option<String> {
             format!("{REFUSES} since {since} ({http}{retry}{until})")
         }
         Words::RefusesDaily => {
-            format!("{REFUSES} since {since} (HTTP 403; one connection a day)")
+            format!("{REFUSES} since {since} ({http}; one connection a day)")
         }
         Words::BotProtection => {
             let cf = answer
@@ -164,6 +164,10 @@ mod tests {
         assert_eq!(line(&run(Words::Paused, 429, Some("600"), None)), spec[0]);
         assert_eq!(line(&run(Words::Refuses, 429, Some("600"), None)), spec[1]);
         assert_eq!(line(&run(Words::RefusesDaily, 403, None, None)), spec[2]);
+        assert_eq!(
+            line(&run(Words::RefusesDaily, 402, None, None)),
+            spec[2].replace("403", "402")
+        );
         assert!(spec[3].contains("(blocked;"));
         assert_eq!(
             line(&run(Words::BotProtection, 403, None, Some("challenge"))),

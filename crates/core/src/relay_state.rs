@@ -36,7 +36,8 @@ pub enum Words {
     Paused,
     /// The run is 7 days or more: "refuses this installation".
     Refuses,
-    /// 7 days or more of HTTP 403 alone: "refuses this installation", and the relay gets one connection a day.
+    /// 7 days or more of a flat no alone (`Refusal::is_no`): "refuses this installation", and the relay gets one
+    /// connection a day.
     RefusesDaily,
     /// 7 days or more of HTTP 403 with `cf-mitigated`: "blocked by the CDN's bot protection", one connection a day.
     BotProtection,
@@ -221,8 +222,8 @@ pub struct Relay {
     pub last_answered_ms: Option<i64>,
     /// The first refused round of the current run of refusals.
     pub refused_since_ms: Option<i64>,
-    /// Every refused round of the run was HTTP 403 on the upgrade.
-    pub refused_403_only: bool,
+    /// Every refused round of the run was a flat no on the upgrade (`Refusal::is_no`).
+    pub refused_no_only: bool,
     /// Every refused round of the run was HTTP 403 with `cf-mitigated`.
     pub cf_mitigated: bool,
     /// The run of failed rounds toward `down`.
@@ -242,7 +243,7 @@ impl Relay {
             reason: "validated".to_owned(),
             last_answered_ms: Some(at_ms),
             refused_since_ms: None,
-            refused_403_only: false,
+            refused_no_only: false,
             cf_mitigated: false,
             failed_rounds: 0,
             collect_failed_run: 0,
@@ -282,7 +283,7 @@ enum Said {
     Answered,
     Limited,
     Failed,
-    Refused { http_403: bool, cf_mitigated: bool },
+    Refused { no: bool, cf_mitigated: bool },
     Unknown,
 }
 
@@ -300,13 +301,10 @@ fn said(a: &Attempt) -> Option<Said> {
                 _ => None,
             };
             Some(match refusal {
-                Some(_) => {
-                    let http_403 = a.open.http_status == Some(403);
-                    Said::Refused {
-                        http_403,
-                        cf_mitigated: http_403 && a.open.cf_mitigated,
-                    }
-                }
+                Some(refusal) => Said::Refused {
+                    no: refusal.is_no(),
+                    cf_mitigated: refusal == Refusal::Http(403) && a.open.cf_mitigated,
+                },
                 None => Said::Failed,
             })
         }
@@ -319,7 +317,7 @@ fn said(a: &Attempt) -> Option<Said> {
                 CheckStatus::Ok => Some(Said::Answered),
                 CheckStatus::Fail => Some(match read.reason {
                     Some(CheckReason::RateLimited) => Said::Refused {
-                        http_403: false,
+                        no: false,
                         cf_mitigated: false,
                     },
                     Some(reason) if reason.is_answer() => Said::Answered,
@@ -448,19 +446,16 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
             }
             Outcome::Failed
         }
-        Said::Refused {
-            http_403,
-            cf_mitigated,
-        } => {
+        Said::Refused { no, cf_mitigated } => {
             let since = match r.refused_since_ms {
                 Some(since) => {
-                    r.refused_403_only &= http_403;
+                    r.refused_no_only &= no;
                     r.cf_mitigated &= cf_mitigated;
                     since
                 }
                 None => {
                     r.refused_since_ms = Some(at_ms);
-                    r.refused_403_only = http_403;
+                    r.refused_no_only = no;
                     r.cf_mitigated = cf_mitigated;
                     at_ms
                 }
@@ -504,7 +499,7 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
 /// An answered, `limited` or failed round ends the run of refusals and its 403 rule.
 fn end_refusals(r: &mut Relay) {
     r.refused_since_ms = None;
-    r.refused_403_only = false;
+    r.refused_no_only = false;
     r.cf_mitigated = false;
 }
 
@@ -513,7 +508,7 @@ pub fn words(relay: &Relay, now_ms: i64) -> Option<Words> {
     let since = relay.refused_since_ms?;
     Some(if !refuses(since, now_ms) {
         Words::Paused
-    } else if !relay.refused_403_only {
+    } else if !relay.refused_no_only {
         Words::Refuses
     } else if relay.cf_mitigated {
         Words::BotProtection

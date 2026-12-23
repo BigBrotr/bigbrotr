@@ -19,6 +19,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
@@ -28,7 +29,7 @@ use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::registry;
-use crate::pg::rows::relay_status::{self, HostStatus, Listed, Refusal, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, Role, RoleStatus};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};

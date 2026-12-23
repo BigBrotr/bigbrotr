@@ -79,7 +79,7 @@ mod validate {
     }
 
     /// The `REQ` of step 2, as the relay must read it.
-    const REQ: &str = r#"["REQ","validate",{"limit":1}]"#;
+    const REQ: &str = r#"["REQ","validate",{"kinds":[0,1,3,10002],"limit":1}]"#;
 
     /// A loopback relay that reads the `REQ` of step 2 and answers it with `frames`, then holds the socket open
     /// until the client closes it.

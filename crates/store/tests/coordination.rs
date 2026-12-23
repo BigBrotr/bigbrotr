@@ -6,13 +6,14 @@ use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -1075,10 +1076,11 @@ async fn request_and_refusal_counts() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let at = t(1_800_000_000_000);
     let answers = [
-        (Refusal::Http429, "429"),
-        (Refusal::Http403, "403"),
-        (Refusal::Http503, "503"),
-        (Refusal::RateLimited, "rate-limited"),
+        (Refusal::Http(429), "429"),
+        (Refusal::Http(403), "403"),
+        (Refusal::Http(402), "402"),
+        (Refusal::Http(503), "503"),
+        (Refusal::ClosedRateLimited, "rate-limited"),
         (Refusal::Notice, "notice"),
     ];
     // The two after-success refusals are both of `a`: a swap of the two rows shows.
@@ -1100,12 +1102,12 @@ async fn request_and_refusal_counts() {
     assert_eq!(day_counts(&db, a).await, (day, 3, each.clone(), 2));
     assert_eq!(day_counts(&db, b).await, (day, 3, each.clone(), 0));
     let sums = c.host(host, at).await.unwrap();
-    assert_eq!((sums.requests_day, sums.refusals_day), (6, 10));
+    assert_eq!((sums.requests_day, sums.refusals_day), (6, 12));
 
     // A relay id above the key range, and one with no registry row, count nothing.
     for gone in [RelayId(u32::MAX), RelayId(1_000_000)] {
         c.count_request(gone, at).await.unwrap_err();
-        c.count_refusal(gone, at, Refusal::Http429, true)
+        c.count_refusal(gone, at, Refusal::Http(429), true)
             .await
             .unwrap_err();
     }
@@ -1124,7 +1126,7 @@ async fn request_and_refusal_counts() {
     for e in [
         read_only.count_request(a, at).await.unwrap_err(),
         read_only
-            .count_refusal(a, at, Refusal::Http403, false)
+            .count_refusal(a, at, Refusal::Http(403), false)
             .await
             .unwrap_err(),
     ] {

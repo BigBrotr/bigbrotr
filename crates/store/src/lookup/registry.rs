@@ -95,13 +95,13 @@ impl Registered {
     /// answers: `relay_state::words`, the one rule.
     pub(super) fn words(
         &self,
-        refused_403_only: bool,
+        refused_no_only: bool,
         cf_mitigated: bool,
         now_ms: i64,
     ) -> Option<Words> {
         let run = Relay {
             refused_since_ms: self.refused_since_ms,
-            refused_403_only,
+            refused_no_only,
             cf_mitigated,
             ..Relay::validated(now_ms)
         };

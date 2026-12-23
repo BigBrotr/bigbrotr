@@ -409,7 +409,7 @@ pub struct PaceFields {
     pub interval_s: u32,
     /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
     /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
-    /// an `active` one that refuses with HTTP 403 for 7 days.
+    /// an `active` one under the 403 rule (docs/spec/census.md#refusals).
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,
