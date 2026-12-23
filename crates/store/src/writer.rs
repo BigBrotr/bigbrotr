@@ -11,6 +11,7 @@ mod import;
 mod level;
 mod samples;
 mod stopped;
+mod transitions;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -39,6 +40,8 @@ pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
 pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
+pub use transitions::{Retention, Transition};
+use transitions::{RetentionRecord, TransitionRecord};
 
 use crate::calendar::{day, partition};
 use crate::chain::Inputs;
@@ -98,8 +101,13 @@ pub struct Epoch {
     checks: Vec<CheckRecord>,
     /// The `samples` rows, each beside the final row of its session.
     samples: Vec<SampleRecord>,
-    /// The relay of each session whose final row is in the epoch: the sessions that may have samples.
-    finals: HashMap<u64, u32>,
+    /// The `transitions` rows, each beside the `ok` final row of its session (`unproved`).
+    transitions: Vec<TransitionRecord>,
+    /// The `retention` row of each session that has one, by session, beside the `ok` final row of that session.
+    retention: BTreeMap<u64, RetentionRecord>,
+    /// The relay and the status of each session whose final row is in the epoch: the sessions that may have samples,
+    /// and those with status `ok` transitions and a retention row.
+    finals: HashMap<u64, (u32, Status)>,
     sessions: Vec<SessionRecord>,
     /// The moves of each cursor in this epoch, merged.
     cursors: BTreeMap<(RelayId, Stream), Move>,
@@ -145,6 +153,8 @@ impl Epoch {
             sightings: HashMap::new(),
             checks: Vec::new(),
             samples: Vec::new(),
+            transitions: Vec::new(),
+            retention: BTreeMap::new(),
             finals: HashMap::new(),
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
@@ -317,7 +327,7 @@ impl Epoch {
     /// (docs/spec/data.md#sessions).
     pub fn push_session(&mut self, s: SessionRow) {
         if s.status != Status::Open {
-            self.finals.insert(s.id.0, s.relay.0);
+            self.finals.insert(s.id.0, (s.relay.0, s.status));
         }
         self.sessions.push(SessionRecord::from(s));
     }
@@ -333,13 +343,46 @@ impl Epoch {
     /// A `samples` row, after the final row of its session on its relay in this epoch: a sample is the proof of a
     /// final status, so it never goes out without that row (docs/spec/data.md#samples).
     pub fn push_sample(&mut self, s: SampleRow) -> Result<(), Refused> {
-        if self.finals.get(&s.session.0) != Some(&s.relay.0) {
+        if self
+            .finals
+            .get(&s.session.0)
+            .is_none_or(|&(relay, _)| relay != s.relay.0)
+        {
             return Err(Refused::NoFinalRow {
                 session: s.session.0,
             });
         }
         self.samples.push(SampleRecord::from(s));
         Ok(())
+    }
+
+    /// A `transitions` row. `Writer::commit` refuses an epoch that does not hold the `ok` final row of its session on
+    /// its relay: without that proof the row would say that a relay dropped an event when it only failed to answer
+    /// (docs/spec/data.md#transitions).
+    pub fn push_transition(&mut self, t: Transition) {
+        self.transitions.push(TransitionRecord::from(t));
+    }
+
+    /// The `retention` row of a session, under the rule of `push_transition`. A session has one: a second replaces it.
+    pub fn push_retention(&mut self, r: Retention) {
+        self.retention.insert(r.session.0, RetentionRecord::from(r));
+    }
+
+    /// The table and the session of a `transitions` or `retention` row whose session has no `ok` final row on the
+    /// relay of the row in this epoch.
+    fn unproved(&self) -> Option<(&'static str, u64)> {
+        let transitions = self
+            .transitions
+            .iter()
+            .map(|t| ("transitions", t.session, t.relay));
+        let retention = self
+            .retention
+            .values()
+            .map(|r| ("retention", r.session, r.relay));
+        transitions
+            .chain(retention)
+            .find(|(_, session, relay)| self.finals.get(session) != Some(&(*relay, Status::Ok)))
+            .map(|(table, session, _)| (table, session))
     }
 
     /// A cursor move. Moves of one cursor in this epoch merge per column: the later `pos` change and the later
@@ -363,6 +406,7 @@ impl Epoch {
             || self.sessions.len() >= EPOCH_ROWS
             || self.checks.len() >= EPOCH_ROWS
             || self.samples.len() >= EPOCH_ROWS
+            || self.transitions.len() >= EPOCH_ROWS
     }
 
     /// Sets the `ins` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
@@ -399,7 +443,9 @@ impl Epoch {
                 + self.sightings.len()
                 + self.sessions.len()
                 + self.checks.len()
-                + self.samples.len(),
+                + self.samples.len()
+                + self.transitions.len()
+                + self.retention.len(),
         )
     }
 
@@ -539,6 +585,8 @@ pub struct SessionRow {
     /// `wss` with a valid chain.
     pub tls: bool,
     pub status: Status,
+    /// The size of the local set that a `neg` audit compared with the relay; 0 for every other session.
+    pub compared: u64,
 }
 
 impl SessionRow {
@@ -771,6 +819,7 @@ impl Written {
     fn repeated(&self, epoch: &Epoch) -> Vec<(repeats::Table, i32, u64)> {
         let mut events: BTreeMap<u32, u64> = BTreeMap::new();
         let mut sightings: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut transitions: BTreeMap<u32, u64> = BTreeMap::new();
         if self.failed.contains("events") {
             for b in &epoch.bodies {
                 *events.entry(partition(b.row.created_at)).or_default() += 1;
@@ -783,6 +832,11 @@ impl Written {
                 *sightings.entry(partition(s.created_at)).or_default() += 1;
             }
         }
+        if self.failed.contains("transitions") {
+            for t in &epoch.transitions {
+                *transitions.entry(partition(t.created_at)).or_default() += 1;
+            }
+        }
         let rows = |tbl: repeats::Table, parts: BTreeMap<u32, u64>| {
             parts
                 .into_iter()
@@ -790,6 +844,7 @@ impl Written {
         };
         rows(repeats::Table::Events, events)
             .chain(rows(repeats::Table::Sightings, sightings))
+            .chain(rows(repeats::Table::Transitions, transitions))
             .collect()
     }
 }
@@ -1029,13 +1084,13 @@ impl Writer {
     }
 
     /// hosts and relays copies, the `epoch_journal` row and the read of the `Unsure` keys in parallel -> by_arrival ->
-    /// events (one INSERT per month partition) -> sightings, checks, id_index, tags, by_time and by_author in parallel
-    /// -> sessions -> samples, each step acknowledged before the next; then the `batch` row, the cursors, the repeated
-    /// rows, the marks of the skipped locators and the delete of the journal row and of the open number in one
-    /// PostgreSQL transaction. An insert of those four locators past its deadline, or into a table above its parts
-    /// limit, is skipped, and its insert day is marked; `by_arrival` is never skipped. `Err` means nothing was
-    /// acknowledged: the same epoch can be sent again under its number, and a step that the engine acknowledged is not
-    /// sent again.
+    /// events (one INSERT per month partition) -> sightings, transitions, retention, checks, id_index, tags, by_time
+    /// and by_author in parallel -> sessions -> samples, each step acknowledged before the next; then the `batch` row,
+    /// the cursors, the repeated rows, the marks of the skipped locators and the delete of the journal row and of the
+    /// open number in one PostgreSQL transaction. An insert of those four locators past its deadline, or into a table
+    /// above its parts limit, is skipped, and its insert day is marked; `by_arrival` is never skipped. `Err` means
+    /// nothing was acknowledged: the same epoch can be sent again under its number, and a step that the engine
+    /// acknowledged is not sent again.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let span = tracing::info_span!("epoch", id = epoch.number);
         // On the heap: the steps hold the futures of every insert at once, and a caller holds this one in its own.
@@ -1045,12 +1100,14 @@ impl Writer {
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
-        // A sighting or a sample with provenance `off` is a bug: no row of the epoch is written and nothing is
+        // A row of one relay with provenance `off` is a bug: no row of the epoch is written and nothing is
         // acknowledged.
         if epoch.provenance == Provenance::Off {
             let per_relay = [
                 ("sightings", epoch.sightings.len()),
                 ("samples", epoch.samples.len()),
+                ("transitions", epoch.transitions.len()),
+                ("retention", epoch.retention.len()),
             ];
             if let Some(&(table, rows)) = per_relay.iter().find(|(_, rows)| *rows > 0) {
                 return Err(Error::ProvenanceOffRow {
@@ -1058,6 +1115,9 @@ impl Writer {
                     rows: count(rows),
                 });
             }
+        }
+        if let Some((table, session)) = epoch.unproved() {
+            return Err(Error::NoOkFinalRow { table, session });
         }
         let mut w = match self.written.take() {
             Some(w) if w.epoch == epoch.number => w,
@@ -1182,8 +1242,8 @@ impl Writer {
 
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
     /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies, the journal row and the read of the `Unsure` keys
-    /// (`unsure_found`), once per epoch; `by_arrival`; `events`; `sightings`, `checks` and the four locators in
-    /// parallel; `sessions`; `samples`.
+    /// (`unsure_found`), once per epoch; `by_arrival`; `events`; `sightings`, `transitions`, `retention`, `checks` and
+    /// the four locators in parallel; `sessions`; `samples`.
     async fn ch_steps(
         &mut self,
         epoch: &Epoch,
@@ -1248,10 +1308,22 @@ impl Writer {
             locator(Locator::ByTime, Rows::ByTime(by_time_rows(epoch))),
             locator(Locator::ByAuthor, Rows::ByAuthor(by_author_rows(epoch))),
         );
-        let (sightings, checks, id_index, tags, by_time, by_author) = tokio::join!(
+        let (sightings, transitions, retention, checks, id_index, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("sightings"),
                 timed(m, "sightings", self.insert_sightings(epoch))
+            ),
+            maybe(
+                !w.has("transitions"),
+                timed(
+                    m,
+                    "transitions",
+                    self.insert_chain("transitions", epoch.transitions.iter())
+                )
+            ),
+            maybe(
+                !w.has("retention"),
+                timed(m, "retention", self.insert_retention(epoch))
             ),
             maybe(
                 !w.has("checks"),
@@ -1270,6 +1342,8 @@ impl Writer {
         // again.
         let parallel = [
             w.step("sightings", sightings),
+            w.step("transitions", transitions),
+            w.step("retention", retention),
             w.step("checks", checks),
             w.locator(Locator::IdIndex, id_index),
             w.locator(Locator::Tags, tags),
@@ -1509,6 +1583,7 @@ impl Writer {
     async fn insert_events(&self, epoch: &Epoch) -> Result<u64, Error> {
         for (month, rows) in event_months(epoch) {
             self.chain_send(
+                &self.ch,
                 "events",
                 &format!("insert events of partition {month}"),
                 &rows,
@@ -1521,6 +1596,22 @@ impl Writer {
     async fn insert_sightings(&self, epoch: &Epoch) -> Result<u64, Error> {
         self.insert_chain("sightings", epoch.sightings.values())
             .await
+    }
+
+    /// The `retention` rows, one INSERT whose token names the epoch: `retention` is a plain `MergeTree`, and the engine
+    /// skips an insert with a token that it has taken, so an epoch sent again adds no second row.
+    async fn insert_retention(&self, epoch: &Epoch) -> Result<u64, Error> {
+        let rows: Vec<&RetentionRecord> = epoch.retention.values().collect();
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let ch = self.ch.clone().with_setting(
+            "insert_deduplication_token",
+            format!("retention:{}", epoch.number),
+        );
+        self.chain_send(&ch, "retention", "insert retention", &rows)
+            .await?;
+        Ok(count(rows.len()))
     }
 
     /// One locator insert of `rows` within `LOCATOR_DEADLINE`; `None` when it is skipped: the deadline passed, or the
@@ -1579,26 +1670,28 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        self.chain_send(table, &format!("insert {table}"), &rows)
+        self.chain_send(&self.ch, table, &format!("insert {table}"), &rows)
             .await?;
         Ok(count(rows.len()))
     }
 
-    /// One INSERT of `rows` into `table` with the chain id of `table` (docs/spec/data.md#writer-stopped). The server
-    /// lists a query until a moment after its answer (#1518), so the insert can get code 216 from this writer's own
-    /// ended request with that id (#1834). When every earlier request with that id was answered, code 216 waits until
-    /// the server lists the id no more (`ChainIds::unlisted`), proves the collect lock with a request on its session,
-    /// and sends the insert once more, with no replace. No step cancels a query: a live insert of another writer keeps
-    /// its id, this writer fails with code 216 when that insert outlasts the wait, and after the wait it sends only on a
-    /// session that holds the collect lock, so a writer that lost its lock to another one goes no further.
+    /// One INSERT of `rows` into `table` on `ch`, the client of this writer, with the chain id of `table`
+    /// (docs/spec/data.md#writer-stopped). The server lists a query until a moment after its answer (#1518), so the
+    /// insert can get code 216 from this writer's own ended request with that id (#1834). When every earlier request
+    /// with that id was answered, code 216 waits until the server lists the id no more (`ChainIds::unlisted`), proves
+    /// the collect lock with a request on its session, and sends the insert once more, with no replace. No step cancels
+    /// a query: a live insert of another writer keeps its id, this writer fails with code 216 when that insert outlasts
+    /// the wait, and after the wait it sends only on a session that holds the collect lock, so a writer that lost its
+    /// lock to another one goes no further.
     async fn chain_send<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
+        ch: &clickhouse::Client,
         table: &'static str,
         at: &str,
         rows: &[&T],
     ) -> Result<(), Error> {
         let answered = self.chain.sent(table);
-        let e = match send(&self.ch, table, rows, Some(self.chain.id(table))).await {
+        let e = match send(ch, table, rows, Some(self.chain.id(table))).await {
             Ok(()) => {
                 self.chain.answered(table);
                 return Ok(());
@@ -1621,7 +1714,7 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         proof.inspect_err(|_| connection.reset())?;
         drop(connection);
-        send(&self.ch, table, rows, Some(self.chain.id(table)))
+        send(ch, table, rows, Some(self.chain.id(table)))
             .await
             .map_err(|e| self.chain.error(table, at, e))?;
         self.chain.answered(table);
@@ -2042,6 +2135,7 @@ struct SessionRecord {
     unserved: Vec<[u8; 32]>,
     tls: i8,
     status: i8,
+    compared: u64,
 }
 
 impl From<SessionRow> for SessionRecord {
@@ -2055,10 +2149,7 @@ impl From<SessionRow> for SessionRecord {
         SessionRecord {
             id: s.id.0,
             relay: s.relay.0,
-            access: match s.access {
-                Access::Anon => 1,
-                Access::Auth => 2,
-            },
+            access: access_value(s.access),
             method: match s.method {
                 SessionMethod::Live => 1,
                 SessionMethod::Req => 2,
@@ -2080,6 +2171,7 @@ impl From<SessionRow> for SessionRecord {
             tls: i8::from(s.tls),
             // The eleven stored numbers are 0 to 10.
             status: i8::try_from(u8::from(s.status)).unwrap_or(i8::MAX),
+            compared: s.compared,
         }
     }
 }
@@ -2168,6 +2260,14 @@ fn level_value(level: Level) -> Option<i8> {
         Level::Lean => Some(20),
         Level::Meta => Some(10),
         Level::Skip => None,
+    }
+}
+
+/// The stored number of an access.
+fn access_value(access: Access) -> i8 {
+    match access {
+        Access::Anon => 1,
+        Access::Auth => 2,
     }
 }
 

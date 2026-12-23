@@ -329,6 +329,7 @@ async fn refused_size_window_asked_in_the_hold() {
         unserved: Vec::new(),
         tls: false,
         status: Status::RefusedSize,
+        compared: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -1015,6 +1016,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         unserved: Vec::new(),
         tls: false,
         status: Status::Ok,
+        compared: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -1152,6 +1154,7 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
         unserved: Vec::new(),
         tls: false,
         status: Status::Ok,
+        compared: 0,
     });
     let mut writer = db.writer().await;
     testkit::seal(&mut epoch, start_ms, start_ms);

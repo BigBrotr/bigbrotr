@@ -489,7 +489,11 @@ async fn runner_rows_with(provenance: bool) {
                     .collect::<Vec<_>>()
             )),
             Item::Copy(..) | Item::Session(..) => Some(format!("{i:?}")),
-            Item::Watermark(_) | Item::Check(_) | Item::Sample(_) => None,
+            Item::Watermark(_)
+            | Item::Check(_)
+            | Item::Sample(_)
+            | Item::Transition(_)
+            | Item::Retention(_) => None,
         })
         .collect();
     let x = hex::encode(events[0].id.0);

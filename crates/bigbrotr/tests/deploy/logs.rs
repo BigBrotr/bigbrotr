@@ -1,11 +1,9 @@
 //! The system logs of the release ClickHouse (docs/spec/deploy.md#system-logs): it writes the two logs that the
 //! product reads, each row for 14 days, and no other; a data folder of an older start ends bounded too; the TTL keeps
 //! every row of the last 14 days while merges and reads run; no user of a role reads a log; the server log files are
-//! bounded. The release
-//! configuration is the one of the staging stack (compose.yaml, then deploy/staging/compose.override.yaml) until
-//! `config env` writes it (v0.3). Each test starts that ClickHouse in a Compose project of its own and reads the
-//! server, never the text of the file: one test on a fresh data folder, one on the data folder of an older start, one
-//! on a migrated server.
+//! bounded. The release configuration is the `config.d` that `config env` writes. Each test starts the ClickHouse of
+//! compose.yaml on it, in a Compose project of its own, and reads the server, never the text of the file: one test on a
+//! fresh data folder, one on the data folder of an older start, one on a migrated server.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -13,20 +11,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_replay::cases::Cases;
 
+use super::config_env::Install;
 use super::{Project, dev_secrets};
 
-const RELEASE: &[&str] = &["compose.yaml", "deploy/staging/compose.override.yaml"];
-
-/// No published port, and no core set: the cores 24-27 of staging exist on the development VM only.
-const CLICKHOUSE: &str = "services: {clickhouse: {ports: !override [], cpuset: !reset null}}\n";
-
-/// The release ClickHouse before logs.xml existed, with the log settings of the image.
-const OLDER_CLICKHOUSE: &str = "services:
+/// The ClickHouse of compose.yaml with `path` of the generated `config.d` ("" for the whole folder) in the place of its
+/// own settings, its memory limit of `.env`, and `ports`. The admin user of compose.yaml stays.
+fn clickhouse(install: &Install, path: &str, ports: &str) -> String {
+    let config = install.dir.join("deploy/clickhouse/config.d");
+    let mount = format!(
+        "{}{path}:/etc/clickhouse-server/config.d{path}:ro",
+        config.display()
+    );
+    format!(
+        "services:
   clickhouse:
-    ports: !override []
-    cpuset: !reset null
-    configs: !override [{source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}]
-";
+    ports: !override [{ports}]
+    configs: !override [{{source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}}]
+    volumes: [{mount:?}]
+    mem_limit: 5488560138
+"
+    )
+}
+
+/// An install folder that `config env` has written.
+fn generated() -> Install {
+    let install = Install::new();
+    install.config_env();
+    install
+}
 
 /// The TTL of a kept log (docs/spec/deploy.md#system-logs), as ClickHouse prints it in the table definition.
 const TTL: &str = "event_time + toIntervalDay(14)";
@@ -146,7 +158,8 @@ fn the_ttl_keeps_the_last_14_days_under_reads(project: &Project) {
 // table of every log that is on.
 #[test]
 fn release_clickhouse_keeps_two_logs_with_a_ttl() {
-    let project = Project::of(RELEASE, CLICKHOUSE);
+    let install = generated();
+    let project = Project::new(&clickhouse(&install, "", ""));
     project.up(&["clickhouse"]);
     project.query("SYSTEM FLUSH LOGS");
     let mut cases = Cases::default();
@@ -293,11 +306,12 @@ fn server_log_is_bounded(project: &Project) {
     }
 }
 
-// Property: the four cases above, on one server: started with the log settings of the image, then, on the same data
-// folder, with the release configuration. The case that restarts the server comes last.
+// Property: the four cases above, on one server: started with the log settings of the image and the storage policies
+// alone, then, on the same data folder, with the release configuration. The case that restarts the server comes last.
 #[test]
 fn release_clickhouse_bounds_the_logs_of_an_older_start() {
-    let project = Project::of(RELEASE, OLDER_CLICKHOUSE);
+    let install = generated();
+    let project = Project::new(&clickhouse(&install, "/storage.xml", ""));
     project.up(&["clickhouse"]);
     project.query(WORK);
     let mut cases = Cases::default();
@@ -307,8 +321,8 @@ fn release_clickhouse_bounds_the_logs_of_an_older_start() {
     cases.run("older_server_log_has_trace_lines", || {
         older_server_log_has_trace_lines(&project);
     });
-    // Compose makes the container again, with its own log files, because its configs changed; the volume stays.
-    project.set_overrides(CLICKHOUSE);
+    // Compose makes the container again, with its own log files, because its mounts changed; the volume stays.
+    project.set_overrides(&clickhouse(&install, "", ""));
     project.up(&["clickhouse"]);
     cases.run("server_log_is_bounded", || server_log_is_bounded(&project));
     cases.run("tables_of_an_older_start_end_bounded", || {
@@ -324,13 +338,11 @@ fn release_clickhouse_bounds_the_logs_of_an_older_start() {
 #[test]
 fn release_roles_read_no_system_log() {
     // Each engine on a free port of 127.0.0.1, for the migrate of this host.
-    let project = Project::of(
-        RELEASE,
-        "services:
-  clickhouse: {ports: !override ['127.0.0.1::8123'], cpuset: !reset null}
-  postgres: {ports: !override ['127.0.0.1::5432'], cpuset: !reset null}
-",
-    );
+    let install = generated();
+    let project = Project::new(&format!(
+        "{}  postgres: {{ports: !override ['127.0.0.1::5432']}}\n",
+        clickhouse(&install, "", "'127.0.0.1::8123'")
+    ));
     project.up(&["clickhouse", "postgres"]);
     // The secret files of the user step of migrate (docs/spec/deploy.md#secrets): a copy of those of compose.yaml.
     let migrate = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
