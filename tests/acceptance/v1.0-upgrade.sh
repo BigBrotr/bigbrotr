@@ -19,7 +19,7 @@
 #    each engine equals the migrations of that commit (ledger_equal); `doctor` exit 0 and equal bb.* counts;
 # 3. the documented rollback from the `pre-<version>` backup: `docker compose down`, the kept compose.yaml.<old>,
 #    BIGBROTR_DATA=./data-rollback, `config env`, the engines, `restore pre-<version>`, `docker compose up -d --wait`:
-#    v0.10 runs again: the image of maintain is the BigBrotr image of the v0.10 compose.yaml (the same image id), and
+#    0.1.0 runs again: the image of maintain is the BigBrotr image of the 0.1.0 compose.yaml (the same image id), and
 #    the migration ledger equals the migrations of the tag 0.1.0; `doctor` exit 0 and equal bb.* counts;
 # 4. the upgrade again, as in 2, on the rolled-back install: the same build and ledger checks, `doctor` exit 0 and
 #    equal bb.* counts.

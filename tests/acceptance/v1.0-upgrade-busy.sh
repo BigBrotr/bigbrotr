@@ -16,7 +16,7 @@
 #    has no row with its sha256;
 # 2. the script sets `chain_bad` in `backup_proof` for each partition of `events` (the active partitions of
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
-# 3. `backup run` starts in the running maintain container of v0.10 (its image entrypoint, the binary, by the absolute
+# 3. `backup run` starts in the running maintain container of 0.1.0 (its image entrypoint, the binary, by the absolute
 #    name that the container gives), and the script waits until ClickHouse runs a
 #    BACKUP statement of it that copies a base of `events` (a `BACKUP TABLE bigbrotr.events` with no `base_backup`
 #    setting, system.processes; the partitions of events are the ones that step 2 marks chain_bad); a

@@ -18,6 +18,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY migrations migrations
 COPY config config
+# What serve embeds: the stylesheet, the fonts and the signs (crates/serve/src/web/assets.rs).
+COPY design/study/system design/study/system
 # No cache of target/: cargo finds a workspace crate fresh by mtime, and COPY keeps the mtimes of the context, so a
 # checkout older than a cached output would give the old binary; the cache saved 13 s of 2 min 32 s (the lto link).
 # The cache keeps only downloads, checked against Cargo.lock. It is CARGO_HOME, so the lock of cargo on its package
