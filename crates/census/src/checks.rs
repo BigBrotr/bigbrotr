@@ -73,6 +73,9 @@ use crate::nip11::{self, Bad};
 pub const DORMANT_MS: i64 = 86_400_000;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
 pub const PARALLEL: usize = 200;
+/// The `GET`s among them (start value). The turns of the pace go in no order, so more of them would hold up the `open`s
+/// of the round, which are late once it ends.
+pub const GETS: usize = 20;
 /// Between two connection starts of the census on one host (start value, docs/spec/census.md#pace, rule 2), whatever
 /// starts them: a check of a round, a probe of the canary, a validation attempt or a test of step 1 of the alias test,
 /// in one pass or in two. Each takes the turn of its host (`Net::turn`), which counts the gap from the end of the open
@@ -606,7 +609,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let starts: BTreeSet<i64> = by_host.values().flatten().map(|(at, _)| *at).collect();
         // One wait on the clock for the whole round, which every host follows.
         let (reached, time) = watch::channel(i64::MIN);
-        let places = Semaphore::new(PARALLEL);
+        let places = [PARALLEL, GETS].map(Semaphore::new);
         let mut running: FuturesUnordered<_> = by_host
             .into_values()
             .map(|mut relays| {
@@ -646,20 +649,20 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
     /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, which `probe` replaces
     /// (whether the relay answered the probe), then the `nip11` check when it is due with them. It holds one of
-    /// `places` while it can have a connection.
+    /// the first `places` while it can have a connection, and of the second ones too for its `GET`.
     async fn relay(
         &self,
         r: &CensusRelay,
         probe: Option<bool>,
         clock: &dyn chain::Clock,
         finished: i64,
-        places: &Semaphore,
+        places: &[Semaphore; 2],
     ) -> Done {
         let rows = if probe.is_some() {
             None
         } else {
             // The round never closes the places.
-            let _place = places.acquire().await;
+            let _place = places[0].acquire().await;
             match self.open_read(r, clock, finished).await {
                 Ok(rows) => Some(rows),
                 Err(done) => return done,
@@ -789,11 +792,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         &self,
         r: &CensusRelay,
         clock: &dyn chain::Clock,
-        places: &Semaphore,
+        places: &[Semaphore; 2],
     ) -> Option<Got> {
         let turn = self.net.host_turn(&r.url, GET_GAP).await;
         // The opens that wait for this turn hold no place of the round, so one comes free.
-        let _place = places.acquire().await;
+        let _get = places[1].acquire().await;
+        let _place = places[0].acquire().await;
         let s = Subject {
             relay: r.id,
             host: r.host,

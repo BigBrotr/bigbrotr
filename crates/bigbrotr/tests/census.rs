@@ -1095,7 +1095,7 @@ mod pace {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
 
-    use bigbrotr_census::checks::{Checked, Checks, Net, PARALLEL};
+    use bigbrotr_census::checks::{Checked, Checks, GETS, Net, PARALLEL};
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_net::addr::{CdnRanges, Clock, Table};
     use bigbrotr_net::dial::Guard;
@@ -1210,9 +1210,10 @@ mod pace {
     /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered in `db` with no
     /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`,
     /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for
-    /// one: of the relays whose `GET` has not come, those that do not wait for its 20 s all sleep in the pace of the
-    /// table, or as many of them as the round has places (`PARALLEL`). So no open, read or close timeout of a check runs
-    /// while the clock moves, and each open is at a turn of the pace.
+    /// one: every relay that upgraded has sent its `EOSE`, and the relays with no upgrade yet and those whose `GET` is
+    /// due after its 20 s (`GETS` at most) sleep in the pace of the table, as many of them as the round has places
+    /// (`PARALLEL`). So no open or read timeout of a check runs while the clock moves, and each open is at a turn of the
+    /// pace.
     pub(super) async fn round(
         db: &TempDb,
         relays: usize,
@@ -1291,7 +1292,12 @@ mod pace {
                     continue;
                 };
                 gets_ms.resize(gets(), turns.ms());
-                if paced == (relays - gets_ms.len() - apart).min(PARALLEL) {
+                let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
+                    let c = n.counters(0);
+                    (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
+                });
+                let due = (upgraded - gets_ms.len() - apart).min(GETS);
+                if upgraded == eoses && paced == (relays - upgraded + due).min(PARALLEL) {
                     // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not
                     // fired yet takes one ms more.
                     let wait = next.saturating_duration_since(Tick::now());
@@ -1371,9 +1377,9 @@ mod pace {
 }
 
 // Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its own,
-// opens them, and gets their documents, at least 200 ms apart and all within 121 s (603 gaps of 200 ms are 120.6 s),
-// and every check has its `ok` `open` and `read` rows and its `nip11` row: the 200 parallel checks of the round never
-// start in one second. Source of truth:
+// opens them, and gets their documents, at least 200 ms apart and all within 121 s (603 gaps of 200 ms are 120.6 s, and
+// a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its `nip11` row:
+// the 200 parallel checks of the round never start in one second. Source of truth:
 // docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel
 // checks), and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]
@@ -1388,7 +1394,7 @@ async fn round_paced() {
         assert!(pair[1] - pair[0] >= 200, "{pair:?}");
     }
     assert!(
-        opens[603] - opens[0] <= 121_000,
+        opens[603] - opens[0] <= 603 * 201,
         "{} ms",
         opens[603] - opens[0]
     );
