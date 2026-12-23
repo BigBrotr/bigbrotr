@@ -2279,6 +2279,78 @@ async fn stopped_relay_frees_holder() {
     assert_eq!(sighted(&db, b).await, hex_ids(&events));
 }
 
+// neg::ids_of_a_relay_never_asked_do_not_fail. Property: no relay that announces ids and serves none makes another relay
+// lose them. B announces the 10 events of A and serves none; its session takes its ids while only B has rows of them.
+// Then A, honest, names them too, and B misses them for the third time while A's session compares its window. B's
+// session ends `violation`; the rows of A stay with one attempt left, A is asked for the 10 once, and its session ends
+// `ok` with each body. When the third failure counted for A too, honest A ended `violation`. Hostile: B. Race: the rows
+// of A come after the session of B read who has its ids. Source of truth: docs/spec/collect.md#nip77 ("Unserved ids");
+// `wanted`, `sightings` and `sessions FINAL`, read with SQL of this test; the requests that the relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ids_of_a_relay_never_asked_do_not_fail() {
+    let db = TempDb::new().await;
+    let events = synthetic(10);
+    let mut own = sweep::Own::default();
+    let nip77 = || ReplayClass::Nip77(Nip77::default());
+    let b = own
+        .add(&db, &events, nip77(), Some(Hostile::AdvertisePopular))
+        .await;
+    let a = own.add(&db, &events, nip77(), None).await;
+    relays::set_state(&db, a, "dormant").await;
+    let wiring = Wiring {
+        hold_from: vec![(b, Trigger::Fetched)],
+        discovered: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the end of B's first request held", || async {
+        !tapped.lock().unwrap().held_from.is_empty()
+    })
+    .await;
+    role.hold_neg_end.send_replace(true);
+    relays::set_state(&db, a, "active").await;
+    role.until("the NEG end of A held, its 10 rows", || async {
+        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, a).await == 10
+    })
+    .await;
+    role.release(b);
+    role.until("B's session ended", || async {
+        neg_rows(&db, b)
+            .await
+            .iter()
+            .any(|(s, ..)| s == "violation")
+    })
+    .await;
+    // Each session of B asks it up to 3 times: the next one can be open.
+    assert_eq!(own.asked(0)[..3], vec![ids_of(&events); 3]);
+    assert_eq!(own.asked(1), []);
+    let last: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(*) FROM wanted WHERE relay = $1 AND attempts = 2",
+            &[&i32::try_from(a.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(last, 10);
+
+    role.release(a);
+    role.until("A's session of 2023-11 ended", || async {
+        neg_rows(&db, a)
+            .await
+            .iter()
+            .any(|(s, _, to)| s != "open" && *to == DEC_1)
+    })
+    .await;
+    role.stop().await;
+    let (status, found, missing, _) = november_neg(&db, a).await.unwrap();
+    assert_eq!((status.as_str(), found, missing), ("ok", 10, 0));
+    assert_eq!(own.asked(1), [ids_of(&events)]);
+    assert_eq!(sighted(&db, a).await, hex_ids(&events));
+}
+
 /// `n` signed events of `kind` of 2023-11, one a second from `base`, each with its own content.
 fn of_kind(n: u64, kind: u16, base: u64) -> Vec<Event> {
     let keys = fixtures::keys();

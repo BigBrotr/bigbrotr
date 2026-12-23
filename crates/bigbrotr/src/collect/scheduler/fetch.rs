@@ -1423,29 +1423,31 @@ mod tests {
     fn odd_entries() {
         let (served, actors) = (none(), all());
         let mut fetch = Fetch::default();
-        fetch.add(
-            S1,
-            A,
-            &[
-                wanted(1, &[A], ATTEMPTS),
-                wanted(2, &[], 1),
-                wanted(2, &[B], 0),
-            ],
+        fetch.add(S1, A, &[wanted(1, &[A], ATTEMPTS)]);
+        let r = only(&step_of(&mut fetch, &served, &actors, 16).requests).clone();
+        assert_eq!((r.relay, &r.ids[..]), (A, &[id(1)][..]));
+        assert_eq!(
+            fetch.report(r.no, &r.ids, &[], End::Interrupted),
+            vec![(id(1), 3)]
         );
+        let step = step_of(&mut fetch, &served, &actors, 16);
+        assert_eq!(
+            (step.failed, step.ended),
+            (vec![(S1, id(1))], vec![(S1, End::Done)])
+        );
+
+        let mut fetch = Fetch::default();
+        fetch.add(S1, A, &[wanted(2, &[], 1), wanted(2, &[B], 0)]);
         fetch.add(S2, B, &[wanted(2, &[A, B], 1)]);
         let step = step_of(&mut fetch, &served, &actors, 16);
         let r = only(&step.requests).clone();
-        assert_eq!(
-            (r.session, r.relay, &r.ids[..]),
-            (S1, A, &[id(1), id(2)][..])
-        );
+        assert_eq!((r.session, r.relay, r.ids.clone()), (S1, A, vec![id(2)]));
         assert_eq!(
             fetch.report(r.no, &r.ids, &[], End::Interrupted),
-            vec![(id(1), 3), (id(2), 2)]
+            vec![(id(2), 2)]
         );
         // The second attempt goes to B, the own relay of S2, not yet asked.
         let step = step_of(&mut fetch, &served, &actors, 16);
-        assert_eq!(step.failed, vec![(S1, id(1))]);
         let r = only(&step.requests).clone();
         assert_eq!((r.session, r.relay), (S2, B));
         assert_eq!(
@@ -1952,7 +1954,7 @@ mod tests {
             );
         }
         assert_eq!(relays, [A, C, D]);
-        let of_first = [(S1, id(1)), (SessionId(9), id(1))];
+        let of_first = [(SessionId(9), id(1)), (S1, id(1))];
         assert_eq!(
             failed,
             [&of_first[..], &[(S2, id(1)), (S3, id(1))]].concat()

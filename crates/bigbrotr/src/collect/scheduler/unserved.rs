@@ -1,8 +1,8 @@
 //! The end of a NIP-77 session by its unserved ids (docs/spec/collect.md#nip77, "Unserved ids"). No I/O and no clock:
 //! the role gives the `Tally` of a session the size of each `need` list, its wanted ids, each id whose third attempt
 //! failed and each sighting on its relay that the chain holds, and writes the `End` as its final row. `Tallies` holds
-//! the Tally of every open NEG session, so that the third failure of an id reaches each session that holds it, on
-//! every relay, and a sighting the sessions of its relay.
+//! the Tally of every open NEG session, so that the third failure of an id reaches each session that holds it and whose
+//! relay was asked for it, and a sighting the sessions of its relay.
 //!
 //! The count is made once, at the end, from two facts and not from their order: an id counts when it failed and has
 //! no acked sighting then. So a body and the third failure never race. The Tally keeps the facts only for its wanted
@@ -654,8 +654,8 @@ mod tests {
     // Property: race. Two sessions of two relays hold one wanted id and end in the same step: its third failure, as
     // `fetch` reports it once for each session that holds it, counts in both; a body sighted on one relay first
     // takes it out of that session only.
-    // Source of truth: docs/spec/collect.md#nip77 ("the third failure counts in every open NEG session that has the
-    // id open, on each relay that announced it").
+    // Source of truth: docs/spec/collect.md#nip77 ("the id fails in every open NEG session that has it open and whose
+    // relay was asked for it"): the step asks each of the two relays.
     #[test]
     fn shared_id_fails_in_both() {
         let (a, b) = (RelayId(1), RelayId(2));
