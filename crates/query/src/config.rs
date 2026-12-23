@@ -3,13 +3,19 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::every_key_required;
+use bigbrotr_core::doc::{Document, every_key_required, schema_of};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::Query;
+
+pub const DOCUMENT: Document = Document {
+    name: "config",
+    major: 1,
+    schema: schema_of::<ConfigDoc>,
+};
 
 /// What a serve loaded at its start, and what each running role says that it loaded.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]

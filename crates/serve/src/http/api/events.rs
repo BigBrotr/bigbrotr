@@ -6,8 +6,11 @@ use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::time::Axis;
 use bigbrotr_query::EventRelayFilter;
 
+use super::given::{
+    At, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders, NoPage, Paged,
+};
 use super::{Answer, instant, now_ms};
-use crate::http::params::{self, Asked, Params};
+use crate::http::params::{self, Asked, Counted, Params};
 use crate::http::{Caller, Document, Routes};
 
 pub(super) fn routes(routes: Routes) -> Routes {
@@ -20,7 +23,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// One event by its id or its coordinate, with its presence and its marks
-#[utoipa::path(get, path = "/v1/events/{id}")]
+#[utoipa::path(get, path = "/v1/events/{id}", params(EventId, At))]
 async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<EventDoc> {
     let at = p.one("at", instant);
     p.done()?;
@@ -31,7 +34,11 @@ async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<
 }
 
 /// The collected relays of one event, each with its presence word, its sightings and the proof of an absence
-#[utoipa::path(get, path = "/v1/events/{id}/relays")]
+#[utoipa::path(
+    get,
+    path = "/v1/events/{id}/relays",
+    params(EventId, At, Holders, Paged)
+)]
 async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<EventRelaysDoc> {
     let at = p.one("at", instant);
     p.apart("relay", &["presence", "cursor"]);
@@ -52,7 +59,7 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
 }
 
 /// The events of a filter, newest first or by arrival
-#[utoipa::path(get, path = "/v1/events")]
+#[utoipa::path(get, path = "/v1/events", params(EventFilter, EventOrder, EventPage))]
 async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     let Asked { filter, cursor } = asked;
     let core = caller.query();
@@ -61,18 +68,16 @@ async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
 }
 
 /// The events of a NIP-01 filter in the body: the same page as `GET /v1/events`
-#[utoipa::path(post, path = "/v1/events/query")]
+#[utoipa::path(post, path = "/v1/events/query", params(Cursor),
+    request_body(content = inline(FilterBody), description = "The filter: one JSON object of at most 64 KiB. The values of a tag stand at its name, `\"#t\": [\"nostr\"]`."))]
 async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     events(caller, asked).await
 }
 
 /// The exact number of the events of a filter
-#[utoipa::path(get, path = "/v1/events/count")]
-async fn count(caller: Caller, asked: Asked) -> Answer<CountDoc> {
-    if asked.cursor.is_some() {
-        return Err(params::refused("cursor", "a count has no page").into());
-    }
-    let doc = caller.query().count(&asked.filter, caller.budget()).await?;
+#[utoipa::path(get, path = "/v1/events/count", params(EventFilter, NoPage))]
+async fn count(caller: Caller, Counted(filter): Counted) -> Answer<CountDoc> {
+    let doc = caller.query().count(&filter, caller.budget()).await?;
     Ok(Document(doc))
 }
 

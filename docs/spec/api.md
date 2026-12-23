@@ -464,7 +464,7 @@ Release: v0.4 (core and CLI); v0.6 (HTTP).
 <a id="counts"></a>
 ## Counts
 
-Every count is exact. `GET /v1/events/count` counts distinct ids on the key range of the chosen path (`uniqExact(id)`), or reads an exact statistics table. A count that cannot be exact inside the budget gets `422 query-too-broad`. No surface returns a count of unmerged rows, and no code runs a plain `count()` on a record table ([data.md](data.md)). A count has no order and no page: `sort` and `limit` change nothing, and the path is that of the other fields.
+Every count is exact. `GET /v1/events/count` counts distinct ids on the key range of the chosen path (`uniqExact(id)`), or reads an exact statistics table. A count that cannot be exact inside the budget gets `422 query-too-broad`. No surface returns a count of unmerged rows, and no code runs a plain `count()` on a record table ([data.md](data.md)). A count has no order and no page: over HTTP `sort`, `arrived_since`, `arrived_until` and `cursor` are `400 invalid-filter`, `limit` changes nothing, and the path is that of the other fields.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events/count?kinds=7&%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'
@@ -1618,7 +1618,9 @@ Release: v0.6.
 
 **Every field says what it is, and how a person reads it.** Each property of each document and each parameter of each route has a `description` and a `title`, from the Rust field. The `description` says what the value is, its unit or its closed values, and when it is `null`; it tells no history and names no file of the repository. The `title` is the label for people ("Reachable, 30 d"; "Events seen"): the pages and the column heads of the CLI read it there, so the map from a field to its label is written once; a CSV has the field names, because it is read by programs ([README.md#vocabulary](README.md#vocabulary), rule 13). Each closed list says `open` or `closed` in its schema: a release may add a value to an open list, and a generated client must not fail on one. Each operation has a summary, one example answer taken from the tested examples of this file, the problem types that it can return, and its access as a security requirement: a `public` operation lists the scheme `bearer` as optional (it is needed in `private` mode), an `ops` operation as required, with the scope `ops`. A gate fails on a property or a parameter with no `description` or no `title`, as the SQL side fails on a view or a column with no `COMMENT`. So an agent that reads only `openapi.json` gets the meanings with the shapes.
 
-The schema is generated from the code (`utoipa`, OpenAPI 3.1). It is not committed: the gate generates it and checks that generation works and that every documented example validates against it; the schemas of the settled documents are the committed exception, checked as [One document per object](#documents) says; `bigbrotr schema openapi` prints it, and the site workflow `pages.yml` publishes it to the documentation site from the binary of each tag, as the JSON schemas and the metrics reference ([code.md#ci](code.md#ci), the row Release); `/openapi.json` serves the one built into the binary. `/docs` serves an HTML reference built at compile time, with no external script, font or style. Nobody writes the schema by hand. Users generate clients from it; the project ships no SDK.
+The schema is generated from the code (`utoipa`, OpenAPI 3.1). It is not committed: the gate generates it and checks that generation works and that every documented example validates against it; the schemas of the settled documents are the committed exception, checked as [One document per object](#documents) says; `bigbrotr schema openapi` prints it, and the site workflow `pages.yml` publishes it to the documentation site from the binary of each tag, as the JSON schemas and the metrics reference ([code.md#ci](code.md#ci), the row Release); `/openapi.json` serves the same bytes. `/docs` is an HTML reference that serve draws from this document at the first request, with no external script, font or style. Nobody writes the schema by hand. Users generate clients from it; the project ships no SDK.
+
+**One name per document and per type.** A document has the name of [One document per object](#documents) under `components.schemas`, and its schema is the one that `bigbrotr schema json` prints, with one difference of place: the types that it uses are components beside it, where a client generator looks for them, and not in its own `$defs`. The name of an operation is its method and its document: `getEvent`, `getStatsEvents`. A refusal is the component `problem` with the types that the operation can answer with under that status, so a client knows them before it meets one.
 
 ```yaml
 openapi: 3.1.0
@@ -1627,30 +1629,37 @@ paths:
   /v1/events/{id}:
     get:
       operationId: getEvent
+      summary: One event by its id or its coordinate, with its presence and its marks
       parameters:
-        - { name: id, in: path, required: true,
-            schema: { type: string, pattern: '^([0-9a-f]{64}|note1[02-9ac-hj-np-z]+|nevent1[02-9ac-hj-np-z]+|naddr1[02-9ac-hj-np-z]+|[0-9]+%3A[0-9a-f]{64}%3A.*)$' } }
+        - { name: id, in: path, required: true, description: 'The event: …', schema: { type: string, title: Event } }
+        - { name: at, in: query, required: false, description: 'The instant of the answer, …', schema: { type: string, title: At } }
       responses:
-        '200': { content: { application/json: { schema: { $ref: '#/components/schemas/EventView' } } } }
-        '304': { description: not modified (etag) }
-        '404': { $ref: '#/components/responses/Problem' }
-        '503': { $ref: '#/components/responses/Problem' }
+        '200': { description: bigbrotr.event/1, content: { application/json: { schema: { $ref: '#/components/schemas/event' } } } }
+        '304': { description: 'The reader has this answer: …' }
+        '404':
+          description: not-found
+          content:
+            application/problem+json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/problem'
+                  - { type: object, properties: { type: { enum: ['/docs/problems#not-found'] } } }
+      security: [ { bearer: [read] }, {} ]
 components:
   schemas:
-    Event:
+    event:                                    # the document bigbrotr.event/1
+      type: object
+      properties: { event: { $ref: '#/components/schemas/EventBody' }, … }
+    EventBody:                                # a type of it
       type: object
       required: [id, pubkey, created_at, kind, tags, content, sig]
       properties:
-        id:      { type: string, pattern: '^[0-9a-f]{64}$' }
-        pubkey:  { type: string, pattern: '^[0-9a-f]{64}$' }
-        created_at: { type: integer, minimum: 0 }
-        kind:    { type: integer, minimum: 0, maximum: 65535 }
-        tags:    { type: [array, 'null'], items: { type: array, items: { type: string } }, description: null when level = meta }
-        content: { type: [string, 'null'], description: null when level is lean or meta }
-        sig:     { type: [string, 'null'], pattern: '^[0-9a-f]{128}$', description: null when level = meta }
-    Page:
-      type: object
-      required: [items, next, plan, as_of_ms]   # a page of the record; a statistics page has complete_to, cut and cite, and no as_of_ms
+        id: { type: string, pattern: '^[0-9a-f]{64}$' }
+        kind: { type: integer, minimum: 0, maximum: 65535 }
+        content: { type: [string, 'null'] }
+        …
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
 ```
 
 A test runs every example of the documentation against a real instance and validates the response against the schema. A documentation example is a line of this file that starts with `$ curl`; [EXIT v0.6](../EXIT.md#v0.6) row 8 runs each as written, with the host and port of the instance and the `ops` token in an `authorization: Bearer` header (the instance may run in `private` mode), and checks that its HTTP status is a response of the operation in `/openapi.json` and its body validates against that response's schema (JSON Schema 2020-12). Ids in the examples need not exist: a documented error with its schema passes.

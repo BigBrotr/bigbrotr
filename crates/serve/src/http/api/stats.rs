@@ -9,6 +9,7 @@ use bigbrotr_query::stats::{
 };
 
 use super::Answer;
+use super::given::{AsOf, CountedBy, Days, Grouped, Kinds, OneRelay, Overlap, Paged};
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
 
@@ -23,7 +24,11 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// Events per day or month and kind
-#[utoipa::path(get, path = "/v1/stats/events")]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/events",
+    params(Days, Kinds, Grouped, AsOf, Paged)
+)]
 async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
     let ask = EventsAsk {
         range: range(&mut p),
@@ -38,7 +43,11 @@ async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
 }
 
 /// On how many relays the events of a month were seen
-#[utoipa::path(get, path = "/v1/stats/replication")]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/replication",
+    params(Days, Kinds, CountedBy, AsOf, Paged)
+)]
 async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
     let ask = ReplicationAsk {
         range: range(&mut p),
@@ -55,7 +64,7 @@ async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
 }
 
 /// Active authors per day, week or month
-#[utoipa::path(get, path = "/v1/stats/authors")]
+#[utoipa::path(get, path = "/v1/stats/authors", params(Days, Grouped, AsOf, Paged))]
 async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     let ask = AuthorsAsk {
         range: range(&mut p),
@@ -69,7 +78,7 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
 }
 
 /// Deletion and vanish requests per month, and the stored events that they mark
-#[utoipa::path(get, path = "/v1/stats/deletions")]
+#[utoipa::path(get, path = "/v1/stats/deletions", params(Days, AsOf, Paged))]
 async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
     let ask = DeletionsAsk {
         range: range(&mut p),
@@ -82,7 +91,7 @@ async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
 }
 
 /// Which relays hold the same events
-#[utoipa::path(get, path = "/v1/stats/overlap")]
+#[utoipa::path(get, path = "/v1/stats/overlap", params(Overlap, Days, AsOf, Paged))]
 async fn overlap(caller: Caller, mut p: Params) -> Answer<OverlapDoc> {
     let start = OverlapAsk::default();
     let relay = p.one("relay", params::relay);
@@ -114,7 +123,7 @@ async fn overlap(caller: Caller, mut p: Params) -> Answer<OverlapDoc> {
 }
 
 /// The statistics of one relay
-#[utoipa::path(get, path = "/v1/stats/relays/{relay}")]
+#[utoipa::path(get, path = "/v1/stats/relays/{relay}", params(OneRelay, Days, AsOf))]
 async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<StatsRelayDoc> {
     let ask = RelayAsk {
         url,

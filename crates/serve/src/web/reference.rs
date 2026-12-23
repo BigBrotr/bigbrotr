@@ -1,0 +1,387 @@
+//! The reference for people (docs/spec/api.md#openapi): `/docs`, drawn from the document that `/openapi.json` serves, so
+//! the two cannot differ, and `/docs/problems` from the list of the problem types.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use askama::Template;
+use axum::Extension;
+use bigbrotr_core::doc::ProblemType;
+use serde_json::{Map, Value};
+
+use super::html::Html;
+use super::page::{Page, Reader};
+use crate::http::api;
+
+/// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
+pub(super) async fn docs(Extension(reader): Extension<Reader>) -> Html {
+    static BODY: LazyLock<Html> = LazyLock::new(|| {
+        let document: Value = serde_json::from_str(&api().openapi()).unwrap_or_default();
+        Html::of(&Api {
+            groups: groups(&document),
+            version: env!("CARGO_PKG_VERSION"),
+        })
+    });
+    page("API reference", "/openapi.json", reader, &BODY)
+}
+
+/// `/docs/problems`: every type of a problem.
+pub(super) async fn problems(Extension(reader): Extension<Reader>) -> Html {
+    static BODY: LazyLock<Html> = LazyLock::new(|| {
+        let (commands, answers) = ProblemType::ALL
+            .iter()
+            .map(|kind| Kind {
+                name: kind.name(),
+                status: kind.status(),
+                when: prose(kind.when()),
+                next: prose(kind.next()),
+                of_commands: kind.is_of_commands(),
+            })
+            .partition(|kind| kind.of_commands);
+        Html::of(&Problems { answers, commands })
+    });
+    page("Error types", "/openapi.json", reader, &BODY)
+}
+
+fn page(title: &str, json: &str, reader: Reader, body: &'static Html) -> Html {
+    Html::of(&Reference {
+        page: Page {
+            title: title.to_owned(),
+            reader,
+            json: vec![json.to_owned()],
+            cli: Some("bigbrotr schema openapi".to_owned()),
+            ..Page::default()
+        },
+        body,
+    })
+}
+
+#[derive(Template)]
+#[template(path = "reference.html")]
+struct Reference {
+    page: Page,
+    body: &'static Html,
+}
+
+#[derive(Template)]
+#[template(path = "reference-api.html")]
+struct Api {
+    groups: Vec<Group>,
+    version: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "reference-problems.html")]
+struct Problems {
+    /// The types that the API answers with.
+    answers: Vec<Kind>,
+    /// The types of the commands alone.
+    commands: Vec<Kind>,
+}
+
+struct Kind {
+    name: &'static str,
+    status: u16,
+    when: Html,
+    next: Html,
+    of_commands: bool,
+}
+
+/// The routes under one first word of the path.
+struct Group {
+    id: String,
+    name: &'static str,
+    entries: Vec<Entry>,
+}
+
+/// One route with one method.
+struct Entry {
+    /// `get-v1-events-id`.
+    id: String,
+    verb: String,
+    /// The path in pieces, each with whether it is a place for a value.
+    path: Vec<(bool, String)>,
+    says: Html,
+    ops: bool,
+    parameters: Vec<Row>,
+    /// What the body of a `POST` is, and its fields.
+    body_says: Html,
+    body: Vec<Row>,
+    /// `bigbrotr.event/1`.
+    document: String,
+    fields: Vec<Row>,
+    /// The status and the name of each problem.
+    problems: Vec<(String, String)>,
+}
+
+/// One parameter, or one field of a document.
+struct Row {
+    /// Where the field is in its document: `items[].`.
+    under: String,
+    name: String,
+    /// `in the path` or `query`, for a parameter.
+    place: &'static str,
+    /// `integer | null`.
+    kind: String,
+    /// The words of a closed list, or the pattern of a text.
+    form: Vec<String>,
+    /// The label for people.
+    label: String,
+    default: String,
+    meaning: Html,
+}
+
+/// The groups in the order of a reader: what is here, then the record, then the numbers.
+const GROUPS: [(&str, &[&str]); 5] = [
+    ("Installation", &["", "resolve", "meta", "status", "config"]),
+    ("Events", &["events", "kinds"]),
+    ("Authors", &["authors", "rank"]),
+    ("Relays", &["relays", "coverage"]),
+    ("Statistics", &["stats"]),
+];
+
+fn groups(document: &Value) -> Vec<Group> {
+    let empty = Map::new();
+    let paths = document["paths"].as_object().unwrap_or(&empty);
+    let of = |words: &[&str]| -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for word in words {
+            for (path, methods) in paths {
+                if path.split('/').nth(2).unwrap_or_default() == *word {
+                    let methods = methods.as_object().unwrap_or(&empty);
+                    let each = methods.iter().map(|(m, o)| entry(document, path, m, o));
+                    entries.extend(each);
+                }
+            }
+        }
+        entries
+    };
+    GROUPS
+        .iter()
+        .map(|(name, words)| Group {
+            id: name.to_lowercase(),
+            name,
+            entries: of(words),
+        })
+        .collect()
+}
+
+fn entry(document: &Value, path: &str, method: &str, operation: &Value) -> Entry {
+    let words = path.split(['/', '-', '{', '}', '.']);
+    let words = words.filter(|word| !word.is_empty());
+    let id: Vec<&str> = [method].into_iter().chain(words).collect();
+    let pieces = path.split_inclusive('}').flat_map(|piece| {
+        let (plain, place) = piece.split_at(piece.find('{').unwrap_or(piece.len()));
+        [(false, plain.to_owned()), (true, place.to_owned())]
+    });
+    let answers = operation["responses"].as_object().into_iter().flatten();
+    let refused = answers.filter(|(_, answer)| !answer["content"][PROBLEM].is_null());
+    let answer = &operation["responses"]["200"];
+    let scopes = operation["security"].as_array().into_iter().flatten();
+    Entry {
+        id: id.join("-"),
+        verb: method.to_uppercase(),
+        path: pieces.filter(|(_, piece)| !piece.is_empty()).collect(),
+        says: prose(&said(operation, "summary")),
+        body_says: prose(&said(&operation["requestBody"], "description")),
+        // a label is for a value that a page shows
+        body: fields(document, &operation["requestBody"]["content"])
+            .into_iter()
+            .map(|row| Row {
+                label: String::new(),
+                ..row
+            })
+            .collect(),
+        ops: scopes.eq([&serde_json::json!({ "bearer": ["ops"] })]),
+        parameters: operation["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|parameter| {
+                let schema = &parameter["schema"];
+                Row {
+                    place: match parameter["in"].as_str() {
+                        Some("path") => "in the path",
+                        _ => "query",
+                    },
+                    meaning: prose(&said(parameter, "description")),
+                    ..row(document, "", &said(parameter, "name"), schema)
+                }
+            })
+            .collect(),
+        document: said(answer, "description"),
+        fields: fields(document, &answer["content"]),
+        problems: refused
+            .flat_map(|(status, answer)| {
+                let names = said(answer, "description");
+                let names = names.split(", ").map(str::to_owned);
+                names.map(|name| (status.clone(), name)).collect::<Vec<_>>()
+            })
+            .collect(),
+    }
+}
+
+/// The fields of the JSON object of a body or of an answer.
+fn fields(document: &Value, content: &Value) -> Vec<Row> {
+    let mut read = Fields {
+        document,
+        open: Vec::new(),
+        seen: BTreeSet::new(),
+        rows: Vec::new(),
+    };
+    read.of(&content["application/json"]["schema"], "");
+    read.rows
+}
+
+const PROBLEM: &str = "application/problem+json";
+
+/// The words at `key`, on one line.
+fn said(of: &Value, key: &str) -> String {
+    of[key].as_str().unwrap_or_default().replace('\n', " ")
+}
+
+/// Reads the fields of a document, each under the path of the field that holds it.
+struct Fields<'a> {
+    document: &'a Value,
+    /// The types that hold the place that is read: a type inside itself ends there.
+    open: Vec<&'a str>,
+    /// The paths that have their row: the forms of one list can share some.
+    seen: BTreeSet<String>,
+    rows: Vec<Row>,
+}
+
+impl<'a> Fields<'a> {
+    fn of(&mut self, schema: &'a Value, under: &str) {
+        if let Some(name) = schema["$ref"].as_str() {
+            if !self.open.contains(&name) {
+                self.open.push(name);
+                self.of(target(self.document, name), under);
+                self.open.pop();
+            }
+            return;
+        }
+        for form in ["anyOf", "oneOf", "allOf"] {
+            for one in schema[form].as_array().into_iter().flatten() {
+                self.of(one, under);
+            }
+        }
+        if schema["items"].is_object() {
+            self.of(
+                &schema["items"],
+                &format!("{}[].", under.trim_end_matches('.')),
+            );
+        }
+        if schema["additionalProperties"].is_object() {
+            self.of(&schema["additionalProperties"], &format!("{under}*."));
+        }
+        let Some(properties) = schema["properties"].as_object() else {
+            return;
+        };
+        // `required` has the order of the document, and every key that is always there.
+        let always = schema["required"].as_array().into_iter().flatten();
+        let always: Vec<&str> = always.filter_map(Value::as_str).collect();
+        let others = properties.keys().map(String::as_str);
+        let others = others.filter(|name| !always.contains(name));
+        for name in always.iter().copied().chain(others) {
+            let Some(field) = properties.get(name) else {
+                continue;
+            };
+            if self.seen.insert(format!("{under}{name}")) {
+                self.rows.push(row(self.document, under, name, field));
+            }
+            self.of(field, &format!("{under}{name}."));
+        }
+    }
+}
+
+/// The type at a reference `#/components/schemas/EventBody`.
+fn target<'a>(document: &'a Value, reference: &str) -> &'a Value {
+    let at = reference.trim_start_matches('#');
+    document.pointer(at).unwrap_or(&Value::Null)
+}
+
+fn row(document: &Value, under: &str, name: &str, schema: &Value) -> Row {
+    let mut kinds = Vec::new();
+    let mut form = Vec::new();
+    let meaning = words(document, schema, &mut kinds, &mut form);
+    // "null" at the end, as a reader says it
+    kinds.sort_by_key(|kind| kind == "null");
+    kinds.dedup();
+    Row {
+        under: under.to_owned(),
+        name: name.to_owned(),
+        place: "",
+        kind: kinds.join(" | "),
+        form,
+        label: said(schema, "title"),
+        default: match &schema["default"] {
+            Value::Null => String::new(),
+            value => value.to_string(),
+        },
+        meaning: prose(&meaning),
+    }
+}
+
+/// Adds the types of `schema` and its closed words, and gives its description, or else that of the type it refers to.
+fn words(
+    document: &Value,
+    schema: &Value,
+    kinds: &mut Vec<String>,
+    form: &mut Vec<String>,
+) -> String {
+    let mut says = said(schema, "description");
+    let named = schema["$ref"].as_str().map(|at| target(document, at));
+    let forms = ["anyOf", "oneOf", "allOf"]
+        .into_iter()
+        .filter_map(|form| schema[form].as_array())
+        .flatten();
+    for one in named.into_iter().chain(forms) {
+        let of_type = words(document, one, kinds, form);
+        if says.is_empty() {
+            says = of_type;
+        }
+    }
+    let types = match &schema["type"] {
+        Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
+        one => one.as_str().into_iter().collect::<Vec<_>>(),
+    };
+    for kind in types {
+        let kind = match (kind, schema["items"].is_object()) {
+            ("array", true) => {
+                let mut items = Vec::new();
+                words(document, &schema["items"], &mut items, form);
+                items.dedup();
+                format!("array of {}", items.join(" | "))
+            }
+            _ => kind.to_owned(),
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    let closed = schema["enum"].as_array().into_iter().flatten();
+    let one = Some(&schema["const"]).filter(|word| !word.is_null());
+    let pattern = Some(&schema["pattern"]).filter(|word| !word.is_null());
+    let text = |word: &Value| {
+        word.as_str()
+            .map_or_else(|| word.to_string(), str::to_owned)
+    };
+    form.extend(closed.chain(one).chain(pattern).map(text));
+    says
+}
+
+/// A sentence whose words between backquotes are code.
+fn prose(text: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% for (code, piece) in pieces %}{% if *code %}<code>{{ piece }}</code>{% else %}{{ piece }}{% endif %}{% endfor %}",
+        ext = "html"
+    )]
+    struct Prose<'a> {
+        pieces: Vec<(bool, &'a str)>,
+    }
+    let pieces = text.split('`').enumerate();
+    Html::of(&Prose {
+        pieces: pieces.map(|(i, piece)| (i % 2 == 1, piece)).collect(),
+    })
+}

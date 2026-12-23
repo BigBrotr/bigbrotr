@@ -26,7 +26,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 use crate::common::{
-    ANSWER, Answer, OPS, READ, app, asked, private, query, query_over, send, start,
+    ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start,
 };
 use crate::recorded::{AUTHOR, id, world};
 
@@ -400,6 +400,10 @@ async fn refused_by_name() {
         ),
         ("/v1/events/count?cursor=e30".to_owned(), json!(["cursor"])),
         (
+            "/v1/events/count?kinds=1&sort=arrived_ms&arrived_since=24h".to_owned(),
+            json!(["sort", "arrived_since"]),
+        ),
+        (
             "/v1/relays?limit=501&sort=marker&scope=all&nip=%2B1&foo=1".to_owned(),
             json!(["scope", "nip", "sort", "limit", "foo"]),
         ),
@@ -481,14 +485,14 @@ async fn refused_by_name() {
 
 // Property: each route of `/openapi.json`, with each of its methods, answers `401 token-required` to a request without
 // a token in `private` mode, and only the state and the configuration of the installation refuse a `read` token with
-// `403 token-scope`; every other route reads its parameters. Source of truth: docs/spec/api.md#access and the table of
+// `403 token-scope`; every other route reads its parameters, in `public` mode also without a token. Source of truth: docs/spec/api.md#access and the table of
 // #resources, whose operator resources are named here by hand; the list of the routes is the document that the router
 // writes of itself.
 #[tokio::test]
 async fn each_route_has_its_mark() {
     let db = TempDb::new().await;
-    let app = private(&db, query(&db, "bigbrotr").await).await;
-    let addr = start(app, http::api(), Pages::default()).await;
+    let private = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(private, http::api(), Pages::default()).await;
 
     let routes = asked(addr, "/openapi.json", READ).await.ok();
     let paths = routes["paths"].as_object().unwrap();
@@ -517,6 +521,18 @@ async fn each_route_has_its_mark() {
         }
     }
     assert_eq!(operator, ["/v1/config", "/v1/status"]);
+
+    // In `public` mode a request without a token reads every route but these two.
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    for (path, methods) in paths {
+        if path.contains('{') || methods.get("get").is_none() {
+            continue;
+        }
+        let anonymous = get(addr, &format!("{path}?marker=1")).await;
+        let is_operator = operator.contains(&path.as_str());
+        let status = if is_operator { 401 } else { 400 };
+        assert_eq!(anonymous.status, status, "{path}: {}", anonymous.text());
+    }
 }
 
 /// A row of the governor.

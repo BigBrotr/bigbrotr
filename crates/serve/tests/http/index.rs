@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::api::{answer_to, in_time, tick};
 use crate::common::{OPS, READ, app, asked, get, send, start};
 use crate::http::log;
+use crate::openapi::{document, misfits};
 use crate::recorded::{AUTHOR, D, id, world};
 use crate::world::{R, registry};
 
@@ -30,7 +31,7 @@ fn filled(path: &str) -> String {
 }
 
 // Property: the index lists each method of each path of `/openapi.json`, the list of the router, and no other one; each
-// route answers with the document that the index names for it, and the operator routes are the ones that a `read` token
+// route answers with the document that the index names for it, as `/openapi.json` describes it, and the operator routes are the ones that a `read` token
 // may not open. The limits are those of the caller: an anonymous request and a token each get their own. Source of
 // truth: docs/spec/api.md#res-index, #access and #budget, and the answers of the routes.
 #[tokio::test]
@@ -40,6 +41,7 @@ async fn index_lists_every_route() {
     governor::upsert(db.postgres(), &tick()).await.unwrap();
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
 
+    let described = document();
     let index = asked(addr, "/v1", OPS).await.ok();
     let routes = index["routes"].as_array().unwrap();
     let mut listed = BTreeSet::new();
@@ -59,7 +61,12 @@ async fn index_lists_every_route() {
         };
         let (as_ops, as_reader) = (bearer(OPS), bearer(READ));
         let ask = async || send(addr, method, &target, &[&as_ops], body).await;
-        let answer = in_time(ask).await.ok();
+        let answer = in_time(ask).await;
+        assert_eq!(
+            misfits(&described, method, path, &answer),
+            Vec::<String>::new()
+        );
+        let answer = answer.ok();
         assert_eq!(answer["format"], route["document"], "{path}: {answer}");
         let reader = send(addr, method, &target, &[&as_reader], body).await;
         let access = if reader.status == 403 {
@@ -69,7 +76,7 @@ async fn index_lists_every_route() {
         };
         assert_eq!(route["access"], access, "{path}: {}", reader.text());
     }
-    let described = asked(addr, "/openapi.json", OPS).await.ok();
+    assert_eq!(asked(addr, "/openapi.json", OPS).await.ok(), described);
     let mut served = BTreeSet::new();
     for (path, methods) in described["paths"].as_object().unwrap() {
         for method in methods.as_object().unwrap().keys() {

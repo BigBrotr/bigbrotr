@@ -15,5 +15,6 @@ mod access;
 mod api;
 mod http;
 mod index;
+mod openapi;
 mod problem;
 mod recorded;

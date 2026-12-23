@@ -165,6 +165,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             &metrics::reference_registry(),
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
+        Command::Schema(SchemaCmd::Openapi) => out.raw(&bigbrotr_serve::http::api().openapi()),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {

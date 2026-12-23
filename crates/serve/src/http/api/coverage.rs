@@ -5,6 +5,7 @@ use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
 use bigbrotr_query::CoverageFilter;
 
 use super::Answer;
+use super::given::{CoverageOf, Days, Ended, Paged, SessionMethod};
 use crate::http::params::{self, Params};
 use crate::http::{Caller, Document, Routes};
 
@@ -13,7 +14,11 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// How much of the past the collected relays gave, per relay and method or per month
-#[utoipa::path(get, path = "/v1/coverage")]
+#[utoipa::path(
+    get,
+    path = "/v1/coverage",
+    params(CoverageOf, SessionMethod, Ended, Days, Paged)
+)]
 async fn coverage(caller: Caller, mut p: Params) -> Answer<CoverageDoc> {
     let by = p.one("by", params::word).unwrap_or_default();
     let (since, until) = p.range(second);

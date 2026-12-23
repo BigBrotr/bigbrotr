@@ -11,11 +11,12 @@ use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
 use axum::{Extension, Router};
 use bigbrotr_core::doc::{IndexRoute, RouteAccess};
+use utoipa::openapi::RefOr;
 use utoipa::openapi::path::{HttpMethod, Paths};
-use utoipa::openapi::{InfoBuilder, OpenApi, RefOr};
 
 use super::caller::{App, ops_only};
-use super::document::Document;
+use super::document::Text;
+use super::openapi;
 use super::problem::Problem;
 
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
@@ -106,40 +107,44 @@ impl Routes {
             RouteAccess::Public => self.mounted.public(&P::path(), route),
             RouteAccess::Ops => self.mounted.ops(&P::path(), route),
         };
-        let operation = P::operation();
+        let methods = P::methods();
+        let operation = match methods.first() {
+            Some(method) => openapi::placed(P::operation(), method, &P::path(), access),
+            None => P::operation(),
+        };
         // the description of the answer is the name of its document, from the type that the handler returns
         let document = match operation.responses.responses.get("200") {
             Some(RefOr::T(answer)) => answer.description.clone(),
             _ => String::new(),
         };
-        self.listed.extend(P::methods().iter().map(|m| IndexRoute {
+        self.listed.extend(methods.iter().map(|m| IndexRoute {
             method: name(m).to_owned(),
             path: P::path(),
             document: document.clone(),
             access,
         }));
-        self.paths
-            .add_path_operation(P::path(), P::methods(), operation);
+        self.paths.add_path_operation(P::path(), methods, operation);
         self
+    }
+
+    /// What `/openapi.json` serves.
+    pub fn openapi(self) -> String {
+        openapi::text(self.paths)
     }
 
     /// The router of the routes, and `/openapi.json` with what they say of themselves.
     pub(super) fn into_router(mut self) -> Router<Arc<App>> {
         self.listed.sort_by(|a, b| a.path.cmp(&b.path));
-        let info = InfoBuilder::new()
-            .title("BigBrotr")
-            .version(env!("CARGO_PKG_VERSION"))
-            .build();
-        let document = OpenApi::new(info, self.paths);
+        let text: Arc<str> = openapi::text(self.paths).into();
         self.mounted
-            .public("/openapi.json", get(|| async move { Document(document) }))
+            .public("/openapi.json", get(|| async move { Text(text) }))
             .into_router()
             .layer(Extension(Listed(self.listed.into())))
     }
 }
 
 /// The name of `method` on the wire.
-fn name(method: &HttpMethod) -> &'static str {
+pub(super) fn name(method: &HttpMethod) -> &'static str {
     match method {
         HttpMethod::Get => "GET",
         HttpMethod::Put => "PUT",

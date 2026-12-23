@@ -143,7 +143,7 @@ fn blocks(written: &Written, reader: Reader) -> Html {
 /// Every page there is, with its texts of strangers: the answers of a serve to each address. #812, #810 and #815 add
 /// the event, author and relay pages.
 async fn pages(written: &Written) -> Vec<(String, Answer)> {
-    let mut pages = web::pages();
+    let mut pages = web::with_api(web::pages());
     for (path, reader) in [
         ("/probe/stranger", Reader::Stranger),
         ("/probe/visitor", Reader::Visitor),
@@ -192,6 +192,8 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/static/{encoded}/bigbrotr.css"),
         "/static/%FF/bigbrotr.css".to_owned(),
         format!("/{}", "a".repeat(9000)),
+        "/docs".to_owned(),
+        "/docs/problems".to_owned(),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),
         "/probe/problem/store".to_owned(),

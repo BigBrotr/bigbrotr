@@ -4,6 +4,7 @@
 mod authors;
 mod coverage;
 mod events;
+mod given;
 mod index;
 mod installation;
 mod relays;

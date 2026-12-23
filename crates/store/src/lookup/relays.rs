@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::addresses::{self, Newest};
@@ -26,7 +27,7 @@ use crate::count;
 use crate::pg::rows::relay_status::Socket;
 
 /// The order of a list; ties go by URL (`RelayPlace`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
     /// Highest first, relays with none last.
@@ -41,7 +42,7 @@ pub enum Sort {
 }
 
 /// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Requires {
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).

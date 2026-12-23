@@ -294,6 +294,8 @@ pub(crate) enum SchemaCmd {
     Metrics,
     /// Print the reference of the bb.* views from their comments, as Markdown: the text of SCHEMA.md
     Docs,
+    /// Print the OpenAPI 3.1 document of the HTTP API: what serve gives at /openapi.json
+    Openapi,
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.

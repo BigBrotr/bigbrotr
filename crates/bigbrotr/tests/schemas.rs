@@ -149,3 +149,73 @@ mod schema {
         }
     }
 }
+
+/// Every reference of `schema` to a type beside a document, collected into `named`, and as `schema json` writes it.
+fn as_printed(schema: &mut Value, named: &mut Vec<String>) {
+    match schema {
+        Value::Object(object) => {
+            for (key, value) in object {
+                match value
+                    .as_str()
+                    .and_then(|at| at.strip_prefix("#/components/schemas/"))
+                {
+                    Some(name) if key == "$ref" => {
+                        named.push(name.to_owned());
+                        *value = format!("#/$defs/{name}").into();
+                    }
+                    _ => as_printed(value, named),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| as_printed(v, named)),
+        _ => {}
+    }
+}
+
+/// Property: the schema of each document of the HTTP API is one thing on both surfaces: the component of the name in
+/// `schema openapi`, with the types that it refers to put back beside it, is what `schema json` of that name prints, and
+/// each answer of a route names such a component. Source of truth: the two commands, each against the other
+/// (docs/spec/api.md#openapi, docs/spec/cli.md#json-contract).
+#[test]
+fn openapi_schemas_equal_cli() {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["schema", "openapi"])
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let openapi: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let components = openapi["components"]["schemas"].as_object().unwrap();
+    // A type of a document is in capitals, a document is not.
+    let is_document = |name: &&String| name.starts_with(|c: char| c.is_ascii_lowercase());
+    let documents: Vec<&String> = components.keys().filter(is_document).collect();
+    for methods in openapi["paths"].as_object().unwrap().values() {
+        for operation in methods.as_object().unwrap().values() {
+            let answer = &operation["responses"]["200"]["content"]["application/json"]["schema"];
+            let name = answer["$ref"].as_str().unwrap();
+            let name = name.strip_prefix("#/components/schemas/").unwrap();
+            assert!(documents.iter().any(|d| *d == name), "{name}");
+        }
+    }
+    for name in documents {
+        let mut component = components[name].clone();
+        let mut named = Vec::new();
+        as_printed(&mut component, &mut named);
+        let mut beside = serde_json::Map::new();
+        while let Some(name) = named.pop() {
+            if !beside.contains_key(&name) {
+                let mut shared = components[&name].clone();
+                as_printed(&mut shared, &mut named);
+                beside.insert(name, shared);
+            }
+        }
+        let mut printed = printed(&format!("{name}-1"));
+        let printed = printed.as_object_mut().unwrap();
+        assert_eq!(printed["$id"], format!("bigbrotr.{name}/1"));
+        printed.remove("$id");
+        printed.remove("$schema");
+        let types = printed.remove("$defs").unwrap_or_default();
+        assert_eq!(component, Value::Object(printed.clone()), "{name}");
+        assert_eq!(Value::Object(beside), types, "{name}");
+    }
+}

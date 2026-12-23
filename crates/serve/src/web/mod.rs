@@ -13,6 +13,7 @@ pub mod fmt;
 mod html;
 mod login;
 mod page;
+mod reference;
 pub mod state;
 
 use axum::Extension;
@@ -27,10 +28,21 @@ pub use page::{Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
-    Pages::default()
-        .public("/static/{build}/{*file}", get(assets::file))
+    base()
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
+}
+
+/// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.
+pub fn base() -> Pages {
+    Pages::default()
+        .public("/static/{build}/{*file}", get(assets::file))
+        .public("/docs/problems", get(reference::problems))
+}
+
+/// `pages` and the reference of the API, for a serve that has it.
+pub fn with_api(pages: Pages) -> Pages {
+    pages.public("/docs", get(reference::docs))
 }
 
 /// Whether everybody gets the raw `path`, also in `private` mode without a token (docs/spec/api.md#access): the login,

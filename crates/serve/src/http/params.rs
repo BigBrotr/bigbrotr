@@ -48,8 +48,12 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
         };
         let now_ms = unix_ms(SystemTime::now());
         let filter = if parts.method == Method::POST {
-            if let Some((name, _)) = pairs.first() {
-                return Err(refused(name, "a field of the body, not a parameter").into());
+            if !pairs.is_empty() {
+                let reason = "a field of the body, not a parameter";
+                let errors = pairs.iter();
+                let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
+                let errors = errors.collect();
+                return Err(ReadError::InvalidFilter { errors }.into());
             }
             // The front has read it, so it is in memory and under its limit.
             let body = to_bytes(body, MAX_BODY).await;
@@ -58,6 +62,31 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
             Filter::of_parameters(&pairs, now_ms)?
         };
         Ok(Asked { filter, cursor })
+    }
+}
+
+/// The filter of a count, which has no order and no page (docs/spec/api.md#query-encoding).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counted(pub Filter);
+
+/// What only a list takes. A count that left out the bounds of the arrival in silence would be of other events.
+const OF_A_LIST: [&str; 4] = ["sort", "arrived_since", "arrived_until", "cursor"];
+
+impl<S: Sync> FromRequestParts<S> for Counted {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Counted, Problem> {
+        let pairs = pairs(parts.uri.query().unwrap_or_default())?;
+        let names = pairs.iter().map(|(name, _)| name);
+        let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
+        let errors: Vec<ProblemField> = of_a_list
+            .map(|name| ProblemField::new(name, "not a parameter of a count".to_owned()))
+            .collect();
+        if !errors.is_empty() {
+            return Err(ReadError::InvalidFilter { errors }.into());
+        }
+        let now_ms = unix_ms(SystemTime::now());
+        Ok(Counted(Filter::of_parameters(&pairs, now_ms)?))
     }
 }
 

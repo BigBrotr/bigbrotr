@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use http::{App, Pages};
+use http::App;
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -27,13 +27,14 @@ pub enum ServeCmd {
 /// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others.
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
     let on = |surface| surfaces.contains(&surface);
-    http::router(
-        app,
-        on(Surface::Api).then(http::api),
-        if on(Surface::Web) {
-            web::pages()
-        } else {
-            Pages::default()
-        },
-    )
+    let pages = if on(Surface::Web) {
+        web::pages()
+    } else {
+        web::base()
+    };
+    if on(Surface::Api) {
+        http::router(app, Some(http::api()), web::with_api(pages))
+    } else {
+        http::router(app, None, pages)
+    }
 }

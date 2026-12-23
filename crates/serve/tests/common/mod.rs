@@ -1,8 +1,11 @@
 //! A serve on a free port of 127.0.0.1 over a `TempDb`, and an HTTP client that sends the bytes it is given: a client
 //! library would repair the requests these tests are about.
 
+#[path = "../../../bigbrotr/tests/common/schema.rs"]
+pub(crate) mod schema;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
@@ -226,8 +229,19 @@ impl Answer {
         std::str::from_utf8(&self.body).unwrap()
     }
 
+    /// The JSON of the body. A problem is one that `/openapi.json` describes.
     pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.text()))
+        static OPENAPI: LazyLock<serde_json::Value> =
+            LazyLock::new(|| serde_json::from_str(&http::api().openapi()).unwrap());
+        let body =
+            serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.text()));
+        if self.header("content-type") == Some("application/problem+json") {
+            let problem = &OPENAPI["components"]["schemas"]["problem"];
+            let mut errors = Vec::new();
+            schema::validate(&OPENAPI, problem, &body, "problem", &mut errors);
+            assert!(errors.is_empty(), "{errors:?}: {body}");
+        }
+        body
     }
 
     /// The document of an answer that has to be `200`.

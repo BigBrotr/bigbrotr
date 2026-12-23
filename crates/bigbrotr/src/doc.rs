@@ -121,11 +121,7 @@ pub(crate) fn documents() -> Vec<Document> {
             major: 1,
             schema: || schemars::schema_for!(crate::status::relays::RelaysDoc),
         },
-        Document {
-            name: "config",
-            major: 1,
-            schema: || schemars::schema_for!(bigbrotr_query::config::ConfigDoc),
-        },
+        bigbrotr_query::config::DOCUMENT,
         Document {
             name: "status.backup",
             major: 1,
