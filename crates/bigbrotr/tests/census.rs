@@ -1376,12 +1376,12 @@ mod pace {
     }
 }
 
-// Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its own,
-// opens them, and gets their documents, at least 200 ms apart and all within 121 s (603 gaps of 200 ms are 120.6 s, and
-// a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its `nip11` row:
-// the 200 parallel checks of the round never start in one second. Source of truth:
-// docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel
-// checks), and the instants of the upgrades that the replay relays counted, on the test clock.
+// Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its
+// own, opens them, and gets their documents, at least 200 ms apart and all within 121.2 s (603 gaps of 200 ms are 120.6
+// s, and a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its
+// `nip11` row: the 200 parallel checks of the round never start in one second. Source of truth:
+// docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel checks),
+// and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]
 async fn round_paced() {
     let db = TempDb::new().await;

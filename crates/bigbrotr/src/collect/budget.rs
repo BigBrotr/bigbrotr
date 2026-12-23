@@ -26,7 +26,8 @@ const READ_EVERY: Duration = Duration::from_secs(10);
 /// The connections of the census to one relay in an hour, two checks and one NIP-11 `GET`
 /// (docs/spec/collect.md#limits): collect leaves them free, also before the census opens them.
 const CENSUS_PER_RELAY: usize = 3;
-/// What the census opens to one relay between two reads, at most: the `GET` of a check comes 20 s after its open.
+/// What the census opens to one relay between two reads, at most: the `GET` of a check comes 20 s after its open, and
+/// each redirect of it 20 s after the connection before.
 const CENSUS_PER_RELAY_READ: usize = 1;
 /// What the census opens to one host between two reads, at most: it starts one connection a second to a host
 /// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its
