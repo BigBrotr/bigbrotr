@@ -75,27 +75,31 @@ impl Store {
     /// What the last start or reload of collect up to the end of the insert day `cut` asked for. `None`: there was
     /// none, or `policy` does not read its levels.
     pub async fn asked_at(&self, cut: u16) -> Result<Option<Asked>, Error> {
-        let row: Option<(u64, String)> = self
-            .clickhouse()
-            .query(
-                "SELECT since, levels FROM config_log WHERE at < toDateTime64(toDate(?) + 1, 3, 'UTC') \
-                 ORDER BY at DESC LIMIT 1",
-            )
-            .bind(cut)
-            .fetch_optional()
-            .await
-            .map_err(ch_error("read the config_log row at a cut"))?;
-        Ok(row.and_then(|(since, levels)| {
-            Some(Asked {
-                since,
-                skipped: Kinds::history(&policy(&levels)?)
-                    .skipped()
-                    .into_iter()
-                    .map(RangeInclusive::into_inner)
-                    .collect(),
-            })
-        }))
+        asked_at(self.clickhouse(), cut).await
     }
+}
+
+/// `Store::asked_at` through `ch`, a client of the store that can carry the limits of a request.
+pub(crate) async fn asked_at(ch: &clickhouse::Client, cut: u16) -> Result<Option<Asked>, Error> {
+    let row: Option<(u64, String)> = ch
+        .query(
+            "SELECT since, levels FROM config_log WHERE at < toDateTime64(toDate(?) + 1, 3, 'UTC') \
+             ORDER BY at DESC LIMIT 1",
+        )
+        .bind(cut)
+        .fetch_optional()
+        .await
+        .map_err(ch_error("read the config_log row at a cut"))?;
+    Ok(row.and_then(|(since, levels)| {
+        Some(Asked {
+            since,
+            skipped: Kinds::history(&policy(&levels)?)
+                .skipped()
+                .into_iter()
+                .map(RangeInclusive::into_inner)
+                .collect(),
+        })
+    }))
 }
 
 /// The level of each kind by `levels` of a `config_log` row (docs/spec/data.md#small-record). `None` for a text that

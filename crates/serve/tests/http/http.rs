@@ -87,7 +87,9 @@ async fn event(
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
     let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
     Ok(Document(
-        app.query.event(&Input::Hex(id), Budget::OPERATOR).await?,
+        app.query
+            .event(&Input::Hex(id), None, Budget::OPERATOR)
+            .await?,
     ))
 }
 

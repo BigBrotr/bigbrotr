@@ -1153,24 +1153,10 @@ impl<'q> Reads<'q> {
         f: &Filter,
         step: &str,
     ) -> Result<Vec<T>, ReadError> {
-        // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
-        let seconds = self.remaining(f)?.as_secs_f64().ceil().max(1.0);
-        let mut query = self
-            .q
-            .reader
-            .query(&self.q.target.statement(sql))
-            .with_setting("max_execution_time", format!("{seconds}"))
-            .with_setting("timeout_overflow_mode", "throw")
-            .with_setting(
-                "log_comment",
-                format!("query {} {step}", self.plan.as_str()),
-            );
-        if step == READ {
-            // An estimate reads no row; with this limit the engine would refuse to plan a range over it.
-            query = query
-                .with_setting("max_rows_to_read", self.budget.max_rows_to_read.to_string())
-                .with_setting("read_overflow_mode", "throw");
-        }
+        // With a row limit the engine would refuse to plan an estimate of a range over it.
+        let rows = (step == READ).then_some(self.budget.max_rows_to_read);
+        let log = format!("query {} {step}", self.plan.as_str());
+        let mut query = self.q.statement(sql, self.remaining(f)?, rows, log);
         let uses = |name: &str| sql.contains(&format!("{{{name}:"));
         if uses("ids") {
             let ids: Vec<String> = f.ids.iter().map(|i| hex::encode(i.0)).collect();
