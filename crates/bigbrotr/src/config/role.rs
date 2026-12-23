@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::backup::target::Address;
 use sha2::{Digest, Sha256};
 
@@ -68,7 +69,7 @@ pub(crate) fn start(
 pub(crate) fn refused(path: &Path, errors: &[Finding]) -> Failure {
     let messages: Vec<&str> = errors.iter().map(|f| f.message.as_str()).collect();
     let fix = if no_file(errors) {
-        "bigbrotr config env && docker compose up -d"
+        APPLY
     } else {
         "bigbrotr config check"
     };

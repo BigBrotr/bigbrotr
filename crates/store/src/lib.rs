@@ -125,7 +125,7 @@ pub enum Error {
     /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
     BackupNotFound { detail: String, fix: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
-    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
+    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on, one step a line.
     PruneRefused { reason: String, fix: String },
     /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
     PruneRunning { detail: String },

@@ -1,6 +1,8 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): how far history is, each input of
 //! the history credit against its threshold, and what holds the credit.
 
+use bigbrotr_store::ops::APPLY;
+
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::mark::Mark;
@@ -249,7 +251,7 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
         say(
             &traffic(&t, doc.as_of_ms),
             &["A higher transfer_per_month in bigbrotr.toml gives more:".to_owned()],
-            &to("bigbrotr config env && docker compose up -d"),
+            &to(APPLY),
         );
     }
     if credit_held {

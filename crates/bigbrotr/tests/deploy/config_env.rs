@@ -695,6 +695,72 @@ fn config_env_refuses_before_it_writes() {
     assert_eq!(install.tree(), before);
 }
 
+// Property: after a run, a target that a rule refuses, whatever it holds in the place of a credential, ends config check
+// and config env with exit 2; neither prints a part of the line, and no file changes. Sources of truth: the parts of the
+// line; docs/spec/deploy.md#backup (the forms of a target), docs/spec/config.md#reload.
+#[test]
+fn refused_target_writes_nothing() {
+    let install = Install::new();
+    install.config_env();
+    for (line, parts) in [
+        (
+            "s3://bucket7/dir7?endpoint=http://user7:hunter2@host7:9000",
+            &["bucket7", "dir7", "user7", "hunter2", "host7"][..],
+        ),
+        (
+            "s3://bucket7/dir7?secret7=hunter2",
+            &["bucket7", "dir7", "secret7", "hunter2"],
+        ),
+        (
+            "s3://user7:hunter2@bucket7",
+            &["user7", "hunter2", "bucket7"],
+        ),
+        ("ftp7://host7/hunter2", &["ftp7", "host7", "hunter2"]),
+    ] {
+        install.set_env(&format!("BIGBROTR_BACKUP_URL={line}\n"));
+        let before = install.tree();
+        for args in [
+            &["config", "env"][..],
+            &["config", "env", "--json"],
+            &["config", "check"],
+            &["config", "check", "--json"],
+        ] {
+            let (code, text) = install.run(args);
+            assert_eq!(code, 2, "{line}: {args:?}: {text}");
+            assert!(text.contains("BIGBROTR_BACKUP_URL"), "{line}: {text}");
+            for part in parts {
+                assert!(!text.contains(part), "{line}: {args:?}: {text}");
+            }
+        }
+        assert_eq!(install.tree(), before, "{line}");
+    }
+}
+
+// Property: the two files that a backup copies are `bigbrotr.toml` byte for byte, its comments too, and the lines of the
+// operator without the block of config env, also with a run after the block is there, each with mode 0600; a file with
+// only comments added is copied too. Sources of truth: the bytes that the test wrote,
+// docs/spec/deploy.md#install-files.
+#[test]
+fn config_env_writes_the_copy() {
+    let install = Install::new();
+    let own = install.facts("BIGBROTR_INSTANCE='the attic' # upstairs\r\n# no more");
+    install.write(".env", &own);
+    let toml = install.read("bigbrotr.toml");
+    for text in [toml.clone(), format!("# mine: é\r\n{toml}\n\n# the end")] {
+        install.write("bigbrotr.toml", &text);
+        install.config_env();
+        assert_eq!(install.read("deploy/config/bigbrotr.toml"), text);
+        let env = install.read("deploy/config/env");
+        assert!(!env.contains("bigbrotr config env"), "{env}");
+        assert_eq!(env.trim_end(), own);
+        let tree = install.tree();
+        for file in ["deploy/config/bigbrotr.toml", "deploy/config/env"] {
+            assert_eq!(tree[Path::new(file)].0, 0o600, "{file}");
+        }
+    }
+    assert!(install.read(".env").contains("# >>> bigbrotr config env"));
+}
+
 // Property: the command that a `.env` without one of the three facts of the machine gets adds each fact that is not
 // there and no other, on a line of its own also when the last line of the file has no end: the folder of the operator
 // stays the data folder, and the next run ends well. Sources of truth: the command, run by a shell, and the bytes of
@@ -977,6 +1043,14 @@ fn stale_after_each_input() {
             "an edited generated file",
             |i| i.write("deploy/clickhouse/config.d/logs.xml", "<clickhouse/>\n"),
             "deploy/clickhouse/config.d/logs.xml is not the generated file",
+        ),
+        (
+            "an edited file of a service",
+            |i| {
+                let file = fs::read_dir(i.path("deploy/roles")).unwrap().next();
+                fs::write(file.unwrap().unwrap().path(), "").unwrap();
+            },
+            "deploy/roles/",
         ),
         (
             "an edited copy of a backup",

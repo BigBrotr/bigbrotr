@@ -44,10 +44,12 @@ pub const REBUILT: [Locator; 5] = [
     Locator::ByArrival,
 ];
 
+/// The one way to apply a change of `bigbrotr.toml`, of `.env` or of the secret files (docs/spec/config.md#reload).
+pub const APPLY: &str = "bigbrotr config env && docker compose up -d";
+
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
 /// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
-/// its `memory`. One value, so `backup run` copies the file whose `disk_free_min` it runs with: the `BIGBROTR_CONFIG`
-/// of the process names another file when `-c` is given.
+/// its `memory`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub disk_free_min: DiskFreeMin,

@@ -936,6 +936,8 @@ Release: v0.5 (Tor), later row (I2P, Lokinet).
 
 BigBrotr does not ship or download geolocation databases. The `geo` and `net` checks run only when the user gives files in MaxMind DB format (`.mmdb`, used by several providers).
 
+Put the files into a folder of their own, for example `geo/` of the install folder with `geo_database = "geo/country.mmdb"`: a path that does not start with `/` is one of the install folder. `config env` mounts that folder, not the file, read-only at the same path into the census, so the census reads a file that you replace, and no container is made again. It refuses (exit 2) a folder that holds other files of a service: the install folder itself, `secrets/`, `deploy/`, the data of the engines, a folder that the image or Compose uses, and a path with `..`. Test: `deploy::config_env_refuses_before_it_writes`.
+
 ```toml
 [census]
 geo_database = "/var/lib/bigbrotr/geo/country.mmdb"   # geo check; empty = skipped

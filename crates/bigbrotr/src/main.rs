@@ -47,7 +47,7 @@ use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
+use bigbrotr_store::ops::{APPLY, Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -728,7 +728,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
                 vec![
                     "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)"
                         .into(),
-                    "bigbrotr config env".into(),
+                    APPLY.into(),
                 ],
             );
         }
@@ -804,7 +804,8 @@ fn store_problem(e: &Error) -> ProblemDoc {
             fix.as_str(),
         ),
     };
-    ProblemDoc::new(kind, title, e.to_string(), vec![fix.into()])
+    let fix = fix.lines().map(str::to_owned).collect();
+    ProblemDoc::new(kind, title, e.to_string(), fix)
 }
 
 /// The grant that ClickHouse names in an `ACCESS_DENIED` (497) text: "it's necessary to have the grant <grant>.".
