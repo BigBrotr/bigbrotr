@@ -1,0 +1,7 @@
+<clickhouse>
+  <!-- The mount of config.d hides the file of the image that opens the server to the other containers. -->
+  <listen_host>::</listen_host>
+  <listen_host>0.0.0.0</listen_host>
+  <!-- A host with no IPv6 has no address ::. -->
+  <listen_try>1</listen_try>
+</clickhouse>

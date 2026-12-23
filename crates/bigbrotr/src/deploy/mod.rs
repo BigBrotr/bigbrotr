@@ -1,19 +1,195 @@
 //! Lane deploy inside the binary: `config env` and `completions` (docs/spec/cli.md#short-commands,
-//! docs/spec/deploy.md#compose). The work of both is #559; this file is their entry point.
+//! docs/spec/deploy.md#compose).
 
-use crate::cli::{Failure, Shell};
+mod dotenv;
+pub(crate) mod env;
 
-/// `bigbrotr config env`: write `deploy/` and the marked block of `.env` from `bigbrotr.toml`.
-pub(crate) fn config_env() -> Result<u8, Failure> {
-    Err(Failure::unbuilt("config env"))
+use std::fmt::Write as _;
+use std::path::Path;
+
+use clap::CommandFactory;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::cli::{Cli, Failure, Global, Out, Shell, Style};
+use crate::config::{Checked, Finding};
+
+/// The command that starts what `config env` wrote.
+const START: &str = "docker compose up -d";
+
+/// `bigbrotr.config.env/1`: what one `config env` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct ConfigEnvDoc {
+    format: ConfigEnvFormat,
+    ok: bool,
+    /// The files that it wrote, in the order of the writes. A file that already has its bytes is not written.
+    files: Vec<String>,
+    /// The bind folders that it made, owned by `BIGBROTR_UID`.
+    folders: Vec<String>,
+    /// The bind folders outside the install folder that are not mounted where the command ran: neither made nor
+    /// checked. The first command of `then` makes them.
+    not_mounted: Vec<String>,
+    /// The commands to run now, in their order.
+    then: Vec<String>,
 }
 
-/// `bigbrotr completions <shell>`: the completion script on stdout.
-pub(crate) fn completions(shell: Shell) -> Result<u8, Failure> {
-    let name = match shell {
-        Shell::Bash => "bash",
-        Shell::Zsh => "zsh",
-        Shell::Fish => "fish",
+#[derive(Debug, Serialize, JsonSchema)]
+enum ConfigEnvFormat {
+    #[serde(rename = "bigbrotr.config.env/1")]
+    V1,
+}
+
+fn checked(file: &Path) -> Checked {
+    let seeds = crate::config::seeds::Seeds::load();
+    crate::config::check(file, crate::date::Date::today(), seeds)
+}
+
+/// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
+pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
+    let written = env::write(|| {
+        let file = &global.config;
+        let checked = checked(file);
+        match (checked.hash, checked.valid) {
+            (Some(hash), Some((_, derived))) => Ok((hash, derived.memory)),
+            _ => Err(Failure::config(
+                format!("{} has an error", file.display()),
+                format!(
+                    "{}; nothing was written",
+                    checked.errors.first().map_or("", |f| f.message.as_str())
+                ),
+                vec![format!(
+                    "bigbrotr config check -c {}",
+                    bigbrotr_core::shell_word(&file.display().to_string())
+                )],
+            )),
+        }
+    })?;
+    let doc = ConfigEnvDoc {
+        format: ConfigEnvFormat::V1,
+        ok: true,
+        files: written.files,
+        folders: written.folders,
+        not_mounted: written.unseen,
+        then: written.make.into_iter().chain([START.into()]).collect(),
     };
-    Err(Failure::unbuilt(&format!("completions {name}")))
+    Ok(out.document(&doc, |style| text(&doc, style)))
+}
+
+fn text(doc: &ConfigEnvDoc, style: &Style) -> String {
+    let mut s = String::new();
+    let sep = if style.tty { ' ' } else { '\t' };
+    let done = [("made", &doc.folders), ("wrote", &doc.files)];
+    for (did, names) in done {
+        for name in names {
+            let _ = writeln!(s, "{}{sep}{did}{sep}{name}", style.ok());
+        }
+    }
+    if doc.files.is_empty() && doc.folders.is_empty() {
+        let _ = writeln!(s, "{}{sep}every generated file is current", style.ok());
+    }
+    for name in &doc.not_mounted {
+        let _ = writeln!(
+            s,
+            "{}{sep}{name} is not mounted here, so it was neither made nor checked",
+            style.attention()
+        );
+    }
+    if !style.quiet {
+        for command in &doc.then {
+            let _ = writeln!(s, "then: {command}");
+        }
+    }
+    s
+}
+
+/// The install folder in `config check`: what `config env` made of the checked file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct FilesPlan {
+    /// `deploy/`, the marked block of `.env` and the bind folders are as `config env` makes them now.
+    pub(crate) generated_current: bool,
+    /// `BIGBROTR_DATA` as `.env` names it.
+    pub(crate) data: String,
+    /// `BIGBROTR_UID`.
+    pub(crate) uid: u32,
+    /// The bytes that can still be written in the data folder; `null` when it is not mounted here.
+    pub(crate) free_bytes: Option<u64>,
+    /// The bind folders that are not mounted here, so their owner was not checked.
+    pub(crate) not_mounted: Vec<String>,
+}
+
+/// The rules of the findings of an install folder: they are no errors of the file.
+pub(crate) const RULES: [&str; 3] = ["install-folder", "bind-folder", "generated-files"];
+
+/// Compares the working folder with what `config env` makes of the checked file, and adds what differs to its findings
+/// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder.
+pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
+    let (_, derived) = checked.valid.as_ref()?;
+    let installed = env::installed(checked.hash.as_deref()?, derived.memory)?;
+    let finding = |rule: &str, message: String| Finding {
+        key: String::new(),
+        line: None,
+        column: None,
+        rule: rule.into(),
+        message,
+    };
+    let [install, bind, generated] = RULES;
+    let found = match installed {
+        Ok(found) => found,
+        Err(refusal) => {
+            let message = format!("{}: {}", refusal.what, refusal.fix.join("; "));
+            checked.errors.push(finding(install, message));
+            return None;
+        }
+    };
+    checked.errors.extend(found.foreign.iter().map(|folder| {
+        let refusal = found.owned_by(folder);
+        finding(
+            bind,
+            format!("{}: {}", refusal.what, refusal.fix.join("; ")),
+        )
+    }));
+    if !found.stale.is_empty() {
+        let message = format!(
+            "generated files stale: {}; bigbrotr config env && {START}",
+            found.stale.join(", ")
+        );
+        checked.warnings.push(finding(generated, message));
+    }
+    Some(FilesPlan {
+        generated_current: found.stale.is_empty(),
+        data: found.data,
+        uid: found.uid,
+        free_bytes: found.free,
+        not_mounted: found.unseen,
+    })
+}
+
+/// What `doctor` refuses before it reads the engines (docs/spec/deploy.md#data-folder): a bind folder of another uid,
+/// in which a service cannot write. `file`: the one of `-c`.
+pub(crate) fn foreign_folder(file: &Path) -> Option<Failure> {
+    let checked = checked(file);
+    let (_, derived) = checked.valid.as_ref()?;
+    let found = env::installed(checked.hash.as_deref()?, derived.memory)?.ok()?;
+    let refusal = found.owned_by(found.foreign.first()?);
+    Some(Failure::config(
+        refusal.what,
+        "a service of this installation cannot write in it; doctor read no engine".into(),
+        refusal.fix,
+    ))
+}
+
+/// `bigbrotr completions <shell>`: the completion script on stdout, from the command tree of this binary.
+pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
+    use clap_complete::Shell as Of;
+    let shell = match shell {
+        Shell::Bash => Of::Bash,
+        Shell::Zsh => Of::Zsh,
+        Shell::Fish => Of::Fish,
+    };
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "bigbrotr", &mut script);
+    let script = String::from_utf8(script).map_err(|e| {
+        Failure::internal("the completion script is not text".into(), e.to_string())
+    })?;
+    Ok(out.raw(&script))
 }

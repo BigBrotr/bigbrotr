@@ -6,10 +6,6 @@ use super::{RULES, anchor};
 
 /// One alerting rule per rule of `RULES`, in its order. Each text is a JSON string, which YAML reads as a quoted
 /// scalar, so no character of a `fix` can break the file.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "config env writes the file with #559")
-)]
 pub(crate) fn rules_file() -> String {
     let quoted = |s: &str| serde_json::Value::from(s).to_string();
     let mut s = String::from(concat!(
