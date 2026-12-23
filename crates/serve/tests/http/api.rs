@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState, RelaysBy};
+use bigbrotr_core::doc::{CheckType, CountBy, GroupBy, PresenceWord, RelayState, RelaysBy};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -18,7 +18,9 @@ use bigbrotr_query::{
     Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 use serde_json::json;
@@ -28,7 +30,7 @@ use tokio::task::JoinSet;
 use crate::common::{
     ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start,
 };
-use crate::recorded::{AUTHOR, id, world};
+use crate::recorded::{AUTHOR, D, id, world};
 
 fn relay(n: u32) -> RelayUrl {
     canonical(&format!("wss://r{n}.example")).unwrap()
@@ -151,6 +153,14 @@ async fn data_routes_equal_query() {
         "/v1/events/count?%23t=a,b&kinds=1",
         doc,
         "\"count\":39",
+    )
+    .await;
+    let doc = q.count(&filter, Some(GroupBy::Kind), ANSWER).await;
+    same(
+        addr,
+        "/v1/events/count?%23t=a,b&kinds=1&by=kind",
+        doc,
+        "\"items\":[{\"kind\":1,\"count\":39}]",
     )
     .await;
 
@@ -404,6 +414,10 @@ async fn refused_by_name() {
             json!(["sort", "arrived_since"]),
         ),
         (
+            "/v1/events/count?by=marker&cursor=e30".to_owned(),
+            json!(["by", "cursor"]),
+        ),
+        (
             "/v1/relays?limit=501&sort=marker&scope=all&nip=%2B1&foo=1".to_owned(),
             json!(["scope", "nip", "sort", "limit", "foo"]),
         ),
@@ -480,6 +494,45 @@ async fn refused_by_name() {
             .map(|e| e["reason"].to_string())
             .collect();
         assert!(!reasons.contains("marker"), "{target}: {reasons}");
+    }
+}
+
+// Property (`http::index_incomplete`): while an insert day of the id index waits for its rebuild, an event that the index
+// does not hold is `503 index-incomplete` with the seconds of `Retry-After`, never a 404, and one that it holds is
+// there; after the rebuild it is `404 not-found` of an event. A path that is no route is `404` of a route at any time.
+// Source of truth: docs/spec/api.md#errors; the mark of the day is the row that a lost write leaves.
+#[tokio::test]
+async fn index_incomplete() {
+    let db = world().await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let (stored, unknown) = (
+        format!("/v1/events/{}", id(1)),
+        format!("/v1/events/{}", "f".repeat(64)),
+    );
+    marked_day::mark(db.postgres(), Locator::IdIndex, D.into(), SystemTime::now())
+        .await
+        .unwrap();
+    for is_marked in [true, false] {
+        assert_eq!(answer(addr, &stored).await.status, 200);
+        let nowhere = answer(addr, "/v1/marker").await;
+        let doc = nowhere.json();
+        assert_eq!((nowhere.status, &doc["what"]), (404, &json!("route")));
+        assert_eq!(doc["type"], "/docs/problems#not-found");
+
+        let missed = answer(addr, &unknown).await;
+        let doc = missed.json();
+        if is_marked {
+            assert_eq!(missed.status, 503, "{}", missed.text());
+            assert_eq!(doc["type"], "/docs/problems#index-incomplete");
+            let wait = doc["retry_after_s"].as_u64().unwrap();
+            assert_eq!(missed.header("retry-after"), Some(&*wait.to_string()));
+            repair::rebuild_marked_with(db.store(), None, Hooks::default())
+                .await
+                .unwrap();
+        } else {
+            assert_eq!((missed.status, &doc["what"]), (404, &json!("event")));
+            assert_eq!(missed.header("retry-after"), None);
+        }
     }
 }
 
