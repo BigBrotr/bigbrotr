@@ -1,6 +1,8 @@
 //! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
 //! three groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
+use bigbrotr_core::doc::RoleState;
+
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
@@ -82,10 +84,11 @@ fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
     }
     let tick_age_s = doc.heartbeat_age_s.unwrap_or(0);
     if let Some((why, fix)) = reads_nothing(state, tick_age_s, doc.held_by.as_deref()) {
-        s.answer(
-            &format!("The lists are of the last tick of collect. {why}"),
-            fix.as_slice(),
-        );
+        let old = match state {
+            RoleState::Late => " The lists are of its last tick.",
+            _ => "",
+        };
+        s.answer(&format!("{why}{old}"), fix.as_slice());
         return;
     }
     let hosts = |state: PauseState| {

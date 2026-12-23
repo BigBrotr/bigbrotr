@@ -23,7 +23,7 @@ use super::{Removed, root, until};
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
 /// leave, each rounded down (docs/spec/config.md#shares).
 const LIMITS: &str = "\
-BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory (config.md#shares)
+BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory: bigbrotr config check
 BIGBROTR_MEM_POSTGRES=265575490
 BIGBROTR_MEM_COLLECT=2478704578
 BIGBROTR_MEM_CENSUS=1073741824

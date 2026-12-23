@@ -8,6 +8,8 @@ frees    about 2 MB (estimate), as maintain compacts
          3 partitions (2026-11 → 2026-12, 2027-04),
          one at a time at its daily heavy hour, above the history guard
          statistics keep these rows until the next rebuild
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 ✓ removed 41,118 rows
 later    maintain compacts 3 partitions
          progress: bigbrotr status

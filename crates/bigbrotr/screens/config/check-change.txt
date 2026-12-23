@@ -24,13 +24,13 @@ changes since the last bigbrotr config env
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
       30,122,940 events are stored above lean and stay as they are; the file
-      never deletes. To free 9.8 GB (estimate):
+      never deletes. Once it is applied, this frees 9.8 GB (estimate):
         bigbrotr prune --kinds 4,1059 --to lean
   collect.kinds."7"           full → skip                 bigbrotr.toml:23
       kind 7 is counted and dropped; sessions name it in their filter
       past absence of kind 7 stays unknown, never zero
-      214,803,117 events of it are stored and stay; the file never deletes. To
-      free 41 GB (estimate):
+      214,803,117 events of it are stored and stay; the file never deletes. Once
+      it is applied, this frees 41 GB (estimate):
         bigbrotr prune --kinds 7
 exposed
   pages, api    with a token only

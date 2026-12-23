@@ -243,17 +243,34 @@ fn no_state(s: &mut Screen<'_>, role: &str, starts: bool) {
     }
 }
 
-/// The log of a collect that is late: a start does nothing for it.
-pub(super) const LOG: &str = "docker compose logs collect --tail 50";
+/// A collect with no tick for so long can hang (docs/spec/flow.md#late-role).
+fn may_hang(tick_age_s: u64) -> bool {
+    i64::try_from(tick_age_s).map_or(true, |s| s.saturating_mul(1000) > alerts::LATE_MS)
+}
 
-/// `Collect runs, and its last tick was 47 s ago: a write takes long.`, for a collect that is late (docs/spec/flow.md#late-role).
-pub(super) fn late(state: RoleState, tick_age_s: u64, held_by: Option<&str>) -> Option<String> {
+/// Why a collect is late; `None` where that is a guess: no stage holds it, and it can hang.
+fn why_late(tick_age_s: u64, held_by: Option<&str>) -> Option<&'static str> {
+    (held_by.is_some() || !may_hang(tick_age_s)).then(|| alerts::held(held_by))
+}
+
+/// `Collect runs, and its last tick was 47 s ago: a write takes long.`, for a collect that is late
+/// (docs/spec/flow.md#late-role), and the command to go on with: its log, as a start does nothing for it, or the first
+/// screen once it can hang, which judges that and has the fix.
+pub(super) fn late(
+    state: RoleState,
+    tick_age_s: u64,
+    held_by: Option<&str>,
+) -> Option<(String, &'static str)> {
     (state == RoleState::Late).then(|| {
-        let why = alerts::held(held_by);
-        format!(
-            "Collect runs, and its last tick was {} ago: {why}.",
-            age(tick_age_s.saturating_mul(1000))
-        )
+        let why = why_late(tick_age_s, held_by).map_or(String::new(), |why| format!(": {why}"));
+        let fix = if may_hang(tick_age_s) {
+            "bigbrotr status"
+        } else {
+            "docker compose logs collect --tail 50"
+        };
+        let age = age(tick_age_s.saturating_mul(1000));
+        let says = format!("Collect runs, and its last tick was {age} ago{why}.");
+        (says, fix)
     })
 }
 
@@ -269,7 +286,7 @@ pub(super) fn reads_nothing(
     held_by: Option<&str>,
 ) -> Option<(String, Option<&'static str>)> {
     if state != RoleState::Paused {
-        return late(state, tick_age_s, held_by).map(|why| (why, Some(LOG)));
+        return late(state, tick_age_s, held_by).map(|(why, fix)| (why, Some(fix)));
     }
     Some(match held_by {
         Some(PRUNE) => (WAITS_FOR_PRUNE.to_owned(), None),
@@ -294,8 +311,9 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         None => {}
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
-            if c.state == RoleState::Late {
-                facts.insert(0, vec![alerts::held(c.held_by.as_deref()).to_owned()]);
+            let why = why_late(c.heartbeat_age_s, c.held_by.as_deref());
+            if let Some(why) = why.filter(|_| c.state == RoleState::Late) {
+                facts.insert(0, vec![why.to_owned()]);
             }
             role(s, "collect", (c.state, starts), c.heartbeat_age_s, &facts);
         }

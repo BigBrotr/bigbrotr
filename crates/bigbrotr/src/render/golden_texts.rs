@@ -297,8 +297,10 @@ fn alias() -> RelayShown {
 /// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
-    relay["live"]["socket"] = json!("revisit");
-    relay["live"]["revisit_reason"] = json!("address_cap");
+    relay["live"] = json!({
+        "socket": "revisit", "revisit_reason": "address_cap", "sockets": { "live": 0, "history": 1 },
+        "session": null, "since_ms": null
+    });
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
     });
@@ -306,7 +308,11 @@ fn limited_relay() -> RelayShown {
         "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 60
     });
-    shown(serde_json::from_value(relay).unwrap())
+    let mut doc = shown(serde_json::from_value(relay).unwrap());
+    let now = doc.now.as_mut().unwrap();
+    // It has no live subscription.
+    (now.live_rate, now.live_filter) = (Some(0.0), None);
+    doc
 }
 
 /// A relay that refused every address for 30 days.

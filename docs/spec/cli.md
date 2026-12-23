@@ -372,20 +372,20 @@ Screen: [status/status.txt](../../crates/bigbrotr/screens/status/status.txt).
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names, and while it is `unknown`, `heartbeat stopped`; a target that takes no post is a line of its own, with the HTTP status and a time: since when the alert fails (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`), and for the heartbeat, which is not retried, its last request (`✗ last heartbeat failed at 2027-05-11 09:52 UTC: HTTP 500`); no line with both targets off, which `setup` says, and none before maintain has run |
 | more | the parts that the binary has; not in the first hour, where `try` stands |
 
-A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect, a census or a maintain that has not given a first tick. A role that is `late` has `●`, the age of its last tick and its last numbers, on collect the reason too (`a write takes long` when an epoch waits, else `an engine or the disk is slow`), and no command that starts it: it runs ([flow.md#late-role](flow.md#late-role)). The answer of a part that is about collect says it too, with the command that shows its log. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
+A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect, a census or a maintain that has not given a first tick. A role that is `late` has `●`, the age of its last tick and its last numbers, on collect the reason too (`a write takes long` when an epoch waits, else `an engine or the disk is slow`), and no command that starts it: it runs ([flow.md#late-role](flow.md#late-role)). The answer of a part that is about collect says it too, with the command that shows its log; after 10 min, when collect can hang, with `bigbrotr status` in its place, whose verdict judges that, and with no reason but the epoch that waits. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
 
 Where every kind of the file is `skip`, no collect is to run ([config.md#questions](config.md#questions), from v0.5). The first screen then has no `collect` and no `history` line, no `stored` line when nothing was ever collected, and never the form of the first hour. `status collect`, `status history` and `status relays` answer that this installation only measures relays, so collect does not run and there is nothing to do; the first two print nothing else, and `status relays` names the paused hosts too, which the census does not ask either. `status disk` has the line `collect   does not run: every kind is skip`. `relay show <relay>` has the measures of the census and says `not collected`, also when an earlier collect left a row of the relay. Screens: [status/collect-monitor.txt](../../crates/bigbrotr/screens/status/collect-monitor.txt), [status/monitor.txt](../../crates/bigbrotr/screens/status/monitor.txt).
 
 <a id="first-start"></a>The first hour has its own form: the verdict says `first start`, `stored` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `stored    nothing yet`) or its first epoch is younger than 1 hour. Its words stand beside `ok` alone: an installation that collects nothing gets its `NothingLive` after 10 minutes, at the first start too.
 
-Screen: [status/first-start.txt](../../crates/bigbrotr/screens/status/first-start.txt).
+Screens: [status/first-start.txt](../../crates/bigbrotr/screens/status/first-start.txt), [status/first-minute.txt](../../crates/bigbrotr/screens/status/first-minute.txt).
 
 **Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130) or until the reader closes the pipe: on a terminal in the place of the last one; outside a terminal each read after the one before, with no control code, and with `--json` one document for each read. A read that fails prints its problem and the next one is tried; when the first one fails the command exits with its code. One idiom, so a part is found by its name:
 
 | Part | What it prints |
 |---|---|
 | `status collect` | whether collect keeps up, and what limits it or history, in one sentence; the relays, the events, the traffic of live and of history, and the memory of each service against its limit. With `-v` each stage of the flow with what is in flight, the oldest item, the rate and the use; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the lag of each step, the share of received events that the dedupe map answered, and of repeated bodies; then the name of the bottleneck ([flow.md#status](flow.md#status)) |
-| `status history` | whether history goes on, how fast and why no faster; the relays whose history is done and the open windows; the speed, the share of the credit in its cap (the bytes with `-v`); each value that limits it beside its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it. The first sentence names each limit that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)) the memory of history ([flow.md#history-memory](flow.md#history-memory)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them, with its command. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
+| `status history` | whether history goes on, how fast and why no faster; the relays whose history is done and the open windows; the speed, the share of the credit in its cap (the bytes with `-v`); each value that limits it beside its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it. The first sentence names each limit that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)), the memory of history ([flow.md#history-memory](flow.md#history-memory)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them, with its command. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
 | `status relays` | how many relays are not read live, then each of them with its reason in three groups: `daily`, beyond the live budget or the per-address cap, read by the daily `req` revisit; `waiting`, the hosts that are paused for a refusal, with the answer that refused; `down`, the relays in backoff, with the last error, the failed attempts and the next one. A relay whose host is paused stands under its host and in no other group. The status row of the relay says which of the two limits holds it out of live (`revisit_reason`, [data.md#postgresql](data.md#postgresql)). A terminal shows the first 10 of each group and the count of the rest, a pipe and `--json` every one. With an explicit `[collect] relays` list only the relays of the list. What the sockets of one relay do is in [relay show](#relay) |
 | `status census` | whether the census checks the relays, and how many are up; the census loop, the registry counts by state and health with their addresses, the vantage, and with `-v` the canary; from v0.5 the counts per network, discovery, the write probe and publication ([census.md#reading](census.md#reading)) |
 | `status disk` | whether there is room and what stops now; the free space, with the age of the reading when it is older than 3 ticks, and a collect that does not run with the command that starts it, because nothing resumes without it; the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
@@ -551,7 +551,8 @@ Type the host to confirm: spam.example.net
 $ ./bigbrotr relay block wss://spam2.example.net < /dev/null
 error: relay block changes what is collected and needs a confirmation
 nothing was changed; not on a terminal, so run:
-  bigbrotr relay block wss://spam2.example.net --confirm=spam2.example.net
+ways forward:
+    bigbrotr relay block wss://spam2.example.net --confirm=spam2.example.net
 $ echo $?
 2
 ```
@@ -564,7 +565,8 @@ Screens: [relay/alias.txt](../../crates/bigbrotr/screens/relay/alias.txt), [rela
 $ ./bigbrotr relay alias wss://nos.lol --of ws://nos.lol --confirm=wss://nos.lol
 error: in a scheme pair the target is the wss address: bigbrotr relay alias ws://nos.lol --of wss://nos.lol
 nothing was changed
-  bigbrotr relay alias ws://nos.lol --of wss://nos.lol
+ways forward:
+    bigbrotr relay alias ws://nos.lol --of wss://nos.lol
 $ echo $?
 2
 ```
@@ -1201,7 +1203,8 @@ Screens: [upgrade/upgrade.txt](../../crates/bigbrotr/screens/upgrade/upgrade.txt
 $ ./bigbrotr upgrade 1.6.0
 error: this installation runs 1.4.0 and cannot take 1.6.0
 upgrades go one release at a time, so 1.5.0 comes first; nothing was changed
-  bigbrotr upgrade 1.5.0
+ways forward:
+    bigbrotr upgrade 1.5.0
 $ echo $?
 2
 ```

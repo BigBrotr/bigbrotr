@@ -7,7 +7,7 @@ use super::super::form::{age_between, bytes, count, disk_size, minute, percent_w
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, LOG, NO_COLLECT, history_done, late, runs, start};
+use super::{LABEL, NO_COLLECT, history_done, late, runs, start};
 use crate::cli::Style;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
@@ -253,10 +253,10 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
         );
         return;
     };
-    if let Some(late) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+    if let Some((late, fix)) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
         s.answer(
             &format!("{late} The numbers below are of its last tick."),
-            &[LOG],
+            &[fix],
         );
         return;
     }

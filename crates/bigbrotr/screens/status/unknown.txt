@@ -4,13 +4,14 @@ verdict   unknown · maintain does not run
 setup     backup none · notify off · heartbeat off
           how: https://bigbrotr.com/docs/0.3/setup
 bigbrotr 0.3.0 · up 2 min · config 5e1d07c2 applied · 2027-02-02 10:14 UTC
-collect   ● running   0 of 1,812 relays answer · 1,812 connect now
-                      no relay answers for 40 s, an alert after 10 min !
-                      0.0 events/s stored
+collect   ● running   412 of 1,812 relays answer · 1,400 connect now
+                      61.2 events/s stored · live 1.4 s behind
 census    ● running   no round has ended yet
-maintain  ◌ no state  maintain has not given a first tick yet
+maintain  ○ stopped   last tick 1 min ago, its last numbers:
+                      next: compaction in 58 min
           fix: docker compose up -d maintain
-stored    nothing yet
+stored    7,204 events · 31,880 sightings · on 398 relays
+          since 2027-02-02 10:12 UTC
 history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free
 alerts    none · ended in the last 24 h: none

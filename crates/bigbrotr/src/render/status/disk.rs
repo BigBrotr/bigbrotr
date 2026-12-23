@@ -8,7 +8,7 @@ use super::super::form::{DOT, age_between, count, disk_size, percent_whole, rati
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
 use super::{
-    LABEL, LOG, NOTHING_LOST, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, start, state_mark,
+    LABEL, NOTHING_LOST, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, start, state_mark,
 };
 use crate::cli::Style;
 use crate::site::docs;
@@ -116,12 +116,12 @@ fn answer(s: &mut Screen<'_>, doc: &DiskDoc) {
         return;
     }
     let text = text.trim_end_matches(" Nothing to do.");
-    if let Some(late) = doc
+    if let Some((late, fix)) = doc
         .collect
         .as_ref()
         .and_then(|c| late(c.state, c.heartbeat_age_s, c.held_by.as_deref()))
     {
-        s.answer(&format!("{text} {late}"), &[LOG]);
+        s.answer(&format!("{text} {late}"), &[fix]);
         return;
     }
     let collect = if doc.collect.is_some() {

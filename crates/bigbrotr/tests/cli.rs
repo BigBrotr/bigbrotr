@@ -2299,7 +2299,7 @@ async fn prune_dialog_of_the_months() {
         assert_eq!(got, Some(code), "{text}");
         assert!(text.contains(says), "{text}");
         assert_eq!(
-            text.matches("plan     drop 1 month 2024-12").count(),
+            text.matches("plan     drop 1 month, 2024-12").count(),
             1,
             "{text}"
         );

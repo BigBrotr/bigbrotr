@@ -2573,7 +2573,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     assert_eq!(
         cut_warnings(&OpsReport::Doctor(Box::new(doc))),
         [format!(
-            "collect stopped in epoch {} after its bodies; its next start writes their at most 4 sightings",
+            "collect stopped in the middle of the write {}; its next start writes the at most 4 sightings that are missing",
             epoch_at(1_000)
         )]
     );

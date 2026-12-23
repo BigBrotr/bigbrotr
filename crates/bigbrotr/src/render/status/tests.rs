@@ -134,7 +134,7 @@ fn warned() -> StatusDoc {
 }
 
 /// Collect lives and gives no tick, because PostgreSQL holds a write; what it wrote before holds a value that it never
-/// writes.
+/// writes. No rule reads a value of a collect that is late, so none waits to fire.
 fn late_collect() -> StatusDoc {
     let mut doc = first_screen();
     let c = doc.roles.collect.as_mut().unwrap();
@@ -145,15 +145,11 @@ fn late_collect() -> StatusDoc {
     let value = "collect late 47 s: a write takes long";
     doc.verdict.fix = alerts::role_fix(alerts::ROLE_LATE, value);
     doc.verdict.value = Some(value.to_owned());
-    let since = doc.as_of_ms - 120_000;
-    let fires_ms = since + 300_000;
     doc.lag.live_p95_s = Some(16.8);
-    doc.pending = Some(vec![Pending {
-        name: "LiveLagHigh".to_owned(),
-        since_ms: since,
-        fires_ms,
-    }]);
-    doc.wrong_values = Some(vec!["history_done 20 of 12 relays with history".to_owned()]);
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.relays.history_done, c.history.days_left) = (c.relays.history, None);
+    let wrong = "relays.history_done 1813 is above relays.history 1812";
+    doc.wrong_values = Some(vec![wrong.to_owned()]);
     doc
 }
 
@@ -173,14 +169,21 @@ fn not_applied() -> StatusDoc {
     doc
 }
 
-/// No relay answers, and maintain was stopped: nobody looks.
+/// Maintain was stopped a minute ago: nobody looks.
 fn nobody_looks() -> StatusDoc {
     let mut doc = first_start();
-    let (state, now) = (VerdictState::Unknown, doc.as_of_ms);
-    doc.verdict.state = state;
+    doc.verdict.state = VerdictState::Unknown;
     doc.verdict.value = Some("maintain does not run".to_owned());
     doc.verdict.fix = start("maintain").to_vec();
-    doc.roles.maintain = None;
+    let m = doc.roles.maintain.as_mut().unwrap();
+    (m.state, m.heartbeat_age_s) = (RoleState::Stopped, 60);
+    doc
+}
+
+/// The first minute: no relay answers yet.
+fn no_answer_yet() -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
     let c = doc.roles.collect.as_mut().unwrap();
     (c.relays.connecting, c.relays.backoff) = (1812, 0);
     (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
@@ -495,6 +498,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/not-applied", &not_applied()),
         first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
+        first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -549,6 +553,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     }
     let mut late_disk = room(false);
     late(&mut late_disk.collect);
+    // Its governor ticks no more than it does.
+    late_disk.governor_tick_ms = late_disk.as_of_ms - 47_000;
     for (name, doc) in [
         ("status/disk", full_disk()),
         ("status/disk-late", late_disk),
@@ -561,6 +567,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     let part = "bigbrotr status relays";
     let mut late_relays = out_of_live();
     (late_relays.collect, late_relays.heartbeat_age_s) = (Some(RoleState::Late), Some(47));
+    late_relays.held_by = Some("chain".to_owned());
     for (name, doc) in [
         ("status/relays", out_of_live()),
         ("status/relays-late", late_relays),
@@ -821,6 +828,34 @@ fn largest_census() -> CensusStatusDoc {
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
+}
+
+// Property: up to 10 min a part says why a late collect gives no tick and names its log; after them it can hang, so with
+// no stage that holds it no cause is said, and the way on is the first screen, whose verdict has the restart. Source of
+// truth: docs/spec/flow.md#late-role.
+#[test]
+fn a_late_collect_can_hang() {
+    let logs = "docker compose logs collect --tail 50";
+    for (age_s, held_by, why, fix) in [
+        (
+            600,
+            None,
+            "10 min ago: an engine or the disk is slow.",
+            logs,
+        ),
+        (601, None, "10 min ago.", "bigbrotr status"),
+        (
+            601,
+            Some("chain"),
+            "10 min ago: a write takes long.",
+            "bigbrotr status",
+        ),
+    ] {
+        let (says, to) = super::late(RoleState::Late, age_s, held_by).unwrap();
+        assert_eq!(says, format!("Collect runs, and its last tick was {why}"));
+        assert_eq!(to, fix);
+    }
+    assert_eq!(super::late(RoleState::Running, 601, None), None);
 }
 
 fn largest_history() -> HistoryDoc {

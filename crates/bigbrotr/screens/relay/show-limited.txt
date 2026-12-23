@@ -12,10 +12,9 @@ limited     12 rounds in 24 h: new connections fail while the sockets of this
 pace        checked every 60 min, not 30: host relay.example.com has 40 active
             relays (host ceiling 60 new connections an hour)
 live        socket revisit (over the limit of live relays at one address)
-            sockets live 1, history 1
-            session 4,118,022 open since 2026-12-09 04:20:00 UTC
-            412 events/s now · 3.40 GB of history today
-            asks the known kinds
+            sockets live 0, history 1
+            no live session
+            0 events/s now · 3.40 GB of history today
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the sessions of the last 24 h · 0 announced
             1,733,207 in all sessions · 9,104,331 announced · 0 rejected

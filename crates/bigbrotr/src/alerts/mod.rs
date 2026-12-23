@@ -37,7 +37,7 @@ const RESTARTS_MS: i64 = 600_000;
 /// `RoleDown` for a role whose process lives and gives no tick for this long. A guard, not a measure (start value): a
 /// healthy role ends a tick in seconds, and an engine that holds it for a minute has its own alert (`EngineDown`), so
 /// after this time the process hangs and a restart costs less than more waiting.
-const LATE_MS: i64 = 600_000;
+pub(crate) const LATE_MS: i64 = 600_000;
 /// `RoleDown` for a role with no row this long after the start of collect (start value): each role starts with it, and
 /// its first tick is 10 s after its start.
 const FIRST_TICK_MS: i64 = 120_000;

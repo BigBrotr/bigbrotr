@@ -1,6 +1,6 @@
 $ bigbrotr relay show wss://relay.example.com
-This relay is up. Collect runs, and its last tick was 47 s ago: an engine or the
-disk is slow.
+This relay is up. Collect runs, and its last tick was 47 s ago: a write takes
+long.
 fix: docker compose logs collect --tail 50
 relay       wss://relay.example.com
             204 · clearnet · class nip77
