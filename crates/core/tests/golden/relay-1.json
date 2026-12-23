@@ -86,7 +86,7 @@
     "nip11": {
       "at_ms": 1796824803000,
       "status": "ok",
-      "software": "strfry",
+      "software": "git+https://github.com/hoytech/strfry.git",
       "version": "1.0.4",
       "declared_nips": [
         1,

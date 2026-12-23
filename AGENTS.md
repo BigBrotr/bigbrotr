@@ -24,7 +24,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 - Write a whole issue, code and tests, then compile: one `cargo check --tests`, all its errors in one pass. Tests run when the bundle is written, only those of your change, 5 minutes at most; the hosted `pr-tests` runs the rest.
 - Independent reads and commands: one message or script; print few lines.
-- No command over 4 minutes (after 5 your whole context is paid again): run it in the background, do the next piece, then `timeout 175 tail --pid=<pid> -f /dev/null`, no `sleep`.
+- No command over 4 minutes (after 5 your whole context is paid again): run it in the background, do the next piece, then `timeout 175 tail --pid=<pid> -f /dev/null`, no `sleep`. `git push` stands alone in its command: a `-f` after it in the line is refused as a forced push.
 
 ## Hard rules
 

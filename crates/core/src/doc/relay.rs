@@ -616,7 +616,7 @@ pub struct Nip11Check {
 
 /// `limitation` of NIP-11 with the keys that the relay states and no other: the fields of
 /// docs/spec/census.md#checks that the census extracts; a field with a conformance error is absent, never guessed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Limitation {
     #[serde(
         default,
@@ -699,7 +699,7 @@ pub struct Limitation {
 
 /// One `retention` entry of NIP-11, with the keys the relay states and no other. A stated `null` for `time` or `count`
 /// (no limit, valid by docs/spec/census.md#nip11-rules) stays `null`, and an absent key stays absent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetentionEntry {
     #[serde(
         default,

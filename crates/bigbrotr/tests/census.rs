@@ -1095,7 +1095,7 @@ mod pace {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
 
-    use bigbrotr_census::checks::{Checked, Checks, Net, PARALLEL};
+    use bigbrotr_census::checks::{Checked, Checks, GETS, Net, PARALLEL};
     use bigbrotr_core::doc::CheckStatus;
     use bigbrotr_net::addr::{CdnRanges, Clock, Table};
     use bigbrotr_net::dial::Guard;
@@ -1198,19 +1198,22 @@ mod pace {
         }
     }
 
-    /// What a paced round gave: its rows, and the wall time of each upgrade that the replay relays counted, sorted.
+    /// What a paced round gave: its rows, and the wall time of each upgrade and of each connection, `GET`s too, that
+    /// the replay relays counted, sorted.
     pub(super) struct Paced {
         pub(super) checked: Checked,
         pub(super) upgrades_ms: Vec<i64>,
+        pub(super) opens_ms: Vec<i64>,
         pub(super) ids: Vec<i32>,
     }
 
     /// `relays` replay relays that answer `EOSE`, each on a host and an address of its own, registered in `db` with no
     /// round yet, so all are due at once; the checks of the round `[started, finished)` with the table paced at `gap`,
     /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for
-    /// one: every relay that upgraded has sent its `EOSE`, and the checks that sleep or upgraded fill the places of the
-    /// round (`PARALLEL`, each place taken again when its check ends). So no open, read or close timeout of a check
-    /// runs while the clock moves, and each open is at a turn of the pace.
+    /// one: every relay that upgraded has sent its `EOSE`, and the relays with no upgrade yet and those whose `GET` is
+    /// due after its 20 s (`GETS` at most) sleep in the pace of the table, as many of them as the round has places
+    /// (`PARALLEL`). So no open or read timeout of a check runs while the clock moves, and each open is at a turn of
+    /// the pace.
     pub(super) async fn round(
         db: &TempDb,
         relays: usize,
@@ -1255,37 +1258,46 @@ mod pace {
             let _ = held.recv();
         });
         tokio::time::pause();
-        let turns = Arc::new(Turns {
-            start: Tick::now(),
-            base_ms,
-            waits: Arc::default(),
+        // One time, and the sleeps of the pace apart from those of the turns of a host.
+        let start = Tick::now();
+        let [turns, gaps] = [(); 2].map(|()| {
+            Arc::new(Turns {
+                start,
+                base_ms,
+                waits: Arc::default(),
+            })
         });
-        let clock: Arc<dyn Clock> = turns.clone();
         let net = Net::new(
             Guard::default(),
             hosts,
-            Table::with_cdn(
-                Arc::clone(&clock),
-                &NetMetrics::default(),
-                CdnRanges::default(),
-            ),
-            clock,
+            Table::with_cdn(turns.clone(), &NetMetrics::default(), CdnRanges::default()),
+            gaps.clone(),
             coordination,
             gap,
         );
         let mut checks = Checks::new(&net, STILL, None);
         let first = Instant::now();
+        let gets = || -> usize {
+            let made = nets.iter().map(|n| n.counters(0));
+            made.map(|c| c.http.len() - c.upgrades.len()).sum()
+        };
+        // The time of each `GET`: that of the clock when the driver sees it, before it moves the clock.
+        let mut gets_ms: Vec<i64> = Vec::new();
         let drive = async {
             loop {
                 tokio::task::yield_now().await;
                 assert!(first.elapsed() < DEADLINE, "the paced round did not end");
-                let (sleeping, next) = turns.waiting();
-                let Some(next) = next else { continue };
+                let ((paced, turn), (apart, end)) = (turns.waiting(), gaps.waiting());
+                let Some(next) = turn.into_iter().chain(end).min() else {
+                    continue;
+                };
+                gets_ms.resize(gets(), turns.ms());
                 let (upgraded, eoses) = nets.iter().fold((0, 0), |(u, e), n| {
                     let c = n.counters(0);
                     (u + c.upgrades.len(), e + usize::try_from(c.eoses).unwrap())
                 });
-                if upgraded == eoses && sleeping + upgraded >= (PARALLEL + eoses).min(relays) {
+                let due = (upgraded - gets_ms.len() - apart).min(GETS);
+                if upgraded == eoses && paced == (relays - upgraded + due).min(PARALLEL) {
                     // tokio fires a timer at the end of the ms of its deadline: a deadline reached that has not
                     // fired yet takes one ms more.
                     let wait = next.saturating_duration_since(Tick::now());
@@ -1303,12 +1315,17 @@ mod pace {
             .map(|at| turns.unix_ms(at))
             .collect();
         upgrades_ms.sort_unstable();
+        gets_ms.resize(gets(), turns.ms());
+        let mut opens_ms = upgrades_ms.clone();
+        opens_ms.append(&mut gets_ms);
+        opens_ms.sort_unstable();
         tokio::time::resume();
         drop(hold);
         blocker.await.unwrap();
         Paced {
             checked,
             upgrades_ms,
+            opens_ms,
             ids,
         }
     }
@@ -1332,14 +1349,19 @@ mod pace {
             .get(0)
     }
 
-    /// Every check of the round has its `open` and `read` rows, both `ok`.
+    /// Every check of the round has its `open` and `read` rows, both `ok`, and its `nip11` row, HTTP 404: no relay has
+    /// a document.
     pub(super) fn all_ok(checked: &Checked, relays: usize) {
-        assert_eq!(checked.rows.len(), 2 * relays);
-        for kind in [CheckKind::Open, CheckKind::Read] {
+        assert_eq!(checked.rows.len(), 3 * relays);
+        for (kind, status, http) in [
+            (CheckKind::Open, CheckStatus::Ok, None),
+            (CheckKind::Read, CheckStatus::Ok, None),
+            (CheckKind::Nip11, CheckStatus::Fail, Some(404)),
+        ] {
             let ok = checked
                 .rows
                 .iter()
-                .filter(|r| r.kind == kind && r.status == CheckStatus::Ok)
+                .filter(|r| (r.kind, r.status, r.http_status) == (kind, status, http))
                 .count();
             assert_eq!(ok, relays, "{kind:?}: {:?}", checked.rows);
         }
@@ -1354,32 +1376,41 @@ mod pace {
     }
 }
 
-// Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its own,
-// opens them at least 200 ms apart and all within 61 s (301 gaps of 200 ms are 60.2 s), and every check has its `ok`
-// `open` and `read` rows: the 200 parallel checks of the round never start in one second. Source of truth:
-// docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel
-// checks), and the instants of the upgrades that the replay relays counted, on the test clock.
+// Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its
+// own, opens them, and gets their documents, at least 200 ms apart and all within 121.2 s (603 gaps of 200 ms are 120.6
+// s, and a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its
+// `nip11` row: the 200 parallel checks of the round never start in one second. Source of truth:
+// docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel checks),
+// and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]
 async fn round_paced() {
     let db = TempDb::new().await;
     let gap = Duration::from_millis(200);
     let paced = pace::round(&db, 302, gap, pace::HOUR, pace::period()).await;
     pace::all_ok(&paced.checked, 302);
-    let ups = &paced.upgrades_ms;
-    assert_eq!(ups.len(), 302);
-    for pair in ups.windows(2) {
+    let opens = &paced.opens_ms;
+    assert_eq!((opens.len(), paced.upgrades_ms.len()), (604, 302));
+    for pair in opens.windows(2) {
         assert!(pair[1] - pair[0] >= 200, "{pair:?}");
     }
-    assert!(ups[301] - ups[0] <= 61_000, "{} ms", ups[301] - ups[0]);
+    assert!(
+        opens[603] - opens[0] <= 603 * 201,
+        "{} ms",
+        opens[603] - opens[0]
+    );
 }
 
 // Property: at the key 1 (the census gap of 4 s), 20 relays counted in the last 10 s of a UTC clock hour open over the
-// next 76 s, past the end of that hour: no `fail` or `skip` row, and each `open` row has its `at` in the hour of its
-// count, the hour in which PostgreSQL counted the relay's connection. Source of truth: docs/spec/census.md#pace, rule
-// 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the instant of its count");
-// `hour_start` and `conns_hour` of `relay_status`, read here with SQL, and the upgrade instants of the replay relays.
+// next 76 s, past the end of that hour: no `open` or `read` row is `fail` or `skip`, and each `open` row has its `at`
+// at its start, in the hour of its count. The `GET` of each relay, 20 s after its `open` at the earliest, is a
+// connection of the next hour: PostgreSQL counts it there, and its row has its `at` in that hour. Source of truth:
+// docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the
+// instant of its count") and rule 2 (20 s); `hour_start`, `conns_hour` and `conns_day` of `relay_status`, read here
+// with SQL, and the upgrade instants of the replay relays.
 #[tokio::test]
 async fn late_not_failed() {
+    use bigbrotr_store::writer::CheckKind;
+
     let db = TempDb::new().await;
     let gap = Duration::from_secs(4);
     let paced = pace::round(&db, 20, gap, pace::HOUR - 10_000, pace::before_hour()).await;
@@ -1393,34 +1424,35 @@ async fn late_not_failed() {
         ups[19] >= pace::HOUR + 60_000,
         "the last open is not past the hour: {ups:?}"
     );
-    let counted: Vec<(i32, i64, i64)> = db
+    let counted: Vec<(i32, i64, i64, i64)> = db
         .postgres()
         .query(
-            "SELECT relay, (extract(epoch FROM hour_start) * 1000)::bigint, conns_hour::bigint FROM relay_status \
-             WHERE relay = ANY($1) ORDER BY relay",
+            "SELECT relay, (extract(epoch FROM hour_start) * 1000)::bigint, conns_hour::bigint, conns_day::bigint \
+             FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
             &[&paced.ids],
         )
         .await
         .unwrap()
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
         .collect();
     assert_eq!(counted.len(), 20);
-    for (relay, hour, n) in &counted {
-        assert_eq!((*hour, *n), (pace::HOUR - 3_600_000, 1), "relay {relay}");
-        let open = paced
-            .checked
-            .rows
-            .iter()
-            .find(|r| {
-                r.kind == bigbrotr_store::writer::CheckKind::Open
-                    && i64::from(r.relay) == i64::from(*relay)
-            })
-            .unwrap();
+    for (relay, hour, in_hour, in_day) in &counted {
+        assert_eq!(
+            (*hour, *in_hour, *in_day),
+            (pace::HOUR, 1, 2),
+            "relay {relay}"
+        );
+        let at = |kind: CheckKind| {
+            let mut rows = paced.checked.rows.iter();
+            let row = rows.find(|r| r.kind == kind && r.relay == relay.cast_unsigned());
+            row.unwrap().at_ms
+        };
+        assert_eq!(at(CheckKind::Open), pace::HOUR - 10_000, "relay {relay}");
+        let get = at(CheckKind::Nip11);
         assert!(
-            open.at_ms >= *hour && open.at_ms < hour + 3_600_000,
-            "relay {relay}: at {} not in the hour of its count {hour}",
-            open.at_ms
+            (pace::HOUR + 10_000..pace::HOUR + 3_600_000).contains(&get),
+            "relay {relay}: at {get} not in the hour of its count"
         );
     }
 }

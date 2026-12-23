@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
     MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
     RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
+use bigbrotr_core::pace::{HOST_PER_HOUR, OPEN_READ_S, host_interval_s};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
 use bigbrotr_core::url::RelayUrl;
@@ -22,13 +23,8 @@ use crate::pg::rows::relay_status::Socket;
 use crate::writer::Families;
 use crate::{Error, Store, ch_error};
 
-/// The interval of the `open` + `read` check of an `active` relay that answers, in seconds (start value,
-/// docs/spec/census.md#cadence; the census holds the same value).
-const OPEN_READ_S: u32 = 1_800;
 /// The interval of a `dormant` relay and of an `active` one that refuses with HTTP 403 for 7 days: once a day.
 const DAILY_S: u32 = 86_400;
-/// New connections per host in an hour from all roles together (start value, docs/spec/collect.md#limits).
-const HOST_CEILING_PER_H: u32 = 60;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
@@ -275,18 +271,6 @@ fn vantage(newest: Option<StoredRound>) -> Vantage {
     }
 }
 
-/// The `open` + `read` interval of a relay that answers, on a host with `host_active` active relays: the smallest
-/// multiple of 30 min that keeps the census connections of the host (2 an hour per relay) under its ceiling
-/// (docs/spec/census.md#pace, step 2).
-fn host_interval_s(host_active: u64) -> u32 {
-    let per_hour = u64::from(3_600 / OPEN_READ_S);
-    let k = host_active
-        .saturating_mul(per_hour)
-        .div_ceil(u64::from(HOST_CEILING_PER_H))
-        .max(1);
-    u32::try_from(u64::from(OPEN_READ_S).saturating_mul(k)).unwrap_or(u32::MAX)
-}
-
 /// The census runs at `now_ms`: its heartbeat, read with `r`, is at most 3 ticks old.
 fn census_runs(r: &Registered, now_ms: i64) -> bool {
     r.census_at_ms
@@ -400,7 +384,7 @@ fn pace(
         stretched: interval > base,
         host: r.host.1.clone(),
         host_active_relays: host_active,
-        host_ceiling_per_h: HOST_CEILING_PER_H,
+        host_ceiling_per_h: HOST_PER_HOUR,
     })
     .map(Some)
     .map_err(rule)

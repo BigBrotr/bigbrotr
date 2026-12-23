@@ -90,8 +90,8 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     }
 }
 
-/// What the budget allows for one dial to a URL with no relay row of its own: a candidate, or the random path of
-/// step 1 of the alias test (`catch_all`).
+/// What the budget allows for one dial to a URL: a candidate, the random path of step 1 of the alias test (`catch_all`),
+/// or a relay of the canary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Budget {
     /// The dial is counted, or its host has no relay yet: nothing counts its connections.

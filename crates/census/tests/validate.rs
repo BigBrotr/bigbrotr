@@ -1070,7 +1070,12 @@ async fn no_socket_waits_for_room() {
         Duration::from_millis(200),
     );
     let mut checks = Checks::new(&dialer, STILL, None);
-    // Until `two.test` answers, its check waits for the pace beside the second attempt, which waits for the gap.
+    // Until `two.test` answers, its check waits for the pace beside the second attempt, which waits for the gap; then
+    // its `GET` waits for the 20 s after its `open` beside the turns of `one.test`.
+    let gets = |i: usize| {
+        let c = net.counters(i);
+        c.http.len() - c.upgrades.len()
+    };
     let drive = paused.drive(|sleeping| {
         let answered = |i: usize| {
             let c = net.counters(i);
@@ -1078,7 +1083,7 @@ async fn no_socket_waits_for_room() {
         };
         match (answered(0), answered(1)) {
             (Some(1), Some(0)) => sleeping >= 2,
-            (Some(1..), Some(1)) => sleeping >= 1,
+            (Some(1..), Some(1)) => sleeping > usize::from(gets(1) == 0),
             _ => false,
         }
     });

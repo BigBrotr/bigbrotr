@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::Error;
 use bigbrotr_census::canary::Canary;
-use bigbrotr_census::checks::{Checks, Net, OPEN_READ_MS};
+use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::installation::Installation;
@@ -19,6 +19,7 @@ use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};

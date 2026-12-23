@@ -22,7 +22,7 @@ mod fetch {
     use bigbrotr_net::addr::{NewConnection, Table, TokioClock};
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Why};
     use bigbrotr_net::fetch::{
-        DOCUMENT_MAX, Fail, Fetched, HttpUrl, NIP11, NotFollowed, TIMEOUT, fetch,
+        DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step, TIMEOUT,
     };
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_replay::{Hostile, Redirect};
@@ -93,22 +93,21 @@ mod fetch {
         canonical(s).unwrap_or_else(|e| panic!("{s}: {e}"))
     }
 
-    /// The NIP-11 GET of `relay` with `guard`, `resolver` and `table`, at the limit of a NIP-11 document.
+    /// The NIP-11 GET of `relay` with `guard`, `resolver` and `table`, at the limit of a NIP-11 document, with every
+    /// redirect that it may follow.
     async fn nip11(
         relay: &RelayUrl,
         guard: &Guard,
         resolver: &impl Resolve,
         table: &Table,
     ) -> Result<Fetched, Fail> {
-        fetch(
-            &HttpUrl::nip11(relay),
-            NIP11,
-            DOCUMENT_MAX,
-            guard,
-            resolver,
-            table,
-        )
-        .await
+        let mut get = Fetch::new(HttpUrl::nip11(relay), NIP11, DOCUMENT_MAX);
+        loop {
+            match get.step(guard, resolver, table).await? {
+                Step::Done(got) => return Ok(got),
+                Step::Redirect { to, .. } => get = to,
+            }
+        }
     }
 
     /// A NIP-11 document whose compact JSON is exactly `len` bytes.
