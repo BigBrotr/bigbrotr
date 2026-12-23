@@ -246,6 +246,14 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     for note in &doc.notes {
         summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
     }
+    // What is on: the `setup` line names what is off, so with both targets off it says all.
+    let on = |target: &str| !doc.setup.iter().any(|gap| gap.starts_with(target));
+    let (notify, heartbeat) = (on("notify"), on("heartbeat"));
+    if notify || heartbeat {
+        let word = |on: bool| if on { "on" } else { "off" };
+        let text = format!("notify {}{DOT}heartbeat {}", word(notify), word(heartbeat));
+        summary(s, style, "alerts", &[text]);
+    }
     if !doc.setup.is_empty() {
         let how = format!("how: https://bigbrotr.com/docs/{}/setup", release());
         let gaps = doc.setup.join(DOT);

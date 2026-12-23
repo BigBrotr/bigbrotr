@@ -158,7 +158,8 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
                 vec!["came from no other relay".to_owned()],
             ],
             None => vec![vec![
-                "not measured: the sample holds fewer than 1,000 ids".to_owned(),
+                "not measured: collect does not ask this relay, or its sample holds fewer than 1,000 ids"
+                    .to_owned(),
             ]],
         },
     );

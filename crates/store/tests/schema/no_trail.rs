@@ -1,6 +1,6 @@
 //! `schema::no_trail`: nothing built on the way leaves a trail (docs/spec/README.md#no-trail). The test reads its
 //! marks, its words and the files that may allow dead code from that section, and the files of the repository as they
-//! are. The table part of check 4 (no table that nothing reads) is not here before the tag `0.10.0` (#2246): in the
+//! are. The table part of check 4 (no table that nothing reads) is not here before the tag `0.1.0` (#2246): in the
 //! build phase a table is built before the code that reads it.
 
 use std::collections::BTreeSet;
@@ -21,7 +21,7 @@ const ROOTS: [&str; 6] = [
     "compose.yaml",
 ];
 
-/// The migration files added after the tag `0.10.0`, as `<engine>/<file>`: none until that tag. The pull request that
+/// The migration files added after the tag `0.1.0`, as `<engine>/<file>`: none until that tag. The pull request that
 /// adds such a file adds it here (docs/spec/data.md#fold).
 const AFTER_THE_TAG: [&str; 0] = [];
 
@@ -251,7 +251,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             let listed = AFTER_THE_TAG.contains(&format!("{engine}/{f}").as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
-                    "{dir}{f}:1: rule 1: a second migration file before the tag 0.10.0"
+                    "{dir}{f}:1: rule 1: a second migration file before the tag 0.1.0"
                 ));
             }
         }

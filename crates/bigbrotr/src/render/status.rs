@@ -18,7 +18,7 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    age, age_between, count, counted, disk_size, float, gb, gb1, hour_minute, minute, or_dash,
+    age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
     rounded, thousands, word,
 };
 use super::inert::inert_line;
@@ -130,10 +130,7 @@ fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
     if gaps.is_empty() {
         return;
     }
-    let mut facts: Vec<String> = gaps
-        .iter()
-        .map(|g| format!("{} {}", word(&g.id), word(&g.state)))
-        .collect();
+    let mut facts: Vec<String> = gaps.iter().map(gap).collect();
     facts.push(format!("how: {}", docs(&doc.bigbrotr, "setup")));
     s.row("setup", &[facts]);
 }
@@ -648,7 +645,8 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     list(s, "warnings", doc.warnings.as_deref().unwrap_or_default());
 }
 
-/// `on · last alert sent 09:12 UTC · heartbeat on`, and each delivery that failed on a line of its own; never a URL
+/// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with the
+/// time since when: `last_sent_ms` beside an error (docs/spec/api.md#res-status). Never a URL
 /// (docs/spec/deploy.md#monitoring). The heartbeat stops while the verdict is `fail`. No line with both off: `setup`
 /// says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
@@ -665,11 +663,11 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let mut facts = vec![on(&doc.notify)];
     let mut failed = Vec::new();
     if let Some(d) = running(&doc.notify) {
-        facts.extend(
-            d.last_sent_ms
-                .map(|t| format!("last alert sent {}", instant(t, doc.as_of_ms))),
-        );
-        failed.extend(d.last_error.map(|e| ("the last alert", e)));
+        if d.last_error.is_some() {
+            failed.push(("last alert", d));
+        } else if let Some(t) = d.last_sent_ms {
+            facts.push(format!("last alert sent {}", instant(t, doc.as_of_ms)));
+        }
     }
     let beats = running(&doc.heartbeat);
     facts.push(match &beats {
@@ -686,15 +684,18 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     });
     failed.extend(
         beats
-            .and_then(|d| d.last_error)
-            .map(|e| ("the last heartbeat", e)),
+            .filter(|d| d.last_error.is_some())
+            .map(|d| ("last heartbeat", d)),
     );
     let groups: Vec<Vec<String>> = std::iter::once(facts)
-        .chain(failed.into_iter().map(|(what, why)| {
+        .chain(failed.into_iter().map(|(what, d)| {
+            let since = d.last_sent_ms.map_or_else(String::new, |t| {
+                format!(" since {}", instant(t, doc.as_of_ms))
+            });
             vec![format!(
-                "{} {what} was not sent: {}",
+                "{} {what} failed{since}: {}",
                 style.fail(),
-                inert_line(&why)
+                inert_line(&d.last_error.unwrap_or_default())
             )]
         }))
         .collect();

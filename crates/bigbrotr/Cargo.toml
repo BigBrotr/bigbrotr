@@ -40,6 +40,8 @@ hex.workspace = true
 proptest.workspace = true
 # test-util: the retry of the engine hosts runs on a paused tokio clock (docs/spec/code.md#tests: no sleep).
 tokio = { workspace = true, features = ["test-util"] }
+# The PostgreSQL copies of a backup, unpacked by the test that no URL of an alert target is in them.
+zstd.workspace = true
 
 [lints]
 workspace = true

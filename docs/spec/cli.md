@@ -63,7 +63,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `init [--yes] [--force] [--secrets] [--backup <url>] [answer flags]` | four questions, then write `compose.yaml`, `bigbrotr.toml`, `.env`, `secrets/`, `deploy/`, the data folder, `bigbrotr` and `README` ([init](#init)) | v0.3 |
 | `config check [FILE] [--kinds <list>] [--strict]` | validate the file and print each value, its origin and its effects ([config.md#config-check](config.md#config-check)) | v0.1 |
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders. After it, `docker compose up -d` restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)) | v0.3 |
-| `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check the next release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
+| `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check that release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
 | `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
 | `open [--token <name>]` | print the login link of the web interface, for the `ops` token or the named one | v0.6 |
 | `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | make, list and remove the tokens of the web interface and the API ([Roles and short commands](#short-commands)) | v0.6 |
@@ -274,7 +274,7 @@ Release: v0.1
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
 | key renamed or removed; type changed; meaning changed | from v1.0 the next major version; before v1.0 `/1` stays, changed by a plan pull request |
 
-`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.10.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
+`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.1.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
 Release: v0.1; the column heads from the schema titles v0.6
 
@@ -581,7 +581,7 @@ more      bigbrotr status collect|history|census|disk
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
 | alerts | each firing alert with its severity and the instant it started (a time alone is of today), and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names; a post that failed is a line of its own with `✗` |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names; a target that takes no post is a line of its own, with the time since when it fails and the HTTP status (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`); no line with both targets off, which `setup` says, and none before maintain has run |
 | more | the parts that the binary has; not in the first hours, where `try` stands |
 
 A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect that has not given a first tick. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
@@ -1593,36 +1593,36 @@ Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show`
 <a id="upgrade"></a>
 ## upgrade
 
-`bigbrotr upgrade <version>` moves the install folder to the next release; the whole procedure and the rules behind it are in [deploy.md#upgrade](deploy.md#upgrade). It runs in the running (old) binary, and the steps after it run in the new one. Before v1.0 an installation is for trying the stage: the next stage may need the data dropped and built again, and `migrate` says so and refuses to guess. The upgrade promise starts at v1.0.
+`bigbrotr upgrade <version>` moves the install folder to a newer release ([which one](deploy.md#which-release)); the whole procedure and the rules behind it are in [deploy.md#upgrade](deploy.md#upgrade). It runs in the running (old) binary, and the steps after it run in the new one. Before v1.0 an installation is for trying the stage: the next stage may need the data dropped and built again, and `migrate` says so and refuses to guess. The upgrade promise starts at v1.0.
 
 ```
-$ ./bigbrotr upgrade 0.5.0
-release   0.4.0 → 0.5.0 · the next release ✓
+$ ./bigbrotr upgrade 1.5.0
+release   1.4.0 → 1.5.0 · the next release ✓
 fetch     compose.yaml, SHA256SUMS · checksum ✓
-          from github.com/BigBrotr/bigbrotr/releases/v0.5.0
-images    bigbrotr 0.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11)
+          from github.com/BigBrotr/bigbrotr/releases/v1.5.0
+images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11)
           postgres 18.1 · each pinned by digest
-backup    pre-0.5.0 → s3 · 2027-05-18T0911Z · 0.7 GB written · 31 s ✓
-compose   kept compose.yaml.0.4.0 · wrote compose.yaml (0.5.0)
+backup    pre-1.5.0 → s3 · 2027-05-18T0911Z · 0.7 GB written · 31 s ✓
+compose   kept compose.yaml.1.4.0 · wrote compose.yaml (1.5.0)
 next:
-  bigbrotr config env         (now runs 0.5.0: deploy/, the .env block,
+  bigbrotr config env         (now runs 1.5.0: deploy/, the .env block,
                                missing secrets, the key check)
   bigbrotr migrate --dry-run  (optional: what the migrations do)
   docker compose up -d
   bigbrotr doctor
-roll back: compose.yaml.0.4.0 and the backup pre-0.5.0
-  https://bigbrotr.com/docs/0.5/restore#rollback
-$ ./bigbrotr upgrade 0.6.0
-error: this installation runs 0.4.0. Upgrades go from one release
-to the next: bigbrotr upgrade 0.5.0 first.
+roll back: compose.yaml.1.4.0 and the backup pre-1.5.0
+  https://bigbrotr.com/docs/1.5/restore#rollback
+$ ./bigbrotr upgrade 1.6.0
+error: this installation runs 1.4.0. Upgrades go from one release
+to the next: bigbrotr upgrade 1.5.0 first.
 Nothing was changed.
 $ echo $?
 2
 ```
 
-**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the next-release check, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
+**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the check of the release, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
 
-`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 0.4.0 · the next release is 0.5.0 (2027-04-28) · newest 0.6.0` and `to upgrade: bigbrotr upgrade 0.5.0`, so the operator need not know the number; it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=0.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
+`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28) · newest 1.6.0` and `to upgrade: bigbrotr upgrade 1.5.0`, so the operator need not know the number (the release that it names is the newest one that this installation can take); it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=1.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
 
 Release: v0.3 (the command with no argument, with `<version>` and with `--from <dir>`, `--dry-run`, with a fast proof); v1.0 (the upgrade promise)
 
@@ -1659,7 +1659,7 @@ Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, 
 <a id="migrate"></a>
 ## migrate
 
-Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; an upgrade goes to the next release only, so one release is the whole difference ([upgrade](#upgrade)). When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
+Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; `removed keys` is complete after any upgrade, `new keys` is about this one release: an upgrade before 1.0.0 can pass over releases ([which one](deploy.md#which-release)), and the notes of each release that it passed over name the keys it added. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
 ```
 $ ./bigbrotr migrate --dry-run

@@ -315,23 +315,15 @@ pub(crate) fn check(path: &Path, today: Date, seeds: Option<Result<Seeds, String
 /// never a byte of it.
 pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, Vec<Finding>) {
     let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
-    let mut gaps = Vec::new();
     let mut errors = Vec::new();
-    if set("BIGBROTR_BACKUP_URL").is_none() {
-        gaps.push("backup none".to_owned());
-    }
-    for (variable, gap) in [
-        ("BIGBROTR_NOTIFY_URL_FILE", "notify off"),
-        ("BIGBROTR_HEARTBEAT_URL_FILE", "heartbeat off"),
-    ] {
-        // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
-        let on = match set(variable)
-            .map(|path| (crate::alerts::notify::read_url(Path::new(&path)), path))
-        {
-            None => false,
-            Some((Ok(url), _)) => url.is_some(),
-            Some((Err(why), path)) => {
-                errors.push(Finding {
+    // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
+    let mut on = |variable: &str| match set(variable)
+        .map(|path| (crate::alerts::notify::read_url(Path::new(&path)), path))
+    {
+        None => false,
+        Some((Ok(url), _)) => url.is_some(),
+        Some((Err(why), path)) => {
+            errors.push(Finding {
                     key: String::new(),
                     line: None,
                     column: None,
@@ -341,13 +333,17 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
                          (docs/spec/security.md#secrets)"
                     ),
                 });
-                false
-            }
-        };
-        if !on {
-            gaps.push(gap.to_owned());
+            false
         }
-    }
+    };
+    let gaps = crate::status::setup_gaps(
+        set("BIGBROTR_BACKUP_URL").is_some(),
+        on(crate::alerts::notify::NOTIFY_FILE),
+        on(crate::alerts::notify::HEARTBEAT_FILE),
+    )
+    .iter()
+    .map(crate::render::form::gap)
+    .collect();
     (gaps, errors)
 }
 
