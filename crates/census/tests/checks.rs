@@ -997,6 +997,7 @@ mod host {
                 .round(&store, &Going(&clock), started, started + slice)
                 .await
                 .unwrap();
+            census.settle(&store, &mut checked).await.unwrap();
             census.stored(std::mem::take(&mut checked.seen));
             let number = u32::try_from(k + 1).unwrap();
             commit(&db, &held, checked, number, started, started + slice).await;
@@ -2003,6 +2004,7 @@ mod line {
             self.sim.at_least(started);
             let round = census.round(&self.store, &self.sim, started, started + SLICE);
             let mut checked = round.await.unwrap();
+            census.settle(&self.store, &mut checked).await.unwrap();
             checked.seen.live = (started, live.iter().copied().collect::<HashSet<_>>());
             census.stored(checked.seen);
             let opens = checked.rows.iter().filter(|r| r.kind == CheckKind::Open);
@@ -2162,6 +2164,7 @@ mod line {
             w.sim.at_least(started);
             let round = census.round(&w.store, &w.sim, started, started + SLICE);
             let mut checked = round.await.unwrap();
+            census.settle(&w.store, &mut checked).await.unwrap();
             census.stored(std::mem::take(&mut checked.seen));
             let opens = checked.rows.iter().filter(|r| r.kind == CheckKind::Open);
             order.extend(opens.map(|r| r.relay));
