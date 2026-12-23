@@ -240,7 +240,7 @@ struct Filled {
     done: Day,
     /// The removed months whose rows are copied.
     copied: Vec<u32>,
-    canon_removed: i32,
+    canon_removed: Option<i32>,
 }
 
 /// One run, under the job locks of its tables and of the working tables.
@@ -302,7 +302,7 @@ impl Rebuild<'_> {
             done_ins: 0,
             epoch: 0,
             canon: 0,
-            canon_removed: 0,
+            canon_removed: None,
             kept_months: Vec::new(),
             rolled: 0,
             state: State::Rebuilding,
@@ -443,7 +443,7 @@ impl Rebuild<'_> {
             next,
             done: old.done_ins,
             copied: Vec::new(),
-            canon_removed: 0,
+            canon_removed: None,
         };
         let gone = if step.pass == [pass::NEW] {
             &gone.events
@@ -466,24 +466,21 @@ impl Rebuild<'_> {
         Ok(filled)
     }
 
-    /// The oldest map version of the rows of `table` in the months `gone`, which a build before this one wrote; 0 with
-    /// no such row. `month`: the month of a row.
+    /// The oldest map version of the rows of `table` in the months `kept`, which a build before this one wrote; `None`
+    /// with no such row. `month`: the month of a row. Versions only rise, so the one that the last rebuild named is the
+    /// oldest.
     async fn canon_removed(
         &self,
         old: &Derived,
         table: &str,
         month: &str,
-        gone: &[u32],
-    ) -> Result<i32, Error> {
+        kept: &[u32],
+    ) -> Result<Option<i32>, Error> {
         let sql =
             format!("SELECT 1 FROM {table} WHERE {month} IN {{months:Array(UInt32)}} LIMIT 1");
-        let params = [("months", gone.into())];
+        let params = [("months", kept.into())];
         let rows: Vec<u8> = run::rows(self.job, &sql, &params, &format!("{table}.kept")).await?;
-        Ok(match old.canon_removed {
-            _ if rows.is_empty() => 0,
-            0 => old.canon,
-            oldest => oldest,
-        })
+        Ok((!rows.is_empty()).then(|| old.canon_removed.unwrap_or(old.canon)))
     }
 
     /// Steps 6 and 7.
@@ -521,29 +518,36 @@ impl Rebuild<'_> {
         step::fill(self.job, self.session, step, rows).await?;
         self.session.prove().await?;
         place::exchange(self.job.store, next).await?;
-        self.end(step.table, done, 0).await
+        self.end(step.table, done, None).await
     }
 
     /// Runs every month of `table` again, but the removed ones.
     async fn monthly(&self, table: monthly::Table, old: &Derived) -> Result<(), Error> {
         let done = self.done(table.after()).await?;
-        let gone = self.gone().await?.sightings;
         if self.removed == Removed::Drop {
-            for &month in &gone {
+            for month in self.gone().await?.sightings {
                 let none = place::next(self.job.store, table.name).await?;
                 self.session.prove().await?;
                 place::replace_partition(self.job.store, none, month).await?;
             }
         }
-        if let Err(error) = monthly::all(self.job, self.session, table, self.k).await {
-            // A month that fails leaves `failed`, and the months after it did not run.
-            let _ = self
-                .session
-                .change(self.job, table.name, |row| row.state = State::Rebuilding)
-                .await;
-            return Err(error);
-        }
-        let canon_removed = self.canon_removed(old, table.name, "month", &gone).await?;
+        let ran = match monthly::all(self.job, self.session, table, self.k).await {
+            Ok(ran) => ran,
+            Err(error) => {
+                // A month that fails leaves `failed`, and the months after it did not run.
+                let _ = self
+                    .session
+                    .change(self.job, table.name, |row| row.state = State::Rebuilding)
+                    .await;
+                return Err(error);
+            }
+        };
+        let kept: Vec<u32> = ran
+            .iter()
+            .filter(|(_, run)| matches!(run, monthly::Run::Kept { .. }))
+            .map(|(month, _)| *month)
+            .collect();
+        let canon_removed = self.canon_removed(old, table.name, "month", &kept).await?;
         self.end(table.name, done, canon_removed).await
     }
 
@@ -559,7 +563,7 @@ impl Rebuild<'_> {
         Ok(done)
     }
 
-    async fn end(&self, table: &str, done: Day, canon_removed: i32) -> Result<(), Error> {
+    async fn end(&self, table: &str, done: Day, canon_removed: Option<i32>) -> Result<(), Error> {
         self.session
             .change(self.job, table, |row| {
                 row.done_ins = done;

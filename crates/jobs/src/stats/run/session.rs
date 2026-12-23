@@ -156,8 +156,9 @@ impl Session {
         ];
         let sql = "INSERT INTO derived_state \
                    (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-                   SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, {canon_removed:UInt32}, \
-                          {kept_months:Array(UInt32)}, {state:String}, fromUnixTimestamp64Milli({updated:Int64})";
+                   SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, \
+                          {canon_removed:Nullable(UInt32)}, {kept_months:Array(UInt32)}, {state:String}, \
+                          fromUnixTimestamp64Milli({updated:Int64})";
         open(job.store, sql, &params, KIND)?
             .execute()
             .await

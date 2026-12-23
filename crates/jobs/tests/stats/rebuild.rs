@@ -1,7 +1,7 @@
 //! The rebuild of a table (docs/spec/statistics.md#rebuild): it gives what the job of each day and of each month wrote,
 //! keeps what the record cannot give again, and runs for each of its triggers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_jobs::Error;
@@ -9,7 +9,7 @@ use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::rebuild::{self, Removed, Report};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::canon::{self, Change};
-use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::authors::three_days;
 use crate::overlap::{START, monthly_rows};
@@ -40,7 +40,7 @@ fn all() -> Vec<&'static str> {
 async fn rig() -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.pg("UPDATE derived SET canon = 0, canon_removed = 0, kept_months = '{}'")
+    rig.pg("UPDATE derived SET canon = 0, canon_removed = NULL, kept_months = '{}'")
         .await;
     rig
 }
@@ -96,10 +96,10 @@ async fn every_row(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
     all_rows
 }
 
-/// Each table of `derived` as `epoch done_ins canon canon_removed state`.
+/// Each table of `derived` as `epoch done_ins canon canon_removed state`, with `none` for a NULL.
 async fn checkpoints(rig: &Rig) -> BTreeMap<String, String> {
-    let sql =
-        "SELECT tbl, concat_ws(' ', epoch, done_ins, canon, canon_removed, state) FROM derived";
+    let sql = "SELECT tbl, concat_ws(' ', epoch, done_ins, canon, coalesce(canon_removed::text, 'none'), state) \
+               FROM derived";
     let rows = rig.db.postgres().query(sql, &[]).await.unwrap();
     rows.iter().map(|r| (r.get(0), r.get(1))).collect()
 }
@@ -174,12 +174,12 @@ async fn equals_day_job() {
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
     }
-    let stands = format!("4 {} 0 0 ok", D + 2);
+    let stands = format!("4 {} 0 none ok", D + 2);
     for (table, checkpoint) in checkpoints(&rig).await {
         assert_eq!(checkpoint, stands, "{table}");
     }
-    let copy =
-        "SELECT DISTINCT epoch, done_ins, canon, canon_removed, state FROM derived_state FINAL";
+    let copy = "SELECT DISTINCT epoch, done_ins, canon, ifNull(toString(canon_removed), 'none'), state \
+                FROM derived_state FINAL";
     assert_eq!(rig.read(copy).await, [stands]);
     let made = TABLES.map(|t| format!("'{t}_next', '{t}_part'")).join(", ");
     let left = format!(
@@ -197,7 +197,7 @@ async fn equals_day_job() {
     }
     let at = checkpoints(&rig).await;
     assert_eq!(at.len(), before.len());
-    let stands = format!("1 {} 0 0 ok", D + 2);
+    let stands = format!("1 {} 0 none ok", D + 2);
     assert!(at.values().all(|at| *at == stands), "{at:?}");
     assert!(rig.run(D + 2).await.days.is_empty());
 }
@@ -254,14 +254,14 @@ async fn month_in_slices() {
     let slices = filled().await - before;
     assert!(slices >= 10, "{slices} slices");
     for (table, checkpoint) in checkpoints(&rig).await {
-        assert_eq!(checkpoint, format!("5 {D} 0 0 ok"), "{table}");
+        assert_eq!(checkpoint, format!("5 {D} 0 none ok"), "{table}");
     }
 }
 
-/// The rows of October in each table that has a month, as a reader sees them.
-async fn october(rig: &Rig) -> Vec<String> {
+/// The rows of `month` in each table that has a month, as a reader sees them: `table (row)`.
+async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
     let mut found = Vec::new();
-    for (table, month) in [
+    for (table, of) in [
         ("kind_day", "toYYYYMM(day)"),
         ("author_day", "toYYYYMM(day)"),
         ("relay_day", "toYYYYMM(day)"),
@@ -277,7 +277,7 @@ async fn october(rig: &Rig) -> Vec<String> {
             "FINAL"
         };
         let sql = format!(
-            "SELECT '{table}', toValidUTF8(toString(tuple(*))) AS row FROM {table} {merged} WHERE {month} = 202610 ORDER BY row"
+            "SELECT '{table}', toValidUTF8(toString(tuple(*))) AS row FROM {table} {merged} WHERE {of} = {month} ORDER BY row"
         );
         found.extend(rig.read(&sql).await);
     }
@@ -288,7 +288,7 @@ async fn october(rig: &Rig) -> Vec<String> {
 // were built with in `canon_removed`; events of it that came again after the last day of the table count in `readded`
 // alone. The tables with no month in their key count what is in the record now and keep nothing, and the month after it
 // is computed again. The next rebuild keeps the oldest version. With `Removed::Drop` the rows of the month go, but for
-// what came again, and `canon_removed` is 0. Source of truth: the rows of the jobs before the removal, and the events
+// what came again, and `canon_removed` is NULL. Source of truth: the rows of the jobs before the removal, and the events
 // written here.
 #[tokio::test]
 async fn removed_months() {
@@ -305,7 +305,7 @@ async fn removed_months() {
     rig.run(D).await;
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
-    let before = october(&rig).await;
+    let before = of_month(&rig, 202_610).await;
     assert_eq!(before.len(), 15, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
@@ -334,12 +334,12 @@ async fn removed_months() {
     // The second rebuild finds rows that the first one copied, in tables with the loaded map version, 0.
     for nth in ["first", "second"] {
         run(&rig, &all(), Removed::Keep, D + 1, ONE).await;
-        let mut rows = october(&rig).await;
+        let mut rows = of_month(&rig, 202_610).await;
         rows.sort();
         assert_eq!(rows, kept, "the {nth} rebuild");
         for (table, checkpoint) in checkpoints(&rig).await {
             let has_month = kept.iter().any(|row| row.starts_with(&format!("{table} ")));
-            let canon = if has_month { "7" } else { "0" };
+            let canon = if has_month { "7" } else { "none" };
             let stands = format!("{} 0 {canon} ok", D + 1);
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
         }
@@ -352,7 +352,7 @@ async fn removed_months() {
     assert_eq!(rig.read(november).await, ["1 202611 1"]);
 
     run(&rig, &all(), Removed::Drop, D + 1, ONE).await;
-    let mut rows = october(&rig).await;
+    let mut rows = of_month(&rig, 202_610).await;
     rows.sort();
     assert_eq!(rows, dropped);
     let active = "SELECT period, start, n FROM active_authors FINAL ORDER BY period, start";
@@ -363,9 +363,129 @@ async fn removed_months() {
     ];
     assert_eq!(rig.read(active).await, left);
     for (table, checkpoint) in checkpoints(&rig).await {
-        assert_eq!(checkpoint, format!("6 {} 0 0 ok", D + 1), "{table}");
+        assert_eq!(checkpoint, format!("6 {} 0 none ok", D + 1), "{table}");
     }
     assert_eq!(rig.read(november).await, ["1 202611 1"]);
+}
+
+/// Two events of the month that `at` is in, one on the relays 1, 2 and 5 and one on the relay 1 alone.
+fn on_three_and_one(at: u64, n: u64) -> [Ev; 2] {
+    let ev = |n: u64| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), D);
+    [ev(n).seen(2, "req", T, D).seen(5, "req", T, D), ev(n + 1)]
+}
+
+/// The tables with a month whose rows count canonical relays, so they read `sightings`.
+const MONTHS_OF_RELAYS: [&str; 6] = [
+    "overlap",
+    "relay_day",
+    "relay_kind_month",
+    "replication",
+    "replication_month",
+    "seen_only_here",
+];
+
+// Property: rows that a rebuild kept name the oldest relay map that one of them was built with, and version 0, the map
+// before the first alias decision, is such a version and not "no row". September is removed at version 0 and October at
+// version 2; after the reload that follows each removal the tables that count relays hold the removed months as before,
+// `canon_removed` is 0 there, in the copy for readers too, and November counts by the loaded map. A table with no kept
+// row has NULL. Source of truth: the rows before each removal, and the relays of the events written here.
+#[tokio::test]
+async fn kept_rows_name_their_relay_map() {
+    let rig = rig().await;
+    rig.ch(
+        "INSERT INTO relays (id, url, network, host) VALUES (5, 'wss://c.example', 'clearnet', 5)",
+    )
+    .await;
+    for (at, n) in [(START - 40 * DAY, 1), (START - 5 * DAY, 3), (START, 5)] {
+        rig.write(&on_three_and_one(at, n)).await;
+    }
+    rig.run(D).await;
+    months(&rig).await;
+    let relays_of = async |month: u32| {
+        let sql = format!(
+            "SELECT k, sum(delta) AS n FROM replication FINAL WHERE month = {month} GROUP BY k HAVING n != 0 ORDER BY k"
+        );
+        rig.read(&sql).await
+    };
+    let mut kept = BTreeMap::new();
+    for (removed, confirm, relay, version) in
+        [(202_609, "2026-10", 2, 2), (202_610, "2026-11", 5, 3)]
+    {
+        kept.insert(removed, of_month(&rig, removed).await);
+        let month = Month::parse(confirm).unwrap();
+        prune::before(
+            rig.db.store(),
+            month,
+            History::LiveOnly,
+            Some(confirm),
+            false,
+        )
+        .await
+        .unwrap();
+        let change = Change {
+            relay,
+            canonical: 1,
+            since_ms: 0,
+        };
+        let loaded = canon::reload(rig.db.store(), &[change], "operator", 1).await;
+        assert_eq!(loaded.unwrap(), version);
+        let report = trigger(&rig, D).await.unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        for (month, rows) in &kept {
+            assert_eq!(&of_month(&rig, *month).await, rows, "{month} at {version}");
+        }
+        for (table, checkpoint) in checkpoints(&rig).await {
+            let stands = match table.as_str() {
+                table if MONTHS_OF_RELAYS.contains(&table) => format!(" {version} 0 ok"),
+                table if OF_RELAYS.contains(&table) => format!(" {version} none ok"),
+                _ => " 0 none ok".to_owned(),
+            };
+            assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
+        }
+        let copy = "SELECT tbl FROM derived_state FINAL WHERE canon_removed = 0 ORDER BY tbl";
+        assert_eq!(rig.read(copy).await, MONTHS_OF_RELAYS);
+    }
+    assert_eq!(relays_of(202_609).await, ["1 1", "3 1"]);
+    assert_eq!(relays_of(202_610).await, ["1 1", "2 1"]);
+    assert_eq!(relays_of(202_611).await, ["1 2"]);
+}
+
+// Property: after `prune --provenance` of a month a rebuild keeps the rows of the month in each table that reads
+// `sightings`, which the record cannot give again, and names their relay map; `kind_day` and `author_day` read `events`
+// alone, whose rows are still there, so they are computed again. Source of truth: the rows before the removal, with
+// those two tables empty before the rebuild.
+#[tokio::test]
+async fn removed_provenance() {
+    let rig = rig().await;
+    rig.write(&on_three_and_one(START - 5 * DAY, 1)).await;
+    rig.run(D).await;
+    months(&rig).await;
+    let before = of_month(&rig, 202_610).await;
+    let tables: BTreeSet<&str> = before.iter().filter_map(|r| r.split(' ').next()).collect();
+    let of_events = ["author_day", "kind_day"];
+    let every: BTreeSet<&str> = MONTHS_OF_RELAYS.into_iter().chain(of_events).collect();
+    assert_eq!(tables, every, "each table has a row to keep");
+
+    let action = Action::Provenance {
+        month: Month::parse("2026-11").unwrap(),
+        since: History::LiveOnly,
+        sightings: Some(true),
+    };
+    prune::apply(rig.db.store(), action, Some("2026-11"), false)
+        .await
+        .unwrap();
+    let left = "SELECT (SELECT count() FROM sightings), (SELECT count() FROM events)";
+    assert_eq!(rig.read(left).await, ["0 2"]);
+    for table in of_events {
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+    run(&rig, &all(), Removed::Keep, D, ONE).await;
+    assert_eq!(of_month(&rig, 202_610).await, before);
+    for (table, checkpoint) in checkpoints(&rig).await {
+        let kept = MONTHS_OF_RELAYS.contains(&table.as_str());
+        let canon = if kept { "0" } else { "none" };
+        assert_eq!(checkpoint, format!("4 {D} 0 {canon} ok"), "{table}");
+    }
 }
 
 async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
@@ -415,8 +535,8 @@ async fn triggers() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(rebuilt(&rig).await, ["author_kind", "relay_day"]);
     let at = checkpoints(&rig).await;
-    assert_eq!(at["relay_kind_month"], format!("1 {} 0 0 ok", D + 1));
-    assert_eq!(at["author_kind"], format!("4 {} 0 0 ok", D + 1));
+    assert_eq!(at["relay_kind_month"], format!("1 {} 0 none ok", D + 1));
+    assert_eq!(at["author_kind"], format!("4 {} 0 none ok", D + 1));
     let states = [
         "rebuild:author_kind done",
         "rebuild:day_new done",
@@ -460,7 +580,7 @@ async fn triggers() {
     for (table, checkpoint) in checkpoints(&rig).await {
         let of_relays = OF_RELAYS.contains(&table.as_str());
         let (epoch, canon) = if of_relays { (4, 2) } else { (3, 0) };
-        let stands = format!("{epoch} {} {canon} 0 ok", D + 1);
+        let stands = format!("{epoch} {} {canon} none ok", D + 1);
         assert_eq!(checkpoint, stands, "{table}");
     }
     pairs("1").await;
@@ -563,7 +683,7 @@ async fn a_failed_table_starts_again() {
         } else {
             ("rebuilding", "failed")
         };
-        assert_eq!(at[*table], format!("4 {} 0 0 {state}", D + 2), "{table}");
+        assert_eq!(at[*table], format!("4 {} 0 none {state}", D + 2), "{table}");
         assert_eq!(rows(&rig, table).await, before[table], "{table}");
         jobs.push(format!("rebuild:{table} {job}"));
     }
@@ -574,7 +694,7 @@ async fn a_failed_table_starts_again() {
         .await;
     rig.run(D + 3).await;
     let at = checkpoints(&rig).await;
-    assert_eq!(at["author_relay"], format!("4 {} 0 0 rebuilding", D + 2));
+    assert_eq!(at["author_relay"], format!("4 {} 0 none rebuilding", D + 2));
     for table in ["author_relay", "overlap"] {
         rig.ch(&format!("ALTER TABLE {table} DROP CONSTRAINT held"))
             .await;
@@ -583,7 +703,7 @@ async fn a_failed_table_starts_again() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let at = checkpoints(&rig).await;
     for table in bad {
-        assert_eq!(at[table], format!("5 {} 0 0 ok", D + 3), "{table}");
+        assert_eq!(at[table], format!("5 {} 0 none ok", D + 3), "{table}");
     }
     let sum = "SELECT (SELECT sum(n) FROM author_relay), (SELECT sum(events) FROM relay_declared)";
     let sums = rig.read(sum).await;

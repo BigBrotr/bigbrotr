@@ -266,7 +266,7 @@ impl Lock {
                 done_ins: 0,
                 epoch: 1,
                 canon: 0,
-                canon_removed: 0,
+                canon_removed: None,
                 kept_months: Vec::new(),
                 rolled: 0,
                 state,

@@ -671,7 +671,7 @@ fn statements() -> Vec<String> {
         t(1)
     ));
     out.push(format!(
-        "INSERT INTO derived_state VALUES ('relay_latest', {INS}, 1, 1, 0, [], 'ok', fromUnixTimestamp64Milli({S0}))"
+        "INSERT INTO derived_state VALUES ('relay_latest', {INS}, 1, 1, NULL, [], 'ok', fromUnixTimestamp64Milli({S0}))"
     ));
     // removed 2026-10 as a whole: still running, which already marks the month removed
     out.push(format!(
