@@ -406,7 +406,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut fail = calm();
     fail.roles = vec![crate::alerts::RoleRow {
         role: "collect",
-        age_ms: 31_000,
+        age_ms: Some(31_000),
         stopped: false,
         since_ms: NOW,
         restarts: 0,

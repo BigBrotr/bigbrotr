@@ -32,6 +32,10 @@ const FILES: &str = "COMPOSE_FILE";
 /// The public part of the identity key, the name that the read commands give to this installation.
 const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
+/// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
+const PROFILES: &str = "COMPOSE_PROFILES";
+const DOMAIN: &str = "BIGBROTR_DOMAIN";
+const PROXY: &str = "proxy";
 const GENERATED: &str = "BIGBROTR_GENERATED";
 /// The identity key of the installation, from the install folder.
 pub(crate) const IDENTITY: &str = "secrets/identity_key";
@@ -209,6 +213,36 @@ pub(crate) fn set_here() -> Vec<(String, String)> {
         .and_then(|text| DotEnv::parse(text).ok());
     let env = env.unwrap_or_default();
     env.set().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+/// The value of `key`, a line of yours: in the `.env` of the install folder that the working folder is, else in the
+/// environment, as a service has it. `None` for an empty one, and for one that only the shell of Compose knows, which
+/// `config check` refuses.
+fn line(key: &str) -> Option<String> {
+    let value = if is_install_folder() {
+        let env = DotEnv::parse(fs::read_to_string(ENV).ok()?).ok()?;
+        env.get(key).ok()?.to_owned()
+    } else {
+        std::env::var(key).ok()?
+    };
+    Some(value.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// The profile `proxy` puts Caddy, and with it TLS, in front of serve.
+pub(crate) fn proxied() -> bool {
+    line(PROFILES).is_some_and(|profiles| profile_on(&profiles, PROXY))
+}
+
+/// The public name of the installation, while Caddy answers on it.
+pub(crate) fn public_name() -> Option<String> {
+    line(DOMAIN).filter(|_| proxied())
+}
+
+/// Whether `COMPOSE_PROFILES`, as Compose splits it, turns on `profile`.
+fn profile_on(profiles: &str, profile: &str) -> bool {
+    profiles
+        .split(',')
+        .any(|p| p.trim() == profile || p.trim() == "*")
 }
 
 fn compare(plan: &Plan) -> Result<Installed, Refusal> {
@@ -461,9 +495,16 @@ impl Machine {
                 )
             })?),
         };
-        let observe = value("COMPOSE_PROFILES")?
-            .split(',')
-            .any(|p| matches!(p.trim(), "observe" | "*"));
+        let profiles = value(PROFILES)?;
+        if profile_on(profiles, PROXY) && value(DOMAIN)?.trim().is_empty() {
+            return Err(Refusal::new(
+                format!("{PROFILES} of .env turns on {PROXY}, and {DOMAIN} is empty"),
+                format!(
+                    "write the public name of this installation in .env: {DOMAIN}=bigbrotr.example.org"
+                ),
+            ));
+        }
+        let observe = profile_on(profiles, "observe");
         Ok(Machine {
             data: data.to_owned(),
             uid: id("BIGBROTR_UID")?,

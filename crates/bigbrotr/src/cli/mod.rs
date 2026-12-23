@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -95,6 +96,8 @@ pub(crate) enum Command {
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
     Maintain,
+    #[command(flatten)]
+    Serve(ServeCmd),
     /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
     Init(InitArgs),
     /// Rebuild one derived table from the record now
@@ -110,6 +113,12 @@ pub(crate) enum Command {
     /// test
     #[command(subcommand)]
     Notify(NotifyCmd),
+    /// Print the login link of the pages; it holds a secret
+    Open {
+        /// The name of a token of the tokens file; default: ops
+        #[arg(long, value_name = "NAME")]
+        token: Option<String>,
+    },
     /// Print shell completions
     #[command(after_help = "Install:
   bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
@@ -156,6 +165,7 @@ impl Command {
             Command::Collect => Some("collect"),
             Command::Census(CensusCmd::Census) => Some("census"),
             Command::Maintain => Some("maintain"),
+            Command::Serve(ServeCmd::Serve) => Some("serve"),
             _ => None,
         }
     }
@@ -174,6 +184,7 @@ pub(crate) enum Role {
     Collect,
     Census,
     Maintain,
+    Serve,
 }
 
 impl Role {
@@ -182,6 +193,7 @@ impl Role {
             Role::Collect => "collect",
             Role::Census => "census",
             Role::Maintain => "maintain",
+            Role::Serve => "serve",
         }
     }
 }

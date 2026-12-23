@@ -18,7 +18,7 @@ use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, 
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
-use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, part};
+use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
 const HOUR: i64 = 3_600_000;
 
@@ -230,6 +230,58 @@ async fn alert_metrics() {
     assert!(post > 0);
     assert_eq!(rules(), []);
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
+}
+
+// Property: where the file runs no collect, each tick of maintain writes the `governor` row that `status` and the rules of
+// the disk read, with the free space that the engine reports and no part of collect; `RoleDown` does not fire, also 30 s
+// after the start, and the heartbeat goes. A session that holds the collect lock keeps its own row. Where the file runs
+// collect, maintain writes no row, and after 30 s `RoleDown` fires for the collect that never wrote. Source of truth:
+// docs/spec/flow.md#governor (who writes the row), `system.disks` of the engine.
+#[tokio::test]
+async fn governor_row_with_no_collect() {
+    let db = TempDb::new().await;
+    let (dead_man, mut beats) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, Some(dead_man))).await;
+    m.derived = monitor_only();
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for now in [NOW, NOW + 40_000] {
+        m.tick(at(now)).await;
+        let rows = status::read(&mut reader, at(NOW)).await.unwrap();
+        let g = rows.governor.as_ref().unwrap();
+        assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
+        assert!(g.disk_free > 0, "{g:?}");
+        let doc = status::build(&rows, &m.derived, now).unwrap().doc;
+        assert_eq!(doc.roles.collect, None);
+        assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
+        assert_eq!(firing(&db).await, Vec::<String>::new());
+    }
+    while !all_answered(&m.courier) {
+        answered(&mut m).await;
+    }
+    assert!(beats.try_recv().is_ok());
+
+    let lock = db.store().collect_lock().await.unwrap();
+    m.tick(at(NOW + 50_000)).await;
+    let rows = status::read(&mut reader, at(NOW)).await.unwrap();
+    assert_eq!(rows.governor.unwrap().at, at(NOW + 40_000));
+    drop(lock);
+    unlock(m).await;
+
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    for (now, down) in [(NOW, vec![]), (NOW + 40_000, vec!["RoleDown"])] {
+        m.tick(at(now)).await;
+        assert_eq!(firing(&db).await, down);
+    }
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    assert!(
+        status::read(&mut reader, at(NOW))
+            .await
+            .unwrap()
+            .governor
+            .is_none()
+    );
+    unlock(m).await;
 }
 
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time

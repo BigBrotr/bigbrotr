@@ -219,7 +219,7 @@ async fn scrape_during_stop_ends_whole() {
 
 // Property: the default address is every address of the container on the port of the role, a port that needs no
 // capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
-// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: metrics 9465; maintain: metrics 9467); Linux
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: 9465; serve: 9466; maintain: 9467); Linux
 // binds a port below 1024 only with CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
 #[test]
 fn listen_address() {
@@ -234,6 +234,10 @@ fn listen_address() {
     assert_eq!(
         listen_addr(None, port(Role::Maintain)),
         Some(SocketAddr::from(([0, 0, 0, 0], 9467)))
+    );
+    assert_eq!(
+        listen_addr(None, port(Role::Serve)),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9466)))
     );
     const { assert!(CENSUS_PORT > 1023) };
     assert_eq!(

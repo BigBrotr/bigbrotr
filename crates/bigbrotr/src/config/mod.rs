@@ -15,6 +15,7 @@ mod phase_two;
 mod rank;
 mod role;
 pub(crate) mod seeds;
+pub(crate) mod serve;
 pub(crate) mod size;
 
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_serve::settings::Settings;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -99,6 +101,8 @@ pub(crate) struct Config {
     pub(crate) census: Census,
     pub(crate) publish: Publish,
     pub(crate) rank: Rank,
+    /// `[serve]`.
+    pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
     pub(crate) memory: Option<u64>,
     pub(crate) disk_free_min: DiskFreeMin,
@@ -126,6 +130,7 @@ impl Default for Config {
             census: Census::default(),
             publish: Publish::default(),
             rank: Rank::default(),
+            serve: Settings::default(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
             bandwidth: Some(BANDWIDTH),
@@ -233,10 +238,13 @@ pub(crate) struct Derived {
     pub(crate) memory: u64,
     pub(crate) split: Split,
     pub(crate) message_limit: u64,
+    /// `Config::collects`: `false` in a file where no kind is stored.
+    pub(crate) collects: bool,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares).
+    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run
+    /// (docs/spec/config.md#shares).
     pub(crate) need: u64,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
@@ -258,27 +266,36 @@ pub(crate) struct Derived {
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let split = Split::of(memory, config.helpers());
+        let collects = config.collects();
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
         };
+        let load = if collects { load } else { load.unread() };
+        // The relays that collect reads: none where it does not run.
+        let reads = if collects { load.relays } else { 0 };
         Derived {
             memory,
             split,
             message_limit: config.max_event_size + MESSAGE_MARGIN,
+            collects,
             load,
             collect: Collect::of(
                 split.collect,
-                load.relays,
+                reads,
                 load.events_per_day,
                 config.bandwidth,
                 config.connections,
             ),
-            need: derived::need(
-                derived::sockets_of_need(load.relays, config.bandwidth),
-                load.events_per_day,
-                config.helpers(),
-            ),
+            need: if collects {
+                derived::need(
+                    derived::sockets_of_need(load.relays, config.bandwidth),
+                    load.events_per_day,
+                    config.helpers(),
+                )
+            } else {
+                split.fixed
+            },
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -308,7 +325,8 @@ pub(crate) struct Finding {
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`.
+    /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
+    /// `origin`, `proxy-address`, `surface`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -698,7 +716,11 @@ impl File {
         if holds_secret_key(item.get_ref()) {
             return "(a value with a secret key, not shown)".to_owned();
         }
-        let text = self.text.get(item.span()).unwrap_or("").trim();
+        let whole = self.text.get(item.span()).unwrap_or("");
+        if whole.contains(bigbrotr_serve::tokens::PREFIX) {
+            return "(a value with a token of serve, not shown)".to_owned();
+        }
+        let text = whole.trim();
         let Some((login, host)) = text.rsplit_once('@') else {
             return text.to_owned();
         };

@@ -19,6 +19,7 @@ mod logs;
 mod machine;
 mod maintain;
 mod metrics;
+mod open;
 mod probe;
 mod prune;
 mod read;
@@ -31,6 +32,7 @@ mod relay;
 mod render;
 mod report;
 mod restore;
+mod serve;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -42,6 +44,7 @@ use std::process::ExitCode;
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
@@ -210,6 +213,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
@@ -220,6 +224,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
+        Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }
@@ -310,7 +315,8 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
 }
 
 /// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
-/// docs/spec/deploy.md#backup): `file_of_store`. Without a checked file `backup verify` refuses and `doctor` shows no
+/// docs/spec/deploy.md#backup): `of_store`, and for `doctor` whether a public serve has a proxy in front. Without a
+/// checked file `backup verify` refuses and `doctor` shows no
 /// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
@@ -329,7 +335,11 @@ fn with_file(
     else {
         return cmd;
     };
-    facts.config = file_of_store(global, seeds());
+    let checked = config::check(&global.config, date::today(), seeds());
+    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+        config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
+    });
+    facts.config = of_store(global, checked);
     cmd
 }
 
@@ -339,7 +349,10 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::today(), seeds);
+    of_store(global, config::check(&global.config, date::today(), seeds))
+}
+
+fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),

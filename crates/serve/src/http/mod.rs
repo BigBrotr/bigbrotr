@@ -32,11 +32,12 @@ pub struct App {
     pub query: Query,
 }
 
-/// The surfaces as one service: the routes of the API, the pages, and the front layer around both. The metrics,
-/// `/healthz` and `/readyz` are not here: they are on the metrics port (docs/spec/deploy.md#services).
-pub fn router(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> Router {
+/// The surfaces as one service: the routes of the API, the pages, and the front layer around both. With no `api`, no
+/// path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not here: they are on
+/// the metrics port (docs/spec/deploy.md#services).
+pub fn router(app: Arc<App>, api: Option<Routes>, web: Router<Arc<App>>) -> Router {
     let routes = api
-        .into_router()
+        .map_or_else(Router::new, Routes::into_router)
         .merge(web)
         .method_not_allowed_fallback(async || {
             Problem::http(

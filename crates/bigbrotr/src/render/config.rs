@@ -17,7 +17,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, RankPlan, RankPublishPlan, Threshold,
+    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, RankPlan,
+    RankPublishPlan, Threshold, TrafficPlan,
 };
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
@@ -360,6 +361,7 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),
         ],
+        Some(kinds) if kinds.is_empty() => vec!["no kind: collect does not run".to_owned()],
         Some(kinds) => vec![format!(
             "{who} for kinds {} only",
             kinds::runs(kinds.iter().copied())
@@ -424,46 +426,9 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let memory: Vec<String> = memory.collect();
     summary(s, style, "memory", &memory);
 
-    let reserve = c.sockets.saturating_mul(c.socket_bytes);
-    let parts = [
-        c.message_pool_bytes,
-        c.dedupe_map_bytes,
-        c.working_memory_bytes,
-        c.pool_floor_bytes,
-    ];
-    let needs = parts.iter().fold(reserve, |a, b| a.saturating_add(*b));
-    let what = if c.discovered { "active" } else { "listed" };
-    let live = match c.relays - c.live {
-        0 => format!("every {what} relay has a live socket;"),
-        1 => format!("1 {what} relay has no live socket (daily req revisit);"),
-        n => format!(
-            "{} {what} relays have no live socket (daily req revisit);",
-            thousands(n)
-        ),
-    };
-    let collect = [
-        format!("needs {} of its {} GB", gb(needs), gb(m.collect_bytes)),
-        format!(
-            "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
-            thousands(c.sockets),
-            gb(reserve),
-            gb(c.message_pool_bytes)
-        ),
-        format!(
-            "dedupe map {} ({} events a day){DOT}work {}",
-            gb(c.dedupe_map_bytes),
-            about(c.events_per_day),
-            gb(c.working_memory_bytes)
-        ),
-        format!("pool floor {}", gb(c.pool_floor_bytes)),
-        live,
-        format!(
-            "history pool {} (room for {} sockets)",
-            thousands(c.history_pool),
-            thousands(c.socket_room)
-        ),
-    ];
-    summary(s, style, "collect", &collect);
+    if e.collects {
+        summary(s, style, "collect", &collect_lines(m, c));
+    }
 
     let mut disk = vec![
         format!(
@@ -505,6 +470,65 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     }
     summary(s, style, "disk", &disk);
 
+    if e.collects {
+        summary(s, style, "traffic", &traffic_lines(t, e, &written));
+        let free = doc.files.as_ref().and_then(|f| f.free_bytes);
+        summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
+    }
+    if let Some(keep) = &doc.keep {
+        summary(s, style, "keep", &keep_lines(keep));
+    }
+}
+
+/// What the share of collect holds, and the relays that it reads live.
+fn collect_lines(m: &MemorySplit, c: &CollectPlan) -> Vec<String> {
+    let reserve = c.sockets.saturating_mul(c.socket_bytes);
+    let parts = [
+        c.message_pool_bytes,
+        c.dedupe_map_bytes,
+        c.working_memory_bytes,
+        c.pool_floor_bytes,
+    ];
+    let needs = parts.iter().fold(reserve, |a, b| a.saturating_add(*b));
+    let what = if c.discovered { "active" } else { "listed" };
+    let live = match c.relays - c.live {
+        0 => format!("every {what} relay has a live socket;"),
+        1 => format!("1 {what} relay has no live socket (daily req revisit);"),
+        n => format!(
+            "{} {what} relays have no live socket (daily req revisit);",
+            thousands(n)
+        ),
+    };
+    vec![
+        format!("needs {} of its {} GB", gb(needs), gb(m.collect_bytes)),
+        format!(
+            "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
+            thousands(c.sockets),
+            gb(reserve),
+            gb(c.message_pool_bytes)
+        ),
+        format!(
+            "dedupe map {} ({} events a day){DOT}work {}",
+            gb(c.dedupe_map_bytes),
+            about(c.events_per_day),
+            gb(c.working_memory_bytes)
+        ),
+        format!("pool floor {}", gb(c.pool_floor_bytes)),
+        live,
+        format!(
+            "history pool {} (room for {} sockets)",
+            thousands(c.history_pool),
+            thousands(c.socket_room)
+        ),
+    ]
+}
+
+/// What live and history may take from the network; `written` gives the text of a key.
+fn traffic_lines<'a>(
+    t: &TrafficPlan,
+    e: &EstimateDoc,
+    written: &dyn Fn(&str) -> &'a str,
+) -> Vec<String> {
     let mut history = match t.bandwidth_bytes_per_s {
         Some(_) => format!("history at most {}", written("resources.bandwidth")),
         None => "history with no limit of bandwidth".to_owned(),
@@ -526,12 +550,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         traffic.push(format!("{},", download.total()));
         traffic.push(format!("{end} (estimate)"));
     }
-    summary(s, style, "traffic", &traffic);
-    let free = doc.files.as_ref().and_then(|f| f.free_bytes);
-    summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
-    if let Some(keep) = &doc.keep {
-        summary(s, style, "keep", &keep_lines(keep));
-    }
+    traffic
 }
 
 /// The view of the seeds and what `[rank.publish]` does with it, one line for each question of
