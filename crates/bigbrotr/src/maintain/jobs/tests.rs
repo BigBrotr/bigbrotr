@@ -1952,31 +1952,10 @@ async fn announce_ends_rewrite() {
     m.stop(at(now)).await;
 }
 
-/// ClickHouse behind an address of its own, which refuses every connection once the task ended.
-async fn doorway() -> (String, JoinHandle<()>) {
-    let url = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-    let (login, engine) = url.trim_end_matches('/').rsplit_once('@').unwrap();
-    let engine = engine.to_owned();
-    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("{login}@{}", door.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let mut open = tokio::task::JoinSet::new();
-        loop {
-            let (mut client, _) = door.accept().await.unwrap();
-            let mut engine = tokio::net::TcpStream::connect(&engine).await.unwrap();
-            open.spawn(async move {
-                let _ = tokio::io::copy_bidirectional(&mut client, &mut engine).await;
-            });
-        }
-    });
-    (url, task)
-}
-
-// Property: while ClickHouse does not answer, the status row keeps the `migration` that it had, at each tick of the
+// Property: while no read of ClickHouse works, the status row keeps the `migration` that it had, at each tick of the
 // maintain that read it and of one that starts then, which has read none; and no job of a rewrite is due. Source of
 // truth: docs/spec/cli.md#migrate ("While ClickHouse does not answer, maintain keeps the value of its last row"), a
-// closed port in the place of the engine.
+// store whose every ClickHouse request the server refuses.
 #[tokio::test]
 async fn migration_stays_with_clickhouse_down() {
     let db = TempDb::new().await;
@@ -1984,29 +1963,24 @@ async fn migration_stays_with_clickhouse_down() {
     old_form(&db, "first", &[202501, 202502], 0).await;
     let files = [heavy(1, "first_form", FIRST_FORM)];
     let known = migrated(&db, &files, None).await;
-    let (url, engine) = doorway().await;
-    let behind = Store::connect(&format!("{url}/{}", db.name()), &db.postgres_url())
-        .await
-        .unwrap();
     let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
-    m.store = &behind;
     let waits = migration(&db, &mut m, NOW).await.unwrap();
     assert_eq!(
         (waits.state, waits.partitions, waits.partitions_done),
         (HeavyState::Waiting, 2, 0)
     );
     migrated(&db, &files, Some(&files[0].full_name())).await;
-    engine.abort();
-    let _ = engine.await;
-    assert!(
-        bulk::cancel(&behind).await.is_err(),
-        "the engine still answers"
-    );
+    let none = TempDb::postgres_only().await;
+    let down = none
+        .store_on(&none.user("maintain"), &db.postgres_url())
+        .await;
+    assert!(bulk::cancel(&down).await.is_err(), "the engine answers");
+    m.store = &down;
     let still = migration(&db, &mut m, NOW + MINUTE_MS).await;
     assert_eq!(still.as_ref(), Some(&waits));
     unlock(m).await;
     let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
-    m.store = &behind;
+    m.store = &down;
     let still = migration(&db, &mut m, NOW + 2 * MINUTE_MS).await;
     assert_eq!(still, Some(waits));
     assert!(next(&db).await.iter().all(|(job, _)| job != "migration"));
