@@ -187,8 +187,12 @@ impl Reads<'_> {
                 let cause = TooBroad::OverBudget(self.rows(all));
                 return Err(self.too_broad(cause, fix(f)).with_fits(since));
             }
-            while !is_held(&rows) {
+            // A range with no match of a search is passed over whole.
+            while !is_held(&rows) || (by_words && sum(&rows) != Some(0)) {
                 let Some(half) = slicer.halved(&slice) else {
+                    if is_held(&rows) {
+                        break;
+                    }
                     // A set costs a granule of each part for each author, however short the slice: the bodies decide.
                     return self.of_bodies(f, None, Groups::new(by)).await;
                 };
@@ -216,7 +220,7 @@ impl Reads<'_> {
             slicer.take(&slice, 0);
             left = match slicer.below(&slice) {
                 Some(top) => {
-                    let next = if by_words {
+                    let next = if by_words && n > 0 {
                         slicer.month(Some(top))
                     } else {
                         slicer.next(Some(top))

@@ -497,7 +497,7 @@ async fn short_page_says_how_far() {
     let scan = common::direct(&db, "content LIKE '% rare%'").await;
     assert_eq!(scan.len(), 16);
     let f = filter(&searches("rare"));
-    let pages = pages(&q, &f, common::budget(40_000), 40).await;
+    let pages = pages(&q, &f, common::budget(12_000), 40).await;
     let mut got = Vec::new();
     for page in &pages {
         got.extend(common::ids_of(page));
@@ -524,8 +524,8 @@ async fn search_marks_inside_the_budget() {
     let (db, q) = searching("arrayMap(n -> 'gm all', range(60))").await;
     // a request for each second event among 800,000 others
     for sql in [
-        "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', created_at FROM events WHERE created_at % 2 = 0",
-        "INSERT INTO deletion SELECT 'e', SHA256(toString(number)), SHA256('b'), '', 5 FROM numbers(800000)",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', unhex(hex(id)), pubkey, '', created_at FROM events WHERE created_at % 2 = 0",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', SHA256(toString(number)), SHA256('b'), '', 5 FROM numbers(800000)",
     ] {
         run(&db, sql).await;
     }
