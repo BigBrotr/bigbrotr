@@ -143,7 +143,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
                 Check::Ssl(shaken, cert).row(s)
             }
             Err(Held::Paused) => Check::Paused(CheckKind::Ssl).row(s),
-            Err(Held::Late) => return none("the shared budget let no connection of it go"),
+            Err(Held::Late) => return none("the budget let no connection of it go"),
             Err(Held::Left) => return none("its relay is an alias or blocked now"),
         };
         row.port = port;

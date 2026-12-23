@@ -827,7 +827,7 @@ fn evidence_cases() -> Vec<Shown> {
             "live in a round stored unknown",
             "up",
             |r, h| {
-                let mut rows = answered(r, h, NOW - 181 * MIN).to_vec();
+                let mut rows = answered(r, h, NOW - 1_351 * MIN).to_vec();
                 rows.push(Chk::live(r, h, UNKNOWN[0] - MIN, UNKNOWN[0]));
                 rows
             },

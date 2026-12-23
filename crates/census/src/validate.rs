@@ -18,7 +18,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY};
+use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, LIVE_PER_RELAY};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
 use bigbrotr_store::Store;
@@ -30,7 +30,7 @@ use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
 
 use crate::Error;
-use crate::alias::{Asks, Entry, PASS_MS, Tester, turn_of};
+use crate::alias::{Asks, Entry, First, PASS_MS, Tester, turn_of};
 use crate::checks::{Net, PARALLEL, TOR_PARALLEL, system_time};
 use crate::part::{Share, Use};
 
@@ -160,13 +160,14 @@ pub(crate) async fn room<R>(
         return Budget::Paused(until);
     }
     let of_host = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-    // The row of another relay of the host stands for a URL that is no relay: its own count is not of `url`.
-    let of_relay = match row.url == url.as_str() {
-        true => usize::try_from(row.conns_hour).unwrap_or(usize::MAX),
-        false => 0,
+    let of_relay = usize::try_from(row.conns_hour).unwrap_or(usize::MAX);
+    // A URL that is no relay counts in the row of another one of the host, whose live socket keeps its part of it.
+    let kept_of_relay = match row.url == url.as_str() {
+        true => kept.0,
+        false => kept.0.max(LIVE_PER_RELAY),
     };
     if of_host.saturating_add(kept.1) >= CONNECTIONS_PER_HOST
-        || of_relay.saturating_add(kept.0) >= CONNECTIONS_PER_RELAY
+        || of_relay.saturating_add(kept_of_relay) >= CONNECTIONS_PER_RELAY
     {
         return Budget::Late;
     }
@@ -339,11 +340,22 @@ async fn host<A: Asks>(
             tally.late += u64::try_from(1 + left.len()).unwrap_or(u64::MAX);
             break;
         };
-        let mut outcome = tester.asks.attempt(&c.url, at_ms).await;
+        // On the heap, as below: the future of a test holds the dials of its steps.
+        let first = Box::pin(tester.first(store, lock, &c.url, at_ms)).await?;
+        let mut outcome = match first {
+            First::Full(_) => tester.asks.attempt(&c.url, at_ms).await,
+            First::Ended(_) => Outcome::Passed,
+        };
         let mut held = false;
         if outcome == Outcome::Passed {
-            // On the heap: the future of a test holds the dials of its steps.
-            match Box::pin(tester.entry(store, lock, &c.url, at_ms)).await? {
+            let entry = match first {
+                First::Ended(entry) => entry,
+                First::Full(doc_norm) => {
+                    let entry = tester.entry(store, lock, &c.url, doc_norm, at_ms);
+                    Box::pin(entry).await?
+                }
+            };
+            match entry {
                 Entry::NoTest => {}
                 Entry::Entered => {
                     tally.passed += 1;

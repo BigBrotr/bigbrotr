@@ -27,7 +27,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::refusal::{Pause, Refusal};
+use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
@@ -900,6 +900,7 @@ fn real(x: f64) -> f32 {
 pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::{EventId, Method};
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;

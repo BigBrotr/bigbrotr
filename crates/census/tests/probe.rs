@@ -563,15 +563,15 @@ mod probe {
         };
         let mut checks = w.checks();
         let mut from = T0;
-        // Each relay gives its document once an hour, so the clock is known 2 h after a change.
+        // Each relay gives its document once in 6 h, so each said a time in the first `SLOT` after a change.
         for (off_s, status, reason) in [
             (61, CheckStatus::Skip, Some(CheckReason::Monitor)),
             (60, CheckStatus::Ok, None),
         ] {
             behind(off_s);
-            w.play(&mut checks, from, from + 2 * HOUR, HALF).await;
+            w.play(&mut checks, from, from + SLOT, HALF).await;
             let before: Vec<usize> = (0..RELAYS).map(|i| w.events(i).len()).collect();
-            from += 2 * HOUR;
+            from += SLOT;
             let rows = w.play(&mut checks, from, from + SLOT, HALF).await;
             from += SLOT;
             let signs = status == CheckStatus::Ok;

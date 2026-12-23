@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 use crate::part::{Unit, Use};
 use crate::validate::Outcome;
 
-pub(crate) use run::Entry;
+pub(crate) use run::{Entry, First};
 pub use run::{PASS_MS, Tester};
 
 /// The events that a `REQ` of step 3 asks for, and the ids that its answer keeps.

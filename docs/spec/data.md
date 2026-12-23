@@ -861,7 +861,7 @@ CREATE TABLE bigbrotr.alias_tests (
   reference   UInt32 CODEC(LZ4),                 -- the relay it is compared with
   at          DateTime64(3) CODEC(LZ4),
   method      LowCardinality(String) CODEC(LZ4), -- 'live-v1'
-  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest); 'document': an alias verdict by the document rule (census.md#document-rule)
+  step        Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'one-document' = 4) CODEC(LZ4), -- 'none': a result with no connection (census.md#alias-retest); 'document': an alias verdict by the document rule (census.md#document-rule)
   catch_all   Nullable(UInt8) CODEC(LZ4),        -- step 1, made in this test or cached from an earlier one (30 days): the host answers on a path that cannot exist; NULL: no step 1 (a pair test), or no result at step 1 (step 'random-path', verdict 'inconclusive')
   doc_norm_relay Nullable(FixedString(32)) CODEC(LZ4), -- NIP-11 doc_norm of each side (step 2: recorded, never decisive)
   doc_norm_ref   Nullable(FixedString(32)) CODEC(LZ4),

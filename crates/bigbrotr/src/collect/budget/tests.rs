@@ -7,7 +7,7 @@ use std::collections::HashMap as Map;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
@@ -46,6 +46,8 @@ type Sleep = Pin<Box<dyn Future<Output = ()> + Send>>;
 struct OfCollect {
     time: Manual,
     waited_ms: AtomicI64,
+    /// The waits for the next hour.
+    held: AtomicUsize,
 }
 
 impl Clock for OfCollect {
@@ -61,6 +63,7 @@ impl Clock for OfCollect {
     fn sleep(&self, wait: Duration) -> Sleep {
         let ms = i64::try_from(wait.as_millis()).unwrap().max(1);
         if ms >= READ_MS {
+            self.held.fetch_add(1, Ordering::SeqCst);
             return Box::pin(std::future::pending());
         }
         self.waited_ms.fetch_add(ms, Ordering::SeqCst);
@@ -121,6 +124,7 @@ async fn pass(time: Manual, steps: mpsc::UnboundedSender<oneshot::Sender<()>>, t
 struct Collect {
     budget: Budget,
     table: Table,
+    clock: Arc<OfCollect>,
     urls: Vec<RelayUrl>,
 }
 
@@ -137,7 +141,7 @@ impl Collect {
     /// Opens all that the table lets through and counts it; how many they are.
     async fn opens(&mut self, kind: Kind) -> usize {
         for url in &self.urls {
-            while opened(&self.table, url, kind).await {}
+            while opened(&self.table, &self.clock, url, kind).await {}
         }
         let mut n = 0;
         while let Ok(new) = self.budget.opened.try_recv() {
@@ -149,8 +153,9 @@ impl Collect {
 }
 
 /// Dials `url` once; `false`: the budget of the hour has no connection left for it.
-async fn opened(table: &Table, url: &RelayUrl, kind: Kind) -> bool {
+async fn opened(table: &Table, clock: &OfCollect, url: &RelayUrl, kind: Kind) -> bool {
     let guard = Guard::default();
+    let held = clock.held.load(Ordering::SeqCst);
     let mut dialed = pin!(dial(url, &guard, &Loopback, table, kind, 1 << 20));
     loop {
         tokio::select! {
@@ -159,7 +164,7 @@ async fn opened(table: &Table, url: &RelayUrl, kind: Kind) -> bool {
                 assert!(d.is_ok());
                 return true;
             }
-            () = tokio::task::yield_now() => if table.holding(url) {
+            () = tokio::task::yield_now() => if clock.held.load(Ordering::SeqCst) > held {
                 return false;
             }
         }
@@ -190,13 +195,18 @@ async fn one_host(db: &TempDb, n: usize) -> (Handle, Vec<RelayUrl>) {
     (net, urls)
 }
 
-async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table) {
-    let clock: Arc<dyn Clock> = Arc::new(OfCollect {
+async fn budget(
+    db: &TempDb,
+    time: &Manual,
+    urls: &[RelayUrl],
+) -> (Budget, Table, Arc<OfCollect>) {
+    let clock = Arc::new(OfCollect {
         time: time.clone(),
         waited_ms: AtomicI64::new(0),
+        held: AtomicUsize::new(0),
     });
     let table = Table::with_cdn(
-        Arc::clone(&clock),
+        Arc::clone(&clock) as Arc<dyn Clock>,
         &NetMetrics::default(),
         CdnRanges::default(),
     );
@@ -205,8 +215,8 @@ async fn budget(db: &TempDb, time: &Manual, urls: &[RelayUrl]) -> (Budget, Table
         board.add(bigbrotr_core::RelayId(i), url.clone(), 0);
     }
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let budget = Budget::start(coordination, table.clone(), clock, board).await;
-    (budget, table)
+    let budget = Budget::start(coordination, table.clone(), clock.clone(), board).await;
+    (budget, table, clock)
 }
 
 async fn rows(db: &TempDb) -> Map<String, RelayStatus> {
@@ -232,12 +242,13 @@ mod host {
         let db = TempDb::new().await;
         let (net, urls) = one_host(&db, 40).await;
         let time = Manual::new(T0);
-        let (budget, table) = budget(&db, &time, &urls).await;
+        let (budget, table, clock) = budget(&db, &time, &urls).await;
         let (steps, asked) = mpsc::unbounded_channel();
         let collect = tokio::spawn(
             Collect {
                 budget,
                 table,
+                clock,
                 urls: urls.clone(),
             }
             .run(asked),
@@ -322,11 +333,12 @@ mod host {
         let (net, urls) = one_host(&db, 40).await;
         let time = Manual::new(T0);
         let census = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let (budget, table) = budget(&db, &time, &urls).await;
+        let (budget, table, clock) = budget(&db, &time, &urls).await;
         table.history_pool(8);
         let mut collect = Collect {
             budget,
             table,
+            clock,
             urls: urls.clone(),
         };
         let mut history = 0;
@@ -362,10 +374,11 @@ mod host {
         for url in &urls[..35] {
             others.count_url(url, at(time.now())).await.unwrap();
         }
-        let (budget, table) = budget(&db, &time, &urls).await;
+        let (budget, table, clock) = budget(&db, &time, &urls).await;
         let mut collect = Collect {
             budget,
             table,
+            clock,
             urls: urls.clone(),
         };
         let mut opened = collect.opens(Kind::Other).await;
@@ -405,14 +418,14 @@ mod host {
                 others.count_url(url, at(time.now())).await.unwrap();
             }
         }
-        let (mut budget, table) = budget(&db, &time, &urls[..2]).await;
+        let (mut budget, table, clock) = budget(&db, &time, &urls[..2]).await;
         // A relay that comes after the start, as the runner and its `Spawn` add it.
         budget
             .board
             .add(bigbrotr_core::RelayId(3), urls[2].clone(), 0);
         budget.told().tell([&urls[2]]);
         for url in &urls {
-            while opened(&table, url, Kind::Other).await {}
+            while opened(&table, &clock, url, Kind::Other).await {}
         }
         let got = |i: usize| net.counters(i).upgrades.len();
         assert_eq!([got(0), got(1), got(2)], [0, 0, 9]);
@@ -440,7 +453,7 @@ mod host {
         time.set(T0 + HOUR_MS);
         budget.read().await;
         for url in &urls {
-            while opened(&table, url, Kind::Other).await {}
+            while opened(&table, &clock, url, Kind::Other).await {}
         }
         assert_eq!([got(0), got(1), got(2)], [9, 9, 18]);
     }

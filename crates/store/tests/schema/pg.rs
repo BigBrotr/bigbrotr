@@ -724,7 +724,7 @@ async fn candidate_rows() {
     candidate::upsert(pg, &b).await.unwrap();
     candidate::upsert(pg, &c).await.unwrap();
     let due = |at: u64, limit: i64| async move {
-        candidate::due(pg, t(at), &[Network::Clearnet], &[], limit)
+        candidate::due(pg, t(at), &[Network::Clearnet, Network::Tor], &[], limit)
             .await
             .unwrap()
             .into_iter()
@@ -735,7 +735,7 @@ async fn candidate_rows() {
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
     // A host is that of the URL rules, whatever port or path follows it.
-    for url in ["ws://[2606:4700::1111]:81/a", "ws://203.0.113.7:81"] {
+    for url in ["ws://[2606:4700::1111]:81/a", "ws://1.1.1.1:81"] {
         let d = Candidate {
             next_attempt_at: Some(t(DAY_START + 100)),
             ..cand(url, DAY_START)
@@ -752,7 +752,7 @@ async fn candidate_rows() {
         .await
         .unwrap();
     assert_eq!(
-        read[1],
+        read[0],
         Candidate {
             last_mentioned_at: t(DAY_START + 200),
             attempts: 1,

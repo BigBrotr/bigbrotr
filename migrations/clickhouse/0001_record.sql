@@ -464,7 +464,7 @@ CREATE TABLE IF NOT EXISTS alias_tests (
   reference      UInt32                 COMMENT 'The relay it is compared with.' CODEC(LZ4),
   at             DateTime64(3)          COMMENT 'Time of the test.' CODEC(LZ4),
   method         LowCardinality(String) COMMENT 'Method of the test: live-v1.' CODEC(LZ4),
-  step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
+  step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3, 'one-document' = 4) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
   catch_all      Nullable(UInt8)        COMMENT '1: the endpoint answers on a path that cannot exist; NULL: no step 1, or no result of it.' CODEC(LZ4),
   doc_norm_relay Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the tested address.' CODEC(LZ4),
   doc_norm_ref   Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the reference.' CODEC(LZ4),

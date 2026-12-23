@@ -693,7 +693,7 @@ mod monitor {
             .with_probe(Some(Signer::from_secret([7; 32]).unwrap()));
         w.relay(&format!("ws://{ONION}"), "up").await;
         let mut checks = w.checks(Places::default());
-        // One slot of the write probe starts in these 6 h.
+        // One slot of the write probe starts in these 6 h, and the interval of the relay for its document.
         for n in 0..12 {
             w.round(&mut checks, n + 1, T0 + i64::from(n) * HALF).await;
         }
@@ -702,7 +702,7 @@ mod monitor {
         for (kind, said) in [
             ("open ", "ok  12"),
             ("read ", "ok  12"),
-            ("nip11 ", "ok  6"),
+            ("nip11 ", "ok  2"),
             ("http ", "ok  "),
             ("write ", "ok  1"),
             ("stored ", "ok  1"),

@@ -7,7 +7,7 @@
 //! (`store::alias`). A test that a pause, a refused answer or the budget stops (`Held`) ends the pass on its host: it
 //! runs again in the first pass after the pause, or of the next hour.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -46,6 +46,8 @@ struct Who {
     is: Is,
     url: RelayUrl,
     key: EndpointKey,
+    /// The `doc_norm` of its document, when it was asked for it already.
+    doc_norm: Option<Option<[u8; 32]>>,
 }
 
 /// What the URL of a test is.
@@ -92,6 +94,14 @@ struct Ended {
     recheck_ms: i64,
     /// Whether the test compared the two sides, or had no need to.
     answered: bool,
+}
+
+/// What the document of a candidate said before its validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum First {
+    /// It decides nothing here: the full test. Its `doc_norm`, when it was asked for.
+    Full(Option<Option<[u8; 32]>>),
+    Ended(Entry),
 }
 
 /// How step 4 of the validation of a candidate ended.
@@ -152,6 +162,7 @@ impl<'a, A: Asks> Tester<'a, A> {
                 .extend(changed.into_iter().map(|h| (h, start)));
         }
         let (relays, rows) = store.alias_registry(None).await.map_err(Error::Store)?;
+        let separate = store.separate_from(None).await.map_err(Error::Store)?;
         let mut by_host: BTreeMap<u32, Vec<RelayEndpoint>> = BTreeMap::new();
         for r in relays {
             by_host.entry(r.relay.host).or_default().push(r);
@@ -160,8 +171,9 @@ impl<'a, A: Asks> Tester<'a, A> {
             .iter()
             .filter(|(host, relays)| {
                 let memory = self.memory();
-                !memory.held.contains_key(host)
-                    && plan::next(&View::new(relays, &rows), &memory, start, &[]).is_some()
+                let mut view = View::new(relays, &rows);
+                view.separate = relays.iter().any(|r| separate.contains(&r.relay.id));
+                !memory.held.contains_key(host) && plan::next(&view, &memory, start, &[]).is_some()
             })
             .filter_map(|(host, relays)| {
                 let url = canonical(&relays.first()?.relay.url).ok()?;
@@ -212,7 +224,7 @@ impl<'a, A: Asks> Tester<'a, A> {
                 .alias_registry(Some(&host))
                 .await
                 .map_err(Error::Store)?;
-            let view = View::new(&relays, &rows);
+            let view = seen(store, &relays, &rows).await?;
             let next = {
                 let mut memory = self.memory();
                 memory.settle(&view, now);
@@ -242,13 +254,84 @@ impl<'a, A: Asks> Tester<'a, A> {
         }
     }
 
+    /// The first question to the candidate `url` at `at_ms`, before its validation: one `GET` of its NIP-11 document. The
+    /// document of the random path of a catch-all endpoint, on a host of which no test said separate, makes it an alias
+    /// with no connection more (docs/spec/census.md#one-document).
+    pub(crate) async fn first(
+        &self,
+        store: &Store,
+        lock: &CensusLock,
+        url: &RelayUrl,
+        at_ms: i64,
+    ) -> Result<First, Error> {
+        let (relays, rows) = store
+            .alias_registry(Some(url.host()))
+            .await
+            .map_err(Error::Store)?;
+        let Some(host) = relays.iter().find_map(|r| Some(r.key.as_ref()?.host)) else {
+            return Ok(First::Full(None));
+        };
+        let view = seen(store, &relays, &rows).await?;
+        let mut who = Who {
+            is: Is::Candidate,
+            url: url.clone(),
+            key: EndpointKey::of_url(host, url),
+            doc_norm: None,
+        };
+        let twin = view.pair(url);
+        let pair = twin.is_some_and(|t| t.relay.state == State::Active);
+        let reference = view.path_reference(None, &who.key).filter(|_| !pair);
+        let (Some(reference), Some(of_random)) = (reference, view.one_document(&who.key, at_ms))
+        else {
+            return Ok(First::Full(None));
+        };
+        let ended = match self
+            .by_document(&mut who, reference, of_random, at_ms)
+            .await
+        {
+            Ok(Some(ended)) => ended,
+            Ok(None) => return Ok(First::Full(who.doc_norm)),
+            Err(held) => {
+                let until = system_time(held.until_ms(at_ms));
+                return Ok(First::Ended(Entry::Held(until)));
+            }
+        };
+        let decision = decision(vec![ended]);
+        let wrote = lock.tested(store, url, system_time(at_ms), &decision).await;
+        Ok(First::Ended(wrote.map_err(Error::Store)?.into()))
+    }
+
+    /// Asks `who` for its document: the end of its test when that is `of_random`, else `who` keeps it for the full one.
+    async fn by_document(
+        &self,
+        who: &mut Who,
+        reference: &RelayEndpoint,
+        of_random: [u8; 32],
+        at_ms: i64,
+    ) -> Result<Option<Ended>, Held> {
+        let doc_norm = self.asks.document(&who.url).await?;
+        who.doc_norm = Some(doc_norm);
+        Ok((doc_norm == Some(of_random)).then(|| Ended {
+            row: AliasTest {
+                step: Step::OneDocument,
+                catch_all: Some(true),
+                doc_norms: [doc_norm, None],
+                verdict: Verdict::Alias,
+                ..empty(who, reference.relay.id, at_ms)
+            },
+            recheck_ms: at_ms.saturating_add(RETEST_MS),
+            answered: true,
+        }))
+    }
+
     /// Step 4 of the validation of the candidate `url`, whose steps 1 to 3 passed at `at_ms`: its tests and their
-    /// write, which enters it.
+    /// write, which enters it. `doc_norm`: of its document, when `first` asked for it.
     pub(crate) async fn entry(
         &self,
         store: &Store,
         lock: &CensusLock,
         url: &RelayUrl,
+        doc_norm: Option<Option<[u8; 32]>>,
         at_ms: i64,
     ) -> Result<Entry, Error> {
         let (relays, rows) = store
@@ -263,6 +346,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             is: Is::Candidate,
             url: url.clone(),
             key: EndpointKey::of_url(host, url),
+            doc_norm,
         };
         let (ended, held) = self
             .tests(store, &view, &who, [Test::Pair, Test::Path], at_ms)
@@ -278,11 +362,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             .tested(store, url, system_time(at_ms), &decision(ended))
             .await
             .map_err(Error::Store)?;
-        Ok(match wrote {
-            Wrote::Written => Entry::Entered,
-            Wrote::Taken => Entry::Taken,
-            Wrote::Dropped => Entry::Dropped,
-        })
+        Ok(wrote.into())
     }
 
     /// The tests `order` of `who` at `at_ms`, those that apply, up to the first that says alias; and why they stopped
@@ -396,12 +476,15 @@ impl<'a, A: Asks> Tester<'a, A> {
         at_ms: i64,
     ) -> Result<Ended, Stop> {
         self.room(reference).await?;
-        let doc_norm = match self
-            .stored(store, who.checked(), reference.relay.host)
-            .await?
-        {
-            Some(found) => Some(found),
-            None => self.asks.document(&who.url).await?,
+        let doc_norm = match who.doc_norm {
+            Some(asked) => asked,
+            None => {
+                let stored = self.stored(store, who.checked(), reference.relay.host);
+                match stored.await? {
+                    Some(found) => Some(found),
+                    None => self.asks.document(&who.url).await?,
+                }
+            }
         };
         self.content(store, who, doc_norm, reference, step1, at_ms)
             .await
@@ -490,7 +573,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             return Ok(Ran::Nothing);
         };
         let is_alias = r.relay.state == State::Alias;
-        let who = Who {
+        let mut who = Who {
             is: if is_alias {
                 Is::Alias(r.relay.id)
             } else {
@@ -498,6 +581,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             },
             url,
             key,
+            doc_norm: None,
         };
         let order = if is_alias && !view.pair_alias(r) {
             [Test::OwnPath, Test::Pair]
@@ -505,7 +589,25 @@ impl<'a, A: Asks> Tester<'a, A> {
             [Test::Pair, Test::Path]
         };
         let at_ms = clock.now_ms();
-        let (ended, held) = self.tests(store, view, &who, order, at_ms).await?;
+        // An alias of a target that is down is tested as any URL.
+        let target = r.alias.of.and_then(|of| view.registry.relay(of));
+        let alone = order[0] == Test::OwnPath
+            && target.is_some_and(|t| !t.alias.down)
+            && !self.memory().own.contains(&who.key);
+        let of_random = view.one_document(&who.key, at_ms).filter(|_| alone);
+        let reference = view.path_reference(who.relay(), &who.key);
+        let by_document = match reference.zip(of_random) {
+            Some((reference, of_random)) => {
+                self.by_document(&mut who, reference, of_random, at_ms)
+                    .await
+            }
+            None => Ok(None),
+        };
+        let (ended, held) = match by_document {
+            Ok(Some(ended)) => (vec![ended], None),
+            Ok(None) => self.tests(store, view, &who, order, at_ms).await?,
+            Err(held) => (Vec::new(), Some(held)),
+        };
         if let Some(held) = held {
             insert(store, &rows_of(ended)).await?;
             return Ok(Ran::Held(held));
@@ -515,7 +617,6 @@ impl<'a, A: Asks> Tester<'a, A> {
         };
         // An alias whose own test got no answer stays one while its target is not down: nothing says that it is
         // another relay. With its target down it is validated as any URL.
-        let target = r.alias.of.and_then(|of| view.registry.relay(of));
         let unanswered = !first.answered && target.is_some_and(|t| !t.alias.down);
         let verdict = verdict(&ended);
         let mut decision = decision(ended);
@@ -591,6 +692,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             is: Is::Random,
             url,
             key: key.clone(),
+            doc_norm: None,
         };
         let step1 = match self.room(reference).await {
             Ok(()) => self.asks.random(&who.url).await,
@@ -627,7 +729,10 @@ impl<'a, A: Asks> Tester<'a, A> {
             }
         };
         let stays = row.verdict == Verdict::Alias;
-        let aliases: Vec<RelayId> = view.path_aliases(key).map(|r| r.relay.id).collect();
+        // Where the document of a path says alone that it is an alias, each one is asked at its own time.
+        let each = stays && !view.separate && row.doc_norms[0].is_some();
+        let aliases = view.path_aliases(key).filter(|_| !each);
+        let aliases: Vec<RelayId> = aliases.map(|r| r.relay.id).collect();
         let at = system_time(at_ms);
         let recheck_at = if stays {
             system_time(at_ms.saturating_add(RETEST_MS))
@@ -665,6 +770,29 @@ impl From<Error> for Stop {
     fn from(e: Error) -> Stop {
         Stop::Failed(e)
     }
+}
+
+impl From<Wrote> for Entry {
+    fn from(wrote: Wrote) -> Entry {
+        match wrote {
+            Wrote::Written => Entry::Entered,
+            Wrote::Taken => Entry::Taken,
+            Wrote::Dropped => Entry::Dropped,
+        }
+    }
+}
+
+/// The view of one host, with what the tests before said of its paths.
+async fn seen<'r>(
+    store: &Store,
+    relays: &'r [RelayEndpoint],
+    rows: &'r HashMap<EndpointKey, Endpoint>,
+) -> Result<View<'r>, Error> {
+    let ids: Vec<RelayId> = relays.iter().map(|r| r.relay.id).collect();
+    let separate = store.separate_from(Some(&ids)).await;
+    let mut view = View::new(relays, rows);
+    view.separate = !separate.map_err(Error::Store)?.is_empty();
+    Ok(view)
 }
 
 /// Writes the rows of tests that change no relay.

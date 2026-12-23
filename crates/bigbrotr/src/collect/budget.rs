@@ -109,8 +109,8 @@ impl Told {
         now - now.rem_euclid(HOUR_MS)
     }
 
-    /// Tells the table of the others at each of `urls`. The table drops their counts when an hour ends; before the
-    /// first read of an hour it is told what they can open until then.
+    /// Tells the table of the others at each of `urls`: before the first read of an hour what they can open until then,
+    /// which the table takes by itself when the hour begins (`Table::others_at_first`).
     pub(super) fn tell<'a>(&self, urls: impl IntoIterator<Item = &'a RelayUrl>) {
         let hour_ms = self.hour();
         let mut others = self.others.lock().unwrap_or_else(PoisonError::into_inner);
@@ -146,6 +146,7 @@ impl Budget {
         board: Board,
     ) -> Budget {
         let opened = table.new_connections();
+        table.others_at_first(CENSUS_PER_RELAY, CENSUS_PER_HOST);
         let mut budget = Budget {
             coordination,
             told: Told {
