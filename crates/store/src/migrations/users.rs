@@ -7,7 +7,7 @@
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
 //! #1969); the next start repairs it. Last, it sets the reader limits of the machine (docs/spec/flow.md#reader-limits):
-//! the statements made again set the profile `bb_reader` of the file, so the limits come after them.
+//! the statements made again set the profiles `bb_reader` and `bb_public` of the file, so the limits come after them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use super::{CLICKHOUSE, Target, clickhouse_ledger, statements};
 use crate::{Error, Store, ch_error};
 
 /// The SQL users that `migrate` keeps, each with its secret file `ch_<user>`.
-pub const USERS: [&str; 3] = ["collect", "census", "reader"];
+pub const USERS: [&str; 4] = ["collect", "census", "reader", "reader_public"];
 
 #[derive(Debug)]
 pub enum UserError {

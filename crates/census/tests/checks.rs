@@ -1223,7 +1223,7 @@ mod cycle {
     use super::*;
 
     // Property: 6 replay relays on 2 addresses and 3 relays on an address of a test CDN ranges file, each checked once
-    // and stored through the census writer: the `census status` document counts 9 relays, 2 addresses and 1 CDN
+    // and stored through the census writer: the `status census` document counts 9 relays, 2 addresses and 1 CDN
     // address for the `active` relays, and none for the `dormant` ones. Source of truth: docs/spec/census.md#reading
     // (the addresses of the latest `open`, CDN apart) and #pace rule 3; the addresses typed here.
     #[tokio::test]

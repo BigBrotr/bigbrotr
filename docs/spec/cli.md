@@ -218,16 +218,16 @@ By default a command prints what it understood, the plan with sizes, one line pe
 
 **Every page of a list.** With `--all` a command reads its list page after page, `--limit` items each (default 100), until `next` is `null`, and prints each page as it reads it, so the memory holds one page: on a terminal one table with one header, and the footer after the last page; in a pipe the rows; with `--json` one page document per line, each with its own `next` (`bigbrotr relay list --json --all | jq -c '.items[]'`). `--all` and `--cursor` exclude each other. A row that enters while the command runs is in the list when its place is after the last page read; a row whose place does not change is there once. A page that fails ends the command with its error, after the pages before it.
 
-<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the stage table and the relay example of `flow.md#status`, the text of `census.md#reading`) takes the shape in the pull request that changes its renderer:
+<a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the progress lines of `#rebuild`) takes the shape in the pull request that changes its renderer:
 
-1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A long value is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
+1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A fact that is longer than its line breaks between its words, a long value (a URL) is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
 2. **A mark has two places, and no other.** First on its line, after the label, when it is the state or the result of the whole line (`✓ engines …`, `collect   ● running`, `✗ cursors beyond acknowledged: …`). Last on its line, when it flags one value of that line: `!` and `✗` for a value past its threshold (`backup    s3 · last ok 31 h ago !`), `✓` for one fact that the line proves (`release   0.4.0 → 0.5.0 · the next release ✓`). A mark never stands in the middle of a line: a line with two facts to mark is two lines.
 3. **A state has its mark.** A role, a relay and a check print the state mark before the state word.
-4. **A way forward has its own line**, under what it mends, as a whole command: after `fix:` under a verdict or an alert, at column 4 under `ways forward` in an error.
+4. **A way forward has its own line**, under what it mends, as a whole command that is never cut (a longer one goes on in the next line): after `fix:` under a verdict or an alert, at column 4 under `ways forward` in an error.
 
-A value prints in the unit that the configuration file writes for it (`6GB`, `512KiB`), and an estimate has two digits (`about 2.2 TB`). The examples are the look: the render tests print each example document and compare the text with the example, line by line and space by space, and the test `render::first_screen_fits` fails on a line of more than 80 columns ([JSON contract](#json-contract)).
+A size of the configuration prints as its shortest exact text with at most one decimal (`6GB`, `512KiB`, `1.5TB` for `"1500GB"` in the file), but in `config check` as the file writes it; an estimate has two digits (`about 2.2 TB`). The examples are the look: the render tests print each example document and compare the text with the example, line by line and space by space, and the test `render::first_screen_fits` fails on a line of more than 80 columns ([JSON contract](#json-contract)).
 
-Marks: thirteen, one meaning each, the same set in the design (`design/study/SPEC.md`, section 9), in this specification and in the binary. Four state marks, before a state word: `●` full (served, up, ok, running, idle), `◐` half (flaky, warn, interrupted, announced), `○` ring (down, fail, absent, not found, paused, stopped, stale), `◌` dotted (unknown). Three message marks: `✓` done or passed; `!` goes on, with something to know; `✗` refused or failed, always followed by a sentence. And `·` separator; `→` from … to; `…` shortened; `—` no value; `█` and `▁` the filled and the empty cell of a progress bar. In a pipe a message mark is its word (`ok`, `warning:`, `error:`) and a state mark is left out, because the state word stands beside it. In ASCII the marks are `*`, `~`, `o`, `?`, `+`, `!`, `x`, `|`, `->`, `...`, `-`, `#` and `.`, each as wide as its mark but `->` and `...`. Color goes on the mark only, never on the sentence; only bold, dim, green, red and yellow, never a background. ASCII when the encoding is not UTF-8 or with `TERM=dumb`: the `cli` service gets `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS` from the terminal of the person ([deploy.md#compose-yaml](deploy.md#compose-yaml)), so no flag sets the form. Text that comes from relays or authors is printed with control characters and bidirectional controls as visible escapes ([security.md#output](security.md#output)).
+Marks: thirteen, one meaning each, the same set in the design (`design/study/SPEC.md`, section 9), in this specification and in the binary. Four state marks, before a state word: `●` full (served, up, ok, running, idle), `◐` half (flaky, warn, interrupted, announced), `○` ring (down, fail, absent, not found, not running, paused, stopped, stale), `◌` dotted (unknown). Three message marks: `✓` done or passed; `!` goes on, with something to know; `✗` refused or failed, always followed by a sentence. And `·` separator; `→` from … to; `…` shortened; `—` no value; `█` and `▁` the filled and the empty cell of a progress bar. In a pipe a message mark is its word (`ok`, `warning:`, `error:`), `→` is `->`, `—` stays, `·` is a tab, and a state mark and a bar are left out, because the state word and the percent stand beside them. In ASCII the marks are `*`, `~`, `o`, `?`, `+`, `!`, `x`, `|`, `->`, `...`, `-`, `#` and `.`, each as wide as its mark but `->` and `...`. Color goes on the mark only, never on the sentence; only bold, dim, green, red and yellow, never a background. ASCII when the encoding is not UTF-8 or with `TERM=dumb`: the `cli` service gets `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS` from the terminal of the person ([deploy.md#compose-yaml](deploy.md#compose-yaml)), so no flag sets the form. Text that comes from relays or authors is printed with control characters and bidirectional controls as visible escapes ([security.md#output](security.md#output)).
 
 | Value | For people | In JSON |
 |---|---|---|
@@ -259,7 +259,7 @@ Release: v0.1
 ## JSON contract
 
 - A command that reads a resource prints the document of that resource as [api.md#documents](api.md#documents) defines it, equal to the HTTP body (the comparison test is in [api.md#documents](api.md#documents)): `bigbrotr status --json` is the body of `/v1/status`, `bigbrotr event <ref> --json` the body of `/v1/events/{id}`, `bigbrotr relay list --json` a `bigbrotr.relays/1` page. `api.md` owns these shapes; this file shows the same examples. Before v0.6 the documents exist only in the CLI; their shapes are already those of `api.md`.
-- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, `status census`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document, with `"format"` first and then `"ok"`. A document has the name of what it holds ([api.md#documents](api.md#documents)): a thing or a list (`bigbrotr.backups/1`, `bigbrotr.keys/1`, `bigbrotr.tokens/1`); a part of a family (`bigbrotr.status.census/1`); the report of an action (`bigbrotr.backup.run/1`, `bigbrotr.config.check/1`). A rename of a command never renames a document; the two documents that keep an older name are in [status](#status), "The document". A list form is a page as in the API: `{"format", "ok", "items", "next"}`.
+- A command that is not a resource (`doctor`, `init`, `config check`, `config env`, `upgrade`, `key show`, a part of `status`, `scrub`, `sql`, `import`, `export`, `backup`, `restore`, `prune`, `refetch`, `migrate`) prints its own document, with `"format"` first and then `"ok"`. A document has the name of what it holds ([api.md#documents](api.md#documents)): a thing or a list (`bigbrotr.backups/1`, `bigbrotr.keys/1`, `bigbrotr.tokens/1`); a part of a family (`bigbrotr.status.census/1`); the report of an action (`bigbrotr.backup.run/1`, `bigbrotr.config.check/1`). A rename of a command never renames a document; the two documents that keep an older name are in [status](#status), "The document". A list form is a page as in the API: `{"format", "ok", "items", "next"}`.
 - Every document starts with `"format"`; one schema name per shape, the same in `openapi.json`, in `bigbrotr schema json` and in this file.
 - Inside a major version only additions: new keys, and new values of an enum documented as open. From v1.0, removing, renaming, changing a type or a meaning makes the next major version, and for two releases after it `--json-format <name>/1` still prints the form before. Before v1.0 the name stays `/1` and a plan pull request changes it with every consumer ([README.md#no-trail](README.md#no-trail)). Readers ignore unknown keys.
 - Types: integers for counts, bytes and Nostr times; decimals only for ratios and speeds; and the three forms of [api.md#conventions](api.md#conventions), "Unknown is not zero": `null` (no value), an absent key (the schema marks it optional), `0` (a count).
@@ -548,9 +548,9 @@ $ bigbrotr status
 verdict   ok
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
-collect   ● running   1,642 of 1,812 relays live · 155 in backoff
+collect   ● running   1,642 of 1,812 relays live · 158 in backoff
                       9 paused (rate limit) · 3 refuse this installation
-                      34.7 events/s new · live 1.9 s behind (p95)
+                      34.7 events/s new · live 1.9 s behind
 census    ● running   last check 12 min ago
                       up 1,641 · flaky 41 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
@@ -561,7 +561,7 @@ disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
-more      bigbrotr status collect|history|relays|census|disk|backup
+more      bigbrotr status collect|history|census|disk
 ```
 
 | Line | Meaning |
@@ -572,19 +572,21 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | config | only when the file is not applied to a running role or the generated files are stale: `not applied: <roles>` on the first line and `generated files stale` on the line under it, each only when it holds and each with `!`, so that four roles fit 80 columns; under them, after `fix:`, the one way (`config_fix`; [config.md#reload](config.md#reload)) |
 | collect | the state mark and the state (`running`, `paused`, `stopped`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s |
 | census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`) |
-| maintain | the state; the next jobs; from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
+| maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
 | seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `seen      nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
-| history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_stop_bytes`, [flow.md#disk](flow.md#disk)) |
-| traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, and the day the cap is reached at the mean rate of this month so far ([flow.md#transfer](flow.md#transfer)) |
+| history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_guard_bytes`, [flow.md#disk](flow.md#disk)) |
+| traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, both in the unit of the cap (`0.6 of 1.5TB this month`, and `less than 0.1` for bytes that round to nothing in it), and the day the cap is reached at the mean rate of this month so far ([flow.md#transfer](flow.md#transfer)) |
 | disk | the ClickHouse data, the free space of the data folder's file system, with the size of that file system from the alert `DiskLow` (`41 GB free of 466 GB`, `disk.volume_bytes`), and the time left before the history guard at the growth of the last 7 days; no folder name, which `status disk` gives; `!` from the alert `DiskLow`, `✗` at the collection guard |
-| backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)); `!` when it is late |
+| backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)); `!` when it is late, and then the verify cycle on the next line; a verify that failed is a line of its own with `✗` |
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
-| alerts | each firing alert with its severity and the instant it started, and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs, or since when they fail with the HTTP status (`last alert failed since 2027-05-11 09:52 UTC ✗ HTTP 503`); `off` is a setup gap, never a warning; no line before maintain has run |
-| more | the parts |
+| alerts | each firing alert with its severity and the instant it started (a time alone is of today), and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names; a target that takes no post is a line of its own, with the HTTP status and a time: since when the alert fails (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`), and for the heartbeat, which is not retried, its last request (`✗ last heartbeat failed at 2027-05-11 09:52 UTC: HTTP 500`); no line with both targets off, which `setup` says, and none before maintain has run |
+| more | the parts that the binary has; not in the first hours, where `try` stands |
 
-The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `seen      nothing yet`) or its first epoch is younger than 24 hours.
+A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect that has not given a first tick. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
+
+<a id="first-start"></a>The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `seen      nothing yet`) or its first epoch is younger than 24 hours.
 
 ```
 $ bigbrotr status
@@ -592,106 +594,92 @@ verdict   ok · first start: collecting for 2 min
 setup     backup none · notify off · heartbeat off
           how: https://bigbrotr.com/docs/0.3/setup
 bigbrotr 0.3.0 · up 2 min · config 5e1d07c2 applied · 2027-02-02 10:14 UTC
-collect   ● running   412 of 1,812 relays live · 1,388 connecting
-                      61.2 events/s new · live 1.4 s behind (p95)
+collect   ● running   412 of 1,812 relays live · 1,400 connecting
+                      61.2 events/s new · live 1.4 s behind
 census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
 seen      7,204 events · 31,880 sightings · on 398 relays
           since 2027-02-02 10:12 UTC
 history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free
-alerts    none
+alerts    none · ended in the last 24 h: none
 try       bigbrotr relay list
           bigbrotr sql "SELECT kind, count() FROM bb.event GROUP BY kind"
           bigbrotr status --watch
 ```
 
-**Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130). Outside a terminal `--watch` prints each read after the one before, with no control code, and with `--json` one document for each read. One idiom, so a part is found by its name:
+**Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130) or until the reader closes the pipe: on a terminal in the place of the last one; outside a terminal each read after the one before, with no control code, and with `--json` one document for each read. A read that fails prints its problem and the next one is tried; when the first one fails the command exits with its code. One idiom, so a part is found by its name (`status relays` and `status backup` come with #637):
 
 | Part | What it prints |
 |---|---|
-| `status collect` | each stage of the flow with what is in flight, the oldest item, the rate and the use, and the bottleneck; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the share of received events that the dedupe map answered, and of repeated bodies, and the memory of each service against its limit ([flow.md#status](flow.md#status)) |
-| `status history` | which governor input holds the history credit low, or that the total cold quota holds history ([flow.md#cold-quota](flow.md#cold-quota)); the bytes that history received, its rate of the last hour and the host that sets the end |
+| `status collect` | the state of collect; each stage of the flow with what is in flight, the oldest item, the rate and the use; the governor line (credit, parts, merges, wanted), the write chain against the epoch, the lag of each step, the share of received events that the dedupe map answered, and of repeated bodies, the memory of each service against its limit; then the bottleneck ([flow.md#status](flow.md#status)) |
+| `status history` | the relays whose history is done and the open windows; each input of the history credit against its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it; then a sentence and a command for each input that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
 | `status relays` | the relays without a live socket (beyond the live budget or the per-address cap, read by the daily `req` revisit), the hosts paused for a refusal, and the relays in backoff, each with its reason |
 | `status relay <relay>` | what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (example in [flow.md#status](flow.md#status)) |
 | `status census` | the census loop, the registry counts by state and health with their addresses, the vantage and the canary; from v0.5 the counts per network, discovery, the write probe and publication ([census.md#reading](census.md#reading)) |
-| `status disk` | the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
+| `status disk` | the free space, with the age of the reading when it is older than 3 ticks, and a collect that does not run with the command that starts it, because nothing resumes without it; the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
 | `status backup` | the target, the last backup and its error, the verify cycle and the last failure, and the commands to go on |
 
 ```
 $ bigbrotr status history
+history   1,211 of 1,812 relays done
+          since all · open windows 2026-11 → 2027-05
 governor  credit 0 % for 41 min
   parts max   412 in sightings/202705 (halves above 300, zero above 600) !
-  merges      pool 0.94 (halves above 0.9) !
-  chain       0.71 s of 2 s (36 %) ✓
+  merges      94 % of the pool (halves above 90 %) !
+  chain       0.72 s of 2 s, 36 % (halves above 50 %) ✓
+  delayed     0 inserts in the last tick (halves above 0) ✓
   wanted      38,104 (no new NIP-77 session above 2,308,752) ✓
   disk        3.1 TB free (history stops below 52 GB) ✓
+  cold rows   41 MB (history waits at 512 MB) ✓
 → merges are behind the inserts.
-  Credit comes back when parts < 150 and merges < 0.7.
+  Credit comes back when parts < 150 and merges < 70 %.
   Usual cause: an HDD under ClickHouse, or memory below the computed need.
+  fix: bigbrotr config check
 ```
 
 **The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on): a part of `status` takes the family name `bigbrotr.status.<part>/1`; no other rename of a command renames a document (`rebuild` prints `bigbrotr.maintain.rebuild/1`, `relay check` prints `bigbrotr.relay.probe/1`). [api.md#res-status](api.md#res-status) owns every field, those of the first screen among them: `seen`, `traffic`, `alerts_ended`, the history fields and the role state `paused`.
 
-Built today: #2411 replaces the text below, which a gate test reads (`render::golden_texts::status_of_cli_md`).
+The document of the first example above:
 
 ```
-$ ./bigbrotr status
-verdict   warn · BackupLate: last backup 31 h ago · fix: bigbrotr backup run
-setup     heartbeat off
-bigbrotr 0.5.0 · config 5e1d07c2 applied · generated files current · up 6 d 3 h · schema ch 0014 pg 0009
-collect   running   1,642 relays live · 0 beyond the live budget · 3 connecting
-                    155 backoff · 9 paused (rate limit) · 3 refuse this installation
-          ingest    34.7 events/s new · 336 copies/s · copies resolved in RAM 99.6 % · repeated bodies 0.02 %
-          lag       live p95 1.9 s · chain 0.31 s of the 2 s epoch (16 %)
-          history   1,211 of 1,812 relays done
-          governor  credit 100 % · parts max 87 · merges 0.31 · wanted 12,408
-census    running   last check 12 min ago · 1,812 active on 1,240 addresses and 61 CDN addresses: up 1,641 · flaky 41 · down 127 · refuse 3
-maintain  idle      next: backup in 2 h 10 min · verify step in 2 h 40 min
-disk      clickhouse 412 GB · 3.19 TB free · history guard at 52 GB free: about 6 years at +1.4 GB/day
-memory    collect 2.1 / 2.48 GB · clickhouse 4.6 / 5.49 GB · postgres 0.2 / 0.27 GB
-backup    s3 · last ok 31 h ago ! · verified 41 of 112 partitions this cycle · last failure none
-alerts    BackupLate since 2027-05-11 09:52 UTC · fix: bigbrotr backup run · bigbrotr.com/docs/0.5/alerts#backup-late
-notify    on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off
-```
-
-Built today: #2411 replaces the text below, which a gate test reads (the test `status_of_cli_md` of `core/tests/doc.rs`).
-
-```
-$ ./bigbrotr status --json
-{ "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810112043000,
-  "verdict": { "state": "warn", "reason": "BackupLate", "fix": ["bigbrotr backup run"] },
+$ bigbrotr status --json
+{ "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810626000000,
+  "verdict": { "state": "ok", "reason": null, "fix": [] },
   "setup": [ { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+               "fix": ["write the URL into the secret file secrets/heartbeat_url", "bigbrotr config env",
                        "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
-  "schema": { "clickhouse": 14, "postgres": 9 },
+  "schema": { "clickhouse": null, "postgres": 9 },
   "roles": {
-    "collect": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 4,
-      "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "backoff": 155, "paused": 9, "refusing": 3,
+    "collect": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 4,
+      "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 0, "backoff": 158, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211 },
-      "ingest": { "events_per_s": 34.7, "copies_per_s": 336.0, "dedupe_hit_ratio": 0.996, "repeated_bodies_ratio": 0.0002 },
-      "governor": { "credit_ratio": 1.0, "parts_max": 87, "merge_pool_ratio": 0.31, "wanted": 12408, "delayed_inserts": 0 },
+      "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996, "repeated_bodies_share": 0.0002 },
+      "governor": { "credit_share": 1.0, "parts_max": 87, "merge_pool_share": 0.31, "wanted": 12408, "delayed_inserts": 0 },
+      "history": { "days_left": 9, "end": "bandwidth" },
       "bottleneck": "sockets" },
-    "census": { "state": "running", "since_ms": 1809583262000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810111323000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
+    "census": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 7,
+      "last_check_ms": 1810625280000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
                                                   "addresses": 1240, "addresses_cdn": 61 } },
-    "maintain": { "state": "idle", "since_ms": 1809583262000, "heartbeat_age_s": 9,
-      "next": [ { "job": "backup", "at_ms": 1810119843000 }, { "job": "backup_verify", "at_ms": 1810121643000 } ],
+    "maintain": { "state": "idle", "since_ms": 1810096800000, "heartbeat_age_s": 9,
+      "next": [ { "job": "backup", "at_ms": 1810633800000 }, { "job": "backup_verify", "at_ms": 1810635600000 } ],
       "keep": null, "text_index": null, "rank": null } },
+  "seen": { "events": 857204118, "sightings": 8301402211, "relays": 1688, "since_ms": 1801563120000,
+            "events_today": 1204113, "events_yesterday": 3011870 },
+  "traffic": null,
   "lag": { "admit_s": 0.03, "epoch_s": 2.0, "chain_s": 0.31, "derived_s": 0.9, "live_p95_s": 1.9 },
-  "disk": { "used_bytes": 412004118000, "free_bytes": 3190000000000, "refuse_bytes": 31000000000,
-            "collection_stop_bytes": 41300000000, "history_stop_bytes": 51700000000, "days_to_history_stop": 2241 },
+  "disk": { "used_bytes": 412004118000, "free_bytes": 3190000000000, "volume_bytes": 3604000000000,
+            "refuse_bytes": 31000000000, "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000,
+            "days_to_history_guard": 2241 },
   "memory": { "collect": { "used_bytes": 2100000000, "limit_bytes": 2478704579 },
-              "clickhouse": { "used_bytes": 4600000000, "limit_bytes": 5488560138 },
-              "postgres": { "used_bytes": 200000000, "limit_bytes": 265575491 } },
-  "backup": { "target": "s3", "last_ok_ms": 1810000443000,
+              "clickhouse": { "used_bytes": null, "limit_bytes": 5488560138 },
+              "postgres": { "used_bytes": null, "limit_bytes": 265575491 } },
+  "backup": { "target": "s3", "last_ok_ms": 1810615200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
-  "notify": { "on": true, "last_sent_ms": 1810029120000, "last_error": null },
+  "notify": { "on": true, "last_sent_ms": null, "last_error": null },
   "heartbeat": { "on": false, "last_sent_ms": null, "last_error": null },
-  "alerts": [ { "name": "BackupLate", "since_ms": 1810029120000, "value": "last backup 31 h ago",
-                "fix": ["bigbrotr backup run"], "doc": "https://bigbrotr.com/docs/0.5/alerts#backup-late" } ],
-  "warnings": [] }
+  "alerts": [], "alerts_ended": [], "warnings": [] }
 ```
 
 Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`, `status relay <relay>`), v0.3 (the first screen: verdict, `setup`, every role, `seen`, `history`, `traffic`, disk, backup, alerts with those that ended, notify; `status relays`, `status census`, `status backup`), v0.6 (serve line)
@@ -875,7 +863,7 @@ Release: v0.2 (`check` with the class), v0.3 (`sync`; a relay by its host or its
 <a id="census"></a>
 ## census
 
-`status census` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `relay discover` (v0.5) runs one discovery pass of the census now, from the `cli` service; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and the document `bigbrotr.status.census/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
+`status census` prints the census loop (the last `open` and `read` checks, the next ones), the registry counts by state and health with their addresses, the relays paused (rate limit) and those that refuse this installation, the `limited` rounds, the vantage, the canary; the file gives the canary pool, so a file with an error ends it with exit 2; from v0.5 also the counts per network, the last 24 hours of discovery, the write probe and publication. `relay discover` (v0.5) runs one discovery pass of the census now, from the `cli` service; `--dry-run --since 24h` writes nothing and prints what each source found, the URLs the rules rejected and the per-event and per-host caps. Both outputs, and the document `bigbrotr.status.census/1`, are fixed in [census.md#reading](census.md#reading) and [census.md#sources](census.md#sources).
 
 Release: v0.3 (`status census`), v0.5 (`relay discover`, the full status)
 
@@ -1209,46 +1197,56 @@ Release: v0.4
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (the same tree: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, samples, checks, relays) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
 $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · all authors · all relays
+plan      filter kinds 1, 6, 7 · all relays
           created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
-          tables events, sightings, sessions, relays · format parquet
+          format parquet
           cut rows inserted up to insert day 2027-06-20
-          size about 10 M events, 68 M sightings, 3 GB
-          (from part statistics, estimate)
+          412,330 rows entered after it and are in no folder:
+          export --after this manifest once 2027-06-21 is closed
+          size at most 100 relays
+                       5,016 sessions
+                       1,912 samples
+                       24,410 checks
+                       10,411,520 events
+                       68,214,784 sightings
+          about 3.0 GB (from the indexes, estimate)
 stop      safe: the manifest is written last, so a folder with no
           manifest is not complete; run the command again
-disk      ./exports has 391 GB free ✓
-events    ████████████████  10,088,104 rows                          1 min 04 s
-sightings ████████████████  67,590,297 rows                          1 min 49 s
-sessions  ████████████████  4,212 rows                               1 s
-relays    ████████████████  100 rows                                 0 s
-manifest  ✓ MANIFEST.json · SHA-256 of 31 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  config hash 5e1d07c2 recorded: a kind at skip is absent by choice,
-  not by the network
+relays    100 rows · 1 file
+sessions  4,212 rows · 1 file
+samples   1,740 rows · 1 file
+checks    24,410 rows · 1 file
+events    10,088,104 rows · 48 files
+sightings 67,590,297 rows · 101 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 153 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
-      --out ./exports/notes-2027-06
+      --out <DIR> --kinds 1,6,7 --month 2027-05
 ```
 
 ```
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
-filter    every kind · created_at 2026-11-14 → now · sightings on wss://nos.lol
-events    ████████████████  3,412,077 written                        31 s
-          1,208,334 left out (lean, meta, encrypted)
-✓ ./exports/nos-lol · 0.7 GB
-  events/month=…/part-0000.jsonl.zst
-  sightings/month=…/part-0000.jsonl.zst · MANIFEST.json
-! left out: rows without content. JSONL holds only events that verify.
-  Parquet keeps them, with the level column.
+...
+events    3,412,077 rows · 18 files
+sightings 4,620,411 rows · 9 files
+left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
+          verify; Parquet keeps them, with their level
+✓ ./exports/nos-lol · 1.1 GB · 31 files
+next time:
+  bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
+      --out <DIR> --relay wss://nos.lol --format jsonl
 ```
 
-`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. `--out` is a folder inside the install folder, or on another disk, by the rule of [import](#import). `--dry-run` stops after the plan. Time is never predicted before the start. Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
+`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
+
+An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export: exit 2, with the first day and from when it can be exported. A folder that is not empty or cannot be made is exit 2 too. A relay that the registry does not hold is exit 4, and the text does not repeat the URL, which can hold a secret. An export that stops after its start (a full disk, an engine that is down) is exit 1: the folder has no `MANIFEST.json`; delete it and run again.
+
+Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
 
 Release: v0.4
 
@@ -1312,7 +1310,7 @@ $ ./bigbrotr doctor --json
   "bind_folders": { "owner_uid": 1000, "not_owned": [] },
   "derived": { "complete_to": "2027-05-18T07:40:06Z", "lag_s": 6 },
   "disk": { "free_bytes": 3190000000000, "free_ratio": 0.886, "refuse_bytes": 31000000000,
-            "collection_stop_bytes": 41300000000, "history_stop_bytes": 51700000000 },
+            "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000 },
   "clock": { "offset_ms": 4 },
   "backup": { "target": "s3", "last_ok_ms": 1810624200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
@@ -1752,55 +1750,57 @@ census    ● running   last check 4 min ago
                       up 1,640 · flaky 44 · down 125 · refuse 3
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 seen      about 857 M events · 8.30 billion sightings
-          on 1,702 relays · yesterday 1.1 M events new
-          today 0.4 M events new
+          on 1,702 relays · today 401,220 events new · yesterday 1.1 M
 history   stopped at the history guard !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
+          verified 41 of 112 partitions
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC
             fix: bigbrotr status disk
           HistoryCreditZero · warn · since 2027-07-08 07:58 UTC
             fix: bigbrotr status history
-          BackupLate · warn · since 2027-07-09 04:10 UTC
+          BackupLate · warn · since 04:40 UTC
             fix: bigbrotr backup run
 notify    on · last alert sent 09:12 UTC · heartbeat stopped at 09:12 UTC
+more      bigbrotr status collect|history|census|disk
 Nothing was deleted. No acknowledged epoch was lost.
 $ bigbrotr status disk
-disk      41 GB free of 466 GB on ./data (/dev/sda2)
+disk      41 GB free of 466 GB ✗
 used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
 growth    clickhouse +1.4 GB/day over 7 days
 guard     disk_free_min = auto: 1.2 × the largest record partition
-          (events/202705, 26 GB) = 31 GB
+          (events/202705, 26 GB), 10 GB at least = 31 GB
 
-  when free space is   what stops                          now
-    below 62 GB        alert DiskLow                       firing
-    below 52 GB        history, audit, import, compaction  stopped
-    below 41 GB        every live subscription             stopped
-    below 31 GB        ClickHouse refuses inserts          10 GB above it
+  when free space is   what stops                           now
+    below 62 GB        alert DiskLow                        firing
+    below 52 GB        history, audit, rebuild, compaction  stopped
+    below 41 GB        every live subscription              stopped
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
-  2026-11   events 22.1 GB · sightings 4.9 GB
-  2026-12   events 23.4 GB · sightings 5.2 GB
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  3 more       events 70 GB · sightings 16 GB
 
 ways forward
     free space on this file system, or grow it
                       collection resumes within 60 s; nothing to restart
-    bigbrotr prune --before 2027-01 --dry-run
-                      what dropping the months before 2027-01 frees
-                      (move since forward first); the other prune forms
-                      free space only above the history guard
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
     a lower level in [collect.kinds], then bigbrotr config check
                       keep less from now on
-    keep = "360GB" in [collect], then bigbrotr config check
-                      bound the disk: the oldest whole months go by
-                      themselves (466 GB − 2 × the 52 GB history guard)
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move
 Nothing was deleted. No acknowledged epoch was lost.
 ```
+
+From v0.4 a way forward of `status disk` is `keep = "360GB"` in `[collect]`, which bounds the disk: the oldest whole months go by themselves ([config.md#keep](config.md#keep)); the size is that of the file system minus 2 × the history guard. A month row has the size that `prune --before` frees; the three oldest are named, and the rest is one row.
 
 ClickHouse does not answer. `status` still works, because it reads the status rows in PostgreSQL ([flow.md#status](flow.md#status)); a read command fails:
 

@@ -1025,7 +1025,7 @@ The DDL is in [data.md](data.md). The census needs these objects:
 | `relay_latest` | ClickHouse, derived | latest row per (relay or host, type); updated each round; read by every surface and by publication |
 | `relay_health_day` | ClickHouse, derived (written by the day job of maintain, [data.md#census-derived](data.md#census-derived)) | per day and relay: state and health at the end of the day, rounds, answered rounds of both writers, `open_ok`, `read_ok`, `write_ok`, median times, the NIP-11 document at the end of the day. (The statistics table `relay_day` is a different table: events per relay and day, [statistics.md](statistics.md#relay-day).) |
 | `bb.relay_check_latest` | ClickHouse view | the stable public view of `relay_latest`, with host-level results joined to each relay |
-| `bb.relay_health_day` | ClickHouse view | the stable public view of `relay_health_day`, with `relay`, the canonical URL, in place of the relay id: the SQL path of the 30-day health and latency trend that the web relay page shows (DDL in [data.md](data.md)) |
+| `bb.relay_health_day` | ClickHouse view | the stable public view of `relay_health_day`, one row per canonical relay and day, with `relay`, the canonical URL, in place of the relay id: the SQL path of the 30-day health and latency trend that the web relay page shows (DDL in [data.md](data.md)) |
 
 Release: v0.3 (`relay`, `candidate`, `host`, `endpoint`, `relay_state_log`, `relays`, `hosts`, `rounds`, `checks`, `relay_latest`, `bb.relay_check_latest`, the canonical mapping; `relay_status` exists from v0.2), v0.5 (`own_events`, `own_event_send`, `docs`, `certs`, `ip_info`, `alias_tests`, `relay_health_day`, `bb.relay_health_day`, discovery positions in `job`).
 
@@ -1038,25 +1038,37 @@ The same measurements, on four surfaces. This section fixes the content; the loo
 
 ```
 $ bigbrotr status census
-census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + read every 30 min · last 1 min 52 s
-  registry   19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
-  active      2,183 relays on 1,186 addresses and 64 CDN addresses
-              up 1,733 · flaky 96 · down 345 · unknown 0 · refuses this installation 9
-              paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
-  dormant    16,904 relays on 9,870 addresses and 412 CDN addresses · re-checked daily
-              down 16,880 · refused 24
-  blocked         3
-  network    up     flaky  down  dormant  median open, 24 h (TCP connect to upgrade)
-  clearnet   1,712  90     331   16,612   188 ms
-  tor        21     6      14    292      1,910 ms
-  vantage    v4 and v6 · g u0 · AS 24940 · all latencies and "unreachable" are from here
-  last 24 h  discovered 525 · validated 61 · aliases found 212 · went down 38 · came back 44
-  checks     265,180 rows · 0 rounds unknown · canary pool of 9, now nos.lol, relay.damus.io, relay.primal.net
-  probe      off (write_probe = false)
-  publish    off ([census.publish] enabled = false)
+census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
+                      round 1748 · a round is 5 min · open + read every 30 min
+registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
+active    2,183 relays on 1,186 addresses and 64 CDN addresses
+          up 1,733 · flaky 96 · down 345 · unknown 0 · refuse 9
+          paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
+dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
+          checked once a day · down 16,880 · refuse 24
+blocked   3 relays
+vantage   v4 and v6 · geohash u0 · AS 24940
+          every latency and "unreachable" is from here
+checks    265,180 rows · rounds unknown 0
+canary    pool of 9, asked now:
+          wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net
 ```
 
-The lines of v0.5: `network` has one row per network with relays: its `active` relays by health (`up`, `flaky`, `down`), its `dormant` relays, and the median `ms` of the `ok` census `open` checks of its relays in 24 h (`—` with none). `last 24 h` counts, over the 24 h before the read: `discovered`, the relays and candidates whose `discovered_at` is in them; `validated`, the `relay_state_log` rows with reason `validated`; `aliases found`, the rows to state `alias` with reason `alias-test` or `alias-retest`; `went down`, the rows that set health `down`; `came back`, the rows that set health `up` on a relay whose row before set `down`. `probe` and `publish` print `off` with the key that turns them on, or `on` with the counts of the 24 h: `probe      on · 24 h: 412 relays written · write ok 388 · not ok 24` (the relays with a `write` row, and those rows by status) and `publish    on · 24 h: 2,183 events signed · 4,366 sends acknowledged · 12 waiting` (`own_events` signed, `own_event_send` rows answered `OK true`, and rows that wait for a send or a retry).
+A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d census`. `unknown` counts the `active` relays whose health this installation cannot tell; one that refuses it for 7 days or more is an `active` relay too, counted under `refuse` in place of its health ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
+
+v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
+
+```
+NETWORK   UP     FLAKY  DOWN  DORMANT  MEDIAN OPEN, 24 h (TCP to upgrade)
+clearnet  1,712  90     331   16,612   188 ms
+tor       21     6      14    292      1,910 ms
+last 24 h discovered 525 · validated 61 · aliases found 212
+          went down 38 · came back 44
+probe     off (write_probe = false)
+publish   off ([census.publish] enabled = false)
+```
+
+The table has one row per network with relays: its `active` relays by health (`up`, `flaky`, `down`), its `dormant` relays, and the median `ms` of the `ok` census `open` checks of its relays in 24 h (`—` with none). `last 24 h` counts, over the 24 h before the read: `discovered`, the relays and candidates whose `discovered_at` is in them; `validated`, the `relay_state_log` rows with reason `validated`; `aliases found`, the rows to state `alias` with reason `alias-test` or `alias-retest`; `went down`, the rows that set health `down`; `came back`, the rows that set health `up` on a relay whose row before set `down`. `probe` and `publish` print `off` with the key that turns them on, or `on` with the counts of the 24 h: `probe     on · 24 h: 412 relays written · write ok 388 · not ok 24` (the relays with a `write` row, and those rows by status) and `publish   on · 24 h: 2,183 events signed · 4,366 sends acknowledged · 12 waiting` (`own_events` signed, `own_event_send` rows answered `OK true`, and rows that wait for a send or a retry).
 
 `bigbrotr relay show URL` prints state, health, the refusal line and the pace line below when they apply, discovery provenance, the latest result of each check with its time, the aliases of the relay (count and the latest alias test; a twin that is an alias of it is listed there like any other) or, for an alias, its target, the line "same host also as <twin>" when its twin (R3) is a relay of the registry that is not an alias, and alerts (certificate expiry within 14 days, NIP-11 changed in the last 24 h). Each printed fact is a field of `bigbrotr.relay/1` ([api.md#res-relay](api.md#res-relay)). The two census facts of `alerts` come after the rules of [flow.md#alerts](flow.md#alerts): `CertificateExpiring` while the `not_after_ms` of `latest.ssl` is less than 14 days after the read, an expired certificate included (`since_ms` is `not_after_ms` minus 14 days, `value` the day `YYYY-MM-DD` of `not_after_ms`); `Nip11Changed` while the newest change of the relay's document is less than 24 h old: the change is the newest `nip11` row with a document whose `doc_norm` differs from that of the `nip11` row with a document before it (a failed check is no change), so with two changes in 24 h the alert names the second (`since_ms` the `at` of that row, `value` the sha256 of its `doc`, the key of `…/-/nip11/{sha256}`). `bigbrotr relay show URL --checks --since 30d` prints the check history instead, one row per check, as a `bigbrotr.checks/1` page with `--json` (the document of `/-/checks`).
 
@@ -1082,12 +1094,12 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest
 WHERE relay = 'wss://relay.example.com';
 
 -- health and median open time of one relay over 30 days (stable view)
-SELECT day, health, rounds, open_ok, open_ms_p50 FROM bb.relay_health_day
+SELECT day, health, rounds, open_ok, open_p50_ms FROM bb.relay_health_day
 WHERE relay = 'wss://relay.example.com' AND day >= today() - 30 ORDER BY day;
 
 -- share of active relays that declare NIP-77, per day
 SELECT h.day, round(100 * countIf(has(JSONExtract(d.body, 'supported_nips', 'Array(UInt16)'), 77)) / count(), 1) AS pct_nip77
-FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = h.doc
+FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = unhex(h.doc)
 WHERE h.state = 'active' GROUP BY h.day ORDER BY h.day;
 
 -- certificates that expire within 14 days (host level)

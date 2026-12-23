@@ -52,7 +52,7 @@ pub const GOVERNOR: &str =
 
 /// The SQL users of the user step of `migrate` (docs/spec/deploy.md#secrets): the `secrets` of `migrate` in
 /// tests/load/compose.yaml, one file `ch_<user>` each.
-const SECRET_USERS: [&str; 3] = ["collect", "census", "reader"];
+const SECRET_USERS: [&str; 4] = ["collect", "census", "reader", "reader_public"];
 /// The password of the engine URLs of the stack. Each secret file holds it, so the user step changes no login:
 /// `collect` and `reader` log in with it.
 const PASSWORD: &str = "bigbrotr";

@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
 use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
+use crate::calendar::{BEFORE_2020, FROM_2040, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
@@ -43,10 +44,6 @@ pub use crate::calendar::Month;
 /// drop removes a partition whole, never a part of it.
 const FIRST: Month = Month::new(2020, 1);
 const LAST: Month = Month::new(2040, 1);
-/// The partition of every `created_at` before 2020.
-const BEFORE_2020: u32 = 0;
-/// The partition of every `created_at` from 2040.
-const FROM_2040: u32 = 1;
 
 /// What `since` of `bigbrotr.toml` asks history for, resolved at the call: the binary reads the file
 /// (docs/spec/config.md#time-window).
@@ -405,7 +402,7 @@ pub enum PruneFormat {
 }
 
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3). `transitions` joins step 2 when its table exists (#727).
+/// events (step 3). `transitions` joins step 2 with #2178.
 const TABLES: [&str; 3] = ["sightings", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -1852,15 +1849,6 @@ pub(crate) fn window(p: u32) -> String {
                 m.next().start_s()
             )
         }
-    }
-}
-
-/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
-fn partition_name(v: u32) -> String {
-    match v {
-        BEFORE_2020 => "before 2020".to_owned(),
-        FROM_2040 => "from 2040".to_owned(),
-        _ => Month::of_value(v).to_string(),
     }
 }
 

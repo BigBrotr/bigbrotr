@@ -11,7 +11,7 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Actor, After, AuthWait, Conn, req_close, send, settle};
+use super::{Actor, After, AuthWait, Cause, Conn, req_close, send};
 use crate::auth;
 use crate::dial::Resolve;
 
@@ -47,7 +47,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// what it sends to the key only, so every session that reads anonymously on the socket ends, and each that opens
     /// on it has `access = auth` (docs/spec/collect.md#auth: copies seen only behind AUTH never mix with anonymous
     /// ones). A live session goes on at the same instant under the next id, with no gap, and one that waits for its
-    /// start (`Live::next`) takes a new id: the copies that came so far carry the old one. The live `REQ` that the
+    /// start (`Live::next`) ends, and another waits: the copies that came so far carry its id. The live `REQ` that the
     /// relay refused goes out once more when its slot comes (`asked`), and so does the recovery of the gap that is
     /// left, whether it was refused or ran anonymously. A wish of collect that came meanwhile (`Handle::live`) still
     /// holds them. `Some` when a send fails, which ends the socket.
@@ -59,10 +59,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         }
         if let Some(live) = c.live.session.take() {
             self.end(c, live, Status::Ok, at).await;
-            let id = self.ctx.shared.ids.next().await;
-            self.open_live(c, id, "resume", at).await;
+            self.open_live(c, "resume", at).await;
         }
         if c.live.next.is_some() {
+            self.end_waiting(c, Status::Ok, at, Cause::Stop).await;
             self.stage_next_live(c, at).await;
         }
         if let Some(gap) = c.gap.take() {
@@ -84,7 +84,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// socket reads on anonymously.
     pub(super) async fn auth_failed(&mut self, c: &mut Conn, at: i64) -> Option<After> {
         let closed = c.auth_wait.take()?.live?;
-        settle(c);
+        self.settle(c);
         Some(self.closed_socket(c, closed, at).await)
     }
 

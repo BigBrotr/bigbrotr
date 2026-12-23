@@ -27,7 +27,7 @@ const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
 /// One row for each table of the tests: a few columns; the others take the default of their type.
-const ROWS: [(&str, &str); 10] = [
+const ROWS: [(&str, &str); 16] = [
     ("events", "(kind) VALUES (1)"),
     ("sightings", "(created_at, kind) VALUES (1796774400, 1)"),
     ("sessions", "(id) VALUES (1)"),
@@ -47,6 +47,24 @@ const ROWS: [(&str, &str); 10] = [
     ),
     ("relays", "(id, url) VALUES (1, 'wss://relay.example')"),
     ("hosts", "(id, name) VALUES (1, 'relay.example')"),
+    (
+        "transitions",
+        "(created_at, relay, at, state, session) VALUES (1796774400, 1, now64(3), 'gone', 1)",
+    ),
+    ("docs", "(body, first_at) VALUES ('{}', now64(3))"),
+    ("certs", "(der, not_after) VALUES ('x', now())"),
+    (
+        "ip_info",
+        "(ip, edition, country) VALUES (toIPv6('192.0.2.1'), 'test', 'XX')",
+    ),
+    (
+        "alias_tests",
+        "(url, reference, at, verdict) VALUES ('wss://relay.example/x', 1, now64(3), 'alias')",
+    ),
+    (
+        "relay_health_day",
+        "(relay, day, rounds, answered) VALUES (1, today(), 1, 1)",
+    ),
 ];
 
 /// `None` when `user` inserted the row of `table` and reads it back, else the error of the insert. Both users read
@@ -91,15 +109,23 @@ async fn grants(user: &str, denied: &[&str], allowed: &[&str]) {
     }
 }
 
-// Property: the user census inserts only into its own tables and the copies, never into the record of collect.
-// Source of truth: the grants of docs/spec/code.md#roles ("census has INSERT only on its own tables and the relays,
-// hosts and relay_state_log copies, never on events, sightings, sessions") and docs/spec/data.md#samples (collect
-// writes samples). The engine answers, on the migrated users.
+// Property: the user census inserts only into its own tables and the copies, never into the record of collect nor into
+// relay_health_day, which maintain writes. Source of truth: the grants of docs/spec/code.md#roles ("census has INSERT
+// only on its own tables and the relays, hosts and relay_state_log copies, never on events, sightings, sessions"),
+// docs/spec/data.md#samples and #transitions (collect writes both), and docs/spec/data.md#census-derived. The engine
+// answers, on the migrated users.
 #[tokio::test]
 async fn census_cannot_insert_events() {
     grants(
         "census",
-        &["events", "sightings", "sessions", "samples"],
+        &[
+            "events",
+            "sightings",
+            "sessions",
+            "samples",
+            "transitions",
+            "relay_health_day",
+        ],
         &[
             "checks",
             "relay_state_log",
@@ -107,16 +133,20 @@ async fn census_cannot_insert_events() {
             "relay_latest",
             "relays",
             "hosts",
+            "docs",
+            "certs",
+            "ip_info",
+            "alias_tests",
         ],
     )
     .await;
 }
 
-// Property: collect writes its checks rows and never relay state. Source of truth: docs/spec/code.md#roles ("collect
-// has INSERT on checks and never on relay_state_log").
+// Property: collect writes its checks rows and the transitions, and never relay state. Source of truth:
+// docs/spec/code.md#roles ("collect has INSERT on checks and never on relay_state_log"; it writes transitions).
 #[tokio::test]
 async fn collect_never_writes_relay_state() {
-    grants("collect", &["relay_state_log"], &["checks"]).await;
+    grants("collect", &["relay_state_log"], &["checks", "transitions"]).await;
 }
 
 // Property: collect writes by_arrival and retention, and both rows read back; census and the reader are refused both,
@@ -625,18 +655,17 @@ async fn collect_runs_governor() {
     assert_eq!(r.at, at);
     assert_eq!(r.p, Some(f32::from(BLOCKS)));
     assert!(r.m.is_some() && r.l == Some(0.0), "{:?} {:?}", r.m, r.l);
-    // The bytes of the record, read as collect, are those of the active parts of the `record` tables as the admin user
-    // reads them; `flood` is of the default policy.
+    // The bytes of the tables, read as collect, are those of the active parts of every table as the admin user reads
+    // them, `flood` of the default policy included.
     let bytes: u64 = ch
         .query(
-            "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active AND table IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record')",
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active",
         )
         .fetch_one()
         .await
         .unwrap();
     assert!(bytes > 0);
-    assert_eq!(r.stages["store"]["record_bytes"], bytes);
+    assert_eq!(r.stages["store"]["tables_bytes"], bytes);
 }
 
 // Property: collect, which runs doctor in the collect container, reads the parts of its database that were set aside,
@@ -1158,15 +1187,15 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
     assert_eq!(after, file, "after the migrate of a second database");
 }
 
-// Property: after a power loss at any point of `migrate`, the next start leaves collect, census and reader with their
-// passwords, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
+// Property: after a power loss at any point of `migrate`, the next start leaves each user of `USERS` with its
+// password, grants and profiles, with nothing to type, and a start with nothing to repair changes none of them
 // (docs/spec/deploy.md#power-loss, #1969). Hostile, on the stopped server: the file of reader emptied (0 bytes), as
 // ClickHouse 26.8 leaves a user that it rewrote with no fsync: every statement on reader then fails with code 515;
 // census, collect's grants and the profile bb_reader_modes gone (by SQL before the kill, as a list or a file taken
 // back to its state before them); the file of the workload reads_operator gone. Restricted: a new password of census
-// in its file at the same start; its old password is refused after it. Sources of truth: the users, grants, profiles,
-// resource and workloads as the admin user read them after the first start (`before`), and the logins that the engine
-// accepts or refuses.
+// and of reader_public in its file at the same start; the old one is refused after it. Sources of truth: the users,
+// grants, profiles, resource and workloads as the admin user read them after the first start (`before`), and the logins
+// that the engine accepts or refuses.
 async fn user_step_repairs_after_a_power_loss(
     own: &OwnClickHouse,
     db: &TempDb,
@@ -1201,6 +1230,7 @@ async fn user_step_repairs_after_a_power_loss(
     )
     .await;
     secret_file(dir, "ch_census", b"census-2\n", 0o600);
+    secret_file(dir, "ch_reader_public", b"reader_public-2\n", 0o600);
     let url = own.url();
     let damaged = login_at(&url, "reader", "reader-1").await;
     assert!(
@@ -1213,13 +1243,18 @@ async fn user_step_repairs_after_a_power_loss(
         ("collect", "collect-1"),
         ("census", "census-2"),
         ("reader", "reader-1"),
+        ("reader_public", "reader_public-2"),
     ] {
         assert_eq!(login_at(&url, user, password).await, None, "{user}");
     }
-    assert!(
-        login_at(&url, "census", "census-1").await.is_some(),
-        "the old password of census"
-    );
+    for user in ["census", "reader_public"] {
+        let old = login_at(&url, user, &format!("{user}-1")).await;
+        assert!(
+            old.as_ref()
+                .is_some_and(|e| e.contains("AUTHENTICATION_FAILED")),
+            "the old password of {user}: {old:?}"
+        );
+    }
 }
 
 // Property: the three cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,
@@ -1251,7 +1286,7 @@ async fn earlier_objects_take_the_file() {
         .await;
     for sql in [
         "DROP DATABASE IF EXISTS second SYNC",
-        "REVOKE ALL ON second.* FROM collect, census, reader",
+        "REVOKE ALL ON second.* FROM collect, census, reader, reader_public",
     ] {
         admin(&url).query(sql).execute().await.unwrap();
     }

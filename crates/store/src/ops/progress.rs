@@ -96,7 +96,7 @@ fn frame(
     let bar = format!(
         "{phase:<10}{}{}  ",
         "█".repeat(cells(filled)),
-        "░".repeat(cells(WIDTH - filled))
+        "▁".repeat(cells(WIDTH - filled))
     );
     if finished {
         return format!(
@@ -163,7 +163,7 @@ mod tests {
         let elapsed = Duration::from_secs_f64(71_204_118.0 / 3_912.0);
         assert_eq!(
             frame("events", "events", 71_204_118, 167_425_709, elapsed, false),
-            "events    ███████░░░░░░░░░  71,204,118 / 167,425,709 · 42 % · 3,912 events/s · about 6 h 50 min left"
+            "events    ███████▁▁▁▁▁▁▁▁▁  71,204,118 / 167,425,709 · 42 % · 3,912 events/s · about 6 h 50 min left"
         );
         assert_eq!(
             frame(

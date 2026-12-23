@@ -1,4 +1,4 @@
-//! `bigbrotr census`, `census status` and `health census` as processes on the engines of compose.yaml
+//! `bigbrotr census`, `status census` and `health census` as processes on the engines of compose.yaml
 //! (docs/spec/census.md#life-cycle, docs/spec/census.md#reading, docs/spec/deploy.md#monitoring). The role reads
 //! ClickHouse as its user `census`, with only its own password; the registry is seeded and counted with the SQL of this
 //! file, and the census lock is read in `pg_locks`, never with product code. A round that the role would close at the
@@ -483,20 +483,26 @@ mod status {
     use super::record::{self, Chk, DAY, HOUR, MIN, R, SLICE};
     use super::*;
 
-    // Property: `census status --json` is `bigbrotr.census.status/1` with the counts by state and health of the
-    // registry, the relays without the aliases, the aliases and the candidates; `ok` is false with no census and true
-    // with the start of the holding session while one holds the lock; the same counts read as the user `census`; the
-    // text has the v0.3 lines of census status, one per label, in their order. Source of truth:
-    // `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and `backend_start` of `pg_stat_activity`, run here;
-    // the labels of the example of docs/spec/census.md#reading.
+    // Property: `status census --json` is `bigbrotr.status.census/1`, valid under the schema that `schema json
+    // status.census` prints, with the counts by state and health of the registry, the relays without the aliases, the
+    // aliases and the candidates; `ok` is false with no census and true with the start of the holding session while one
+    // holds the lock; the same counts read as the user `census`; the text has the v0.3 lines of status census, one per
+    // label, in their order. Source of truth: `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` and
+    // `backend_start` of `pg_stat_activity`, run here; the labels of the example of docs/spec/census.md#reading.
     #[tokio::test]
-    async fn counts_equal_registry() {
+    async fn census_part_document() {
         let db = TempDb::new().await;
         let counts = seed(&db).await;
         let admin = admin_env(&db);
-        let read = |env: &[(&str, String)]| document(&["census", "status"], env);
+        let read = |env: &[(&str, String)]| document(&["status", "census"], env);
         let doc = read(&admin);
-        assert_eq!(doc["format"], "bigbrotr.census.status/1");
+        assert_eq!(doc["format"], "bigbrotr.status.census/1");
+        let schema = bigbrotr(&["schema", "json", "status.census"], &[]);
+        assert_eq!(schema.status.code(), Some(0));
+        let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}\n{doc:#}");
         assert_eq!(doc["ok"], false);
         assert!(doc["running_since_ms"].is_null() && doc["round"].is_null());
         let mut items: Vec<(String, String, u64)> = doc["relays"]
@@ -550,9 +556,9 @@ mod status {
         let since = doc["running_since_ms"].as_i64().unwrap();
         // backend_start has microseconds; the document has whole ms.
         assert!((since - started).abs() <= 1, "{since} {started}");
-        drop(held);
 
-        let out = bigbrotr(&["census", "status"], &admin);
+        let out = bigbrotr(&["status", "census"], &admin);
+        drop(held);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         let labels: Vec<&str> = text
@@ -562,8 +568,7 @@ mod status {
         assert_eq!(
             labels,
             [
-                "census", "registry", "active", "-", "-", "dormant", "-", "blocked", "vantage",
-                "checks"
+                "census", "registry", "active", "dormant", "blocked", "vantage", "checks", "canary"
             ],
             "{text}"
         );
@@ -575,6 +580,48 @@ mod status {
             )),
             "{text}"
         );
+    }
+
+    // Property: the canary pool of `status census` is `[census] canary` of the file, and the seed list for a file with
+    // no such key; before the first round no relay is asked now. A file that `config check` refuses gives exit 2 and
+    // names the error, before an engine is asked. Source of truth: docs/spec/census.md#canary, docs/spec/cli.md#census
+    // and #exit-codes; the file and the seed list written here.
+    #[tokio::test]
+    async fn canary_pool_of_the_file() {
+        let db = TempDb::new().await;
+        let with = |name: &str, census: &str| {
+            let config = file(
+                &format!("{}-{name}.toml", db.name()),
+                &format!(
+                    "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n{census}"
+                ),
+            );
+            let mut env = admin_env(&db);
+            for (key, v) in &mut env {
+                if *key == "BIGBROTR_CONFIG" {
+                    *v = config.display().to_string();
+                }
+            }
+            env
+        };
+        let listed = "[census]\ncanary = [\"wss://c1.example.net\", \"wss://c2.example.net\"]\n";
+        for (name, census, pool) in [("seeds", "", 1), ("listed", listed, 2)] {
+            let doc = document(&["status", "census"], &with(name, census));
+            assert_eq!(doc["checks"]["canary_pool"], pool, "{name}: {doc}");
+            assert_eq!(doc["checks"]["canary_now"], serde_json::json!([]), "{name}");
+        }
+
+        let mut env = with("refused", "[census]\ncanary = 3\n");
+        for (key, v) in &mut env {
+            if key.ends_with("_URL") {
+                *v = "http://127.0.0.1:1".to_owned();
+            }
+        }
+        let out = bigbrotr(&["status", "census"], &env);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("canary"), "{stderr}");
+        assert!(out.stdout.is_empty());
     }
 
     /// Writes the change to `dormant` of `relay` at `at` for `reason`, after a change to `active` 20 days before it.
@@ -672,7 +719,7 @@ mod status {
         dormant(&db, 10, now - 2 * DAY, "down-7d").await;
 
         let env = admin_env(&db);
-        let doc = document(&["census", "status"], &env);
+        let doc = document(&["status", "census"], &env);
         let as_of = doc["as_of_ms"].as_i64().unwrap();
         let of = |words: &str| {
             format!(
@@ -760,8 +807,9 @@ mod status {
 
     // Property: one `dormant` relay with the reason `refused-30d` and one `active` relay whose run of refused rounds is
     // 8 days read apart from the relays that are down: the document has 1 in `dormant.refused` and in
-    // `active.refusing`, and no `active` relay by health; the text prints "down 0 · refused 1" and "refuses this
-    // installation 1". Source of truth: docs/spec/census.md#reading and #refusals ("in place of the health word").
+    // `active.refusing`, and no `active` relay by health; the text prints 1 `active` relay, and "refuse 1"
+    // beside "unknown 0" and beside "down 0". Source of truth: docs/spec/census.md#reading and #refusals ("in place of
+    // the health word").
     #[tokio::test]
     async fn refusals_apart() {
         let db = record::database().await;
@@ -778,7 +826,7 @@ mod status {
         dormant(&db, 2, now - DAY, "refused-30d").await;
 
         let env = admin_env(&db);
-        let doc = document(&["census", "status"], &env);
+        let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["dormant"]["refused"], &doc["active"]["refusing"]),
             (&serde_json::json!(1), &serde_json::json!(1))
@@ -787,13 +835,13 @@ mod status {
             doc["relays"],
             serde_json::json!([{"state": "dormant", "health": "down", "relays": 1}])
         );
-        let out = bigbrotr(&["census", "status"], &env);
+        let out = bigbrotr(&["status", "census"], &env);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
-            "active\t1 relays on 0 addresses and 0 CDN addresses\n",
-            "-\tup 0\tflaky 0\tdown 0\tunknown 0\trefuses this installation 1\n",
-            "-\tdown 0\trefused 1\n",
+            "\nactive\t1 relay on 0 addresses and 0 CDN addresses\t\
+             up 0\tflaky 0\tdown 0\tunknown 0\trefuse 1\t",
+            "\tdown 0\trefuse 1\n",
         ] {
             assert!(text.contains(line), "{line:?}: {text}");
         }
@@ -974,13 +1022,13 @@ mod health {
     }
 }
 
-/// `census status` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
+/// `status census` of the rows that `cycle::address_counts` of crates/census/tests/checks.rs stores, written here as
 /// SQL rows: 9 `active` relays, 3 on each of 127.0.0.1, 127.0.0.2 and 127.0.0.3, the last address in a CDN range.
 mod census_status {
     use super::record::{self, Chk, R};
     use super::*;
 
-    // Property: `census status` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
+    // Property: `status census` counts the 9 `active` relays on 2 addresses and 1 CDN address, from the newest census
     // `open` of each relay, in text ("9 relays on 2 addresses and 1 CDN address", a noun in the singular for 1) and
     // in `--json`; the `dormant` set has none. Source of truth: docs/spec/census.md#reading (addresses beside a relay
     // count, CDN addresses apart; the line of the example) and the addresses typed here.
@@ -1006,7 +1054,7 @@ mod census_status {
             .collect();
         record::checks(&db, &rows).await;
         let env = admin_env(&db);
-        let doc = document(&["census", "status"], &env);
+        let doc = document(&["status", "census"], &env);
         assert_eq!(
             (&doc["active"]["addresses"], &doc["active"]["addresses_cdn"]),
             (&serde_json::json!(2), &serde_json::json!(1)),
@@ -1020,7 +1068,7 @@ mod census_status {
             (&serde_json::json!(0), &serde_json::json!(0)),
             "{doc}"
         );
-        let out = bigbrotr(&["census", "status"], &env);
+        let out = bigbrotr(&["status", "census"], &env);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -1029,8 +1077,7 @@ mod census_status {
         );
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(
-            text.lines().any(|l| l.starts_with("active")
-                && l.ends_with("9 relays on 2 addresses and 1 CDN address")),
+            text.contains("\nactive\t9 relays on 2 addresses and 1 CDN address\tup 9\t"),
             "{text}"
         );
     }

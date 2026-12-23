@@ -13,8 +13,8 @@ use bigbrotr_store::ops::page::Page;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::render;
 use crate::render::form::Listing;
+use crate::render::{self, mark::Mark};
 
 pub(crate) mod args;
 mod fail;
@@ -25,7 +25,7 @@ pub(crate) use args::{
     EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
-pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url, shell_word};
+pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 
@@ -136,11 +136,14 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    /// A role runs until a signal and logs from `info`; a command logs from `warn` (docs/spec/code.md#roles).
-    pub(crate) fn is_role(&self) -> bool {
+    /// The role that it runs, `None` for a command: a role runs until a signal and logs from `info`, a command from
+    /// `warn` (docs/spec/code.md#roles).
+    pub(crate) fn role(&self) -> Option<&'static str> {
         match self {
-            Command::Census(cmd) => cmd.is_role(),
-            other => matches!(other, Command::Collect | Command::Maintain),
+            Command::Collect => Some("collect"),
+            Command::Census(CensusCmd::Census) => Some("census"),
+            Command::Maintain => Some("maintain"),
+            _ => None,
         }
     }
 }
@@ -152,36 +155,32 @@ pub(crate) enum Role {
     Census,
 }
 
-/// `status` (docs/spec/cli.md#status).
+/// `status` (docs/spec/cli.md#status): the first screen, or the detail of one part of it.
 #[derive(clap::Args, Debug)]
-#[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct StatusArgs {
     /// Redraw every 2 s
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub(crate) watch: bool,
-    /// Each stage of the flow, and the bottleneck
-    #[arg(long)]
-    pub(crate) stages: bool,
-    /// Why the history credit is low, or the disk thresholds and growth
-    #[arg(long, value_enum)]
-    pub(crate) why: Option<Why>,
     #[command(subcommand)]
-    pub(crate) relay: Option<StatusCmd>,
+    pub(crate) part: Option<StatusPart>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Why {
-    Credit,
-    Disk,
-}
-
+/// The parts of `status` (docs/spec/cli.md#status, "Parts").
 #[derive(Subcommand, Debug)]
-pub(crate) enum StatusCmd {
+pub(crate) enum StatusPart {
+    /// Each stage of the flow, the bottleneck, and the memory of each service
+    Collect,
+    /// How far history is, and what holds its credit
+    History,
     /// What collect does now with one relay
     Relay {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
     },
+    /// The census loop, the relays by state and health, the vantage and the canary
+    Census,
+    /// The free space, what stops at which free space, and ways forward
+    Disk,
 }
 
 /// The relay commands (docs/spec/cli.md#relay).
@@ -258,33 +257,33 @@ pub(crate) struct Style {
 impl Style {
     /// `✓` on a terminal, `ok` in a pipe.
     pub(crate) fn ok(&self) -> String {
-        self.mark("✓", "ok", "32")
+        Mark::Done.show(self)
     }
 
     /// `✗` on a terminal, `error:` in a pipe: a check that failed (docs/spec/cli.md#output).
     pub(crate) fn fail(&self) -> String {
-        self.mark("✗", "error:", "31")
-    }
-
-    pub(crate) fn error(&self) -> String {
-        self.mark("error:", "error:", "31")
-    }
-
-    pub(crate) fn warning(&self) -> String {
-        self.mark("warning:", "warning:", "33")
+        Mark::Refused.show(self)
     }
 
     /// `!` on a terminal, `warning:` in a pipe: a value past its threshold.
     pub(crate) fn attention(&self) -> String {
-        self.mark("!", "warning:", "33")
+        Mark::Attention.show(self)
     }
 
-    /// The color goes on the symbol only, never on the sentence.
-    fn mark(&self, symbol: &str, word: &str, color: &str) -> String {
-        match (self.tty, self.color) {
-            (true, true) => format!("\x1b[{color}m{symbol}\x1b[0m"),
-            (true, false) => symbol.to_owned(),
-            (false, _) => word.to_owned(),
+    pub(crate) fn error(&self) -> String {
+        self.colored("error:", "31")
+    }
+
+    pub(crate) fn warning(&self) -> String {
+        self.colored("warning:", "33")
+    }
+
+    /// The color goes on the word only, never on the sentence.
+    fn colored(&self, word: &str, color: &str) -> String {
+        if self.tty && self.color {
+            format!("\x1b[{color}m{word}\x1b[0m")
+        } else {
+            word.to_owned()
         }
     }
 }
@@ -294,6 +293,8 @@ pub(crate) struct Out {
     json: bool,
     /// Text for people in ASCII only (docs/spec/cli.md#output).
     ascii: bool,
+    /// A redraw clears this terminal first; a pipe and a dumb terminal take each screen after the one before.
+    clears: bool,
     style: Style,
     stderr_style: Style,
 }
@@ -315,6 +316,7 @@ impl Out {
         Out {
             json: global.json,
             ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
+            clears: out_tty && !dumb,
             style: Style {
                 tty: out_tty,
                 color: colored(out_tty),
@@ -334,20 +336,44 @@ impl Out {
         doc: &T,
         text: impl FnOnce(&Style) -> String,
     ) -> u8 {
-        if self.json {
-            match json_line(doc) {
-                Ok(line) => self.stdout(&line),
-                Err(e) => {
-                    self.stderr(&format!(
-                        "{} the document cannot be written as JSON: {e}\n",
-                        self.stderr_style.error()
-                    ));
-                    1
-                }
-            }
-        } else {
-            self.stdout(&self.people(text(&self.style)))
+        match self.result(doc, text) {
+            Ok(result) => self.stdout(&result),
+            Err(code) => code,
         }
+    }
+
+    /// The same result again (`status --watch`), in the place of the last one on a terminal. `Err` is the exit code:
+    /// 0 when the reader closed the pipe.
+    pub(crate) fn redraw<T: Serialize>(
+        &self,
+        doc: &T,
+        text: impl FnOnce(&Style) -> String,
+    ) -> Result<(), u8> {
+        let clear = if self.clears && !self.json {
+            "\x1b[H\x1b[2J"
+        } else {
+            ""
+        };
+        let result = self.result(doc, text)?;
+        write(&format!("{clear}{result}")).map_err(|e| closed(&e))
+    }
+
+    /// `Err` is the exit code of a document that is no JSON.
+    fn result<T: Serialize>(
+        &self,
+        doc: &T,
+        text: impl FnOnce(&Style) -> String,
+    ) -> Result<String, u8> {
+        if !self.json {
+            return Ok(self.people(text(&self.style)));
+        }
+        json_line(doc).map_err(|e| {
+            self.stderr(&format!(
+                "{} the document cannot be written as JSON: {e}\n",
+                self.stderr_style.error()
+            ));
+            1
+        })
     }
 
     /// Text for people as this terminal shows it: ASCII when it wants ASCII.
@@ -388,8 +414,7 @@ impl Out {
         } else {
             Cow::Owned(self.people(text.to_owned()))
         };
-        let mut out = std::io::stdout().lock();
-        out.write_all(text.as_bytes()).and_then(|()| out.flush())
+        write(&text)
     }
 
     /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
@@ -450,6 +475,15 @@ impl Out {
         answer(prompt, &mut std::io::stdin().lock(), &mut err)
     }
 
+    /// A role that a person started on a terminal says what it is and how it ends, before its first log line.
+    pub(crate) fn role(&self, role: &str) {
+        if self.stderr_style.tty && !self.stderr_style.quiet {
+            self.line(&format!(
+                "this runs the {role} role until Ctrl-C; in an installation Compose runs it"
+            ));
+        }
+    }
+
     /// One line on stderr and no document: the reason of `health` (docs/spec/cli.md#short-commands).
     pub(crate) fn line(&self, text: &str) {
         self.stderr(&self.people(format!("{text}\n")));
@@ -464,14 +498,18 @@ impl Out {
     }
 }
 
-fn stdout(text: &str) -> u8 {
+fn write(text: &str) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
-    // A closed pipe (`| head`) is the reader's choice: nothing more to say.
-    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => 0,
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
-        Err(_) => 1,
-    }
+    out.write_all(text.as_bytes()).and_then(|()| out.flush())
+}
+
+/// The exit code when stdout takes no more. A closed pipe (`| head`) is the reader's choice: nothing more to say.
+fn closed(e: &std::io::Error) -> u8 {
+    u8::from(e.kind() != std::io::ErrorKind::BrokenPipe)
+}
+
+fn stdout(text: &str) -> u8 {
+    write(text).map_or_else(|e| closed(&e), |()| 0)
 }
 
 /// The longest answer read: every name that a question asks for (a month, a host, a URL) is shorter.

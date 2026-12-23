@@ -201,7 +201,7 @@
       "description": "The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record\nnow (`disk::thresholds`).",
       "type": "object",
       "properties": {
-        "collection_stop_bytes": {
+        "collection_guard_bytes": {
           "description": "Below it every live subscription closes (v0.3).",
           "type": [
             "integer",
@@ -219,7 +219,7 @@
           "type": "number",
           "format": "double"
         },
-        "history_stop_bytes": {
+        "history_guard_bytes": {
           "description": "Below it history, rebuilds, compaction and `backup verify` stop (v0.3).",
           "type": [
             "integer",

@@ -1254,6 +1254,14 @@ fn identity_keys_of_v04() {
             want_licence.map(|v| (Value::from(v), at(7))),
             "{name}"
         );
+        // `export` writes a folder, and its manifest has no licence yet
+        let mut rows = doc["values"].as_array().unwrap().iter();
+        assert_eq!(
+            rows.find(|v| v["key"] == "identity.licence")
+                .map(|v| v["not_applied"].as_str().unwrap()),
+            want_licence.map(|_| "the export of this build names no licence (#2397)"),
+            "{name}"
+        );
     }
     for (name, line, rule, says) in [
         (
@@ -1483,6 +1491,51 @@ fn text_fits_80_columns() {
         assert!(tty.replace("\n  ", "").contains(word), "{tty}");
         let (_, pipe) = self::shown(path, &[]);
         assert!(pipe.lines().next().unwrap().contains(word), "{pipe}");
+    }
+}
+
+/// Property: a name in any script that fits its column stands on one line, a longer one breaks between its words, and the
+/// origin starts at its own column. Source of truth: rule 1 of docs/spec/cli.md#first-screen; the columns are counted by
+/// hand: a value has 40, two spaces come before the origin, a character of a wide script and a wide picture
+/// have two.
+#[test]
+fn names_in_any_script_break_between_words() {
+    let ideographs = "観".repeat(20);
+    for (name, columns, lines) in [
+        ("Обсерватория Nostr", 18, vec!["Обсерватория Nostr"]),
+        (
+            "Nœud d'observation Nostr de Genève",
+            34,
+            vec!["Nœud d'observation Nostr de Genève"],
+        ),
+        ("日本のノストル観測所", 20, vec!["日本のノストル観測所"]),
+        ("⚡ Nostr ☕", 11, vec!["⚡ Nostr ☕"]),
+        (
+            "Независимая обсерватория ретрансляторов Nostr",
+            39,
+            vec!["Независимая обсерватория ретрансляторов", "Nostr"],
+        ),
+        (&"観".repeat(41), 40, vec![&ideographs, &ideographs, "観"]),
+    ] {
+        let path = named(
+            "script",
+            &format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[identity]\nname = \"{name}\"\n\
+                 [resources]\nmemory = \"6GB\"\n"
+            ),
+        );
+        let (_, shown) = on_terminal(&path, &[]);
+        let mut rows = shown
+            .lines()
+            .skip_while(|line| !line.starts_with("  name  "));
+        let gap = " ".repeat(42 - columns);
+        assert_eq!(
+            rows.next().unwrap(),
+            format!("  name          {}{gap}bigbrotr.toml:4", lines[0])
+        );
+        for line in &lines[1..] {
+            assert_eq!(rows.next(), Some(&*format!("{:16}{line}", "")), "{shown}");
+        }
     }
 }
 

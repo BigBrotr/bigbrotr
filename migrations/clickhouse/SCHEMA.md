@@ -278,6 +278,40 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay =
 | ms | Nullable(UInt32) | Time of the check in milliseconds; NULL when not measured. |
 | health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health of the relay after its latest check; NULL when only its host was checked. |
 
+## bb.relay_health_day
+
+Scan view.
+
+One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.
+
+Answers: How often did a relay answer on each day, how fast, and with which NIP-11 document?
+
+Cost: under 1 s: one row per relay and ended day.
+
+```sql
+SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE relay = 'wss://relay.damus.io' AND day >= today() - 30 ORDER BY day
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| day | Date | The UTC day. |
+| rounds | UInt16 | Rounds of the day that judged the relay: the sum of the five outcomes. |
+| answered | UInt16 | Rounds that the relay answered: it was online on the day when above 0. |
+| limited | UInt16 | Rounds in which new connections failed while an open socket delivered. |
+| failed | UInt16 | Rounds that failed. |
+| refused | UInt16 | Rounds that the relay refused. |
+| unknown | UInt16 | Rounds that say nothing of the relay: the check could not run. |
+| open_ok | UInt16 | Open checks that passed. |
+| read_ok | UInt16 | Read checks that passed. |
+| write_ok | UInt16 | Write checks that passed. |
+| open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed, milliseconds; NULL with none. |
+| read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed, milliseconds; NULL with none. |
+| state | Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) | State at the end of the day; NULL when it had none. |
+| health | Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) | Health at the end of the day; NULL when it had none. |
+| doc | Nullable(String) | The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none. |
+| doc_norm | Nullable(String) | Hash of the same document without the fields that change at each read, lower-case hex; NULL with none. |
+
 ## bb.session
 
 Scan view.
@@ -314,6 +348,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | unserved | Array(String) | neg: the first 100 unserved ids, lower-case hex. |
 | tls | Enum8('none' = 0, 'verified' = 1) | ws, or wss with a valid chain. |
 | status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'no_credit' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
+| compared | Nullable(UInt64) | neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none. |
 | missing_known | UInt64 | req: known ids of the walked stretches that the walk did not return. |
 
 ## bb.sighting

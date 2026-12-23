@@ -5,10 +5,10 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use super::form::{
-    DOT, WIDTH, about, about_bytes, first_items, gb, gb_short, gb1, table, thousands, wrap,
-};
+use super::form::{DOT, about, about_bytes, first_items, gb, gb_short, gb1, table, thousands};
+use super::inert::wide;
 use super::plural;
+use super::screen::{WIDTH, words};
 use crate::cli::Style;
 use crate::config::{Finding, GIB, NO_FILE, Setting, kinds};
 use crate::doc::{ConfigCheckDoc, FilterPlan, Threshold};
@@ -76,7 +76,7 @@ fn paragraph(s: &mut String, style: &Style, head: &str, indent: usize, text: &st
         let _ = writeln!(s, "{head}{text}");
         return;
     }
-    for (i, line) in wrap(text, WIDTH - indent).iter().enumerate() {
+    for (i, line) in words(text, WIDTH - indent).iter().enumerate() {
         let _ = match i {
             0 => writeln!(s, "{head}{line}"),
             _ => writeln!(s, "{:indent$}{line}", ""),
@@ -155,13 +155,15 @@ fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
     }
     let width = ORIGIN - VALUE;
     let origin = end_of(origin, WIDTH - ORIGIN);
-    for (i, line) in wrap(value, width - 2).iter().enumerate() {
+    for (i, line) in words(value, width - 2).iter().enumerate() {
+        // `{:<width$}` counts a wide character as one column.
+        let width = width - line.chars().filter(|c| wide(*c)).count();
         let _ = match i {
             0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
             _ => writeln!(s, "{:VALUE$}{line}", ""),
         };
     }
-    for line in below.iter().flat_map(|b| wrap(b, WIDTH - VALUE)) {
+    for line in below.iter().flat_map(|b| words(b, WIDTH - VALUE)) {
         let _ = writeln!(s, "{:VALUE$}{line}", "");
     }
 }
@@ -279,7 +281,7 @@ fn summary(s: &mut String, style: &Style, label: &str, lines: &[String]) {
         let _ = writeln!(s, "{label}\t{}", lines.join(" "));
         return;
     }
-    let lines = lines.iter().flat_map(|l| wrap(l, WIDTH - SUMMARY));
+    let lines = lines.iter().flat_map(|l| words(l, WIDTH - SUMMARY));
     for (i, line) in lines.enumerate() {
         let label = if i == 0 { label } else { "" };
         let _ = writeln!(s, "{label:<SUMMARY$}{line}");
@@ -491,7 +493,7 @@ fn finding(
     // The first line holds the mark too, whose color codes take no column.
     let text = format!("{word} {place}{}", f.message);
     let lines = if style.tty {
-        wrap(&text, WIDTH - 2)
+        words(&text, WIDTH - 2)
     } else {
         vec![text]
     };

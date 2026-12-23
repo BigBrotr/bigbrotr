@@ -9,6 +9,7 @@ use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
 use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_store::Store;
+use tokio_postgres::Client;
 
 use crate::day_job::{all_at, bounds, session as pg, working};
 use crate::monthly::{self as months, TABLE};
@@ -311,9 +312,25 @@ async fn during<T, S>(
     seen: impl Future<Output = S>,
 ) -> S {
     tokio::select! {
-        _ = run.as_mut() => panic!("the fill ended before the test saw it"),
+        _ = run.as_mut() => panic!("the run ended before the test saw it"),
         seen = seen => seen,
     }
+}
+
+/// Polls `run` until it waits for the go-ahead of its next statement, which reads and writes the table `governor`. It
+/// waits until the session that comes back sends `COMMIT`.
+pub(crate) async fn at_go_ahead<T>(rig: &Rig, run: Pin<&mut impl Future<Output = T>>) -> Client {
+    let held = pg(rig).await;
+    held.batch_execute("BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    during(run, async {
+        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
+                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !held.query_one(waiting, &[]).await.unwrap().get::<_, bool>(0) {}
+    })
+    .await;
+    held
 }
 
 // Property: a statement that fails after its first blocks leaves no row in the table that the slices fill: each event of
@@ -376,16 +393,7 @@ async fn failed_slice_leaves_no_row() {
         while rig.read(filled).await != ["1"] {}
     })
     .await;
-    let held = pg(&rig).await;
-    held.batch_execute("BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE")
-        .await
-        .unwrap();
-    during(run.as_mut(), async {
-        let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'governor'::regclass AND NOT granted \
-                       AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
-        while !held.query_one(waiting, &[]).await.unwrap().get::<_, bool>(0) {}
-    })
-    .await;
+    let held = at_go_ahead(&rig, run.as_mut()).await;
     end_of(&rig, "day_pass").await;
     let other = Session::open(rig.job()).await.unwrap();
     while !other.try_lock("day_pass").await.unwrap() {}

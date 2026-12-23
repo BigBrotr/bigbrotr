@@ -1,32 +1,40 @@
-//! `bigbrotr status` (docs/spec/cli.md#status, docs/spec/flow.md#status): what collect does now, read from the status
-//! rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect stops. `read`
-//! takes the rows, `build` is pure over them, and each variant renders one `View`.
+//! `bigbrotr status` and its parts (docs/spec/cli.md#status, docs/spec/flow.md#status): what the roles do now, read
+//! from the status rows in PostgreSQL alone, so it works with ClickHouse down and shows the last state after collect
+//! stops; only the part of the census reads ClickHouse. `read` takes the rows, `build` is pure over them, and the
+//! `View` gives the document of the first screen and of each part (`parts`), which `render::status` prints.
 
+pub(crate) mod parts;
 pub(crate) mod stages;
-mod text;
 
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, Lag, Memory, MemoryUse,
-    ProblemType, RoleState, Roles, SchemaVersions, SetupGap, SetupId, SetupState, Sought,
-    StatusDoc, StatusFormat, Verdict, VerdictState,
+    CollectRelays, CollectStatus, Delivery, Governor as GovernorDoc, HistoryLeft, Lag, Memory,
+    MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, SetupGap, SetupId, SetupState,
+    Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
-use bigbrotr_store::disk::{self, Guards};
+use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::Governor;
 use bigbrotr_store::pg::rows::relay_status::RelayStatus;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus};
+use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusCmd, Why};
-use crate::config::Derived;
-use crate::date::unix_ms;
+use crate::cli::{Class, Failure, Global, Out, StatusArgs, StatusPart, Style};
+use crate::config::{Config, Derived};
+use crate::date::{Date, unix_ms};
 use crate::render::form::{float, whole};
+use crate::render::status as text;
+use parts::{MonthsRow, PartitionBytes, PartitionName};
 use stages::{Collect, Inputs};
 
 /// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
@@ -88,7 +96,7 @@ pub(crate) const HEARTBEAT: &str = "heartbeat";
 pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<SetupGap> {
     let secret = |file: &str| {
         vec![
-            format!("write the secret file {file} (deploy.md#monitoring)"),
+            format!("write the URL into the secret file secrets/{file}"),
             "bigbrotr config env".to_owned(),
             "docker compose up -d".to_owned(),
         ]
@@ -146,8 +154,9 @@ fn delivery<'a>(on: bool, rows: impl Iterator<Item = &'a Alert>) -> Delivery {
     }
 }
 
-/// What every variant renders: the document, and the values of `--stages` and `--why` that it does not carry.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The rows as judged once: the document of the first screen, and the values that the parts and the alert rules read
+/// beside it.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct View {
     pub(crate) doc: StatusDoc,
     /// The part of collect as read; `None` when the row has none.
@@ -157,12 +166,12 @@ pub(crate) struct View {
     pub(crate) epoch: Option<i64>,
     pub(crate) marked_days: u64,
     pub(crate) limits: Limits,
-    /// Step 1 of the rule gave the answer: the text says `history bandwidth`.
-    pub(crate) by_bandwidth: bool,
+    /// The transfer of the month as of the reading; `None` when the row holds no count.
+    pub(crate) transfer: Option<MonthCount>,
 }
 
-/// The columns of the `governor` row that the text and the alert rules read.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The columns of the `governor` row that the parts and the alert rules read.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GovernorRow {
     pub(crate) at_ms: i64,
     pub(crate) credit: u64,
@@ -191,21 +200,27 @@ pub(crate) struct GovernorRow {
     pub(crate) guard: String,
     /// The reason of the governor's last change.
     pub(crate) reason: String,
-    pub(crate) record_bytes: u64,
+    pub(crate) tables_bytes: u64,
     pub(crate) volume_bytes: u64,
     /// `disk_free_min` of the last governor tick, the one source of the disk thresholds (`guards`): the file gives
     /// `"auto"` only its floor.
     pub(crate) disk_free_min_bytes: u64,
+    /// What the governor adds to the sizes when it knows it; each `None` when the row does not hold it.
+    pub(crate) credit_zero_since_ms: Option<i64>,
+    pub(crate) largest_partition: Option<PartitionBytes>,
+    pub(crate) most_parts: Option<PartitionName>,
+    pub(crate) months: Option<MonthsRow>,
 }
 
 /// The limits of the file that the rule and the text compare with, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Limits {
     /// Bytes a second; `None` for no limit.
     pub(crate) bandwidth: Option<u64>,
     pub(crate) live_pool: u64,
     pub(crate) cold_quota: u64,
-    pub(crate) cold_per_relay: u64,
+    /// Bytes a calendar month; `None` for no limit.
+    pub(crate) transfer_per_month: Option<u64>,
     /// The global pace of new connections, a second.
     pub(crate) new_connections_per_second: usize,
     pub(crate) collect_memory: u64,
@@ -271,28 +286,36 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         wanted_max: store("wanted_max").unwrap_or(WANTED_MAX),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
-        record_bytes: size("record_bytes")?,
+        tables_bytes: size("tables_bytes")?,
         volume_bytes: size("volume_bytes")?,
         disk_free_min_bytes: size("disk_free_min_bytes")?,
+        credit_zero_since_ms: read_part(&g.stages, "store", "credit_zero_since_ms"),
+        largest_partition: read_part(&g.stages, "store", "largest_partition"),
+        most_parts: read_part(&g.stages, "store", "most_parts"),
+        months: read_part(&g.stages, "store", "months"),
     };
+    let transfer = g
+        .stages
+        .get("transfer")
+        .and_then(|t| serde_json::from_value::<MonthCount>(t.clone()).ok())
+        .map(|count| count.at(instant(now_ms)));
     let limits = Limits {
         bandwidth: derived.bandwidth.filter(|b| *b > 0),
         live_pool: derived.collect.live_bytes,
         cold_quota: derived.collect.cold_total,
-        cold_per_relay: derived.collect.cold_per_relay,
+        transfer_per_month: derived.transfer_per_month.filter(|b| *b > 0),
         new_connections_per_second: derived.new_connections_per_second,
         collect_memory: derived.split.collect,
     };
     let governor_doc = GovernorDoc {
-        credit_ratio: governor.credit_ratio(),
+        credit_share: governor.credit_share(),
         parts_max: governor
             .parts
             .map(|p| u32::try_from(whole(p)).unwrap_or(u32::MAX)),
-        merge_pool_ratio: governor.merges,
+        merge_pool_share: governor.merges,
         wanted: governor.wanted,
         delayed_inserts: governor.delayed,
     };
-    let mut by_bandwidth = false;
     let role = collect.as_ref().map(|c| {
         let age_ms = now_ms.saturating_sub(c.at_ms).max(0);
         let state = if age_ms > STALE_MS {
@@ -301,8 +324,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             RoleState::Running
         };
         let left = work_left(&c.relays, &governor_doc);
-        let answer = inputs(c, state, &governor, &limits, left).bottleneck();
-        by_bandwidth = answer.by_bandwidth;
+        let bottleneck = inputs(c, state, &governor, &limits, left).bottleneck();
         CollectStatus {
             state,
             since_ms: c.since_ms,
@@ -310,7 +332,12 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             relays: c.relays,
             ingest: c.ingest,
             governor: governor_doc,
-            bottleneck: answer.stage.as_str().to_owned(),
+            // Collect does not measure them yet (docs/spec/deploy.md#history-days).
+            history: HistoryLeft {
+                days_left: None,
+                end: None,
+            },
+            bottleneck: bottleneck.as_str().to_owned(),
         }
     });
     let stale = role.as_ref().is_some_and(|r| r.state == RoleState::Stale);
@@ -367,6 +394,11 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             serve: None,
             maintain: None,
         },
+        // The table `seen` comes with v0.3 (docs/spec/data.md#postgresql).
+        seen: None,
+        traffic: limits
+            .transfer_per_month
+            .map(|cap| traffic(transfer, cap, now_ms)),
         lag: Lag {
             admit_s: collect.as_ref().map(|c| c.lag.admit_s),
             epoch_s: Some(float(governor.epoch_ms) / 1000.0),
@@ -374,9 +406,13 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             derived_s: collect.as_ref().map(|c| c.lag.derived_s),
             live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),
         },
-        disk: governor
-            .guards()
-            .status(governor.record_bytes, governor.disk_free),
+        disk: governor.guards().status(
+            governor.tables_bytes,
+            Volume {
+                free: governor.disk_free,
+                total: governor.volume_bytes,
+            },
+        ),
         memory: Memory {
             collect: collect.as_ref().map_or(
                 MemoryUse {
@@ -403,6 +439,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         notify,
         heartbeat,
         alerts: None,
+        alerts_ended: None,
         warnings: None,
     };
     Ok(View {
@@ -412,13 +449,46 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         marked_days: u64::try_from(rows.marked_days).unwrap_or(u64::MAX),
         governor,
         limits,
-        by_bandwidth,
+        transfer,
     })
+}
+
+/// The key `key` of the part `part` of `stages`; `None` when it is absent or holds another shape.
+fn read_part<T: serde::de::DeserializeOwned>(
+    stages: &serde_json::Value,
+    part: &str,
+    key: &str,
+) -> Option<T> {
+    serde_json::from_value(stages.get(part)?.get(key)?.clone()).ok()
+}
+
+fn instant(ms: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(unsigned(ms))
+}
+
+/// The bytes of the month of `count` against `cap`, and when they reach it at the mean rate of the month so far
+/// (docs/spec/flow.md#transfer): no instant when the month ends first, and none without a count.
+fn traffic(count: Option<MonthCount>, cap: u64, now_ms: i64) -> Traffic {
+    let used = count.map(|c| c.used);
+    let today = Date::from_days(now_ms.div_euclid(86_400_000));
+    let (from, until) = (today.month_start(), today.next_month());
+    let elapsed = now_ms.saturating_sub(from.start_ms()).max(1);
+    let reached = used.filter(|used| *used > 0).map(|used| {
+        let ms = i128::from(elapsed) * i128::from(cap) / i128::from(used);
+        i128::from(from.start_ms()) + ms
+    });
+    Traffic {
+        month_bytes: used,
+        cap_bytes: cap,
+        cap_reached_ms: reached
+            .filter(|at| *at < i128::from(until.start_ms()))
+            .and_then(|at| i64::try_from(at).ok()),
+    }
 }
 
 impl GovernorRow {
     /// The credit as a share of the cap; `None` when the cap is 0, so no share exists.
-    pub(crate) fn credit_ratio(&self) -> Option<f64> {
+    pub(crate) fn credit_share(&self) -> Option<f64> {
         (self.cap > 0).then(|| (float(self.credit) / float(self.cap)).clamp(0.0, 1.0))
     }
 
@@ -454,7 +524,7 @@ fn inputs(
         cold_bytes: c.stages.writer.cold_bytes,
         cold_quota: limits.cold_quota,
         fallback: u64::from(c.stages.dedupe.fallback),
-        verify_busy: c.stages.admission.verify_busy_ratio,
+        verify_busy: c.stages.admission.verify_busy_share,
         wanted: g.wanted,
         wanted_max: g.wanted_max,
         live_bytes: c.stages.permits.live_bytes,
@@ -554,19 +624,12 @@ impl RelayDoc {
     }
 }
 
-/// The variant that the text renders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Variant {
-    Lines,
-    Stages,
-    Credit,
-    Disk,
-}
-
 /// Why `status` printed no state.
 pub(crate) enum Failed {
     Store(Error),
     Unread(Unread),
+    /// The views gave no counts of the census.
+    Counts(LookupError),
     NoRelay(String),
     /// A relay of the registry with no `relay_status` row: collect has not written it yet.
     NoRelayRow(String),
@@ -601,102 +664,226 @@ async fn relay(
     }
 }
 
-/// `bigbrotr status`: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; never ClickHouse.
-pub(crate) fn command(args: &StatusArgs, global: &Global, out: &Out) -> u8 {
-    if args.watch {
-        return crate::ended(crate::unbuilt("status --watch"), out);
+/// The time between two screens of `--watch`.
+const WATCH: Duration = Duration::from_secs(2);
+
+/// What a run of `status` reads again at each screen of `--watch`.
+enum Source {
+    /// The first screen and the parts that PostgreSQL alone gives, with the limits of the file.
+    Rows {
+        part: Part,
+        limits: Box<(Config, Derived)>,
+    },
+    Relay {
+        url: RelayUrl,
+        cold_per_relay: u64,
+    },
+    /// The census counts, from both engines, with the canary pool of the file.
+    Census {
+        clickhouse: String,
+        pools: Pools,
+    },
+}
+
+/// A part of the governor row, or the first screen.
+#[derive(Clone, Copy)]
+enum Part {
+    First,
+    Collect,
+    History,
+    Disk,
+}
+
+/// The document of one reading.
+enum Reading {
+    First(Box<StatusDoc>),
+    Collect(Box<parts::CollectDoc>),
+    History(Box<parts::HistoryDoc>),
+    Disk(Box<parts::DiskDoc>),
+    Relay(Box<RelayDoc>),
+    Census(Box<bigbrotr_census::status::CensusStatusDoc>),
+}
+
+impl Source {
+    /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
+    fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
+        let rows = |part| {
+            let limits = crate::checked_file(global, out, "status has no limits to compare with")?;
+            Ok(Source::Rows {
+                part,
+                limits: Box::new(limits),
+            })
+        };
+        match part {
+            None => rows(Part::First),
+            Some(StatusPart::Collect) => rows(Part::Collect),
+            Some(StatusPart::History) => rows(Part::History),
+            Some(StatusPart::Disk) => rows(Part::Disk),
+            Some(StatusPart::Census) => {
+                let (config, _) =
+                    crate::checked_file(global, out, "status census has no canary pool to show")?;
+                let (clickhouse, _) = crate::engines(out)?;
+                Ok(Source::Census {
+                    clickhouse,
+                    pools: crate::census::pools(&config),
+                })
+            }
+            Some(StatusPart::Relay { relay }) => {
+                let url = crate::cli::relay_reference(&relay, out)?;
+                // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
+                let derived = crate::derived(
+                    global,
+                    out,
+                    "status relay has no cold quota to compare with",
+                )?;
+                Ok(Source::Relay {
+                    url,
+                    cold_per_relay: derived.collect.cold_per_relay,
+                })
+            }
+        }
     }
-    let variant = match (args.stages, args.why) {
-        (_, Some(Why::Credit)) => Variant::Credit,
-        (_, Some(Why::Disk)) => Variant::Disk,
-        (true, None) => Variant::Stages,
-        (false, None) => Variant::Lines,
-    };
-    let pg = match crate::postgres_url("status reads the status rows in PostgreSQL") {
-        Ok(pg) => pg,
-        Err(failure) => return failure.print(out),
-    };
-    let result = match &args.relay {
-        Some(StatusCmd::Relay { relay: named }) => {
-            let url = match crate::cli::relay_reference(named, out) {
-                Ok(url) => url,
-                Err(code) => return code,
-            };
-            // The quota of one relay is a part of the cold total of the file (docs/spec/flow.md#cold-quota).
-            let derived = match crate::derived(
-                global,
+
+    async fn read(&mut self, postgres_url: &str) -> Result<Reading, Failed> {
+        match self {
+            Source::Rows { part, limits } => {
+                let (config, derived) = &**limits;
+                let v = view(postgres_url, derived, crate::date::now_ms()).await?;
+                Ok(match part {
+                    Part::First => Reading::First(Box::new(v.doc)),
+                    Part::Collect => Reading::Collect(Box::new(v.collect_part())),
+                    Part::History => Reading::History(Box::new(v.history_part())),
+                    Part::Disk => Reading::Disk(Box::new(v.disk_part(config.disk_free_min))),
+                })
+            }
+            Source::Relay {
+                url,
+                cold_per_relay,
+            } => relay(postgres_url, url, *cold_per_relay)
+                .await
+                .map(|doc| Reading::Relay(Box::new(doc))),
+            Source::Census { clickhouse, pools } => {
+                crate::census::document(clickhouse, postgres_url, pools)
+                    .await
+                    .map(|doc| Reading::Census(Box::new(doc)))
+                    .map_err(|e| match e {
+                        LookupError::Store(e) => Failed::Store(e),
+                        e => Failed::Counts(e),
+                    })
+            }
+        }
+    }
+}
+
+impl Reading {
+    /// The document or its text; `again` puts it in the place of the last one. `Err` is the exit code of an output
+    /// that ended.
+    fn print(&self, out: &Out, again: bool) -> Result<u8, u8> {
+        fn give<T: Serialize>(
+            doc: &T,
+            text: impl FnOnce(&Style) -> String,
+            out: &Out,
+            again: bool,
+        ) -> Result<u8, u8> {
+            if again {
+                out.redraw(doc, text).map(|()| 0)
+            } else {
+                Ok(out.document(doc, text))
+            }
+        }
+        match self {
+            Reading::First(d) => give(d, |style| text::status(d, style), out, again),
+            Reading::Collect(d) => give(d, |style| text::collect(d, style), out, again),
+            Reading::History(d) => give(d, |style| text::history(d, style), out, again),
+            Reading::Disk(d) => give(d, |style| text::disk(d, style), out, again),
+            Reading::Relay(d) => give(d, |style| text::relay(d, style), out, again),
+            Reading::Census(d) => give(
+                d,
+                |style| crate::render::census::status(d, style),
                 out,
-                "status relay has no cold quota to compare with",
-            ) {
-                Ok(d) => d,
-                Err(code) => return code,
-            };
-            let runtime = match crate::runtime(out) {
-                Ok(r) => r,
-                Err(code) => return code,
-            };
-            runtime
-                .block_on(relay(&pg, &url, derived.collect.cold_per_relay))
-                .map(|doc| out.document(&doc, |style| text::relay(&doc, style)))
+                again,
+            ),
         }
-        None => {
-            let derived = match crate::derived(global, out, "status has no limits to compare with")
-            {
-                Ok(d) => d,
-                Err(code) => return code,
-            };
-            let runtime = match crate::runtime(out) {
-                Ok(r) => r,
-                Err(code) => return code,
-            };
-            runtime
-                .block_on(view(&pg, &derived, crate::date::now_ms()))
-                .map(|v| out.document(&v.doc, |style| text::status(&v, variant, style)))
-        }
+    }
+}
+
+/// `bigbrotr status` and its parts: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows; only the
+/// part of the census asks ClickHouse. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
+/// after one that did not prints its problem, and the next one is tried.
+pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
+    let ready = crate::postgres_url("status reads the status rows in PostgreSQL")
+        .map_err(|failure| failure.print(out))
+        .and_then(|pg| Source::of(args.part, global, out).map(|source| (pg, source)))
+        .and_then(|(pg, source)| crate::runtime(out).map(|runtime| (pg, source, runtime)));
+    let (pg, mut source, runtime) = match ready {
+        Ok(ready) => ready,
+        Err(code) => return code,
     };
-    match result {
-        Ok(code) => code,
-        Err(Failed::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
-        Err(Failed::Unread(Unread::NoRow)) => Failure::unavailable(
-            ProblemType::NoStatus,
-            "collect has written no status row yet".into(),
-            "the governor row appears at the first governor tick of collect, 10 s after its start"
-                .into(),
-            vec!["docker compose up -d collect".into()],
-        )
-        .print(out),
-        Err(Failed::Unread(Unread::Store(key))) => status_row(
-            "the store",
-            format!("stages.store has no {key}: the governor writes it with each row"),
-        )
-        .print(out),
-        Err(Failed::Unread(Unread::Collect(why))) => status_row(
-            "collect",
-            format!("stages.collect: {}", crate::render::inert(&why)),
-        )
-        .print(out),
-        Err(Failed::NoRelay(url)) => crate::ended(
-            Err(Failure::not_found(
+    let mut printed = false;
+    loop {
+        match runtime.block_on(source.read(&pg)) {
+            Ok(reading) => match reading.print(out, args.watch) {
+                Ok(0) if args.watch => printed = true,
+                Ok(code) | Err(code) => return code,
+            },
+            Err(failed) => {
+                let code = failed.print(out);
+                if !printed {
+                    return code;
+                }
+            }
+        }
+        std::thread::sleep(WATCH);
+    }
+}
+
+impl Failed {
+    /// The problem, and its exit code.
+    fn print(&self, out: &Out) -> u8 {
+        match self {
+            Failed::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
+            Failed::Counts(e) => {
+                Failure::internal("status census has no document".into(), e.to_string()).print(out)
+            }
+            Failed::Unread(Unread::NoRow) => Failure::unavailable(
+                ProblemType::NoStatus,
+                "collect has written no status row yet".into(),
+                "the governor row appears at the first governor tick of collect, 10 s after its start"
+                    .into(),
+                vec!["docker compose up -d collect".into()],
+            )
+            .print(out),
+            Failed::Unread(Unread::Store(key)) => status_row(
+                "the store",
+                format!("stages.store has no {key}: the governor writes it with each row"),
+            )
+            .print(out),
+            Failed::Unread(Unread::Collect(why)) => status_row(
+                "collect",
+                format!("stages.collect: {}", crate::render::inert(why)),
+            )
+            .print(out),
+            Failed::NoRelay(url) => Failure::not_found(
                 Sought::Relay,
                 "no relay has this URL".into(),
                 format!(
                     "{}: no relay of the registry has this URL",
-                    crate::render::inert(&url)
+                    crate::render::inert(url)
                 ),
                 vec!["bigbrotr relay list".into()],
-            )),
-            out,
-        ),
-        Err(Failed::NoRelayRow(url)) => Failure::unavailable(
-            ProblemType::NoStatus,
-            "collect has not written the status row of this relay yet".into(),
-            format!(
-                "{}: the relay is in the registry, and collect has written no row for it yet",
-                crate::render::inert(&url)
-            ),
-            vec!["docker compose up -d collect".into()],
-        )
-        .print(out),
+            )
+            .print(out),
+            Failed::NoRelayRow(url) => Failure::unavailable(
+                ProblemType::NoStatus,
+                "collect has not written the status row of this relay yet".into(),
+                format!(
+                    "{}: the relay is in the registry, and collect has written no row for it yet",
+                    crate::render::inert(url)
+                ),
+                vec!["docker compose up -d collect".into()],
+            )
+            .print(out),
+        }
     }
 }
 

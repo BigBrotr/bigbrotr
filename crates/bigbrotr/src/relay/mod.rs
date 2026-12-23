@@ -9,6 +9,7 @@ mod normalize;
 mod tests;
 
 use bigbrotr_core::doc::{self as d, RelayState, Sought};
+use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -24,7 +25,7 @@ pub(crate) use normalize::{NormalizeDoc, command as normalize};
 use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
 use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
-    RelayShowArgs, RelaySyncArgs, Style, relay_reference, shell_word,
+    RelayShowArgs, RelaySyncArgs, Style, relay_reference,
 };
 use crate::config::{self, Relays};
 use crate::render;

@@ -1,0 +1,820 @@
+//! `bigbrotr export` (docs/spec/cli.md#export, docs/spec/data.md#export): the rows of a filter up to a cut, as a
+//! folder that is complete when its manifest is there.
+
+mod cut;
+mod rows;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use bigbrotr_core::doc::thousands;
+use bigbrotr_core::{shell_word, url};
+use bigbrotr_store::governor::{self, Bulk};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use self::rows::{Rows, SOURCES, Select, Source};
+use super::Error;
+use super::folder::{
+    Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period, Software, TableFiles,
+    extension,
+};
+use super::time;
+use crate::stats::run::{self, Job};
+
+#[derive(clap::Args, Clone, Debug)]
+pub struct ExportCmd {
+    /// The folder to write: a new one, or an empty one
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+    /// Only these event kinds
+    #[arg(long, value_name = "KINDS", value_delimiter = ',')]
+    pub kinds: Vec<u16>,
+    /// Only events from this created_at: Unix seconds, 2026-11-28, 2026-11, 2026-11-28T14:03:11Z, or 30d back
+    #[arg(long, value_name = "TIME")]
+    pub since: Option<String>,
+    /// Only events up to this created_at, its end included
+    #[arg(long, value_name = "TIME")]
+    pub until: Option<String>,
+    /// Only the events and the sightings of one relay
+    #[arg(long, value_name = "URL")]
+    pub relay: Option<String>,
+    /// parquet holds every row; jsonl only the events that verify, and the sightings
+    #[arg(long, value_enum, default_value_t)]
+    pub format: Form,
+    /// Only the rows that entered after the cut of this manifest
+    #[arg(long, value_name = "MANIFEST")]
+    pub after: Option<PathBuf>,
+    /// Print the plan, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// What the caller of `ExportCmd::run` knows and the command does not.
+#[derive(Clone, Copy)]
+pub struct Run<'s> {
+    pub job: Job<'s>,
+    /// The version and the commit of the binary, as `bigbrotr --version` prints them.
+    pub version: &'s str,
+    pub commit: &'s str,
+    pub now_ms: i64,
+}
+
+/// What the command says while it runs, each as the lines of a terminal.
+#[derive(Debug)]
+pub enum Said<'a> {
+    /// The governor gives no go-ahead now: the command starts when it does.
+    Waits,
+    Plan(&'a Plan),
+    /// Every file of a table is written.
+    Table {
+        name: &'static str,
+        rows: u64,
+        files: u64,
+    },
+    /// The events that a JSONL folder leaves out, by level.
+    LeftOut(&'a [(String, u64)]),
+    /// The folder is complete.
+    Done {
+        out: &'a Path,
+        form: Form,
+        manifest: &'a Manifest,
+    },
+}
+
+/// What an export will hold, from the indexes and the cut: nothing is written yet.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub filter: Filter,
+    pub form: Form,
+    pub as_of: String,
+    /// The insert day after the cut.
+    pub next: String,
+    pub after: Option<String>,
+    /// The filter of the manifest of `--after`, when it is not the one of this export.
+    pub other_filter: Option<Filter>,
+    /// The rows that the filter selects and that entered after the cut.
+    pub entered_after: u64,
+    /// Per table the most rows that a read meets, and the bytes of the record that hold as many.
+    pub at_most: Vec<(&'static str, u64, u64)>,
+}
+
+/// The manifest of `--after`, and the SHA-256 of its file.
+struct Base {
+    day: u16,
+    filter: Filter,
+    as_of: String,
+    sha256: String,
+}
+
+impl ExportCmd {
+    /// Writes the folder and gives its manifest; `None` after the plan of `--dry-run`.
+    pub async fn run(
+        self,
+        run: Run<'_>,
+        said: &mut dyn FnMut(Said<'_>),
+    ) -> Result<Option<Manifest>, Error> {
+        let job = run.job;
+        free(&self.out)?;
+        let base = self.after.as_deref().map(base).transpose()?;
+        if governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
+            said(Said::Waits);
+        }
+        let (filter, mut select) = self.select(run).await?;
+        select.as_of = cut::last_day(job, base.as_ref().map(|b| b.day)).await?;
+        select.first_ins = base.as_ref().map_or(0, |b| b.day.saturating_add(1));
+        let canon = cut::map(job).await?;
+        let months = months(job).await?;
+        let plan = Plan {
+            form: self.format,
+            as_of: time::date(select.as_of.into()),
+            next: time::date(u64::from(select.as_of) + 1),
+            after: base.as_ref().map(|b| b.as_of.clone()),
+            other_filter: base
+                .as_ref()
+                .map(|b| b.filter.clone())
+                .filter(|f| *f != filter),
+            entered_after: entered_after(job, &select, self.format).await?,
+            at_most: at_most(job, &select, self.format, &months).await?,
+            filter,
+        };
+        said(Said::Plan(&plan));
+        if self.dry_run {
+            return Ok(None);
+        }
+        let folder = Folder::create(&self.out)
+            .map_err(|e| Error::Refused {
+                reason: format!("cannot make the folder {}: {e}", self.out.display()),
+                fix: "give --out a folder that this user can write".to_owned(),
+            })?
+            .ok_or_else(|| not_empty(&self.out))?;
+        let mut work = Work {
+            job,
+            folder,
+            select,
+            form: self.format,
+            tables: BTreeMap::new(),
+            imports: BTreeSet::new(),
+        };
+        let done = async {
+            for source in &SOURCES {
+                let (rows, files) = work.table(source, &months).await?;
+                said(Said::Table {
+                    name: source.table.name,
+                    rows,
+                    files,
+                });
+            }
+            if self.format == Form::Jsonl {
+                said(Said::LeftOut(&work.left_out(&months).await?));
+            }
+            if cut::map(job).await? != canon {
+                return Err(Stop::Text(
+                    "the relay map changed while export ran".to_owned(),
+                ));
+            }
+            let collect = periods(job, work.select.as_of).await?;
+            let schema: Vec<u32> = run::rows(
+                job,
+                "SELECT max(version) FROM schema_migrations",
+                &[],
+                "export.schema",
+            )
+            .await?;
+            let clickhouse: Vec<String> =
+                run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
+            let Work {
+                folder,
+                tables,
+                imports,
+                ..
+            } = work;
+            Ok(folder.finish(self.format, |files| Manifest {
+                format: FORMAT.to_owned(),
+                created_ms: run.now_ms,
+                software: Software {
+                    version: run.version.to_owned(),
+                    commit: run.commit.to_owned(),
+                    clickhouse: clickhouse.into_iter().next().unwrap_or_default(),
+                },
+                source: None,
+                coverage: None,
+                schema: schema.first().copied().unwrap_or(0),
+                access_mode: "private".to_owned(),
+                licence: None,
+                cite: None,
+                cut: Cut {
+                    as_of: plan.as_of.clone(),
+                    canon,
+                    imports: imports.into_iter().collect(),
+                    after: plan.after.clone(),
+                    base_sha256: base.map(|b| b.sha256),
+                },
+                filter: plan.filter.clone(),
+                collect,
+                left_out: LeftOut { secret_paths: 0 },
+                tables,
+                files,
+            })?)
+        };
+        let manifest = done.await.map_err(|stop: Stop| Error::Failed {
+            reason: format!("export stopped: {stop}"),
+            fix: format!(
+                "{} has no {MANIFEST}, so it is not complete: delete it, and run export again",
+                self.out.display()
+            ),
+        })?;
+        said(Said::Done {
+            out: &self.out,
+            form: self.format,
+            manifest: &manifest,
+        });
+        Ok(Some(manifest))
+    }
+
+    /// The filter as the manifest names it, and as the reads take it, with no insert day yet.
+    async fn select(&self, run: Run<'_>) -> Result<(Filter, Select), Error> {
+        let now = u64::try_from(run.now_ms.div_euclid(1000)).unwrap_or(0);
+        let time = |flag: &str, text: &Option<String>| -> Result<Option<(u64, u64)>, Error> {
+            let Some(text) = text else { return Ok(None) };
+            time::seconds(text, now).map(Some).ok_or_else(|| Error::Refused {
+                reason: format!("{flag}: {text:?} is not a time"),
+                fix: "write Unix seconds, a day 2026-11-28, a month 2026-11, an instant 2026-11-28T14:03:11Z or a \
+                      span back from now as 24h or 30d"
+                    .to_owned(),
+            })
+        };
+        let since = time("--since", &self.since)?.map(|t| t.0);
+        let until = time("--until", &self.until)?.map(|t| t.1);
+        let (from, to) = (since.unwrap_or(0), until.unwrap_or(u64::MAX));
+        if from > to {
+            return Err(Error::Refused {
+                reason: format!(
+                    "--since is after --until ({from} > {to}), so no event is in the window"
+                ),
+                fix: "give --since the earlier time".to_owned(),
+            });
+        }
+        let relay = match &self.relay {
+            Some(url) => Some(relay(run.job, url).await?),
+            None => None,
+        };
+        let kinds: Vec<u16> = self
+            .kinds
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let filter = Filter {
+            kinds: (!kinds.is_empty()).then(|| kinds.clone()),
+            since,
+            until,
+            relay: relay.as_ref().map(|(_, url)| url.clone()),
+        };
+        let select = Select {
+            kinds,
+            from,
+            to,
+            relay: relay.map_or(0, |(id, _)| id),
+            first_ins: 0,
+            as_of: 0,
+        };
+        Ok((filter, select))
+    }
+}
+
+/// The parts of the record tables by month: table, partition, rows, bytes on the disk.
+type Months = Vec<(String, String, u64, u64)>;
+
+async fn months(job: Job<'_>) -> Result<Months, Error> {
+    Ok(run::rows(
+        job,
+        "SELECT table, partition_id, rows, bytes_on_disk FROM system.parts \
+         WHERE active AND database = currentDatabase()",
+        &[],
+        "export.months",
+    )
+    .await?)
+}
+
+/// Why a folder was not finished.
+enum Stop {
+    Disk(io::Error),
+    Job(crate::Error),
+    Command(Error),
+    Text(String),
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stop::Disk(e) => e.fmt(f),
+            Stop::Job(e) => e.fmt(f),
+            Stop::Command(e) => e.fmt(f),
+            Stop::Text(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<io::Error> for Stop {
+    fn from(e: io::Error) -> Stop {
+        Stop::Disk(e)
+    }
+}
+
+impl From<crate::Error> for Stop {
+    fn from(e: crate::Error) -> Stop {
+        Stop::Job(e)
+    }
+}
+
+impl From<Error> for Stop {
+    fn from(e: Error) -> Stop {
+        Stop::Command(e)
+    }
+}
+
+/// An export after its plan.
+struct Work<'s> {
+    job: Job<'s>,
+    folder: Folder,
+    select: Select,
+    form: Form,
+    tables: BTreeMap<String, TableFiles>,
+    imports: BTreeSet<u16>,
+}
+
+impl Work<'_> {
+    /// Writes the files of a table, and gives its rows and files. A table with no row has one file with no row, so its
+    /// columns are in the folder and each view reads.
+    async fn table(&mut self, source: &Source, months: &Months) -> Result<(u64, u64), Stop> {
+        let name = source.table.name;
+        let mut total = TableFiles::default();
+        for (folder, select) in self.selects(source, months) {
+            let mut n = 0;
+            for span in source.spans(self.job, &select).await? {
+                for file in source.files(self.job, &span, self.form).await? {
+                    self.file(source, &folder, n, &span, Some(&file)).await?;
+                    self.imports
+                        .extend(file.srcs.iter().filter(|src| **src != 0));
+                    total.rows += file.rows;
+                    n += 1;
+                }
+            }
+            total.files += n;
+        }
+        if total.files == 0 {
+            let select = self.select.clone();
+            self.file(source, name, 0, &select, None).await?;
+            total.files = 1;
+        }
+        let counts = (total.rows, total.files);
+        self.tables.insert(name.to_owned(), total);
+        Ok(counts)
+    }
+
+    /// The folders of a table, each with the rows it takes: one, or one for each month that holds a row of the window.
+    fn selects(&self, source: &Source, months: &Months) -> Vec<(String, Select)> {
+        let name = source.table.name;
+        if !source.table.monthly {
+            return vec![(name.to_owned(), self.select.clone())];
+        }
+        let ids: BTreeSet<&str> = months
+            .iter()
+            .filter(|(table, ..)| table == name)
+            .map(|(_, id, ..)| id.as_str())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| {
+                let (month, first, last) = month(id)?;
+                let (from, to) = (self.select.from.max(first), self.select.to.min(last));
+                (from <= to).then(|| {
+                    (
+                        format!("{name}/month={month}"),
+                        Select {
+                            from,
+                            to,
+                            ..self.select.clone()
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// Writes one file: the rows of `file`, or with `None` the columns alone.
+    async fn file(
+        &mut self,
+        source: &Source,
+        folder: &str,
+        n: u64,
+        select: &Select,
+        file: Option<&Rows>,
+    ) -> Result<(), Stop> {
+        let (form, _) = source.table.columns(self.form);
+        let (sql, params) = source.file(select, self.form, file);
+        let mut part = self
+            .folder
+            .file(format!("{folder}/part-{n:04}.{}", extension(form)))?;
+        let kind = format!("export.{}", source.table.name);
+        let written = match form {
+            Form::Parquet => write(self.job, &sql, &params, &kind, "Parquet", &mut part).await?,
+            Form::Jsonl => {
+                let mut packed = zstd::Encoder::new(&mut part, zstd::DEFAULT_COMPRESSION_LEVEL)?;
+                let written =
+                    write(self.job, &sql, &params, &kind, "JSONEachRow", &mut packed).await?;
+                packed.finish()?;
+                written
+            }
+        };
+        let rows = file.map_or(0, |f| f.rows);
+        if written != rows {
+            return Err(Stop::Text(format!(
+                "{folder} had {rows} rows when its files were planned and {written} when they were written: the \
+                 record lost rows meanwhile (prune)"
+            )));
+        }
+        let created_at = file
+            .filter(|_| source.table.monthly)
+            .map(|f| [f.created_from, f.created_to]);
+        Ok(self.folder.end(part, Some(rows), created_at)?)
+    }
+
+    /// The events of the filter up to the cut that are no signed event, by level.
+    async fn left_out(&self, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
+        let mut levels: BTreeMap<String, u64> = BTreeMap::new();
+        for source in SOURCES.iter().filter(|s| s.table.name == "events") {
+            for (_, select) in self.selects(source, months) {
+                for (level, rows) in source.levels(self.job, &select).await? {
+                    *levels.entry(level).or_default() += rows;
+                }
+            }
+        }
+        Ok(levels.into_iter().collect())
+    }
+}
+
+/// Runs the statement of a file and writes its bytes to `out` as they come; gives its rows. The engine answers when
+/// the statement has ended (`wait_end_of_query`), so the count is there and a statement that fails writes nothing.
+async fn write(
+    job: Job<'_>,
+    sql: &str,
+    params: run::Params<'_>,
+    kind: &str,
+    format: &str,
+    out: &mut impl Write,
+) -> Result<u64, Stop> {
+    let failed = |source| {
+        crate::Error::Store(bigbrotr_store::Error::ClickHouse {
+            at: format!("run the job statement {kind}"),
+            source,
+        })
+    };
+    let query = job
+        .store
+        .job_query(&sql.replace('?', "??"), kind)
+        .map_err(crate::Error::from)?;
+    let query = params
+        .iter()
+        .fold(query, |query, (name, value)| query.param(name, value))
+        .with_setting("wait_end_of_query", "1");
+    run::may_start(job).await;
+    let mut answer = query.fetch_bytes(format).map_err(failed)?;
+    while let Some(bytes) = answer.next().await.map_err(failed)? {
+        out.write_all(&bytes)?;
+    }
+    Ok(answer.summary().and_then(|s| s.result_rows()).unwrap_or(0))
+}
+
+/// `month=` of a partition of `created_at`, with its first and its last second. The partition 0 holds what is before
+/// 2020 and goes to 1970-01, the partition 1 what is from 2040 on and goes to 2040-01 (docs/spec/data.md#conventions).
+fn month(partition: &str) -> Option<(String, u64, u64)> {
+    const FIRST: u64 = 1_577_836_800;
+    const END: u64 = 2_208_988_800;
+    match partition {
+        "0" => Some(("1970-01".to_owned(), 0, FIRST - 1)),
+        "1" => Some(("2040-01".to_owned(), END, u64::MAX)),
+        _ => {
+            let (year, month) = partition.split_at_checked(4)?;
+            let name = format!("{year}-{month}");
+            let (first, last) = time::seconds(&name, 0)?;
+            Some((name, first, last))
+        }
+    }
+}
+
+/// Refuses a target that holds a file: old part files would be read with the new ones.
+fn free(out: &Path) -> Result<(), Error> {
+    match Folder::is_free(out) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(not_empty(out)),
+        Err(e) => Err(Error::Refused {
+            reason: format!("cannot read {}: {e}", out.display()),
+            fix: "give --out a folder that this user can read and write".to_owned(),
+        }),
+    }
+}
+
+/// The text never tells to delete the folder: another export can be writing it.
+fn not_empty(out: &Path) -> Error {
+    Error::Refused {
+        reason: format!("the folder {} is not empty", out.display()),
+        fix: format!(
+            "give --out a new folder; one with no {MANIFEST} is an export that still runs, or one that stopped"
+        ),
+    }
+}
+
+/// Reads the manifest of `--after`.
+fn base(path: &Path) -> Result<Base, Error> {
+    let refused = |why: String| Error::Refused {
+        reason: format!("--after {}: {why}", path.display()),
+        fix: "give the MANIFEST.json of a complete export folder".to_owned(),
+    };
+    let bytes = fs::read(path).map_err(|e| refused(e.to_string()))?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|e| refused(format!("not a manifest: {e}")))?;
+    if manifest.format != FORMAT {
+        return Err(refused(format!(
+            "its format is {:?}, not {FORMAT}",
+            manifest.format
+        )));
+    }
+    let day = time::day(&manifest.cut.as_of)
+        .and_then(|day| u16::try_from(day).ok())
+        .ok_or_else(|| refused(format!("its cut {:?} is not a day", manifest.cut.as_of)))?;
+    Ok(Base {
+        day,
+        filter: manifest.filter,
+        as_of: manifest.cut.as_of,
+        sha256: hex::encode(Sha256::digest(&bytes)),
+    })
+}
+
+/// The canonical relay of a URL, by its id and its URL.
+async fn relay(job: Job<'_>, text: &str) -> Result<(u32, String), Error> {
+    let url = url::canonical(text).map_err(|e| Error::Refused {
+        reason: format!("--relay: {e}"),
+        fix: "write a relay URL, such as wss://relay.example".to_owned(),
+    })?;
+    let found: Vec<(u32, String)> = run::rows(
+        job,
+        include_str!("sql/relay.sql"),
+        &[("url", url.as_str().into())],
+        "export.relay",
+    )
+    .await?;
+    found.into_iter().next().ok_or_else(|| Error::NotFound {
+        reason: "--relay: the registry does not hold this URL".to_owned(),
+        fix: "bigbrotr relay list shows the relays of the registry".to_owned(),
+    })
+}
+
+/// The configurations of `[collect]` that were in force up to the end of the day `as_of`.
+async fn periods(job: Job<'_>, as_of: u16) -> Result<Vec<Period>, Stop> {
+    let starts: Vec<(i64, String, String, String)> = run::rows(
+        job,
+        include_str!("sql/config.sql"),
+        &[("as_of", as_of.into())],
+        "export.config",
+    )
+    .await?;
+    let mut periods: Vec<Period> = Vec::new();
+    for (from_ms, config_hash, provenance, levels) in starts {
+        let levels: Value = serde_json::from_str(&levels)
+            .map_err(|e| Stop::Text(format!("the levels of a config_log row are not JSON: {e}")))?;
+        if let Some(last) = periods.last_mut() {
+            if last.config_hash == config_hash
+                && last.provenance == provenance
+                && last.levels == levels
+            {
+                continue;
+            }
+            last.to_ms = Some(from_ms);
+        }
+        periods.push(Period {
+            from_ms,
+            to_ms: None,
+            config_hash,
+            provenance,
+            levels,
+        });
+    }
+    Ok(periods)
+}
+
+/// The rows of the filter that entered after the cut.
+async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64, Error> {
+    let select = Select {
+        first_ins: select.as_of.saturating_add(1),
+        as_of: u16::MAX,
+        ..select.clone()
+    };
+    let mut rows = 0;
+    // A relay has no insert day: it is known or not.
+    for source in SOURCES.iter().filter(|s| s.table.name != "relays") {
+        rows += source.count(job, &select, form).await?;
+    }
+    Ok(rows)
+}
+
+async fn at_most(
+    job: Job<'_>,
+    select: &Select,
+    form: Form,
+    months: &Months,
+) -> Result<Vec<(&'static str, u64, u64)>, Error> {
+    let mut tables = Vec::new();
+    for source in &SOURCES {
+        let name = source.table.name;
+        let rows = source.at_most(job, select, form).await?;
+        let (all, bytes) = months
+            .iter()
+            .filter(|(table, ..)| table == name)
+            .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
+        let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
+        tables.push((name, rows, u64::try_from(bytes).unwrap_or(u64::MAX)));
+    }
+    Ok(tables)
+}
+
+impl fmt::Display for Said<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Said::Waits => writeln!(
+                f,
+                "waits     collect needs the machine: export starts when it can"
+            ),
+            Said::Plan(plan) => plan.fmt(f),
+            Said::Table { name, rows, files } => {
+                writeln!(
+                    f,
+                    "{name:<9} {} · {}",
+                    counted(*rows, "row"),
+                    counted(*files, "file")
+                )
+            }
+            Said::LeftOut(levels) => {
+                if levels.is_empty() {
+                    return Ok(());
+                }
+                let levels: Vec<String> = levels
+                    .iter()
+                    .map(|(level, rows)| format!("{} {level}", thousands(*rows)))
+                    .collect();
+                writeln!(
+                    f,
+                    "left out  events {}: JSONL holds only events that\n          verify; Parquet keeps them, with their level",
+                    levels.join(", ")
+                )
+            }
+            Said::Done {
+                out,
+                form,
+                manifest,
+            } => {
+                let bytes: u64 = manifest.files.iter().map(|x| x.bytes).sum();
+                writeln!(
+                    f,
+                    "✓ {} · {} · {}",
+                    out.display(),
+                    size(bytes),
+                    counted(
+                        u64::try_from(manifest.files.len()).unwrap_or(u64::MAX),
+                        "file"
+                    )
+                )?;
+                writeln!(
+                    f,
+                    "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
+                    shell_word(&out.join(MANIFEST).to_string_lossy()),
+                    flags(&manifest.filter, *form)
+                )
+            }
+        }
+    }
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [filter, window] = words(&self.filter);
+        writeln!(f, "plan      filter {filter}")?;
+        writeln!(f, "          {window}")?;
+        writeln!(
+            f,
+            "          levels as stored (an export never adds content)"
+        )?;
+        writeln!(f, "          format {}", self.form.as_str())?;
+        if let Some(after) = &self.after {
+            writeln!(f, "          only rows inserted after insert day {after}")?;
+        }
+        if let Some(other) = &self.other_filter {
+            let [filter, window] = words(other);
+            writeln!(
+                f,
+                "          the folder of --after has another filter, so the two do not"
+            )?;
+            writeln!(f, "          add up to one: {filter}")?;
+            writeln!(f, "          {window}")?;
+        }
+        writeln!(
+            f,
+            "          cut rows inserted up to insert day {}",
+            self.as_of
+        )?;
+        writeln!(
+            f,
+            "          {} entered after it and {} in no folder:",
+            counted(self.entered_after, "row"),
+            if self.entered_after == 1 { "is" } else { "are" },
+        )?;
+        writeln!(
+            f,
+            "          export --after this manifest once {} is closed",
+            self.next
+        )?;
+        for (n, (name, rows, _)) in self.at_most.iter().enumerate() {
+            let head = if n == 0 {
+                "size at most"
+            } else {
+                "            "
+            };
+            writeln!(f, "          {head} {} {name}", thousands(*rows))?;
+        }
+        writeln!(
+            f,
+            "          about {} (from the indexes, estimate)",
+            size(self.at_most.iter().map(|(.., bytes)| bytes).sum())
+        )
+    }
+}
+
+/// A filter in words: its kinds and its relay, and its window.
+fn words(filter: &Filter) -> [String; 2] {
+    let kinds = match &filter.kinds {
+        Some(kinds) => format!("kinds {}", list(kinds, ", ")),
+        None => "all kinds".to_owned(),
+    };
+    let relay = filter
+        .relay
+        .as_ref()
+        .map_or_else(|| "all relays".to_owned(), |url| format!("relay {url}"));
+    let window = match (filter.since, filter.until) {
+        (None, None) => "every created_at".to_owned(),
+        (since, until) => format!(
+            "created_at {} → {}",
+            since.map_or_else(|| "the first".to_owned(), time::instant),
+            until.map_or_else(|| "the last".to_owned(), time::instant)
+        ),
+    };
+    [format!("{kinds} · {relay}"), window]
+}
+
+/// The flags that give a filter and a form again.
+fn flags(filter: &Filter, form: Form) -> String {
+    let mut flags = String::new();
+    if let Some(kinds) = &filter.kinds {
+        flags.push_str(&format!(" --kinds {}", list(kinds, ",")));
+    }
+    for (flag, value) in [("since", filter.since), ("until", filter.until)] {
+        if let Some(value) = value {
+            flags.push_str(&format!(" --{flag} {}", time::instant(value)));
+        }
+    }
+    if let Some(url) = &filter.relay {
+        flags.push_str(&format!(" --relay {}", shell_word(url)));
+    }
+    if form != Form::default() {
+        flags.push_str(&format!(" --format {}", form.as_str()));
+    }
+    flags
+}
+
+fn list(kinds: &[u16], between: &str) -> String {
+    let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
+    kinds.join(between)
+}
+
+fn counted(n: u64, of: &str) -> String {
+    format!("{} {of}{}", thousands(n), if n == 1 { "" } else { "s" })
+}
+
+/// Bytes with one digit after the point, in the units of a disk (1 GB = 10^9 bytes).
+fn size(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 4] = [
+        (1_000_000_000_000, "TB"),
+        (1_000_000_000, "GB"),
+        (1_000_000, "MB"),
+        (1_000, "KB"),
+    ];
+    for (unit, name) in UNITS {
+        if bytes >= unit {
+            return format!("{}.{} {name}", bytes / unit, bytes % unit / (unit / 10));
+        }
+    }
+    format!("{bytes} B")
+}

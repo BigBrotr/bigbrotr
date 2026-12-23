@@ -427,17 +427,17 @@ fn maintain_takes_no_subcommand() {
 // Property: `migrate` runs the user step after its migrations, at every start but `--dry-run`, which writes nothing and
 // exits 0 with `ch_census` missing. With `ch_census` missing, `migrate` applies the migrations (which set the password
 // of reader to the one of the engine URL), then exits 2 with a `config` problem that names `<dir>/ch_census` and says
-// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link
-// to that file, and an empty file (hostile), each named by its rule and with no byte of the file in any output; and
-// without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader` a link to a file of mode 0600)
-// it exits 0 with nothing on stderr, and once more with nothing pending: each run sets the password of each user once,
-// and collect, census and reader log in with the password of their file. Restricted: after the step each user has the
-// grants of docs/spec/code.md#roles and no more: collect inserts into checks and not into relay_state_log, census into
-// checks and not into events, reader reads and inserts nothing, and none creates a user. Sources of truth:
-// docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`, "at every start"), docs/spec/cli.md#exit-codes
-// (2), the ledger of migrate, ClickHouse's own system.query_log of this database, the migration files, and the logins
-// and grants that the engine enforces. Each valid file holds the password that the shared engine already gives the
-// users, so no other test loses its login.
+// that the step set no password, and the step sets none; so it does with `ch_census` of mode 0644, a link to that file,
+// and an empty file (hostile), each named by its rule and with no byte of the file in any output, and with
+// `ch_reader_public` missing; and without BIGBROTR_SECRETS_DIR the folder is /run/secrets. With every file (`ch_reader`
+// a link to a file of mode 0600) it exits 0 with nothing on stderr, and once more with nothing pending: each run sets
+// the password of each user once, and collect, census, reader and reader_public log in with the password of their file.
+// Restricted: after the step each user has the grants of docs/spec/code.md#roles and no more: collect inserts into
+// checks and not into relay_state_log, census into checks and not into events, reader and reader_public read and insert
+// nothing, and none creates a user. Sources of truth: docs/spec/deploy.md#secrets (the step, `ALTER USER … IDENTIFIED`,
+// "at every start"), docs/spec/cli.md#exit-codes (2), the ledger of migrate, ClickHouse's own system.query_log of this
+// database, the migration files, and the logins and grants that the engine enforces. Each valid file holds the password
+// that the shared engine already gives the users, so no other test loses its login.
 #[tokio::test]
 async fn migrate_sets_each_user_from_its_file() {
     let db = TempDb::unmigrated().await;
@@ -519,6 +519,10 @@ async fn migrate_sets_each_user_from_its_file() {
     refused(&env[..2], "/run/secrets/ch_collect", "missing");
 
     secrets.file("ch_census", &password_line(&db), 0o600);
+    let public = format!("{}/ch_reader_public", secrets.dir());
+    std::fs::remove_file(&public).unwrap();
+    refused(&env, &public, "missing");
+    secrets.file("ch_reader_public", &password_line(&db), 0o600);
     secrets.file("real_reader", &password_line(&db), 0o600);
     secrets.link("ch_reader", "real_reader");
     for run in ["the first", "nothing pending"] {
@@ -541,7 +545,9 @@ async fn migrate_sets_each_user_from_its_file() {
     let create_user = format!("CREATE USER `{probe}`");
     let checks =
         "INSERT INTO checks (type, host, relay, at, status) VALUES ('open', 1, 1, now64(3), 'ok')";
-    let grants: [(&str, &[&str], &[&str]); 3] = [
+    let config = "INSERT INTO config_log (at, config_hash, provenance, levels) \
+                  VALUES (now64(3), repeat('a', 32), 'all', '{}')";
+    let grants: [(&str, &[&str], &[&str]); 4] = [
         (
             "collect",
             &[checks],
@@ -558,11 +564,12 @@ async fn migrate_sets_each_user_from_its_file() {
         (
             "reader",
             &["SELECT count() FROM config_log"],
-            &[
-                "INSERT INTO config_log (at, config_hash, provenance, levels) \
-                 VALUES (now64(3), repeat('a', 32), 'all', '{}')",
-                &create_user,
-            ],
+            &[config, &create_user],
+        ),
+        (
+            "reader_public",
+            &["SELECT count() FROM config_log"],
+            &[config, &create_user],
         ),
     ];
     for (user, allowed, denied) in grants {
@@ -1619,14 +1626,14 @@ async fn scrub_and_reconcile_before_migrate_are_problems() {
 /// Property: `status`, `relay check` and `relay sync` print the arguments of their row of the command tree; `relay
 /// sync` takes one window, `--month` or `--since` with `--until`, and a part of one, both, a malformed or a reversed
 /// one is a usage error (exit 2), as is each earlier name, `--window` and `relay probe`. Source of truth: the rows of
-/// docs/spec/cli.md#command-tree (v0.2: `--why credit|disk`; `relays` and `backup` are v0.3), the time arguments of
-/// docs/spec/cli.md#grammar and docs/spec/cli.md#rules ("no name has a second, hidden one").
+/// docs/spec/cli.md#command-tree, the time arguments of docs/spec/cli.md#grammar and docs/spec/cli.md#rules ("no name
+/// has a second, hidden one").
 #[test]
 fn v02_commands_print_their_flags() {
     for (args, words) in [
         (
             &["status", "--help"][..],
-            &["--watch", "--stages", "--why", "credit", "disk", "relay"][..],
+            &["--watch", "collect", "history", "relay", "census", "disk"][..],
         ),
         (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
         (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
@@ -1677,21 +1684,73 @@ fn v02_commands_print_their_flags() {
     }
     let probe = bigbrotr(&["relay", "probe", "relay.example.com"], &[]);
     assert_eq!(probe.status.code(), Some(2));
-    assert_eq!(
-        bigbrotr(&["status", "--why", "relays"], &[]).status.code(),
-        Some(2)
-    );
-    // Parsed, then refused before any read: no BIGBROTR_POSTGRES_URL is a configuration error.
-    assert_eq!(
-        bigbrotr(&["status", "--why", "disk"], &[]).status.code(),
-        Some(2)
-    );
-    assert_eq!(
-        bigbrotr(&["status", "relay", "wss://relay.example.com"], &[])
-            .status
-            .code(),
-        Some(2)
-    );
+}
+
+/// Property: `status` and each of its parts parse, with `--watch` before and after the part: the run goes on to its
+/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, `relay`
+/// needs its relay, and each earlier form is a usage error that names no new meaning: a flag for a part, and a
+/// `status` below `census`. Source of truth: the parts of docs/spec/cli.md#status and docs/spec/cli.md#rules ("no name
+/// has a second, hidden one").
+#[test]
+fn status_parts_parse() {
+    let kind = |args: &str| -> (Option<i32>, String) {
+        let args: Vec<&str> = args.split(' ').chain(["--json"]).collect();
+        let out = bigbrotr(&args, &[]);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), doc["type"].as_str().unwrap().to_owned())
+    };
+    for args in [
+        "status",
+        "status collect",
+        "status history",
+        "status disk",
+        "status relay wss://relay.example.com",
+        "status relay 17",
+        "status census",
+        "status --watch disk",
+        "status disk --watch",
+    ] {
+        assert_eq!(
+            kind(args),
+            (Some(2), "/docs/problems#engine-url".to_owned()),
+            "{args}"
+        );
+    }
+    for args in [
+        "status --stages",
+        "status --why disk",
+        "status --why credit",
+        "census status",
+        "status credit",
+        "status collect disk",
+        "status relay",
+    ] {
+        assert_eq!(
+            kind(args),
+            (Some(2), "/docs/problems#usage".to_owned()),
+            "{args}"
+        );
+    }
+}
+
+/// Property: a role with stderr on a terminal first says which role it is, how it ends and what runs it in an
+/// installation; with `-q`, and in a pipe, it does not. Each run ends at its first need, an engine address. Source of
+/// truth: the line of docs/spec/cli.md#command-tree.
+#[test]
+fn role_on_a_terminal_says_so() {
+    for role in ["collect", "census", "maintain"] {
+        let line =
+            format!("this runs the {role} role until Ctrl-C; in an installation Compose runs it");
+        let terminal =
+            |args: &[&str]| common::terminal::run(args, "", |script| only(script, &[])).1;
+        let shown = terminal(&[role]);
+        assert_eq!(shown.lines().next(), Some(line.as_str()), "{shown}");
+        let quiet = terminal(&["-q", role]);
+        assert!(!quiet.contains("this runs"), "{quiet}");
+        let piped = bigbrotr(&[role], &[]);
+        let stderr = String::from_utf8(piped.stderr).unwrap();
+        assert!(!stderr.contains("this runs"), "{stderr}");
+    }
 }
 
 /// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
@@ -1811,8 +1870,8 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     assert_eq!(
         [
             &doc["disk"]["refuse_bytes"],
-            &doc["disk"]["collection_stop_bytes"],
-            &doc["disk"]["history_stop_bytes"]
+            &doc["disk"]["collection_guard_bytes"],
+            &doc["disk"]["history_guard_bytes"]
         ],
         [200_000_000_000u64, 266_666_666_666, 333_333_333_333]
             .map(Value::from)
@@ -1830,7 +1889,7 @@ async fn store_commands_take_disk_free_min_of_the_file() {
     let out = bigbrotr(&["doctor", "--json"], &no_file[..2]);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(0), "{doc}");
-    assert!(doc["disk"].get("history_stop_bytes").is_none(), "{doc}");
+    assert!(doc["disk"].get("history_guard_bytes").is_none(), "{doc}");
     let out = bigbrotr(&["backup", "verify", "--json"], &no_file);
     let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(2), "{problem}");
