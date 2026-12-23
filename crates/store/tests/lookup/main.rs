@@ -972,8 +972,8 @@ fn b64_bits(bytes: &[u8]) -> String {
 // Property: `next` is the cursor of docs/spec/api.md#pagination, base64url with no padding of {"k": the sort key of
 // the last item, "f": the first 8 bytes of BLAKE3 over the canonical JSON of the filter}; the filter is the event, the
 // words and the instant when one is given. A cursor of another event, word or instant, one beside the filter of one
-// relay, one whose key has another form, and a text that is no cursor give `Cursor`, never a page. Source of truth: the
-// spec text, computed here with the blake3 crate and a second base64url form; the rows below.
+// relay and one whose key has another form give `Cursor`, a text that is no cursor `NoCursor`, never a page. Source of
+// truth: the spec text, computed here with the blake3 crate and a second base64url form; the rows below.
 #[tokio::test]
 async fn cursor_is_bound_to_its_page() {
     let db = fixture::database().await;
@@ -1030,20 +1030,22 @@ async fn cursor_is_bound_to_its_page() {
     }
     let other_form = b64_bits(format!("{{\"k\":\"wss://w1.example\",\"f\":\"{f}\"}}").as_bytes());
     let one = EventRelayFilter::Relay(w1());
-    for (e, at, filter, cursor) in [
-        (ib, Some(at), &seen, next.clone()),
-        (ia, Some(at), &absent, next.clone()),
-        (ia, Some(at), &one, next.clone()),
-        (ia, Some(at + 1), &seen, next.clone()),
-        (ia, None, &seen, next.clone()),
-        (ia, Some(at), &seen, other_form),
-        (ia, Some(at), &seen, next[1..].to_owned()),
-        (ia, Some(at), &seen, format!("{next}=")),
-        (ia, Some(at), &seen, b64_bits(b"not json")),
-        (ia, Some(at), &seen, String::new()),
+    let is_other: fn(&LookupError) -> bool = |e| matches!(e, LookupError::Cursor);
+    let is_none: fn(&LookupError) -> bool = |e| matches!(e, LookupError::NoCursor);
+    for (is, e, at, filter, cursor) in [
+        (is_other, ib, Some(at), &seen, next.clone()),
+        (is_other, ia, Some(at), &absent, next.clone()),
+        (is_other, ia, Some(at), &one, next.clone()),
+        (is_other, ia, Some(at + 1), &seen, next.clone()),
+        (is_other, ia, None, &seen, next.clone()),
+        (is_other, ia, Some(at), &seen, other_form),
+        (is_none, ia, Some(at), &seen, next[1..].to_owned()),
+        (is_none, ia, Some(at), &seen, format!("{next}=")),
+        (is_none, ia, Some(at), &seen, b64_bits(b"not json")),
+        (is_none, ia, Some(at), &seen, String::new()),
     ] {
         let got = page(e, at, filter, Some(cursor.clone())).await;
-        assert!(matches!(got, Err(LookupError::Cursor)), "{cursor}: {got:?}");
+        assert!(got.as_ref().is_err_and(is), "{cursor}: {got:?}");
     }
     // with no instant, the cursor binds none: a walk at as_of, the W of the newest batch row of collect
     db.postgres()

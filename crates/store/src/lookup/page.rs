@@ -329,7 +329,7 @@ pub(super) async fn relays(
     };
     let after: Option<Key> = match (asked.after, &hash) {
         (None, _) => None,
-        (Some(c), Some(hash)) => Some(cursor::key(c, hash).ok_or(LookupError::Cursor)?),
+        (Some(c), Some(hash)) => Some(cursor::key(c, hash)?),
         (Some(_), None) => return Err(LookupError::Cursor),
     };
     let provenance = reads.provenance(body).await?;

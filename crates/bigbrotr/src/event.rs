@@ -270,7 +270,7 @@ fn refused(e: &LookupError, input: &Input) -> Failure {
                 vec![scan],
             )
         }
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::NoRelay => Failure::not_found(
             Sought::Relay,
             "not found: collect reads no relay with this URL".into(),

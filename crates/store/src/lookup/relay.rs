@@ -15,6 +15,7 @@ use bigbrotr_core::retry;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
+use super::collection::Collections;
 use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -32,12 +33,14 @@ pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
 pub const LISTED_DOWN_HOLD_S: u64 = 300;
 
-/// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`.
+/// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`, with the `collection`
+/// of `collections`.
 pub(super) async fn relay(
     door: Door<'_>,
     url: &RelayUrl,
     collect: &Collect,
     now_ms: i64,
+    collections: Option<&Collections>,
 ) -> Result<RelayDoc, LookupError> {
     let reads = Reads::of(door).await?;
     let store = door.store;
@@ -54,6 +57,9 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
+    let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
+    let (collection, words) = collection.unzip();
+    missing.extend(words.unwrap_or_default());
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
@@ -87,7 +93,7 @@ pub(super) async fn relay(
         latency: measured.latency,
         health_days: None,
         open_success: measured.open_success,
-        collection: None,
+        collection,
         missing: Missing(missing),
         links: RelayLinks {
             checks: format!("{}/-/checks", relay_path(&r.url)),

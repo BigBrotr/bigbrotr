@@ -258,7 +258,7 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
                 None => "bigbrotr relay list --scope known".into(),
             }],
         ),
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::Store(e) => Failure::store(e),
         _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
     }

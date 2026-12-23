@@ -371,7 +371,8 @@ pub struct CollectRelays {
     pub history_done: u32,
 }
 
-/// 1-minute averages and the dedupe shares since collect started.
+/// 1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies
+/// since its chain started: a pause starts a new chain.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Ingest {
     /// The new events.

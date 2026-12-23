@@ -26,6 +26,12 @@ pub const RESTORE: &str = "restore";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
 
+/// The job row of a statistics table that the job of a month fills: its position is the last insert day of the last run
+/// of each month (docs/spec/statistics.md#monthly-hold).
+pub fn monthly(table: &str) -> String {
+    format!("monthly:{table}")
+}
+
 text_enum! {
     State {
         Queued = "queued",
@@ -395,6 +401,20 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
 }
 
 impl Coordination {
+    /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
+    /// to write. `None` before the first one, and for a position that this binary cannot read.
+    pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
+        let name = &monthly(table);
+        let runs = self
+            .run(Again::Always, |c| async move {
+                let runs = position(&c, name).await;
+                (c, runs)
+            })
+            .await?;
+        let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
+        Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+    }
+
     /// The facts of the backup rules at `now`. Without a backup target the rules do not exist and maintain does not ask.
     pub async fn backup_facts(&self, now: SystemTime) -> Result<BackupFacts, Error> {
         self.run(Again::Always, |c| async move {

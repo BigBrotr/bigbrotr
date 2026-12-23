@@ -8,6 +8,7 @@
 
 mod addresses;
 mod candidates;
+mod collection;
 pub(crate) mod cursor;
 mod door;
 mod event;
@@ -34,6 +35,7 @@ use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
 pub use candidates::{Candidate, Candidates};
+pub use collection::Collections;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
@@ -55,8 +57,10 @@ pub enum LookupError {
     NotAnEvent,
     /// The relay of a presence question or of a relay document is not in the registry.
     NoRelay,
-    /// A cursor that no page of this list and filter gave (`400 cursor-filter-mismatch`), or no cursor.
+    /// The cursor of another list or filter (`400 cursor-filter-mismatch`).
     Cursor,
+    /// A text that is no cursor of a page (`400 invalid-filter`).
+    NoCursor,
     /// A view gave a row outside its documented words: a bug of the view, never an answer.
     Row {
         view: &'static str,
@@ -70,7 +74,7 @@ impl LookupError {
         match self {
             LookupError::NotFound | LookupError::NoRelay => 4,
             LookupError::IndexIncomplete(_) | LookupError::Row { .. } => 1,
-            LookupError::NotAnEvent | LookupError::Cursor => 2,
+            LookupError::NotAnEvent | LookupError::Cursor | LookupError::NoCursor => 2,
             LookupError::Store(e) => e.exit_code(),
         }
     }
@@ -97,7 +101,9 @@ impl fmt::Display for LookupError {
             ),
             LookupError::NotAnEvent => f.write_str("an author reference names no event"),
             LookupError::NoRelay => f.write_str("not found: no relay with this URL in the registry"),
-            LookupError::Cursor => f.write_str("the cursor is not one of this list"),
+            LookupError::Cursor | LookupError::NoCursor => {
+                f.write_str("the cursor is not one of this list")
+            }
             LookupError::Row { view, detail } => write!(f, "{view} gave a row outside its words: {detail}"),
             LookupError::Store(e) => e.fmt(f),
         }
@@ -228,7 +234,33 @@ pub async fn relay(
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms)).await
+    door.within(relay::relay(door, url, collect, now_ms, None))
+        .await
+}
+
+/// `relay` with the `collection` of the relay in `collections`.
+pub async fn relay_with(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    collect: &Collect,
+    now_ms: i64,
+    collections: &Collections,
+) -> Result<RelayDoc, LookupError> {
+    let door = door.into();
+    door.within(relay::relay(door, url, collect, now_ms, Some(collections)))
+        .await
+}
+
+/// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
+pub async fn collected_id(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    collect: &Collect,
+) -> Result<Option<u32>, LookupError> {
+    let door = door.into();
+    let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
+    let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
+    Ok(relay.is_collected(collect).then_some(relay.id))
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the
@@ -242,8 +274,24 @@ pub async fn relays(
     now_ms: i64,
 ) -> Result<RelaysDoc, LookupError> {
     let door = door.into();
-    door.within(relays::relays(door, collect, filter, limit, after, now_ms))
-        .await
+    let page = relays::relays(door, collect, filter, limit, after, now_ms, None);
+    door.within(page).await
+}
+
+/// `relays` with the fields of the record of each collected relay from `collections`, so the page can sort by them.
+pub async fn relays_with(
+    door: impl Into<Door<'_>>,
+    collect: &Collect,
+    filter: &RelayFilter,
+    limit: usize,
+    after: Option<&str>,
+    now_ms: i64,
+    collections: &Collections,
+) -> Result<RelaysDoc, LookupError> {
+    let door = door.into();
+    let all = Some(collections);
+    let page = relays::relays(door, collect, filter, limit, after, now_ms, all);
+    door.within(page).await
 }
 
 /// The page of the candidate queue (`relay list --candidates`), in byte order of the URL: at most `limit` rows after

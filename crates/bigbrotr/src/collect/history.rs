@@ -1613,7 +1613,7 @@ impl Runner {
         self.parts.tally.history(
             inputs.relays.iter().map(|r| r.id).collect(),
             left.keys().copied().collect(),
-            &holding,
+            holding,
         );
         self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);

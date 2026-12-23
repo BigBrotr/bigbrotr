@@ -1,6 +1,8 @@
 //! The revisits of the recent window through the role (docs/spec/collect.md#recent-walk; the pure part is in
 //! `scheduler::revisit`): who gets one, when, on which window, and what the quarter of a host cuts off it.
 
+use std::sync::atomic::AtomicBool;
+
 use bigbrotr_replay::fixtures::synthetic_at;
 
 use super::super::newest_set;
@@ -54,6 +56,13 @@ struct Ended {
     asked: (u64, u64),
     written: (u64, u64),
     started_ms: i64,
+}
+
+impl Ended {
+    /// It covered a window of the history of its relay.
+    fn is_month(&self) -> bool {
+        !self.revisit && self.status == "ok"
+    }
 }
 
 /// The closed history rows of `relay` in the order of their start.
@@ -403,7 +412,8 @@ async fn the_rest_is_asked_next() {
 // Property: a revisit that covers nothing stops no history of its relay. One relay closes the socket at each page of its
 // recent window: it is asked again no earlier than 1 h after, and its older months are covered in between. The other one
 // refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of collect, and it is
-// asked again no more that day. Hostile: both answer the `COUNT` of the window that they then fail. Source of truth:
+// asked again no earlier than a day after. Race: the first older page of that one comes 2 s late, so the other relay is
+// asked twice before it. Hostile: both answer the `COUNT` of the window that they then fail. Source of truth:
 // `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#recent-walk and #history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_goes_on_beside_a_failed_revisit() {
@@ -420,14 +430,27 @@ async fn history_goes_on_beside_a_failed_revisit() {
     .unwrap();
     let mut relays = Vec::new();
     for i in 0..2 {
+        // The relay that refuses gives the next older page late: the page has no event.
+        let late = AtomicBool::new(false);
         let port = front(net.addr(i), move |text| {
             let since = text.split(r#""since":"#).nth(1);
             let since = since.and_then(|t| t.split(',').next()?.parse().ok());
             let recent = since.is_some_and(|t: u64| t >= START_S - HOUR_S);
-            match text.starts_with(r#"["REQ""#) && recent {
-                true if i == 0 => Up::Close,
-                true => closed(text, "restricted: not the recent ones"),
-                false => Up::Pass(text.to_owned()),
+            if !text.starts_with(r#"["REQ""#) {
+                Up::Pass(text.to_owned())
+            } else if recent && i == 0 {
+                Up::Close
+            } else if recent {
+                late.store(true, Ordering::SeqCst);
+                closed(text, "restricted: not the recent ones")
+            } else if late.swap(false, Ordering::SeqCst) {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Later(vec![(
+                    Duration::from_secs(2),
+                    format!(r#"["EOSE","{sub}"]"#),
+                )])
+            } else {
+                Up::Pass(text.to_owned())
             }
         })
         .await;
@@ -448,14 +471,18 @@ async fn history_goes_on_beside_a_failed_revisit() {
     each_has(&mut role, &db, &relays, 1).await;
     role.skip(DAY_S / STEP + 1);
     let (closes, refuses) = (relays[0].0, relays[1].0);
-    role.until("the second revisit that a closed socket ends", || async {
-        ended(&db, closes)
-            .await
-            .iter()
-            .filter(|r| r.revisit)
-            .count()
-            == 2
-    })
+    // The clock of the plan goes on whatever the relays do: the months of one relay are no sign of those of the other,
+    // and one epoch can bring the rows of several revisits.
+    role.until(
+        "the second revisit that a closed socket ends, and a month after the refused one",
+        || async {
+            let asked = ended(&db, closes).await;
+            let n = asked.iter().filter(|r| r.revisit).count();
+            let goes_on = ended(&db, refuses).await;
+            let after = goes_on.iter().skip_while(|r| !r.revisit);
+            n >= 2 && after.filter(|r| r.is_month()).count() > 0
+        },
+    )
     .await;
     let first_step = role.steps();
     role.stop().await;
@@ -469,11 +496,7 @@ async fn history_goes_on_beside_a_failed_revisit() {
         );
         revisits
     };
-    let months = |rows: &[Ended]| {
-        rows.iter()
-            .filter(|r| !r.revisit && r.status == "ok")
-            .count()
-    };
+    let months = |rows: &[Ended]| rows.iter().filter(|r| r.is_month()).count();
     let rows = ended(&db, closes).await;
     let at = revisits(&rows);
     assert!(months(&rows[at[0]..at[1]]) > 0, "none between: {rows:?}");
@@ -491,15 +514,26 @@ async fn history_goes_on_beside_a_failed_revisit() {
     let at = revisits(&rows);
     assert_eq!(rows[at[0]].status, "refused_auth");
     assert!(months(&rows[at[0]..]) > 0, "none after it: {rows:?}");
-    let before = rows.len();
+    let (before, refused_ms) = (rows.len(), rows[at[0]].started_ms);
     let mut role = Role::start_with(&db, &relays, 0, wiring(first_step)).await;
-    role.until("two older months after the restart", || async {
-        months(&ended(&db, refuses).await[before..]) >= 2
-    })
+    role.until(
+        "two older months after the restart, past the hour of a revisit that failed",
+        || async {
+            let rows = ended(&db, refuses).await;
+            let last = rows[before..].iter().rfind(|r| r.is_month());
+            months(&rows[before..]) >= 2
+                && last.is_some_and(|r| r.started_ms >= refused_ms + 3_600_000)
+        },
+    )
     .await;
     role.stop().await;
     let rows = ended(&db, refuses).await;
-    assert_eq!(revisits(&rows).len(), 1, "{rows:?}");
+    for pair in revisits(&rows).windows(2) {
+        assert!(
+            rows[pair[1]].started_ms >= rows[pair[0]].started_ms + 86_400_000,
+            "{rows:?}"
+        );
+    }
 }
 
 // Property: a NIP-77 relay is asked its last 48 h again every hour, so an event that comes to it late, with a
