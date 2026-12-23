@@ -490,7 +490,7 @@ fn config_env_refuses_before_it_writes() {
                 symlink("hop", i.path("data")).unwrap();
                 symlink("./data/", i.path("hop")).unwrap();
             },
-            "the links of the folder ./data/clickhouse lead in a circle",
+            "cannot follow the links of the folder ./data/clickhouse",
         ),
         (
             "a uid that is a name",
@@ -708,6 +708,28 @@ fn config_env_bind_folders() {
         assert!(text.contains(&fix), "{args:?}: {text}");
     }
     assert_eq!(install.tree(), before);
+}
+
+// Property: a data folder behind as many links as Linux follows is found, and one link more is refused. Source of truth:
+// the kernel, which opens the folder or not.
+#[test]
+fn config_env_follows_as_many_links_as_linux() {
+    let install = Install::new();
+    fs::create_dir(install.path("disk")).unwrap();
+    symlink("disk", install.path("l1")).unwrap();
+    for n in 2..=40 {
+        symlink(format!("l{}/", n - 1), install.path(&format!("l{n}"))).unwrap();
+    }
+    // The build folder can be behind a link of its own, which would count too.
+    let real = fs::canonicalize(&install.dir).unwrap();
+    for (last, code) in [("l39", 0), ("l40", 2)] {
+        symlink(last, install.path("data")).unwrap();
+        assert_eq!(fs::read_dir(real.join("data")).is_ok(), code == 0);
+        let (ended, text) = install.run(&["config", "env"]);
+        assert_eq!(ended, code, "{last}: {text}");
+        fs::remove_file(install.path("data")).unwrap();
+    }
+    assert!(install.path("disk/clickhouse").is_dir());
 }
 
 // Property: after a change of each input of config env, and of a generated file, config check prints the stale line with

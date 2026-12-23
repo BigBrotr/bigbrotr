@@ -257,11 +257,11 @@ fn mount_of(path: &Path) -> Option<u64> {
 }
 
 /// `path` with every link replaced by what it names: a link of the host can name a folder that this container has not.
-/// `None`: more links than Linux follows, so they lead in a circle.
+/// `None`: more links than the 40 that Linux follows, as those that lead in a circle.
 fn followed(path: &Path) -> Option<PathBuf> {
     // From its components a path has no `/` at its end, with which a link is followed and not read.
     let mut path: PathBuf = path.components().collect();
-    for _ in 0..40 {
+    for _ in 0..=40 {
         let link = |at: &Path| Some((at.to_owned(), fs::read_link(at).ok()?));
         let Some((at, target)) = path.ancestors().find_map(link) else {
             return Some(path);
@@ -735,7 +735,10 @@ impl Folder {
     fn state(&self, uid: u32) -> Result<State, Refusal> {
         if followed(Path::new(&self.path)).is_none() {
             return Err(Refusal::new(
-                format!("the links of the folder {} lead in a circle", self.path),
+                format!(
+                    "Linux cannot follow the links of the folder {}: they lead in a circle, or are more than 40",
+                    self.path
+                ),
                 "make each of these links name a folder, or put the folder itself there",
             ));
         }

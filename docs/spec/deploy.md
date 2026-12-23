@@ -421,7 +421,7 @@ All data of an installation lives under one folder, `BIGBROTR_DATA` in `.env`, a
 Two kinds of data folder get no mount in the `cli`. The services use them as any other, because Docker finds them on the host; `config env` and `config check` name them as not mounted on each run and read neither their owner nor their free space, and the command for the host can run again at any time. Test: `generated::the_cli_names_a_folder_that_it_has_not`.
 
 - A `BIGBROTR_DATA` at or below `/work` or `/backups`: there the container has the install folder and the backup target, so a mount below them would leave an empty folder of root in one of the two, and a mount at one of them would hide it.
-- A folder behind a link that leaves the install folder, also through a second link, for example `./data` as a link to `/mnt/big`: the container cannot follow it. `BIGBROTR_DATA=/mnt/big` names the same folder and gives it its mount. Links that lead in a circle name no folder: `config env` and `config check` refuse them with exit 2.
+- A folder behind a link that leaves the install folder, also through a second link, for example `./data` as a link to `/mnt/big`: the container cannot follow it. `BIGBROTR_DATA=/mnt/big` names the same folder and gives it its mount. Links that lead in a circle, or more than the 40 that Linux follows, name no folder: `config env` and `config check` refuse them with exit 2 (test: `config_env::config_env_follows_as_many_links_as_linux`).
 
 Rules:
 
