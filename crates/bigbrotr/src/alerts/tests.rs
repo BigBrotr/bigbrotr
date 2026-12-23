@@ -155,7 +155,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
-    ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v as i64)),
+    ("ClockOffset", 0, |i, v| {
+        i.clock_offset_s = Some(v.ceil() as i64)
+    }),
     ("SeenOnNoOtherHigh", 0, |i, v| {
         i.shares = BTreeMap::from([(7, Some(v))])
     }),

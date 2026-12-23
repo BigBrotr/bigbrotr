@@ -330,6 +330,14 @@
           "format": "uint64",
           "minimum": 0
         },
+        "clock_offset_s": {
+          "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds\n(docs/spec/census.md#clock). Null while it is not known.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "last_check_ms": {
           "description": "Null before the first check.",
           "type": [

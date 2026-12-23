@@ -2378,7 +2378,7 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month, t.kind AS kind, t.kb 
 FROM bigbrotr.arrival_spread AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.kind, t.kb, t.b
-COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
+COMMENT 'Events with a live arrival on 2 relays or more, by the time between the first and the last of these arrivals within 7 days, as this host saw them by its clock, also while that clock was wrong. The time does not say how an event came to a relay: clients send to several relays, and some relays copy events from others.';
 
 -- An answer is of one address, so the answers of two addresses add: the relay is that of the loaded map.
 CREATE OR REPLACE VIEW bb.id_checks (

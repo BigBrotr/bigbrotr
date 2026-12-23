@@ -668,12 +668,12 @@ Metrics per stage:
 | | `bb_store_epoch_seconds` | gauge | seconds | |
 | | `bb_store_wanted_rows` | gauge | count | |
 | | `bb_store_days_marked` (insert days marked for a locator rebuild) | gauge | count | |
-| machine | `bb_store_disk_free_ratio` | gauge | ratio | disk, clock, memory under the share? |
+| machine | `bb_store_disk_free_ratio` | gauge | ratio | disk, memory under the share? |
 | | `bb_store_disk_free_min_bytes` | gauge | bytes | |
-| | `bb_bigbrotr_clock_offset_seconds` | gauge | seconds | |
 | census | `bb_census_relays{state,health}` (count of relays per value, no relay label; v0.3) | gauge | count | how many collected relays are up, flaky or down? did the last round run, and was the local network sound? how many discovered URLs did the caps drop ([census.md#sources](census.md#sources))? |
 | | `bb_census_last_round_timestamp_seconds` (the end of the last finished round; v0.3) | gauge | timestamp_seconds | |
 | | `bb_census_canary_ok` (v0.3) | gauge | state | |
+| | `bb_census_clock_offset_seconds` (v0.5; no series while it is not known, [census.md#clock](census.md#clock)) | gauge | seconds | |
 | | `bb_census_discover_capped_total` (v0.5) | counter | count | |
 | | `bb_census_discover_host_capped_total` (v0.5) | counter | count | |
 | alerts | `bb_jobs_alerts_firing{alert}` (1 while the alert fires) | gauge | state | what fires, and does the notification reach its target? |
@@ -702,7 +702,7 @@ Each rule is defined once in the code, with its condition, its severity, what it
 | `RepeatedBodies` | `warn` | > 1% | the dedupe map leaks: memory or a bug | `bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor` |
 | `DerivedLag` | `warn` | read indexes or statistics > 24 h behind | searches by id or tag, or statistics, are incomplete | `bigbrotr status` (derived line); check that maintain runs: `docker compose ps maintain` |
 | `DiskLow` | `warn` | the 7-day growth reaches the history guard in less than 14 days, or free below 2 × `disk_free_min` for 10 min | history stops at the history guard, then live at the collection guard | `bigbrotr status disk` |
-| `ClockOffset` | `warn` | absolute offset > 100 ms | first-seen times can no longer be compared across relays | check time synchronisation on the host (`timedatectl status`) |
+| `ClockOffset` | `warn` | absolute offset > 60 s ([census.md#clock](census.md#clock)) | nothing is signed for the network, and each arrival time is wrong by the offset | check time synchronisation on the host (`timedatectl status`) |
 | `SeenOnNoOtherHigh` | `warn` | the seen-on-no-other share of one relay is above 25% ([#seen-on-no-other](#seen-on-no-other)) | past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the person decides | `bigbrotr status relay <url>` shows its kinds; `bigbrotr relay block <url>` if the person decides so |
 | `RefusedHigh` | `warn` | more than 5% of the active hosts refused this installation more than once on the current UTC day: the day counters of `relay_status`, summed per host; a host is active with a row of that day ([collect.md#limits](collect.md#limits)) | relays rate-limit or block this installation; coverage falls where they do | `bigbrotr relay list --socket refused`; the operators page says what relays see |
 | `BackupLate` | `warn` | a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the `job` rows `backup` ([data.md#postgresql](data.md#postgresql)): the `ended` of the newest backup run in state `done`, else the `started` of the row in state `queued` that maintain writes when it first sees the target | the backup schedule fails | `bigbrotr backup run` shows the error; `bigbrotr backup list` |

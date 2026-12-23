@@ -794,6 +794,23 @@ Logs are text on a terminal and JSON when stderr is not a terminal.
 
 Release: v0.3.
 
+<a id="clock"></a>
+### The clock of this host
+
+Every time that this installation stores or signs is the clock of its host. A wrong clock is a local fault too, and the census finds it with the answers that it gets anyway:
+
+- **The value of a host.** A NIP-11 answer names the time of its host in `Date`. The value is our time at the middle between the request and the head of the answer, less that `Date` (and less half a second, as `Date` drops the part of its second). An answer with `Age` is an older one that a cache kept and gives no value.
+- **The offset** is the median over the hosts, with the last value of each: the hosts of the last 5 min, or the last 10 when these are fewer, none older than 90 min. With fewer than 10 hosts it is not known (start values). It is good to about 1 s. Why 10 hosts and the median: a host can have a wrong clock itself, and one that has says nothing here and is no fact that we publish. Why more than one round: a relay gives its document once an hour, so with fewer than 120 relays a round has fewer than 10 of them.
+- **Where it stands.** `rounds.clock_offset_s` holds the offset at the end of each round, `clock_offset_s` of the census in `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)) and `bb_census_clock_offset_seconds` ([flow.md#metrics](flow.md#metrics)) the last one. Above 0 the clock of this host is ahead. Not known is `NULL`, `null` and no series.
+- **Above 60 s, ahead or behind** (start value), nothing is signed for the network ([nip66.md#enable](nip66.md#enable), "The clock") and the alert `ClockOffset` fires ([flow.md#alerts](flow.md#alerts)). An offset that is not known stops nothing.
+- **The stored rows stay.** The arrival times and the check times of a wrong clock are not changed: `rounds.clock_offset_s` says which rounds they are, and the statistics of delays count them ([statistics.md#rules](statistics.md#rules), rule 9).
+
+The census does not ask the kernel whether its clock is synchronised: a wrong time server looks right there.
+
+Tests: `median_of_hosts` (9 hosts give no offset; 3 wrong ones among 30 change nothing; a clock that is set right is seen after one round, with few hosts once more than half of the last 10 said a time after it), `clock::offset_from_dates` (30 hosts that say a time 90 s behind ours, 3 of them a year more: the alert fires, is posted, and ends once the hosts agree with the clock), `no_signing_when_off`, `no_write_when_clock_off`.
+
+Release: v0.5.
+
 <a id="cadence"></a>
 ## Cadence
 
@@ -915,7 +932,7 @@ The event:
 - At most 4 writes per relay per day, the daily slot included.
 - Only on `active` relays with health `up` or `flaky`. Never on `dormant`, `alias` or `blocked` relays, and never on a relay that refuses this installation.
 - After 3 writes in a row that a relay refused with the same fixed prefix (`blocked`, `restricted`, `payment-required`, `pow`, or `auth-required` after AUTH), one probe a week on that relay (start value), in the same slot of the day, until a write gets another answer. Why: 164 of 300 relays answered `blocked:` or `restricted:` to kind 30078 from a new key (measured, the study of #953), and without this rule each of them gets 4 refused writes a day for ever from each installation that probes. What the 30166 of such a relay carries is rule G4 ([nip66.md#rules](nip66.md#rules)).
-- No probe event is sent while the clock of the host is off by more than 60 s ([nip66.md#enable](nip66.md#enable), "The clock").
+- No probe event is signed while the clock of the host is off by more than 60 s ([clock](#clock)): the slot has a `write` row `skip` with reason `monitor`, and the read-backs wait, as the AUTH that one may need states the time too.
 - After a `rate-limited` answer to a write, no probe on that relay for 24 h; a `refused` answer also pauses the host ([check result](#refused)).
 - At 1,500 relays: 6,000 writes per day and about 12,000 short reads (estimate: 1,500 relays × 4 writes, each with 2 reads on their own connections).
 

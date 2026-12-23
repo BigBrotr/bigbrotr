@@ -195,21 +195,23 @@ impl Past {
     }
 
     /// The step of `relay` in the round that goes on from `begins` to `finished`, and its time. `from_ms`: a slot
-    /// before it has no write.
+    /// before it has no write. `signs`: whether the probe key may sign (`may_sign`); while it may not, the read-backs
+    /// wait and hold up no slot.
     fn due(
         &self,
         of: Installation,
         relay: RelayId,
         from_ms: i64,
         (begins, finished): (i64, i64),
+        signs: bool,
     ) -> Option<(i64, Step)> {
         if begins < self.quiet_until_ms {
             return None;
         }
-        if let Some(slot) = self.unread {
+        if let Some(slot) = self.unread.filter(|_| signs) {
             return Some((begins, Step::Stored(slot)));
         }
-        if let Some(event) = self.h {
+        if let Some(event) = self.h.filter(|_| signs) {
             let at = event.at_ms.saturating_add(H_READ_MS);
             if at < finished {
                 return Some((at.max(begins), Step::Retained));
@@ -323,12 +325,13 @@ impl Probes {
         let read = async {
             let from_ms = self.before(store, started).await?;
             let begins = clock.now_ms().max(started);
+            let signs = may_sign(net.clock_offset_s());
             let mut due: Vec<(i64, Step, CensusRelay)> = relays
                 .into_iter()
                 .filter(|r| net.guard.dials(r.network) && probed(r))
                 .filter_map(|r| {
                     let past = self.past(r.id, |p| p.clone());
-                    let (at, step) = past.due(self.of, r.id, from_ms, (begins, finished))?;
+                    let (at, step) = past.due(self.of, r.id, from_ms, (begins, finished), signs)?;
                     Some((at, step, r))
                 })
                 .collect();

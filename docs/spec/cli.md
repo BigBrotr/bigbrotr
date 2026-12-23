@@ -597,7 +597,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | the version line | the version, the time since the oldest role started, the hash of the file that `status` reads, with `applied` when the file is applied to every running role ([config.md#reload](config.md#reload)); the instant of the answer |
 | config | only when the file is not applied to a running role or the generated files are stale: `not applied: <roles>` on the first line and `generated files stale` on the line under it, each only when it holds and each with `!`, so that four roles fit 80 columns; under them, after `fix:`, the one way (`config_fix`; [config.md#reload](config.md#reload)) |
 | collect | the state mark and the state (`running`, `paused`, `stopped`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s |
-| census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`) |
+| census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`); the clock of the host when it stops the signing or its offset is not known ([census.md#clock](census.md#clock)) |
 | maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
 | seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `seen      nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
 | history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_guard_bytes`, [flow.md#disk](flow.md#disk)) |
@@ -712,8 +712,9 @@ $ bigbrotr status --json
       "history": { "days_left": 9, "end": "bandwidth" },
       "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 7,
-      "last_check_ms": 1810625280000, "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
-                                                  "addresses": 1240, "addresses_cdn": 61 } },
+      "last_check_ms": 1810625280000, "clock_offset_s": 0,
+      "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
+                  "addresses": 1240, "addresses_cdn": 61 } },
     "maintain": { "state": "idle", "since_ms": 1810096800000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1810633800000 }, { "job": "backup_verify", "at_ms": 1810635600000 } ],
       "keep": null, "text_index": null, "rank": null, "migration": null } },
@@ -1407,7 +1408,7 @@ bigbrotr 0.5.0 · config 5e1d07c2 · 2027-05-18 07:40:12 UTC
 ✓ disk        3.19 TB free · history stops at 52 GB, live at 41 GB,
               inserts refused at 31 GB
 ✓ memory      every role under its limit · oom kills since start 0
-✓ clock       offset 4 ms
+✓ clock       offset 0 s
 ✓ census      last check 12 min ago · canary 3 of 3
 ✓ backup      s3 · last ok 07:10 · verified 41 of 112 partitions
               last failure none
@@ -1437,7 +1438,7 @@ $ ./bigbrotr doctor --json
   "derived": { "complete_to": "2027-05-18T07:40:06Z", "lag_s": 6 },
   "disk": { "free_bytes": 3190000000000, "free_ratio": 0.886, "refuse_bytes": 31000000000,
             "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000 },
-  "clock": { "offset_ms": 4 },
+  "clock": { "offset_s": 0 },
   "backup": { "target": "s3", "last_ok_ms": 1810624200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
   "keys": { "identity": { "npub": "npub1q8u0…k2xd", "used_by": [] } },

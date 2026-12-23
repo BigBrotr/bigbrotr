@@ -274,6 +274,62 @@ async fn one_per_address() {
     w.stop().await;
 }
 
+/// 12 relays of `net` from the one with the number `from` on, each on a host of its own, registered now: each answers a
+/// NIP-11 `GET` with a time that is `off_s` behind the clock of the census.
+async fn hosts_behind(w: &World, net: &Handle, from: usize, off_s: i64) {
+    for i in from..from + 12 {
+        let clock = w.clock.clone();
+        let says = move || (clock.now() / 1_000 - off_s).cast_unsigned();
+        net.set_nip11(i, Some(serde_json::json!({"supported_nips": [1]})));
+        net.set_date(i, Some(Arc::new(says)));
+        w.relay(&url(net, i, &format!("h{i}.test")), 0, T0 - MIN)
+            .await;
+    }
+}
+
+// Property: while the hosts that the census asks say that its clock is 61 s ahead, no own event is signed, and the
+// `rounds` rows hold the offset; an event signed before still goes out. At 60 s the next judged round signs all of them.
+// Source of truth: docs/spec/nip66.md#enable ("The clock"), docs/spec/census.md#clock; the times that the replay relays
+// say, the rows read with SQL.
+#[tokio::test]
+async fn no_signing_when_off() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(25, Vec::new())).await.unwrap();
+    let out = publish_relay(&w, &net, 24, "out.test");
+    hosts_behind(&w, &net, 0, 61).await;
+    w.publish = Some((KEY, settings(&[&out])));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    assert!(stored(&w, key(KEY)).await.is_empty(), "the clock is off");
+
+    let store = w.db.store_as("census").await;
+    let before = put(&store, 30_166, "wss://before.example/", T0 / 1_000, &[&out]).await;
+    let sent = deliver(&w, &Manual::new(w.clock.now()), &[KEY], &[&out]).await;
+    until("the event of before is out", async || {
+        received(&net, 24) == [before.clone()]
+    })
+    .await;
+    sent.abort();
+
+    hosts_behind(&w, &net, 12, 60).await;
+    w.judge(T0 + 2 * SLICE_MS).await;
+    w.judge(T0 + 3 * SLICE_MS).await;
+    let signed = stored(&w, key(KEY)).await;
+    let reports = signed.keys().filter(|a| a.starts_with("30166:ws://h"));
+    assert_eq!(reports.count(), 24, "{:?}", signed.keys());
+    for addr in ["0:", "10002:", "10166:"] {
+        assert!(signed.contains_key(addr), "{addr}");
+    }
+    let offsets: Vec<Option<i64>> =
+        w.db.clickhouse()
+            .query("SELECT clock_offset_s FROM rounds ORDER BY round")
+            .fetch_all()
+            .await
+            .unwrap();
+    assert_eq!(offsets, [Some(61), Some(61), Some(60)]);
+    w.stop().await;
+}
+
 // Property: an event that was signed while the relay was down goes out after the census ended with no clean stop and
 // started again, with the same id and the same bytes, once, at the time of its next try. A relay that answers
 // `OK false` is tried at 1, 5, 30 and 60 min, then every 30 min, on the same bytes, and the row holds its answer.

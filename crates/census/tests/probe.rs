@@ -545,6 +545,51 @@ mod probe {
         assert!((DAY..DAY + SLOT).contains(&(at[1] - at[0])), "{at:?}");
     }
 
+    // Property: while the clock of this host is 61 s ahead of the hosts that it asks, no `EVENT` and no `AUTH` goes out:
+    // each slot of a relay has one `write` row, `skip` `monitor`, that names no event, and no event of before is read
+    // back. At 60 s the next slot of each relay has its write again. Source of truth: docs/spec/nip66.md#enable ("The
+    // clock"), docs/spec/census.md#write-probe ("Limits", "Slots": one in 6 h); what the replay relays received.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_write_when_clock_off() {
+        const RELAYS: usize = 12;
+        let document = || Some(json!({"supported_nips": [1, 40]}));
+        let w = World::new((0..RELAYS).map(|_| (None, document())).collect()).await;
+        let behind = |off_s: i64| {
+            for i in 0..RELAYS {
+                let clock = w.clock.clone();
+                let says = move || (clock.now() / 1_000 - off_s).cast_unsigned();
+                w.relays.set_date(i, Some(Arc::new(says)));
+            }
+        };
+        let mut checks = w.checks();
+        let mut from = T0;
+        // Each relay gives its document once an hour, so the clock is known 2 h after a change.
+        for (off_s, status, reason) in [
+            (61, CheckStatus::Skip, Some(CheckReason::Monitor)),
+            (60, CheckStatus::Ok, None),
+        ] {
+            behind(off_s);
+            w.play(&mut checks, from, from + 2 * HOUR, HALF).await;
+            let before: Vec<usize> = (0..RELAYS).map(|i| w.events(i).len()).collect();
+            from += 2 * HOUR;
+            let rows = w.play(&mut checks, from, from + SLOT, HALF).await;
+            from += SLOT;
+            let signs = status == CheckStatus::Ok;
+            for (i, before) in before.into_iter().enumerate() {
+                let rows = w.of(&rows, i);
+                let written: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.kind == CheckKind::Write)
+                    .map(|r| (r.status, r.reason, r.probe_event.is_some()))
+                    .collect();
+                assert_eq!(written, [(status, reason, signs)], "{off_s} s, relay {i}");
+                assert_eq!(rows.len() > 1, signs, "{off_s} s, relay {i}: {rows:?}");
+                let events = usize::from(signs);
+                assert_eq!(w.events(i).len(), before + events, "{off_s} s, relay {i}");
+            }
+        }
+    }
+
     /// The hours between the `write` rows of `relay` in `rows`, in whole hours.
     fn gaps(w: &World, rows: &[CheckRow], relay: usize) -> Vec<i64> {
         let at = writes(&w.of(rows, relay));

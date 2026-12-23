@@ -300,7 +300,7 @@ pub async fn rounds<R: Resolve + Sync>(
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
         judged = (!unknown).then_some(place);
-        metrics.round_closed(finished, probe.passed());
+        metrics.round_closed(finished, probe.passed(), clock_offset_s);
         started = next_start(finished, clock.now_ms());
     }
 }
