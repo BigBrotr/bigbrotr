@@ -48,7 +48,7 @@ async fn cut_by_the_day() {
     assert_eq!(rig.read(rows).await, whole);
     let sent = sent(&rig, "arrival_spread", 4).await;
     assert_eq!(sent[1].code, 241, "the whole day does not fit");
-    let most = 2 * OF_THE_DAY.ilog2() as usize;
+    let most = 2 * usize::try_from(OF_THE_DAY.ilog2()).unwrap();
     assert!(sent.len() - 1 <= most, "{} statements", sent.len() - 1);
     let done = sent[1..].iter().filter(|s| s.code == 0);
     apart(&done.map(|s| slice(&s.query)).collect::<Vec<_>>());

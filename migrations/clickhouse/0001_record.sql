@@ -2288,7 +2288,8 @@ SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.rel
        toBool(w.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM (SELECT * FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
+FROM (SELECT DISTINCT pubkey, url, t_from, t_to, list, tags_known   -- a list can name a relay with write and with no marker
+      FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a
            INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS c

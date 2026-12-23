@@ -132,6 +132,10 @@ async fn write_relay_span_equals_versions() {
         row(&b, A, "", T + DAY + 5, NONE, &id(5), 1),
     ];
     assert_eq!(rig.read(SPANS).await, expected);
+    // The view has one row for each list and one for each of its write relays, whatever the markers beside it.
+    let view =
+        "SELECT count(), uniqExact(pubkey, ifNull(url, ''), list_id) FROM bb_write_relay_span";
+    assert_eq!(rig.read(view).await, ["13 13"]);
 
     let asked: [(&str, u32, u64); 13] = [
         (&a, 1, one - 1),
