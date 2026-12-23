@@ -1,7 +1,7 @@
-//! Property: no text of the source or of the specification names a command or a flag by a form that another one
-//! replaced (docs/spec/cli.md#rules, "One name for one thing": no name has a second, hidden one). Source of truth: the
-//! files as they are, with each comment and string that runs over a line break read as one line; a planted text shows
-//! that each search finds the old form and passes the words near to it.
+//! Property: no text of the source or of the specification names a command, a flag or a field by a form that another
+//! one replaced (docs/spec/cli.md#rules, "One name for one thing": no name has a second, hidden one). Source of truth:
+//! the files as they are, with each comment and string that runs over a line break read as one line; a planted text
+//! shows that each search finds the old form and passes the words near to it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
@@ -64,6 +64,11 @@ fn places(text: &str, form: &str) -> Vec<String> {
 
 /// Fails with each file and place of `form` below `dirs`.
 fn no_form(form: &str, dirs: &[PathBuf]) {
+    none_of(|text| places(text, form), dirs);
+}
+
+/// Fails with each file and place that `find` gives below `dirs`.
+fn none_of(find: impl Fn(&str) -> Vec<String>, dirs: &[PathBuf]) {
     let mut all = Vec::new();
     for dir in dirs {
         files(dir, &mut all);
@@ -73,7 +78,7 @@ fn no_form(form: &str, dirs: &[PathBuf]) {
         .iter()
         .filter_map(|path| Some((path, std::fs::read_to_string(path).ok()?)))
         .flat_map(|(path, text)| {
-            places(&text, form)
+            find(&text)
                 .into_iter()
                 .map(move |place| format!("{}: {place}", path.display()))
         })
@@ -110,6 +115,40 @@ fn no_old_relay_check_name() {
         Vec::<String>::new()
     );
     no_form(form, &sources_and(&["docs/spec", "deploy"]));
+}
+
+// The alert value `census status row 31 s old` names a row, not the command.
+#[test]
+fn no_old_status_name() {
+    let command = |text: &str| -> Vec<String> {
+        places(text, "census status")
+            .into_iter()
+            .filter(|place| !place.starts_with("census status row"))
+            .collect()
+    };
+    assert_eq!(command("/// `bigbrotr census\n/// status` prints").len(), 1);
+    assert_eq!(command("census status row 31 s old"), Vec::<String>::new());
+    assert_eq!(places("`status --why\n/// disk`", "--why").len(), 1);
+    assert_eq!(places("status --stages", "--stages").len(), 1);
+    let dirs = sources_and(&["docs/spec", "deploy"]);
+    for form in ["--why", "--stages"] {
+        no_form(form, &dirs);
+    }
+    none_of(command, &dirs);
+}
+
+#[test]
+fn no_old_status_field() {
+    let dirs = sources_and(&["docs/spec"]);
+    for form in [
+        "copies_per_s",
+        "collection_stop_bytes",
+        "history_stop_bytes",
+        "days_to_history_stop",
+    ] {
+        assert_eq!(places(&format!("`{form}`: 1.0"), form).len(), 1);
+        no_form(form, &dirs);
+    }
 }
 
 #[test]

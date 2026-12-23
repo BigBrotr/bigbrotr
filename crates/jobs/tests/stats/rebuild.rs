@@ -16,17 +16,23 @@ use crate::authors::three_days;
 use crate::overlap::{START, monthly_rows};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
-/// The monthly tables with the column `n`, which the rows of two slices of one key share.
-const MONTHLY: [&str; 3] = ["overlap", "seen_only_here", "replication_month"];
+/// The monthly tables that count relays, whose rows of one key from two slices stay apart.
+const MONTHLY: [&str; 4] = [
+    "overlap",
+    "seen_only_here",
+    "replication_month",
+    "holder_month",
+];
 /// The tables of the month end that count authors.
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 13] = [
+const OF_RELAYS: [&str; 15] = [
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
+    "holder_month",
     "overlap",
     "relay_day",
     "relay_declared",
@@ -35,6 +41,7 @@ const OF_RELAYS: [&str; 13] = [
     "relay_span",
     "replication",
     "replication_month",
+    "seen_day",
     "seen_only_here",
 ];
 
@@ -102,6 +109,11 @@ async fn rows(rig: &Rig, table: &str) -> Vec<String> {
         }
         "active_authors" | "coverage_span" | "coverage_month" => {
             format!("SELECT * EXCEPT as_of FROM {table} FINAL")
+        }
+        "holder_month" => {
+            "SELECT month, dim, key, position, as_of, sum(events), sum(notes), sum(on_one_relay) \
+                           FROM holder_month GROUP BY ALL"
+                .to_owned()
         }
         _ if MONTHLY.contains(&table) => {
             format!("SELECT * EXCEPT n, sum(n) FROM {table} GROUP BY ALL")
@@ -295,9 +307,12 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("relay_day", "toYYYYMM(day)"),
         ("relay_kind_month", "month"),
         ("replication", "month"),
+        ("seen_day", "toYYYYMM(month)"),
+        ("facet_month", "toYYYYMM(month)"),
         ("overlap", "month"),
         ("seen_only_here", "month"),
         ("replication_month", "month"),
+        ("holder_month", "toYYYYMM(month)"),
         ("author_volume_month", "toYYYYMM(month)"),
     ] {
         let merged = if MONTHLY.contains(&table) || OF_AUTHORS.contains(&table) {
@@ -337,7 +352,7 @@ async fn removed_months() {
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
     // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind.
-    assert_eq!(before.len(), 23, "{before:#?}");
+    assert_eq!(before.len(), 32, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -411,6 +426,48 @@ async fn removed_months() {
     assert_eq!(rig.read(cohorts).await, [of_new]);
 }
 
+// Property: after `prune --before` removed October, a rebuild of `seen_day` and `facet_month` leaves the rows of that month
+// as they are, though the record cannot give them again, and computes those of November: the totals of `seen_day` are
+// those of before the prune, and `facet_month` holds the rows of the day job. An event and its pair that came again for
+// October are in no row, neither from the day job nor from the rebuild. Source of truth: the rows of the day job.
+#[tokio::test]
+async fn seen_day_keeps_removed_months() {
+    let rig = rig().await;
+    let october = START - 5 * DAY;
+    let ev = |at: u64, n: u64, ins: i32| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), ins);
+    rig.write(&[
+        ev(october, 1, D).seen(2, "req", T, D).content(700),
+        ev(october + 1, 2, D).level("lean"),
+        ev(START, 3, D).content(0),
+    ])
+    .await;
+    rig.run(D).await;
+    let tables = ["seen_day", "facet_month"];
+    let every = async || [rows(&rig, tables[0]).await, rows(&rig, tables[1]).await];
+    let totals =
+        "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
+    let before = every().await;
+    assert_eq!((before[0].len(), before[1].len()), (2, 8), "{before:?}");
+    assert_eq!(rig.read(totals).await, ["3 701 4"]);
+
+    let month = Month::parse("2026-11").unwrap();
+    let store = rig.db.store();
+    prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
+        .await
+        .unwrap();
+    rig.write(&[ev(october, 1, D + 1), ev(october, 4, D + 1)])
+        .await;
+    rig.run(D + 1).await;
+    assert_eq!(every().await, before, "the day job");
+    for table in tables {
+        rig.ch(&format!("DELETE FROM {table} WHERE month = '2026-11-01'"))
+            .await;
+    }
+    run(&rig, &tables, Removed::Keep, D + 1, ONE).await;
+    assert_eq!(every().await, before, "the rebuild");
+    assert_eq!(rig.read(totals).await, ["3 701 4"]);
+}
+
 /// Two events of the month that `at` is in, one on the relays 1, 2 and 5 and one on the relay 1 alone.
 fn on_three_and_one(at: u64, n: u64) -> [Ev; 2] {
     let ev = |n: u64| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), D);
@@ -418,12 +475,14 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 2] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-const MONTHS_OF_RELAYS: [&str; 6] = [
+const MONTHS_OF_RELAYS: [&str; 8] = [
+    "holder_month",
     "overlap",
     "relay_day",
     "relay_kind_month",
     "replication",
     "replication_month",
+    "seen_day",
     "seen_only_here",
 ];
 
@@ -493,10 +552,53 @@ async fn kept_rows_name_their_relay_map() {
     assert_eq!(relays_of(202_611).await, ["1 2"]);
 }
 
+// Property: a table that is rebuilt alone after a reload, while the table that it reads still counts by the map before,
+// names that older map: `holder_month` takes its ranks from `relay_day`, and `author_dist` the relays of an author from
+// `author_relay`. So the next trigger rebuilds both beside the two that they read, no address that became an alias counts
+// any more, and nothing is due then. Source of truth: the relays of the events written here, by hand, with 1 an alias of
+// 2.
+#[tokio::test]
+async fn rebuilt_alone_after_a_reload() {
+    let rig = rig().await;
+    rig.ch(
+        "INSERT INTO relays (id, url, network, host) VALUES (5, 'wss://c.example', 'clearnet', 5)",
+    )
+    .await;
+    rig.write(&on_three_and_one(START, 5)).await;
+    rig.run(D).await;
+    months(&rig).await;
+    let change = Change {
+        relay: 1,
+        canonical: 2,
+        since_ms: 0,
+    };
+    let loaded = canon::reload(rig.db.store(), &[change], "operator", 1).await;
+    assert_eq!(loaded.unwrap(), 2);
+    let tables = ["holder_month", "author_dist"];
+    run(&rig, &tables, Removed::Keep, D, ONE).await;
+    let at = async || {
+        let at = checkpoints(&rig).await;
+        tables.map(|table| at[table].clone())
+    };
+    let stands = |at: &str| tables.map(|_| format!("{at} none ok"));
+    assert_eq!(at().await, stands(&format!("4 {D} 0")));
+    let relays = "SELECT b, authors FROM author_dist WHERE metric = 'seen_on_relays'";
+    assert_eq!(rig.read(relays).await, ["3 1"]);
+
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(at().await, stands(&format!("5 {D} 2")));
+    assert_eq!(rig.read(relays).await, ["2 1"]);
+    let ranks = "SELECT dim, key, position, events FROM holder_month WHERE dim IN ('rank', 'cover') ORDER BY dim, position";
+    let expected = ["cover 2 1 2", "rank 2 1 2", "rank 5 2 1"];
+    assert_eq!(rig.read(ranks).await, expected);
+    assert!(trigger(&rig, D).await.is_none());
+}
+
 // Property: after `prune --provenance` of a month a rebuild keeps the rows of the month in each table that reads
-// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day` and
+// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day`, `facet_month` and
 // `author_volume_month` read `events` alone, whose rows are still there, so they are computed again. Source of truth: the
-// rows before the removal, with those three tables empty before the rebuild.
+// rows before the removal, with those four tables empty before the rebuild.
 #[tokio::test]
 async fn removed_provenance() {
     let rig = rig().await;
@@ -505,7 +607,12 @@ async fn removed_provenance() {
     months(&rig).await;
     let before = of_month(&rig, 202_610).await;
     let tables: BTreeSet<&str> = before.iter().filter_map(|r| r.split(' ').next()).collect();
-    let of_events = ["author_day", "author_volume_month", "kind_day"];
+    let of_events = [
+        "author_day",
+        "author_volume_month",
+        "facet_month",
+        "kind_day",
+    ];
     let every: BTreeSet<&str> = MONTHS_OF_RELAYS.into_iter().chain(of_events).collect();
     assert_eq!(tables, every, "each table has a row to keep");
 

@@ -1,0 +1,372 @@
+//! The documents of `bigbrotr status collect`, `status history` and `status disk` (docs/spec/cli.md#status, "Parts";
+//! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
+
+use bigbrotr_core::doc::{CollectStatus, Lag, Memory, every_key_required};
+use bigbrotr_store::ops::prune::Month;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::View;
+use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
+use crate::config::{DiskFreeMin, size};
+use crate::date::Date;
+use crate::render::form::{float, whole};
+
+macro_rules! format_word {
+    ($name:ident, $word:literal) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+        pub(crate) enum $name {
+            #[serde(rename = $word)]
+            V1,
+        }
+    };
+}
+
+/// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct CollectDoc {
+    pub(crate) format: CollectFormat,
+    pub(crate) ok: bool,
+    pub(crate) as_of_ms: i64,
+    /// The tick of the governor that wrote the row, of collect or of a job.
+    pub(crate) governor_tick_ms: i64,
+    /// `roles.collect` of `bigbrotr.status/1`; null before the first tick of collect, as `stages`.
+    pub(crate) collect: Option<CollectStatus>,
+    pub(crate) stages: Option<Stages>,
+    /// The newest acknowledged epoch: its number is the time of its seal, Unix ms (docs/spec/flow.md#epoch-number); null
+    /// with none.
+    pub(crate) epoch: Option<i64>,
+    pub(crate) lag: Lag,
+    pub(crate) memory: Memory,
+    /// The history credit, bytes.
+    pub(crate) credit_bytes: u64,
+    /// The insert days whose locators maintain rebuilds.
+    pub(crate) marked_days: u64,
+    pub(crate) limits: StageLimits,
+}
+format_word!(CollectFormat, "bigbrotr.status.collect/1");
+
+/// The limits that the stages are compared with: those of the configuration, and the bound on `wanted` that the governor
+/// of the row ran with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct StageLimits {
+    /// Null for no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
+    pub(crate) live_pool_bytes: u64,
+    pub(crate) cold_quota_bytes: u64,
+    pub(crate) new_connections_per_s: u64,
+    pub(crate) wanted_max: u64,
+}
+
+/// `bigbrotr.status.history/1`: how far history is, and which input of the governor holds its credit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct HistoryDoc {
+    pub(crate) format: HistoryFormat,
+    pub(crate) ok: bool,
+    pub(crate) as_of_ms: i64,
+    pub(crate) governor_tick_ms: i64,
+    /// `roles.collect` of `bigbrotr.status/1`: its state, the relays whose history is done and the days left.
+    pub(crate) collect: Option<CollectStatus>,
+    /// `since` as the configuration resolves it: `all`, `none` or a day.
+    pub(crate) since: Option<String>,
+    /// The oldest and the newest month with an open window; null while none is open.
+    pub(crate) open_from: Option<String>,
+    pub(crate) open_to: Option<String>,
+    pub(crate) credit_bytes: u64,
+    /// The most that the credit can be; 0 for a governor with no history pool.
+    pub(crate) credit_cap_bytes: u64,
+    /// Null while the credit is above 0.
+    pub(crate) credit_zero_since_ms: Option<i64>,
+    /// The governor's reason of its last change.
+    pub(crate) reason: String,
+    /// The inputs past their threshold.
+    pub(crate) held_by: Vec<Input>,
+    /// The most active parts in one partition, with that partition; null when the tick could not read the engine.
+    pub(crate) parts_max: Option<u64>,
+    pub(crate) most_parts: Option<PartitionName>,
+    pub(crate) merge_pool_share: Option<f64>,
+    /// The chain time as a share of the epoch.
+    pub(crate) chain_share: Option<f64>,
+    pub(crate) epoch_s: f64,
+    /// Null when the tick did not measure them.
+    pub(crate) delayed_inserts: Option<u64>,
+    /// Ids announced by NIP-77 whose body is still missing.
+    pub(crate) wanted: u64,
+    /// Above it no new NIP-77 session starts.
+    pub(crate) wanted_max: u64,
+    pub(crate) disk_free_bytes: u64,
+    pub(crate) history_guard_bytes: u64,
+    /// The rows that wait in RAM for a cold month; null before the first tick of collect.
+    pub(crate) cold_bytes: Option<u64>,
+    pub(crate) cold_quota_bytes: u64,
+    /// Null with no `transfer_per_month`, or when the row holds no count.
+    pub(crate) transfer: Option<DayTransfer>,
+}
+format_word!(HistoryFormat, "bigbrotr.status.history/1");
+
+/// An input of the history credit (docs/spec/flow.md#governor), in the order of the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Input {
+    Parts,
+    Merges,
+    Chain,
+    Delayed,
+    /// It holds the new NIP-77 sessions, not the credit.
+    Wanted,
+    Disk,
+    /// The total cold quota (docs/spec/flow.md#cold-quota).
+    Cold,
+    /// The quota of the day of `transfer_per_month` (docs/spec/flow.md#transfer).
+    Transfer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct PartitionName {
+    pub(crate) table: String,
+    pub(crate) partition: String,
+}
+
+/// The history bytes of this UTC day against the quota of the day, and the bytes of the month, live included, that the
+/// quota follows from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct DayTransfer {
+    pub(crate) today_bytes: u64,
+    /// 0 when the cap was reached before this day, or when live alone takes the part of a day.
+    pub(crate) quota_bytes: u64,
+    pub(crate) month_bytes: u64,
+    pub(crate) cap_bytes: u64,
+    /// The next start of a UTC day with a quota, at the live bytes of the last two days; null when live alone takes what
+    /// the cap gives.
+    pub(crate) next_quota_ms: Option<i64>,
+}
+
+/// `bigbrotr.status.disk/1`: the free space, what stops at which free space, and what can go.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct DiskDoc {
+    pub(crate) format: DiskFormat,
+    pub(crate) ok: bool,
+    /// The version of the binary, which the page of the documentation follows.
+    pub(crate) bigbrotr: String,
+    pub(crate) as_of_ms: i64,
+    /// The time of the free space and the sizes: the tick of the governor that wrote the row, of collect or of a job.
+    pub(crate) governor_tick_ms: i64,
+    /// `roles.collect` of `bigbrotr.status/1`: only a collect that runs goes on above a guard. Null before its first tick.
+    pub(crate) collect: Option<CollectStatus>,
+    /// The ClickHouse tables, record and derived.
+    pub(crate) used_bytes: u64,
+    pub(crate) free_bytes: u64,
+    pub(crate) volume_bytes: u64,
+    /// What stands on the file system beside the tables.
+    pub(crate) other_bytes: u64,
+    /// At the growth of the last 7 days; null while it is not known, as `days_to_history_guard`.
+    pub(crate) growth_bytes_per_day: Option<i64>,
+    pub(crate) days_to_history_guard: Option<u32>,
+    pub(crate) disk_free_min: FreeMin,
+    /// The four thresholds of docs/spec/flow.md#disk.
+    pub(crate) alert_bytes: u64,
+    pub(crate) history_guard_bytes: u64,
+    pub(crate) collection_guard_bytes: u64,
+    pub(crate) refuse_bytes: u64,
+    /// What the governor stopped: `none`, `history` or `collection` (history too).
+    pub(crate) guard: String,
+    /// The whole months that `prune --before` drops at once; null when the row does not hold them.
+    pub(crate) months: Option<Months>,
+}
+format_word!(DiskFormat, "bigbrotr.status.disk/1");
+
+/// `disk_free_min` of the configuration, and what the governor makes of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct FreeMin {
+    /// `auto`, `15%`, or the size in its shortest text (`200GB`, `1.5TB`).
+    pub(crate) setting: String,
+    pub(crate) bytes: u64,
+    /// The partition that `auto` follows; null for a size, a percent and the floor.
+    pub(crate) largest_partition: Option<PartitionBytes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct PartitionBytes {
+    pub(crate) table: String,
+    pub(crate) partition: String,
+    pub(crate) bytes: u64,
+}
+
+/// The months of `created_at` before the current one that `events` or `sightings` hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub(crate) struct Months {
+    pub(crate) count: u64,
+    pub(crate) events_bytes: u64,
+    pub(crate) sightings_bytes: u64,
+    /// The oldest three.
+    pub(crate) oldest: Vec<MonthBytes>,
+    /// The month that `prune --before` takes to drop those of `oldest`; null with none.
+    pub(crate) before: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct MonthBytes {
+    /// `YYYY-MM`, or `before 2020`.
+    pub(crate) month: String,
+    pub(crate) events_bytes: u64,
+    pub(crate) sightings_bytes: u64,
+}
+
+/// The months of the `store` part of the governor row, as the governor writes them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct MonthsRow {
+    count: u64,
+    events_bytes: u64,
+    sightings_bytes: u64,
+    oldest: Vec<MonthBytes>,
+}
+
+impl MonthsRow {
+    fn document(&self) -> Months {
+        // `before 2020` is one partition: the first month that `prune` takes ends it.
+        let before = self.oldest.last().map(|m| {
+            Month::parse(&m.month).map_or_else(|_| "2020-01".to_owned(), |m| m.next().to_string())
+        });
+        Months {
+            count: self.count,
+            events_bytes: self.events_bytes,
+            sightings_bytes: self.sightings_bytes,
+            oldest: self.oldest.clone(),
+            before,
+        }
+    }
+}
+
+impl View {
+    pub(crate) fn collect_part(&self) -> CollectDoc {
+        CollectDoc {
+            format: CollectFormat::V1,
+            ok: true,
+            as_of_ms: self.doc.as_of_ms,
+            governor_tick_ms: self.governor.at_ms,
+            collect: self.doc.roles.collect.clone(),
+            stages: self.collect.as_ref().map(|c| c.stages.clone()),
+            epoch: self.epoch,
+            lag: self.doc.lag,
+            memory: self.doc.memory,
+            credit_bytes: self.governor.credit,
+            marked_days: self.marked_days,
+            limits: StageLimits {
+                bandwidth_bytes_per_s: self.limits.bandwidth,
+                live_pool_bytes: self.limits.live_pool,
+                cold_quota_bytes: self.limits.cold_quota,
+                new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
+                    .unwrap_or(u64::MAX),
+                wanted_max: self.governor.wanted_max,
+            },
+        }
+    }
+
+    pub(crate) fn history_part(&self) -> HistoryDoc {
+        let g = &self.governor;
+        let c = self.collect.as_ref();
+        let transfer = self
+            .transfer
+            .zip(self.limits.transfer_per_month)
+            .map(|(count, cap)| DayTransfer {
+                today_bytes: count.history_today,
+                quota_bytes: count.quota(cap),
+                month_bytes: count.used,
+                cap_bytes: cap,
+                next_quota_ms: count
+                    .next_quota(cap)
+                    .and_then(|day| i64::try_from(day).ok())
+                    .map(|day| Date::from_days(day).start_ms()),
+            });
+        let past = [
+            (Input::Parts, above(g.parts, PARTS_HOT)),
+            (Input::Merges, above(g.merges, MERGES_HOT)),
+            (Input::Chain, above(g.chain, CHAIN_HOT)),
+            (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
+            (Input::Wanted, g.wanted > g.wanted_max),
+            (Input::Disk, g.guard != "none"),
+            (Input::Cold, self.inputs().is_some_and(|i| i.cold_full())),
+            (
+                Input::Transfer,
+                transfer.is_some_and(|t| t.today_bytes >= t.quota_bytes),
+            ),
+        ];
+        HistoryDoc {
+            format: HistoryFormat::V1,
+            ok: true,
+            as_of_ms: self.doc.as_of_ms,
+            governor_tick_ms: g.at_ms,
+            collect: self.doc.roles.collect.clone(),
+            since: c.map(|c| c.history.since.clone()),
+            open_from: c.and_then(|c| c.history.open_from.clone()),
+            open_to: c.and_then(|c| c.history.open_to.clone()),
+            credit_bytes: g.credit,
+            credit_cap_bytes: g.cap,
+            credit_zero_since_ms: g.credit_zero_since_ms,
+            reason: g.reason.clone(),
+            held_by: past
+                .into_iter()
+                .filter_map(|(input, past)| past.then_some(input))
+                .collect(),
+            parts_max: g.parts.map(whole),
+            most_parts: g.most_parts.clone(),
+            merge_pool_share: g.merges,
+            chain_share: g.chain,
+            epoch_s: float(g.epoch_ms) / 1000.0,
+            delayed_inserts: g.delayed,
+            wanted: g.wanted,
+            wanted_max: g.wanted_max,
+            disk_free_bytes: g.disk_free,
+            history_guard_bytes: g.guards().history,
+            cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
+            cold_quota_bytes: self.limits.cold_quota,
+            transfer,
+        }
+    }
+
+    /// `min`: `disk_free_min` of the file, which the row does not hold.
+    pub(crate) fn disk_part(&self, min: DiskFreeMin) -> DiskDoc {
+        let g = &self.governor;
+        let guards = g.guards();
+        let disk = &self.doc.disk;
+        DiskDoc {
+            format: DiskFormat::V1,
+            ok: true,
+            bigbrotr: self.doc.bigbrotr.clone(),
+            as_of_ms: self.doc.as_of_ms,
+            governor_tick_ms: g.at_ms,
+            collect: self.doc.roles.collect.clone(),
+            used_bytes: disk.used_bytes,
+            free_bytes: disk.free_bytes,
+            volume_bytes: disk.volume_bytes,
+            other_bytes: disk
+                .volume_bytes
+                .saturating_sub(disk.free_bytes)
+                .saturating_sub(disk.used_bytes),
+            growth_bytes_per_day: None,
+            days_to_history_guard: disk.days_to_history_guard,
+            disk_free_min: FreeMin {
+                setting: match min {
+                    DiskFreeMin::Auto => "auto".to_owned(),
+                    DiskFreeMin::Bytes(b) => size::text(b),
+                    DiskFreeMin::Percent(p) => format!("{p}%"),
+                },
+                bytes: guards.refuse,
+                largest_partition: g.largest_partition.clone(),
+            },
+            alert_bytes: guards.alert,
+            history_guard_bytes: guards.history,
+            collection_guard_bytes: guards.collection,
+            refuse_bytes: guards.refuse,
+            guard: g.guard.clone(),
+            months: g.months.as_ref().map(MonthsRow::document),
+        }
+    }
+}

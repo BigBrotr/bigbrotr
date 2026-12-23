@@ -74,22 +74,22 @@ pub async fn attach(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &attach, table, "attach").await
 }
 
-/// The run of a month of a monthly table (`PARTITION BY month`): the rows of the partition `month` in `<table>_next`
-/// replace those of the table. `month` is the id of the partition: `YYYYMM` where the table holds the number of the month,
-/// `YYYYMMDD` where it holds its first day. With no such row the month of the table is dropped: the engine refuses to
-/// replace a partition from an empty one (docs/spec/statistics.md#month-replace).
-pub async fn replace_partition(store: &Store, next: Next, month: u32) -> Result<(), Error> {
+/// The run of a month of a monthly table (`PARTITION BY month`): the rows of the month in `<table>_next` replace those of
+/// the table. `partition` is the id of the month, the value of the column `month`: `YYYYMM`, or `YYYYMMDD` for a `Date`.
+/// With no such row the month of the table is dropped: the engine refuses to replace a partition from an empty one
+/// (docs/spec/statistics.md#month-replace).
+pub async fn replace_partition(store: &Store, next: Next, partition: u32) -> Result<(), Error> {
     let table = next.table;
     let kind = format!("{table}.month");
-    let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{m:String}} LIMIT 1");
-    let new = open(store, &sql, &[("m", month.to_string().into())], &kind)?
+    let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{id:String}} LIMIT 1");
+    let new = open(store, &sql, &[("id", partition.to_string().into())], &kind)?
         .fetch_optional::<u8>()
         .await
         .map_err(failed(&kind))?;
     let change = if new.is_some() {
-        format!("REPLACE PARTITION ID '{month}' FROM {table}_next")
+        format!("REPLACE PARTITION ID '{partition}' FROM {table}_next")
     } else {
-        format!("DROP PARTITION ID '{month}'")
+        format!("DROP PARTITION ID '{partition}'")
     };
     let sql = format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}");
     run(store, &sql, table, "replace").await

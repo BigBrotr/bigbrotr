@@ -58,7 +58,7 @@ pub struct Governor {
     pub wanted: i64,
     /// The reason of the last change.
     pub reason: String,
-    /// The stage summary of `status --stages`: `transfer` and `store` from the governor, `collect` from the tick of
+    /// The stage summary of `status collect`: `transfer` and `store` from the governor, `collect` from the tick of
     /// collect.
     pub stages: serde_json::Value,
 }
