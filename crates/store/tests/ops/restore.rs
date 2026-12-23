@@ -342,12 +342,10 @@ async fn backup_of_other_schema_files_is_refused() {
             .get(0)
     };
     let (proofs_before, a_before) = (proofs().await, objects(&a).await);
-    let refused = |e: &Error| {
-        e.exit_code() == 2
-            && matches!(e, Error::RestoreRefused { reason, fix }
-                if reason.contains("other schema files")
-                    && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
-                    && fix.contains("no other build can"))
+    let says = |reason: &str, fix: &str| {
+        reason.contains("other schema files")
+            && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
+            && fix.contains("no other build can")
     };
     for case in ["another fingerprint", "no fingerprint"] {
         let mut m = written.clone();
@@ -374,7 +372,8 @@ async fn backup_of_other_schema_files_is_refused() {
         )
         .await
         .unwrap_err();
-        assert!(refused(&e), "{case}: restore: {e}");
+        let refused = matches!(&e, Error::RestoreRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: restore: {e}");
         assert_eq!(objects(&b).await, (0, 0, 0), "{case}: restore wrote");
         assert!(!toml.exists(), "{case}: restore wrote the configuration");
 
@@ -388,7 +387,8 @@ async fn backup_of_other_schema_files_is_refused() {
             .await
             .map(|_| ())
             .unwrap_err();
-        assert!(refused(&e), "{case}: backup verify: {e}");
+        let refused = matches!(&e, Error::BackupRefused { reason, fix } if says(reason, fix));
+        assert!(refused && e.exit_code() == 2, "{case}: backup verify: {e}");
         assert_eq!(objects(&a).await, a_before, "{case}: backup verify wrote");
         assert_eq!(proofs().await, proofs_before, "{case}");
     }
@@ -1735,7 +1735,8 @@ async fn dry_run_writes_nothing() {
     let full = facts(Some(url.clone()), &out, &secrets, &user);
     let (code, plan) = command(a.store(), &dry, &full).await.unwrap_err();
     let confirm = format!("--confirm={}", backup.id);
-    let real = command(a.store(), &["restore", "pre-0.3.0", &confirm], &full).await;
+    let real = ["restore", "pre-0.3.0", &confirm, "--from", &url];
+    let real = command(a.store(), &real, &full).await;
     assert_eq!((code, plan), real.unwrap_err());
     assert_eq!(code, 2);
     clean(&target).await;

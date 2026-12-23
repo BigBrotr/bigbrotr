@@ -1805,7 +1805,10 @@ async fn relay_map_undo() {
         let before = rows(db, sums).await;
         let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
         let said = exits_0(db, &decide).await;
-        let version = format!("relay map version {} at the next day pass", map.len());
+        let version = format!(
+            "\tthe counts say it from the next day pass\trelay map version {}\n",
+            map.len()
+        );
         assert!(said.contains(&version), "{said}");
         exits_0(db, &["rebuild", "relay_day"]).await;
         maintained(db, now).await;

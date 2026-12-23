@@ -161,6 +161,7 @@ async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String,
     target.delete("backups/ready").await.unwrap();
 
     common::copies(dir);
+    std::fs::copy(dir.join(".env"), dir.join("deploy/config/env")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["backup", "run"])
         .envs(env.iter().map(|(k, v)| (*k, v)))

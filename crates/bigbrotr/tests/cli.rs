@@ -2396,9 +2396,10 @@ async fn prune_reads_the_file() {
     );
     let no_rule = collect_file("prune-kind-none", "since = \"none\"\n", "");
     let check = "check    bigbrotr.toml stores kind 4 as lean";
+    let in_a_pipe = "\ncheck\tbigbrotr.toml stores kind 4 as lean ok\n";
     for (file, kind, code, text) in [
-        (&lean, "4", 0, check),
-        (&no_rule, "4", 0, check),
+        (&lean, "4", 0, in_a_pipe),
+        (&no_rule, "4", 0, in_a_pipe),
         (&full, "4", 2, "\"4\" = \"lean\""),
         (&no_rule, "1", 2, "\"1\" = \"lean\""),
     ] {
