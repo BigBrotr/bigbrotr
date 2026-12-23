@@ -79,7 +79,7 @@
       ]
     },
     "invariants_not_checked": {
-      "description": "The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent when\nthere is none, and with `--full` (v0.5).",
+      "description": "The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent\nwhen there is none, and with `--full` (v0.5).",
       "anyOf": [
         {
           "$ref": "#/$defs/NotChecked"
