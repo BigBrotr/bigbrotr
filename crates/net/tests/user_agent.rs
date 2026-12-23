@@ -16,7 +16,7 @@ mod net {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{Kind, Table, TokioClock};
     use bigbrotr_net::dial::{Guard, dial};
-    use bigbrotr_net::fetch::{DOCUMENT_MAX, HttpUrl, NIP11, fetch};
+    use bigbrotr_net::fetch::{DOCUMENT_MAX, Fetch, HttpUrl, NIP11, Step};
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::validate::{Validation, attempt};
     use bigbrotr_net::{BadContact, USER_AGENT, user_agent};
@@ -107,16 +107,11 @@ mod net {
             attempt(relay, guard, &At(LOOPBACK), table).await,
             Validation::Pass
         );
-        let doc = fetch(
-            &HttpUrl::nip11(relay),
-            NIP11,
-            DOCUMENT_MAX,
-            guard,
-            &At(LOOPBACK),
-            table,
-        )
-        .await
-        .unwrap();
+        let get = Fetch::new(HttpUrl::nip11(relay), NIP11, DOCUMENT_MAX);
+        let got = get.step(guard, &At(LOOPBACK), table).await.unwrap();
+        let Step::Done(doc) = got else {
+            panic!("{got:?}");
+        };
         assert_eq!(doc.body, br#"{"name":"ua"}"#);
     }
 

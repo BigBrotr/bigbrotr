@@ -21,6 +21,7 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, RelayState};
+use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -34,9 +35,9 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, OPEN_READ_MS, Turn, full, system_time};
+use crate::checks::{Checks, Net, Turn, full, system_time};
 use crate::cycle::SLICE_MS;
-use crate::installation::Installation;
+use crate::installation::{Installation, PROBE_DELAY_MAX_MS};
 use crate::monitor::{self, Check, Open, Read, Subject};
 use crate::validate::{self, Budget};
 
@@ -56,6 +57,7 @@ pub const GUARD_MIN: usize = 10;
 /// The lines of the seed list among which an installation chooses its first pool (start value).
 pub const FIRST_SEEDS: usize = 50;
 const DAY_MS: i64 = 86_400_000;
+const HOUR_MS: i64 = 3_600_000;
 /// How far back a round proves that `WINDOW_MS` of rounds exist: the census may have been stopped for weeks.
 const ROUNDS_BACK_MS: i64 = 30 * DAY_MS;
 /// The checks of one relay in `WINDOW_MS` at the cadence of an `active` relay. More answers than these give no
@@ -244,6 +246,19 @@ pub fn first(pool: usize) -> usize {
     (pool / TURN).clamp(1, PROBE)
 }
 
+/// The connections of a relay of a pool of `pool` that its `nip11` check at `at_ms` leaves for the probes still to come
+/// in the UTC hour: with no room at the end of the hour the pool has no relay to ask, and the round is `unknown`. In a
+/// pool below `TWICE` each probe can ask the relay, once; in a larger one its turns count, each over both families.
+pub(crate) fn kept(pool: usize, at_ms: i64) -> usize {
+    // The checks of a round end before the probe at its end, which comes up to `PROBE_DELAY_MAX_MS` after the boundary.
+    let next = at_ms.rem_euclid(HOUR_MS) + SLICE_MS - PROBE_DELAY_MAX_MS;
+    let probes = usize::try_from(HOUR_MS / SLICE_MS - next / SLICE_MS).unwrap_or(0);
+    match pool < TWICE {
+        true => probes,
+        false => probes.div_ceil(TURN) * 2,
+    }
+}
+
 /// How the relays that were `up` before a round did in it: those that had a round, and those whose last round failed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tally {
@@ -384,6 +399,19 @@ pub fn without(lost: Family, row: &mut CheckRow) {
     };
 }
 
+/// The verdict on the `nip11` rows of such a round, after `without` on its `open` rows: the `GET` to a relay whose
+/// `open` is `unknown` had no family left either.
+pub fn unreached(rows: &mut [CheckRow]) {
+    let relays: HashSet<u32> = rows
+        .iter()
+        .filter(|r| r.kind == CheckKind::Open && r.status == CheckStatus::Unknown)
+        .map(|r| r.relay)
+        .collect();
+    rows.iter_mut()
+        .filter(|r| r.kind == CheckKind::Nip11 && relays.contains(&r.relay))
+        .for_each(unknown);
+}
+
 /// Makes the resolver of one probe: one with an empty cache asks DNS.
 pub type Fresh<R> = Box<dyn Fn() -> io::Result<R> + Send + Sync>;
 
@@ -411,6 +439,14 @@ impl<R: Resolve + Sync> Canary<R> {
             pools: Pools::new(listed, seeds),
             fresh,
             pool: Vec::new(),
+        }
+    }
+
+    /// The relays of the last probe; before the first one, those of `[census] canary`.
+    pub fn pool(&self) -> &[RelayUrl] {
+        match self.pool.is_empty() {
+            true => &self.pools.listed,
+            false => &self.pool,
         }
     }
 
@@ -564,7 +600,7 @@ async fn allowed<R>(
         _ => None,
     };
     // `budget` counts the dial, and does not know the ceiling of the relay.
-    if full(status.as_deref(), at_ms)
+    if full(status.as_deref(), at_ms, 0)
         || validate::budget(net, url, system_time(at_ms)).await != Budget::Dial
     {
         return Ok(None);
@@ -1030,6 +1066,33 @@ mod tests {
         }
     }
 
+    // Property: the connections that a `GET` leaves for the probes of the hour: for a pool of 1 or 2 one for each
+    // boundary still to come, the one whose probe can still wait included; for a larger pool two for each third one. So
+    // the one relay of a pool, with 12 probes an hour, has no room at any time. Source of truth:
+    // docs/spec/census.md#canary ("Canary relays", "When": the probe starts 0 to 20 s after the boundary), the counts
+    // worked out here.
+    #[test]
+    fn room_for_probes() {
+        const MIN: i64 = 60_000;
+        for (at, small, large) in [
+            (0, 12, 8),
+            (20_000, 11, 8),
+            (12 * MIN, 9, 6),
+            (30 * MIN + 19_999, 6, 4),
+            (30 * MIN + 20_000, 5, 4),
+            (42 * MIN, 3, 2),
+            (55 * MIN + 20_000, 0, 0),
+            (60 * MIN - 1, 0, 0),
+        ] {
+            let at_ms = 494_123 * HOUR_MS + at;
+            assert_eq!(
+                [1, 2, 3, 9].map(|p| kept(p, at_ms)),
+                [small, small, large, large],
+                "{at}"
+            );
+        }
+    }
+
     // Property: a probe passes when 2 of its 3 relays answer, and not at 1 of 3; a shorter one passes with the first
     // answer and fails with the second relay that does not answer, and one relay that did not answer settles nothing.
     // `families` has each family that passed by the same rule. A family is lost when the other one passed and 2 relays
@@ -1157,5 +1220,27 @@ mod tests {
         let before = read.clone();
         without(Family::V6, &mut read);
         assert_eq!(read, before);
+    }
+
+    // Property: with a lost family the failed `GET` of a relay whose `open` is `unknown` is `unknown` too; that of a
+    // relay whose `open` failed over the other family, or passed, and a `GET` that got its document, stay. Source of
+    // truth: docs/spec/census.md#canary ("Per family"), the cases worked out here.
+    #[test]
+    fn a_lost_family_takes_its_documents() {
+        use CheckStatus::{Fail, Ok, Unknown};
+        let cases = [
+            (Unknown, Fail, Unknown),
+            (Unknown, Ok, Ok),
+            (Fail, Fail, Fail),
+            (Ok, Fail, Fail),
+        ];
+        let mut rows = Vec::new();
+        for (relay, (open, nip11, _)) in (1..).zip(cases) {
+            rows.push(CheckRow::new(CheckKind::Nip11, 1, relay, 0, nip11));
+            rows.push(CheckRow::new(CheckKind::Open, 1, relay, 0, open));
+        }
+        unreached(&mut rows);
+        let got: Vec<CheckStatus> = rows.iter().step_by(2).map(|r| r.status).collect();
+        assert_eq!(got, cases.map(|c| c.2));
     }
 }

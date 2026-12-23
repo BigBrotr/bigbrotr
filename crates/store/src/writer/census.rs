@@ -1,9 +1,9 @@
 //! The census epoch: the rows that the census writes, through its own 10 s epochs of the same writer
 //! (docs/spec/code.md#roles, docs/spec/flow.md#path step 12). `Writer::commit_census` writes one epoch in an order that
-//! leaves no check without its relay and host copies and no derived row without its stored check
-//! (docs/spec/census.md#storage): (1) the `hosts` copies, then the `relays` copies, that do not exist yet; (2) `checks`
-//! and the `relay_state_log` copy at once; (3) `rounds`; (4) `relay_latest`. The PostgreSQL rows of the census are
-//! not here: the census writes each of them in the transaction of its change, before the copy.
+//! leaves no check without its relay and host copies or its document, and no derived row without its stored check
+//! (docs/spec/census.md#storage): (1) the `hosts` copies, then the `relays` copies, that do not exist yet; (2) `docs`;
+//! (3) `checks` and the `relay_state_log` copy at once; (4) `rounds`; (5) `relay_latest`. The PostgreSQL rows of the
+//! census are not here: the census writes each of them in the transaction of its change, before the copy.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -148,6 +148,27 @@ pub struct CheckRow {
     pub probe_event: Option<[u8; 32]>,
     pub probe_slot: Option<ProbeSlot>,
     pub probe_age_s: Option<u32>,
+    /// The codes of the conformance rules, sorted, and the version of those rules (docs/spec/census.md#nip11-rules).
+    pub conformance: Vec<String>,
+    pub rule_version: u8,
+}
+
+/// One `docs` row: a NIP-11 document and the fields that the census extracted from it
+/// (docs/spec/census.md#check-result, "Content-addressed documents"). Of two rows of one `sha256` the table keeps the
+/// one of the higher `rule_version`.
+#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize)]
+pub struct DocRow {
+    /// The SHA-256 of `body`.
+    pub sha256: [u8; 32],
+    /// The document as the relay sent it.
+    pub body: String,
+    /// When the census first read this content, in milliseconds.
+    #[serde(rename = "first_at")]
+    pub first_at_ms: i64,
+    /// The extracted fields, as a JSON object.
+    pub facts: String,
+    /// The version of the rules that made `facts`.
+    pub rule_version: u8,
 }
 
 impl CheckRow {
@@ -204,6 +225,8 @@ impl CheckRow {
             probe_event: None,
             probe_slot: None,
             probe_age_s: None,
+            conformance: Vec::new(),
+            rule_version: 0,
         }
     }
 }
@@ -378,6 +401,7 @@ pub struct CensusEpoch {
     number: u64,
     hosts: BTreeMap<u32, HostRecord>,
     relays: BTreeMap<u32, RelayRow>,
+    docs: Vec<DocRow>,
     checks: Vec<CheckRecord>,
     state_log: Vec<StateLogRecord>,
     rounds: Vec<RoundRecord>,
@@ -395,6 +419,7 @@ pub struct CensusEpoch {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Done {
+    docs: bool,
     checks: bool,
     state_log: bool,
     rounds: bool,
@@ -444,6 +469,11 @@ impl CensusEpoch {
             discovered_source: r.discovered_source,
         });
         Ok(())
+    }
+
+    /// A document that a check of this epoch names in its `doc`, or new facts of a stored one.
+    pub fn push_doc(&mut self, d: DocRow) {
+        self.docs.push(d);
     }
 
     /// A check of the census in `round`, after the copies of its host and relay. Its `round` and `monitor` are those
@@ -514,6 +544,7 @@ impl CensusEpoch {
         count(
             self.hosts.len()
                 + self.relays.len()
+                + self.docs.len()
                 + self.checks.len()
                 + self.state_log.len()
                 + self.rounds.len()
@@ -545,6 +576,7 @@ impl CensusEpoch {
         for (id, r) in other.relays {
             self.relays.entry(id).or_insert(r);
         }
+        self.docs.extend(other.docs);
         self.checks.extend(other.checks);
         self.state_log.extend(other.state_log);
         self.rounds.extend(other.rounds);
@@ -559,12 +591,13 @@ impl CensusEpoch {
 }
 
 impl Writer {
-    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; checks and the `relay_state_log`
-    /// copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that the epoch holds or
-    /// that ClickHouse held before, on the writer's connection. Each step waits for the one before. `Err` means the
-    /// epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so the census chain
-    /// retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role. Each insert carries
-    /// the census id of its table (`insert_census`), which `Store::census_lock` stops at the next start.
+    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs; checks and the
+    /// `relay_state_log` copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that
+    /// the epoch holds or that ClickHouse held before, on the writer's connection. Each step waits for the one before.
+    /// `Err` means the epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so
+    /// the census chain retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role.
+    /// Each insert carries the census id of its table (`insert_census`), which `Store::census_lock` stops at the next
+    /// start.
     pub async fn commit_census(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let span = tracing::info_span!("census_epoch", id = epoch.number);
         self.census_steps(epoch).instrument(span).await
@@ -592,6 +625,14 @@ impl Writer {
         self.copied.extend(relays.iter().map(|r| r.id));
 
         let done = epoch.done;
+        step(
+            &m,
+            done.docs,
+            "docs",
+            self.insert_census("docs", epoch.docs.iter()),
+        )
+        .await?;
+        epoch.done.docs = true;
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
@@ -638,6 +679,7 @@ impl Writer {
         for (table, n) in [
             ("hosts", new_hosts),
             ("relays", new_relays),
+            ("docs", count(epoch.docs.len())),
             ("checks", count(epoch.checks.len())),
             ("relay_state_log", count(epoch.state_log.len())),
             ("rounds", count(epoch.rounds.len())),
@@ -877,6 +919,8 @@ pub(super) struct CheckRecord {
     probe_event: Option<[u8; 32]>,
     probe_slot: i8,
     probe_age_s: Option<u32>,
+    conformance: Vec<String>,
+    rule_version: u8,
 }
 
 impl From<CheckRow> for CheckRecord {
@@ -946,6 +990,8 @@ impl From<CheckRow> for CheckRecord {
                 Some(ProbeSlot::D) => 2,
             },
             probe_age_s: c.probe_age_s,
+            conformance: c.conformance,
+            rule_version: c.rule_version,
         }
     }
 }

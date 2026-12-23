@@ -1,8 +1,9 @@
 //! The reads of the census and of `relay add` (docs/spec/code.md#dependency-rules, rule 7): the registry, the head
 //! of each relay's state log, the due candidates, the evidence rows of a time range (docs/spec/census.md#health-evidence),
-//! the rounds and the canary counts (docs/spec/census.md#canary), and the connection budget of a URL that has no relay
-//! row yet (docs/spec/collect.md#limits, on `Coordination`). Typed rows with the enums of `core`: a word that no enum
-//! holds fails the read, except a stored URL that the URL rules refuse, which fails only its relay.
+//! the rounds and the canary counts (docs/spec/census.md#canary), the stored versions of the NIP-11 documents
+//! (docs/spec/census.md#check-result), and the connection budget of a URL that has no relay row yet
+//! (docs/spec/collect.md#limits, on `Coordination`). Typed rows with the enums of `core`: a word that no enum holds
+//! fails the read, except a stored URL that the URL rules refuse, which fails only its relay.
 
 use std::time::SystemTime;
 
@@ -120,6 +121,31 @@ pub struct CanaryCount {
     pub reason: Option<CheckReason>,
     pub auth_challenge: bool,
     pub rows: u64,
+}
+
+/// The most relays or documents in one statement of `doc_versions` and `stored_docs`, whose text the engine takes up to
+/// 262,144 bytes (`max_query_size`); a sha256 takes at most 75 bytes, so 2,048 take at most 153,600.
+const KEYS: usize = 2_048;
+
+/// The document that the newest `nip11` row with one names: the version that the next document of the relay is compared
+/// with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocVersion {
+    /// The sha256 of its body: its `docs` row.
+    pub doc: [u8; 32],
+    pub doc_norm: [u8; 32],
+    /// The version of the conformance rules of that row.
+    pub rule_version: u8,
+}
+
+/// One stored document (`docs`).
+#[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
+pub struct StoredDoc {
+    pub sha256: [u8; 32],
+    pub first_at_ms: i64,
+    pub rule_version: u8,
+    /// Only of a row whose facts older rules made (`Store::stored_docs`).
+    pub body: Option<String>,
 }
 
 impl Store {
@@ -261,13 +287,9 @@ impl Store {
         if relays.is_empty() {
             return Ok(Vec::new());
         }
-        let keys: Vec<String> = relays
-            .iter()
-            .map(|(relay, host)| format!("({host}, {})", relay.0))
-            .collect();
         let only = format!(
             "(host, relay) IN ({}) AND status != 'skip' AND ",
-            keys.join(", ")
+            keys(relays)
         );
         self.evidence(from, to, &only).await
     }
@@ -463,6 +485,98 @@ impl Store {
             })
             .collect()
     }
+
+    /// The version of the NIP-11 document of each of `relays`, given with its host, that its newest `nip11` row with a
+    /// document names; a relay with no such row is not here.
+    pub async fn doc_versions(
+        &self,
+        relays: &[(RelayId, u32)],
+    ) -> Result<Vec<(RelayId, DocVersion)>, Error> {
+        #[derive(clickhouse::Row, Deserialize)]
+        struct R {
+            relay: u32,
+            sha256: [u8; 32],
+            norm: [u8; 32],
+            rule_version: u8,
+        }
+        let mut out = Vec::new();
+        for relays in relays.chunks(KEYS) {
+            let rows: Vec<R> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT relay, assumeNotNull(doc) AS sha256, assumeNotNull(doc_norm) AS norm, rule_version \
+                     FROM checks \
+                     WHERE type = 'nip11' AND (host, relay) IN ({}) AND doc IS NOT NULL AND doc_norm IS NOT NULL \
+                     ORDER BY relay, at DESC LIMIT 1 BY relay",
+                    keys(relays)
+                ))
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the document versions of the relays"))?;
+            out.extend(rows.into_iter().map(|r| {
+                let version = DocVersion {
+                    doc: r.sha256,
+                    doc_norm: r.norm,
+                    rule_version: r.rule_version,
+                };
+                (RelayId(r.relay), version)
+            }));
+        }
+        Ok(out)
+    }
+
+    /// The stored documents among `docs`, by sha256, each with its body when rules older than `rules` made its facts.
+    pub async fn stored_docs(&self, docs: &[[u8; 32]], rules: u8) -> Result<Vec<StoredDoc>, Error> {
+        let mut out = Vec::new();
+        for docs in docs.chunks(KEYS) {
+            let keys: Vec<String> = docs
+                .iter()
+                .map(|d| format!("unhex('{}')", hex::encode(d)))
+                .collect();
+            let rows: Vec<StoredDoc> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT sha256, toUnixTimestamp64Milli(first_at) AS first_at_ms, rule_version, \
+                       if(rule_version < ?, body, NULL) AS body \
+                     FROM docs FINAL WHERE sha256 IN ({})",
+                    keys.join(", ")
+                ))
+                .bind(rules)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the stored documents"))?;
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+
+    /// The relays whose newest census check since `from` made its `nip11` check too (docs/spec/census.md#cadence): a
+    /// check that a pause skipped is none.
+    pub async fn nip11_checked(&self, from: SystemTime) -> Result<Vec<RelayId>, Error> {
+        let relays: Vec<u32> = self
+            .clickhouse()
+            .query(
+                "SELECT relay FROM checks \
+                 WHERE type IN ('open', 'nip11') AND method < ? AND status != 'skip' \
+                   AND at >= fromUnixTimestamp64Milli(?) \
+                 GROUP BY relay HAVING maxIf(at, type = 'nip11') >= maxIf(at, type = 'open') ORDER BY relay",
+            )
+            .bind(COLLECT_METHOD)
+            .bind(unix_ms(from))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the last nip11 checks"))?;
+        Ok(relays.into_iter().map(RelayId).collect())
+    }
+}
+
+/// The list `(host, relay), …` of `relays`: the key of `checks` after its type.
+fn keys(relays: &[(RelayId, u32)]) -> String {
+    let keys: Vec<String> = relays
+        .iter()
+        .map(|(relay, host)| format!("({host}, {})", relay.0))
+        .collect();
+    keys.join(", ")
 }
 
 /// The columns of a `relay_state_log` row of table alias `{t}`, in the order of `change`.

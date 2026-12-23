@@ -5,6 +5,7 @@ mod event;
 pub mod kinds;
 pub mod metrics;
 pub mod nip19;
+pub mod pace;
 pub mod permit;
 pub mod policy;
 pub mod rank;
@@ -22,6 +23,8 @@ pub use event::{Parsed, parse};
 pub use policy::KindPolicy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+/// The one SHA-256 of the workspace, for a crate that hashes what it stores: the NIP-11 documents of the census.
+pub use sha2::{Digest, Sha256};
 pub use shell::shell_word;
 pub use time::unix_ms;
 

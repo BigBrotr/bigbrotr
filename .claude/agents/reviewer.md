@@ -32,8 +32,9 @@ Read the PR text and commit messages only after you formed your findings.
      failing input; also a gate test that waits on the wall clock (a
      sleep, or a deadline as its verdict), not a fact or test clock. A
      defect in the diff is a must-fix here, never a new issue.
-   - Acceptance: only the boxes that are not met or that you cannot tell,
-     with the reason; else "all met". Two new leftover issues of one lane in the PR body: a
+   - Acceptance: only the boxes that are not met (a must-fix, but for one with
+     its leftover issue) or that you cannot tell, with the reason; else "all
+     met". Two new leftover issues of one lane in the PR body: a
      must-fix (one per lane and PR). A small finding never becomes an issue
      of its own: in the diff it is a must-fix; outside it, you write one comment
      on the open issue "<lane>: the ordinary gaps ..." that nobody works on (no
