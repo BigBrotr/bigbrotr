@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 /// The number of the first epoch of a fixture, and the distance of two epochs of collect.
 const E0: u64 = 1_796_100_000_000;
 const STEP: u64 = 2_000;
+/// The 250th epoch of `rising`, the first of the two with the tag.
+const MIDDLE: u64 = E0 + 249 * STEP;
 
 /// An item of a walk: the number of its epoch and its id.
 type Arrived = (u64, String);
@@ -169,19 +171,35 @@ async fn quiet_kind_never_stops() {
     }
 }
 
-// Property: a tag, which only the body holds, gives its 200 rows once, in order, with no `422`, each request moving
-// `next` over the rows whose body it read. A request with no time decides nothing: `422`, and never a page that reads
-// as the end. Source of truth: a direct query over `events` and `by_arrival`, and docs/spec/api.md#arrival ("A page can
-// be short").
+/// A walk by a tag reads the body of all 50,000 rows, too long for one test: `body_filter_moves` walks up to the end of
+/// the middle epoch, `body_filter_moves_from_middle` from there. Gives the filter and its 200 rows, 100 for each.
+async fn tagged(db: &TempDb) -> (Filter, Vec<Arrived>) {
+    let expected = stored(db, "tags = [['t', 'x']]").await;
+    assert_eq!(expected.len(), 200);
+    assert!(expected[99].0 == MIDDLE && expected[100].0 > MIDDLE);
+    (by_arrival(r##""#t": ["x"]"##, 500), expected)
+}
+
+// Property: a tag, which only the body holds, gives its rows once, in order, with no `422`, each request moving `next`
+// over the rows whose body it read. An open number above the middle epoch ends this walk there, at the cursor from which
+// the next test goes on. A request with no time decides nothing: `422`, and never a page that reads as the end. Source
+// of truth: a direct query over `events` and `by_arrival`, and docs/spec/api.md#arrival ("A page can be short").
 #[tokio::test]
 async fn body_filter_moves() {
     let db = rising().await;
     let q = query(&db).await;
-    let expected = stored(&db, "tags = [['t', 'x']]").await;
-    assert_eq!(expected.len(), 200);
-    let f = by_arrival(r##""#t": ["x"]"##, 500);
+    let (f, expected) = tagged(&db).await;
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({}, 'import:1')",
+            MIDDLE + 1
+        ))
+        .await
+        .unwrap();
     let got = walk(&db, &q, &f, None, 20_000).await;
-    assert_eq!(got.items, expected);
+    assert_eq!(got.items, expected[..100]);
+    let end = moved(&db, &got.next, MIDDLE, &"ff".repeat(32)).await;
+    assert_eq!(got.next, end);
 
     let late = Budget {
         max_time: Duration::ZERO,
@@ -192,6 +210,18 @@ async fn body_filter_moves() {
         let (_, fix) = too_broad(&q.events(&f, after, late).await.unwrap_err());
         assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
     }
+}
+
+// Property and source of truth: those of `body_filter_moves`, from its last cursor to the end of the data.
+#[tokio::test]
+async fn body_filter_moves_from_middle() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let (f, expected) = tagged(&db).await;
+    let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
+    let got = walk(&db, &q, &f, Some(middle), 20_000).await;
+    assert_eq!(got.items, expected[100..]);
 }
 
 // Property: the end of the data is the empty page that gives the cursor sent; the same cursor gives the rows of the next

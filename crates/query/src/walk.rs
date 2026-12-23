@@ -1107,7 +1107,7 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// The refusal of a request that would take `rows`; `None`: the engine refused to estimate them.
+    /// The refusal of a read that takes `rows`; `None`: the engine refused to estimate them.
     fn over(&self, rows: Option<u64>, fix: Vec<String>) -> ReadError {
         let cause = match rows {
             None => TooBroad::RowLimit(None),
