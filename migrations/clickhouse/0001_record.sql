@@ -1,6 +1,7 @@
 -- online
 -- The whole ClickHouse schema (docs/spec/data.md#fold): the record tables and the locators, the relay map, the
--- census record, the statistics tables, the SQL users with their grants, the limits of reader, and the views of bb.
+-- census record, the statistics tables, the SQL users with their grants, the limits of the two readers, and the
+-- views of bb.
 -- Until the tag 0.1.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
 -- file, and no ALTER TABLE, DROP or RENAME. migrate refuses a database that an earlier content of this file made, and
 -- it is built again.
@@ -9,8 +10,8 @@
 -- source query of the dictionary reads the table of its own database. The views go to bb, which in a test database D
 -- is D itself with the prefix bb_ (D.bb_event), so that the drop of D removes them and their grants.
 -- {password:String} is the password of the engine URL; the user step of migrate then sets the one of each secret
--- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host: migrate writes it into the text,
--- because the engine takes no query parameter in a SETTINGS clause.
+-- file ch_<user>. {reads_threads:UInt64} is half the cores of the ClickHouse host, {public_threads:UInt64} half of
+-- that: migrate writes both into the text, because the engine takes no query parameter in a SETTINGS clause.
 -- Each statement is safe to run again: ClickHouse has no transaction, so a migrate that stopped half way runs the
 -- whole file again on its next start. The users, the settings profiles, the resource and the workloads belong to the
 -- whole server, and every test database runs this file on the shared engines: each of their statements gives its
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                 'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
+  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
   missing_known UInt64 DEFAULT 0 CODEC(LZ4)         -- req: known ids of the walked stretches that the walk did not return (v0.3)
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (relay, method, id)
@@ -104,6 +106,23 @@ CREATE TABLE IF NOT EXISTS retention (
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
          fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
+-- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it; empty until
+-- the audit. The partitions and the head of the key are those of sightings: the two are read together
+CREATE TABLE IF NOT EXISTS transitions (
+  created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
+  relay      UInt32                        COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
+  at         DateTime64(3)                 COMMENT 'End of the session that found the change.' CODEC(ZSTD(3)),
+  state      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.' CODEC(ZSTD(3)),
+  session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (created_at, id, relay, at)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+         min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
+         enable_max_bytes_limit_for_min_age_to_force_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS relays (
   id           UInt32 CODEC(LZ4),
@@ -372,6 +391,66 @@ PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+-- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
+-- rule_version wins, so the facts of newer rules replace those of older ones
+CREATE TABLE IF NOT EXISTS docs (
+  sha256       FixedString(32)  COMMENT 'SHA-256 of the raw body.' CODEC(LZ4),
+  body         String           COMMENT 'The document as the relay sent it.' CODEC(ZSTD(9)),
+  first_at     DateTime64(3)    COMMENT 'When the census first read this content.' CODEC(LZ4),
+  facts        String DEFAULT '' COMMENT 'The fields that the census extracted, as a JSON object.' CODEC(ZSTD(3)),
+  rule_version UInt8 DEFAULT 0  COMMENT 'Version of the conformance rules that made facts.' CODEC(LZ4)
+) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
+SETTINGS storage_policy = 'record';
+
+-- Leaf certificates, once per fingerprint: checks.cert and relay_latest.cert name a row
+CREATE TABLE IF NOT EXISTS certs (
+  fingerprint FixedString(32)        COMMENT 'SHA-256 of the certificate (DER).' CODEC(LZ4),
+  der         String                 COMMENT 'The certificate, DER.' CODEC(ZSTD(9)),
+  subject_cn  String                 COMMENT 'Common name of the subject; empty when it has none.' CODEC(LZ4),
+  san         Array(String)          COMMENT 'Subject alternative names.' CODEC(LZ4),
+  issuer_org  LowCardinality(String) COMMENT 'Organization of the issuer; empty when it has none.' CODEC(LZ4),
+  issuer_cn   String                 COMMENT 'Common name of the issuer; empty when it has none.' CODEC(LZ4),
+  not_before  DateTime               COMMENT 'Start of the validity.' CODEC(LZ4),
+  not_after   DateTime               COMMENT 'End of the validity.' CODEC(LZ4),
+  key_type    LowCardinality(String) COMMENT 'Type of the public key.' CODEC(LZ4)
+) ENGINE = ReplacingMergeTree ORDER BY fingerprint
+SETTINGS storage_policy = 'record';
+
+-- What one edition of the address database says of an address: checks.ip and checks.ip_edition name a row
+CREATE TABLE IF NOT EXISTS ip_info (
+  ip          IPv6                   COMMENT 'The address; an IPv4 address is mapped.' CODEC(LZ4),
+  edition     LowCardinality(String) COMMENT 'Edition of the address database.' CODEC(LZ4),
+  asn         Nullable(UInt32)       COMMENT 'Autonomous system number.' CODEC(LZ4),
+  as_org      LowCardinality(String) COMMENT 'Organization of the autonomous system.' CODEC(LZ4),
+  prefix      String                 COMMENT 'The announced prefix that holds the address.' CODEC(LZ4),
+  country     FixedString(2)         COMMENT 'ISO 3166-1 alpha-2 country code.' CODEC(LZ4),
+  lat         Nullable(Float32)      COMMENT 'Latitude of the location, degrees.' CODEC(LZ4),
+  lon         Nullable(Float32)      COMMENT 'Longitude of the location, degrees.' CODEC(LZ4),
+  accuracy_km Nullable(UInt16)       COMMENT 'Accuracy radius of the location, km.' CODEC(LZ4),
+  cdn         LowCardinality(String) COMMENT 'Provider when the address is in config/cdn-ranges.txt; empty otherwise.' CODEC(LZ4)
+) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
+SETTINGS storage_policy = 'record';
+
+-- One row per run of an alias test (docs/spec/census.md#alias-row); the registry keeps only the latest verdict
+CREATE TABLE IF NOT EXISTS alias_tests (
+  relay          UInt32                 COMMENT 'The tested address: relay id, or 0 for a candidate.' CODEC(LZ4),
+  url            String                 COMMENT 'The tested address.' CODEC(LZ4),
+  reference      UInt32                 COMMENT 'The relay it is compared with.' CODEC(LZ4),
+  at             DateTime64(3)          COMMENT 'Time of the test.' CODEC(LZ4),
+  method         LowCardinality(String) COMMENT 'Method of the test: live-v1.' CODEC(LZ4),
+  step           Enum8('none' = 0, 'random-path' = 1, 'document' = 2, 'content' = 3) COMMENT 'The step that gave the verdict; none: a result with no connection.' CODEC(LZ4),
+  catch_all      Nullable(UInt8)        COMMENT '1: the endpoint answers on a path that cannot exist; NULL: no step 1, or no result of it.' CODEC(LZ4),
+  doc_norm_relay Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the tested address.' CODEC(LZ4),
+  doc_norm_ref   Nullable(FixedString(32)) COMMENT 'doc_norm of the NIP-11 document of the reference.' CODEC(LZ4),
+  n_relay        UInt16                 COMMENT 'Events that the tested address returned.' CODEC(LZ4),
+  n_ref          UInt16                 COMMENT 'Events that the reference returned.' CODEC(LZ4),
+  overlap        Float32                COMMENT 'Jaccard overlap of the two sets of ids.' CODEC(LZ4),
+  access_relay   LowCardinality(String) COMMENT 'Access answer of the tested address: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
+  access_ref     LowCardinality(String) COMMENT 'Access answer of the reference: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
+  verdict        Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) COMMENT 'The verdict of this run.' CODEC(LZ4)
+) ENGINE = MergeTree ORDER BY (reference, at)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- Latest check per relay (or host) and type, with the health word of the relay
 CREATE TABLE IF NOT EXISTS relay_latest (
   host   UInt32,
@@ -388,6 +467,29 @@ CREATE TABLE IF NOT EXISTS relay_latest (
   health Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
+SETTINGS storage_policy = 'derived';
+
+-- Health of a relay per ended UTC day; written by maintain from checks and rounds
+CREATE TABLE IF NOT EXISTS relay_health_day (
+  relay       UInt32           COMMENT 'The address, as checks.relay.',
+  day         Date             COMMENT 'The UTC day.',
+  rounds      UInt16           COMMENT 'Rounds of the day that judged the relay: the sum of the five outcomes.',
+  answered    UInt16           COMMENT 'Answered rounds of both writers.',
+  limited     UInt16           COMMENT 'Rounds in which new connections failed while a socket delivered.',
+  failed      UInt16           COMMENT 'Failed rounds.',
+  refused     UInt16           COMMENT 'Refused rounds.',
+  unknown     UInt16           COMMENT 'Rounds with status ok whose check of the relay is unknown.',
+  open_ok     UInt16           COMMENT 'Open checks of the census with status ok.',
+  read_ok     UInt16           COMMENT 'Read checks of the census with status ok.',
+  write_ok    UInt16           COMMENT 'Write checks of the census with status ok.',
+  open_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok open checks, ms; NULL with none.',
+  read_p50_ms Nullable(UInt32) COMMENT 'Median time of the ok read checks, ms; NULL with none.',
+  state       Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4) COMMENT 'State at the end of the day.',
+  health      Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4) COMMENT 'Health at the end of the day.',
+  doc         Nullable(FixedString(32)) COMMENT 'NIP-11 document at the end of the day: SHA-256 of the raw body, a row of docs.',
+  doc_norm    Nullable(FixedString(32)) COMMENT 'Hash of the same document without its volatile fields.'
+) ENGINE = ReplacingMergeTree
+ORDER BY (relay, day)
 SETTINGS storage_policy = 'derived';
 
 -- The statistics tables (docs/spec/statistics.md#v03). maintain is their only writer. A step fills <table>_next, made
@@ -655,6 +757,49 @@ CREATE TABLE IF NOT EXISTS replication_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The arrival delay, the lag between relays, and what the relays removed: one step of the day job each. A key with ins,
+-- so a run again writes the same row.
+
+-- First live arrivals by the delay after created_at, once per event (docs/spec/statistics.md#delay-first)
+CREATE TABLE IF NOT EXISTS delay_first (
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  kind  UInt16 COMMENT 'Event kind.',
+  b     Int8   COMMENT 'Bucket of the delay: -1 before created_at; 0 the same second; i: 2^(i-1) <= delay < 2^i s.',
+  late  Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of a late arrival.',
+  ins   UInt16 COMMENT 'Insert day.',
+  n     UInt64 COMMENT 'Events of the bucket.'
+) ENGINE = ReplacingMergeTree ORDER BY (month, kind, b, late, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- How long after its first live arrival anywhere an event arrived live on a relay (docs/spec/statistics.md#relay-lag)
+CREATE TABLE IF NOT EXISTS relay_lag (
+  relay UInt32 COMMENT 'The canonical relay.',
+  month UInt32 COMMENT 'Month of created_at, YYYYMM.',
+  b     Int8   COMMENT 'Bucket of the lag: 0 under 1 ms; i: 2^(i-1) <= lag < 2^i ms.',
+  ins   UInt16 COMMENT 'Insert day.',
+  n     UInt64 COMMENT 'Events of the bucket.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, b, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- Ids gone from a relay and back on it, by removal cause (docs/spec/statistics.md#relay-removal-month)
+CREATE TABLE IF NOT EXISTS relay_removal_month (
+  relay       UInt32 COMMENT 'The canonical relay.',
+  month       UInt32 COMMENT 'Month of the audit day, YYYYMM.',
+  w_month     UInt32 COMMENT 'Month of the created_at window that the rows fall in, YYYYMM.',
+  ins         UInt16 COMMENT 'The day of the audit.',
+  retention   UInt64 COMMENT 'Ids gone by the retention of the relay.',
+  superseded  UInt64 COMMENT 'Ids gone because a newer version of the event replaced them.',
+  deleted     UInt64 COMMENT 'Ids gone after a deletion request.',
+  expired     UInt64 COMMENT 'Ids gone after their expiration.',
+  unexplained UInt64 COMMENT 'Ids gone with none of these causes.',
+  back        UInt64 COMMENT 'Ids that came back.',
+  audited     UInt64 COMMENT 'Ids that one audit pass of this day compared in this window.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, w_month, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
 -- The tables of the questions q-108 to q-145 (docs/spec/statistics.md#question-map). Every month is a Date, the first day
 -- of the month (docs/spec/data.md#conventions). collect and census insert into none of them (the REVOKE and the GRANT
 -- lines below).
@@ -850,13 +995,19 @@ GRANT INSERT ON relay_latest TO census;
 GRANT INSERT ON relays TO census;
 GRANT INSERT ON hosts TO census;
 GRANT INSERT ON relay_state_log TO census;
+GRANT INSERT ON docs TO census;
+GRANT INSERT ON certs TO census;
+GRANT INSERT ON ip_info TO census;
+GRANT INSERT ON alias_tests TO census;
 
--- The read-only SQL surface: the database bb, the CPU workloads, the user reader with its two settings profiles,
--- and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
+-- The read-only SQL surface: the database bb, the CPU workloads, the users reader and reader_public with their
+-- settings profiles, and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).
 
 CREATE DATABASE IF NOT EXISTS bb;
 
--- The CPU share of every read: reads take at most half the cores; inside the reads the operator comes first.
+-- The CPU share of every read: reads take at most half the cores, and the anonymous ones at most half of those. While
+-- both wait for a slot, the operator takes two turns and the anonymous reads one. Never a lower priority for them: a
+-- priority is strict, and one long scan of the operator would end each anonymous read by its time.
 -- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
 -- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
 -- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
@@ -864,6 +1015,7 @@ CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
 CREATE OR REPLACE WORKLOAD reads_operator IN reads SETTINGS priority = 0;
+CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {public_threads:UInt64};
 
 -- readonly = 2 lets a query set every setting that has no constraint: each setting that would pass a limit is CONST
 -- (docs/spec/api.md#sql-limits). A profile is created empty when it is missing and then set whole, so a server with
@@ -911,6 +1063,44 @@ ALTER USER reader SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes';
 GRANT SELECT ON bigbrotr.* TO reader;
 GRANT SELECT ON bb.* TO reader;
 GRANT dictGet ON bigbrotr.canon TO reader;
+
+-- The anonymous reader: serve reads as it for every request with no token, and sends no setting. The whole budget is
+-- here, so the engine refuses a read over it whatever serve estimated. readonly = 1 refuses every setting of a query,
+-- also one with no CONST.
+CREATE SETTINGS PROFILE IF NOT EXISTS bb_public;
+ALTER SETTINGS PROFILE bb_public SETTINGS
+    readonly = 1,                              -- SELECT only; no query may change a setting
+    max_rows_to_read = 20000000 CONST,         -- the anonymous budget (start values)
+    max_execution_time = 5 CONST,
+    max_memory_usage = 1000000000 CONST,
+    max_threads = 2 CONST,
+    max_concurrent_queries_for_user = 8,       -- the anonymous slots (start value)
+    max_result_bytes = 100000000 CONST,
+    read_overflow_mode = 'throw' CONST,        -- the 11 modes of bb_reader_modes
+    read_overflow_mode_leaf = 'throw' CONST,
+    timeout_overflow_mode = 'throw' CONST,
+    timeout_overflow_mode_leaf = 'throw' CONST,
+    result_overflow_mode = 'throw' CONST,
+    sort_overflow_mode = 'throw' CONST,
+    group_by_overflow_mode = 'throw' CONST,
+    distinct_overflow_mode = 'throw' CONST,
+    set_overflow_mode = 'throw' CONST,
+    join_overflow_mode = 'throw' CONST,
+    transfer_overflow_mode = 'throw' CONST,
+    use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
+    use_skip_indexes_if_final = 1 CONST,
+    use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
+    http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
+    cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
+    memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
+    workload = 'reads_public' CONST;
+CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
+ALTER USER reader_public SETTINGS PROFILE 'bb_public';
+
+-- The core reads the raw tables and the views for an anonymous request too.
+GRANT SELECT ON bigbrotr.* TO reader_public;
+GRANT SELECT ON bb.* TO reader_public;
+GRANT dictGet ON bigbrotr.canon TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month
 -- (docs/spec/data.md#exact-counts). A filter on a hex column reads every row the view covers: give a kind and a
@@ -1017,6 +1207,7 @@ CREATE OR REPLACE VIEW bb.session (
   status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                       'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                       'no_credit' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
+  compared      Nullable(UInt64)                COMMENT 'neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none.',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
 SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,
@@ -1025,7 +1216,7 @@ SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.meth
        if(s.method = 'neg', s.remote_ids, NULL) AS remote_ids, s.bytes AS bytes, s.messages AS messages,
        s.pages AS pages,
        CAST(s.rejected, 'Map(String, UInt32)') AS rejected, arrayMap(x -> lower(hex(x)), s.unserved) AS unserved,
-       s.tls AS tls, s.status AS status, s.missing_known AS missing_known
+       s.tls AS tls, s.status AS status, nullIf(s.compared, 0) AS compared, s.missing_known AS missing_known
 FROM bigbrotr.sessions AS s FINAL
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = s.relay
 SETTINGS do_not_merge_across_partitions_select_final = 1, join_use_nulls = 0
@@ -1081,6 +1272,42 @@ LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay
 GROUP BY r.url, l.type
 SETTINGS join_use_nulls = 0
 COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
+
+CREATE OR REPLACE VIEW bb.relay_health_day (
+  relay       String           COMMENT 'The canonical relay (relay map).',
+  day         Date             COMMENT 'The UTC day.',
+  rounds      UInt16           COMMENT 'Rounds of the day that judged the relay: the sum of the five outcomes.',
+  answered    UInt16           COMMENT 'Rounds that the relay answered: it was online on the day when above 0.',
+  limited     UInt16           COMMENT 'Rounds in which new connections failed while an open socket delivered.',
+  failed      UInt16           COMMENT 'Rounds that failed.',
+  refused     UInt16           COMMENT 'Rounds that the relay refused.',
+  unknown     UInt16           COMMENT 'Rounds that say nothing of the relay: the check could not run.',
+  open_ok     UInt16           COMMENT 'Open checks that passed.',
+  read_ok     UInt16           COMMENT 'Read checks that passed.',
+  write_ok    UInt16           COMMENT 'Write checks that passed.',
+  open_p50_ms Nullable(UInt32) COMMENT 'Median time of the open checks that passed, milliseconds; NULL with none.',
+  read_p50_ms Nullable(UInt32) COMMENT 'Median time of the read checks that passed, milliseconds; NULL with none.',
+  state       Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4)) COMMENT 'State at the end of the day; NULL when it had none.',
+  health      Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4)) COMMENT 'Health at the end of the day; NULL when it had none.',
+  doc         Nullable(String) COMMENT 'The NIP-11 document at the end of the day: SHA-256 of its raw body, lower-case hex (bigbrotr.docs); NULL with none.',
+  doc_norm    Nullable(String) COMMENT 'Hash of the same document without the fields that change at each read, lower-case hex; NULL with none.'
+) AS
+SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered, h.limited AS limited,
+       h.failed AS failed, h.refused AS refused, h.unknown AS unknown, h.open_ok AS open_ok, h.read_ok AS read_ok,
+       h.write_ok AS write_ok, h.open_p50_ms AS open_p50_ms, h.read_p50_ms AS read_p50_ms,
+       CAST(nullIf(toString(h.state), '')
+            AS Nullable(Enum8('active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4))) AS state,
+       CAST(nullIf(toString(h.health), '')
+            AS Nullable(Enum8('up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4))) AS health,
+       lower(hex(h.doc)) AS doc, lower(hex(h.doc_norm)) AS doc_norm
+-- a relay and its aliases can each have a row of one day, and medians do not add: the row of the canonical address
+-- stands for the day, else the one of the alias with the most rounds
+FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
+      FROM bigbrotr.relay_health_day FINAL
+      ORDER BY relay != canonical, rounds DESC, relay
+      LIMIT 1 BY canonical, day) AS h
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.canonical
+COMMENT 'One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
 
 CREATE OR REPLACE VIEW bb.derived_state (
   table_name    String           COMMENT 'The derived table.',
@@ -1561,6 +1788,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What did the latest check of each type say of a relay?',
    'ms: a few rows per relay',
    'SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay = ''wss://relay.damus.io'' ORDER BY type'),
+  ('bb.relay_health_day', 'scan', NULL,
+   'How often did a relay answer on each day, how fast, and with which NIP-11 document?',
+   'under 1 s: one row per relay and ended day',
+   'SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE relay = ''wss://relay.damus.io'' AND day >= today() - 30 ORDER BY day'),
   ('bb.spot_check', 'scan', NULL,
    'Which ids did the spot checks ask again, and what did each relay do?',
    'ms: the spot checks of the months that a filter on asked_at leaves',

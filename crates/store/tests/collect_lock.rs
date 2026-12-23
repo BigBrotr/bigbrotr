@@ -767,15 +767,16 @@ async fn batch_epochs(db: &TempDb) -> (i64, Option<i64>) {
 }
 
 // Property: the mark is true only between the normal end of a chain of collect and the first take of the next
-// writer: false before the first epoch of a new writer (also after a clean stop), true once its input closed and its
-// last epoch is in `batch` (and false while that epoch waits for its `batch` row after the input closed), false again
-// when the next `collect_lock()` returns; `Store::collect_clean` reads the same.
+// writer, and on a new database before the first take ever: false before the first epoch of a new writer (also after
+// a clean stop), true once its input closed and its last epoch is in `batch` (and false while that epoch waits for its
+// `batch` row after the input closed), false again when the next `collect_lock()` returns; `Store::collect_clean`
+// reads the same.
 // The writer runs one chain: a second `chain::run` of it does not compile (the doc test of `chain::run`). Source of
 // truth: the row read with SQL, the `batch` rows against the acknowledgements, docs/spec/statistics.md#clean-stop.
 #[tokio::test]
 async fn clean_mark_follows_the_writer() {
     let db = TempDb::new().await;
-    assert!(!clean(&db).await, "migrate writes false");
+    assert!(clean(&db).await, "collect never ran");
     for round in 1..=2_i64 {
         let lock = db.store().collect_lock().await.unwrap();
         assert!(!clean(&db).await, "round {round}: a new writer");
