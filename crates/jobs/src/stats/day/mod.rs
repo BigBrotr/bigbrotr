@@ -1,6 +1,6 @@
 //! The job per insert day (docs/spec/statistics.md#day-job): for each closed insert day that a statistics table lacks,
 //! the oldest first, it fills the working tables once and runs the step of each table, each followed by its
-//! checkpoint.
+//! checkpoint, and at its end writes the headline values of the day.
 
 pub(super) mod pass;
 pub(super) mod step;
@@ -13,6 +13,7 @@ use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::derived::{self, State};
 
 use crate::Error;
+use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::run::{Job, Limits, Session, pg_failed};
 use step::{Place, STEPS, Step};
@@ -82,14 +83,16 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// Whether a table lacks a closed insert day at `now` that `run` can bring it. As a run does, it queues the rebuild of a
+/// Whether a table lacks a closed insert day at `now` that `run` can bring it, or a day lacks its rows in
+/// `headline_log` because its job stopped before them. As a run does, it queues the rebuild of a
 /// failed `sum` table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     let Some(last) = last_closed(job.store, &session, now).await? else {
         return Ok(false);
     };
-    Ok(Tables::read(&session).await?.next_day(last).is_some())
+    Ok(Tables::read(&session).await?.next_day(last).is_some()
+        || Mark::read(&session).await?.open)
 }
 
 /// Brings each statistics table to the last closed insert day at `now`, within `limits`. `None`:
@@ -129,7 +132,24 @@ async fn days(
     let Some(last) = report.closed else {
         return Ok(report);
     };
-    while let Some(day) = tables.next_day(last) {
+    let mut log = Mark::read(session).await?;
+    loop {
+        let next = tables.next_day(last);
+        // The last step of the job of a day, before any table starts the next one: also after a run that stopped here.
+        if log.open && next.is_none_or(|next| next > log.day) {
+            let day = log.day;
+            if let Err(error) = log.end(job, session).await {
+                report.failed.push(Failure {
+                    table: headline::TABLE,
+                    day,
+                    error,
+                });
+            }
+        }
+        let Some(day) = next else {
+            return Ok(report);
+        };
+        log.begin(session, day).await?;
         let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
         let mut done = Done {
             day,
@@ -172,7 +192,6 @@ async fn days(
         }
         report.days.push(done);
     }
-    Ok(report)
 }
 
 /// Where a table stands in this run.

@@ -2,7 +2,6 @@
 //! job of a day writes its rows once, when its last table is done and before a table starts the next day; no rebuild
 //! corrects them.
 
-use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use serde::{Deserialize, Serialize};
@@ -98,13 +97,10 @@ impl Mark {
 
 /// One `INSERT` with the rows of `day`, for each name whose tables all stand at it.
 async fn write(job: Job<'_>, session: &Session, day: Day) -> Result<(), Error> {
-    let covered = {
-        let mut all = true;
-        for table in COVERAGE {
-            all &= stands(job, session, table, day).await?;
-        }
-        all
-    };
+    let mut covered = true;
+    for table in COVERAGE {
+        covered &= stands(job, session, table, day).await?;
+    }
     let mut names: Vec<&str> = Vec::new();
     for &(table, coverage, of) in HEADLINES {
         if (covered || !coverage) && stands(job, session, table, day).await? {
@@ -120,9 +116,7 @@ async fn write(job: Job<'_>, session: &Session, day: Day) -> Result<(), Error> {
         ("names", names.into()),
         ("kept_from", kept_from(job).await?.into()),
     ];
-    let sql = Target::of(job.store.clickhouse())
-        .await?
-        .statement(sql::load(FILE)?);
+    let sql = job.store.job_views(sql::load(FILE)?)?;
     run::statement(job, session, &sql, &params, FILE).await
 }
 
@@ -144,15 +138,17 @@ async fn stands(job: Job<'_>, session: &Session, table: &str, day: Day) -> Resul
     }
 }
 
-/// The first day, as a day number, of the oldest month that no prune action removed whole: the totals of authors cover
-/// the months from it on. 0: nothing was removed.
-async fn kept_from(job: Job<'_>) -> Result<u64, Error> {
+/// The first day, as a day number, of the oldest month that the totals of authors cover; 0: all time.
+async fn kept_from(job: Job<'_>) -> Result<u16, Error> {
+    const FILE: &str = "headline_kept_from";
     let removed = removed(job, FROM_EVENTS).await?;
-    // The month 1 is the time from 2040, which has no month after it.
-    let newest = removed.iter().map(|r| r.0).filter(|&m| m != 1).max();
-    newest.map_or(Ok(0), |month| {
-        Ok((monthly::seconds(month)?.end() + 1) / 86_400)
-    })
+    // The months are in order, and that from 2040, the number 1, is none that a prune removes before another.
+    let Some(&(oldest, _)) = removed.iter().find(|&&(month, _)| month != 1) else {
+        return Ok(0);
+    };
+    let params = [("removed", (*monthly::seconds(oldest)?.end()).into())];
+    let from: Vec<u16> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+    Ok(from.first().copied().unwrap_or(0))
 }
 
 #[cfg(test)]

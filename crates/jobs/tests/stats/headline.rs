@@ -1,0 +1,290 @@
+//! `headline_log`: the last step of the job of an insert day (docs/spec/statistics.md#headline-log). D is a Wednesday,
+//! 2026-12-09, and D + 1 the Thursday after it: the last ended weeks start on 2026-11-30 and 2026-11-23.
+
+use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_store::ops::prune::{self, Action, History, Month};
+
+use crate::author_cohort::session;
+use crate::coverage::{Walk, config, walks};
+use crate::rebuild::{months, rig};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+
+/// The first seconds of 2026-10, 2026-11 and 2026-12.
+const OCTOBER: u64 = 20_727 * DAY;
+const NOVEMBER: u64 = 20_758 * DAY;
+const DECEMBER: u64 = 20_788 * DAY;
+
+const LOG: &str = "SELECT insert_day, name, ifNull(toString(start), 'all'), round(value, 4), \
+                   ifNull(toString(relays_covered), '-'), ifNull(toString(relays_collected), '-'), \
+                   ifNull(toString(low_coverage), '-') FROM bb_headline_log ORDER BY insert_day, name, start DESC";
+/// Every row as it is stored, with the time of its write.
+const STORED: &str = "SELECT * FROM headline_log ORDER BY ALL";
+
+/// An event of the author `author` seen on `relays` on the insert day `ins`.
+fn ev(n: u64, kind: u16, author: u8, at: u64, relays: &[u32], ins: i32) -> Ev {
+    let mut ev = Ev::new(kind, &hex32(author, 1), at, &hex32(0x10, n), ins);
+    let seen = ev.seen[0];
+    ev.seen = relays
+        .iter()
+        .map(|&relay| crate::rig::Seen { relay, ..seen })
+        .collect();
+    ev
+}
+
+/// The record of two insert days. Relay 1 covered October and November, relay 2 November alone.
+async fn two_days(rig: &Rig) {
+    rig.write(&[
+        ev(1, 1, 1, OCTOBER, &[1], D),
+        ev(2, 1, 2, OCTOBER + DAY, &[1, 2], D),
+        ev(3, 1, 1, NOVEMBER, &[1, 2], D),
+        ev(4, 1, 3, NOVEMBER + DAY, &[1], D),
+        ev(5, 7, 3, NOVEMBER + 2 * DAY, &[2], D),
+        // A key of gift wraps alone is no author.
+        ev(6, 1059, 9, NOVEMBER + 3 * DAY, &[2], D),
+        ev(7, 1, 2, NOVEMBER + 23 * DAY, &[1], D),
+        ev(8, 1, 1, DECEMBER, &[1], D),
+        ev(9, 1, 4, DECEMBER + DAY, &[1], D),
+        ev(10, 1, 1, T, &[1], D),
+        ev(11, 1, 2, T + DAY - 1, &[1], D),
+        ev(12, 1, 1, T + DAY, &[1], D + 1),
+        // A late note of November.
+        ev(13, 1, 5, NOVEMBER + 5 * DAY, &[1], D + 1),
+    ])
+    .await;
+    config(rig, T - 100 * DAY, 0, r#"{"default":"full"}"#).await;
+    let both = [
+        Walk::ok(1, (OCTOBER, DECEMBER)),
+        Walk::ok(2, (NOVEMBER, DECEMBER)),
+    ];
+    walks(rig, 1, &both).await;
+}
+
+/// The rows of `day` that a run at it writes before the first run of the monthly tables, counted by hand.
+fn first_cut(day: &str) -> Vec<String> {
+    let rows = [
+        "authors_day 2026-12-09 2 0 2 true",
+        "authors_month 2026-11-01 3 2 2 false",
+        "authors_month 2026-10-01 2 1 2 true",
+        "authors_week 2026-11-30 2 2 2 false",
+        "authors_week 2026-11-23 1 2 2 false",
+        "content_bytes_total all 11 - - -",
+        "events_day 2026-12-09 2 0 2 true",
+        "events_month 2026-11-01 5 2 2 false",
+        "events_month 2026-10-01 2 1 2 true",
+        "events_on_relays_total all 13 - - -",
+        "events_total all 11 - - -",
+        "one_relay_share 2026-11-01 0.6667 2 2 false",
+        "one_relay_share 2026-10-01 0.5 1 2 true",
+        "relays_p50 2026-11-01 1 2 2 false",
+        "relays_p50 2026-10-01 1 1 2 true",
+    ];
+    rows.map(|row| format!("{day} {row}")).to_vec()
+}
+
+/// The rows of D + 1: those of the monthly tables are of their runs after D.
+const SECOND_CUT: [&str; 28] = [
+    "authors_day 2026-12-10 1 0 2 true",
+    "authors_day 2026-12-09 2 0 2 true",
+    "authors_month 2026-11-01 4 2 2 false",
+    "authors_month 2026-10-01 2 1 2 true",
+    "authors_new_month 2026-11-01 1 2 2 false",
+    "authors_new_month 2026-10-01 2 1 2 true",
+    "authors_note_month 2026-11-01 3 2 2 false",
+    "authors_note_month 2026-10-01 2 1 2 true",
+    "authors_one_event all 1 - - -",
+    "authors_total all 4 - - -",
+    "authors_week 2026-11-30 2 2 2 false",
+    "authors_week 2026-11-23 1 2 2 false",
+    "content_bytes_total all 13 - - -",
+    "events_day 2026-12-10 1 0 2 true",
+    "events_day 2026-12-09 2 0 2 true",
+    "events_month 2026-11-01 6 2 2 false",
+    "events_month 2026-10-01 2 1 2 true",
+    "events_on_relays_total all 15 - - -",
+    "events_total all 13 - - -",
+    "gift_wrap_keys all 1 - - -",
+    "one_relay_share 2026-11-01 0.75 2 2 false",
+    "one_relay_share 2026-10-01 0.5 1 2 true",
+    "relays_90 2026-11-01 2 2 2 false",
+    "relays_90 2026-10-01 1 1 2 true",
+    "relays_half 2026-11-01 1 2 2 false",
+    "relays_half 2026-10-01 1 1 2 true",
+    "relays_month 2026-11-01 2 2 2 false",
+    "relays_month 2026-10-01 2 1 2 true",
+];
+
+fn second_cut() -> Vec<String> {
+    let mut rows = SECOND_CUT.map(|row| format!("2026-12-10 {row}")).to_vec();
+    rows.extend([
+        "2026-12-10 relays_p50 2026-11-01 1 2 2 false".to_owned(),
+        "2026-12-10 relays_p50 2026-10-01 1 1 2 true".to_owned(),
+    ]);
+    rows
+}
+
+/// The rows of `day` in the log.
+async fn log_of(rig: &Rig, day: &str) -> Vec<String> {
+    let mut rows = rig.read(LOG).await;
+    rows.retain(|row| row.starts_with(day));
+    rows
+}
+
+/// One run of the job at 00:15 UTC after `day`, which had something to do.
+async fn job(rig: &Rig, day: i32) -> Report {
+    assert!(day::due(rig.job(), after(day)).await.unwrap());
+    day::run(rig.job(), after(day), ONE).await.unwrap().unwrap()
+}
+
+/// A run at `day` finds nothing to do and changes no row of the log.
+async fn quiet(rig: &Rig, day: i32) {
+    let stored = rig.read(STORED).await;
+    assert!(!day::due(rig.job(), after(day)).await.unwrap());
+    day::run(rig.job(), after(day), ONE).await.unwrap().unwrap();
+    assert_eq!(rig.read(STORED).await, stored);
+}
+
+// Property: after the job of a day each headline has a row for its last ended period and the one before, with the value
+// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names of
+// a table of the month end before its first run; two rows of a period are its revision by a late event. Source of truth:
+// the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
+#[tokio::test]
+async fn rows_of_a_closed_day() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    rig.run(D).await;
+    assert_eq!(rig.read(LOG).await, first_cut("2026-12-09"));
+    months(&rig).await;
+    rig.run(D + 1).await;
+    assert_eq!(log_of(&rig, "2026-12-09").await, first_cut("2026-12-09"));
+    assert_eq!(log_of(&rig, "2026-12-10").await, second_cut());
+}
+
+// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and a
+// run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
+// while no table is past the day, and none after it. Two late days in one run have each the values of their own cut.
+// Source of truth: the rows as stored, with their time, and the two cuts counted by hand.
+#[tokio::test]
+async fn written_once() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    let other = session(&rig).await;
+    assert!(other.try_lock("day_pass").await.unwrap());
+    assert!(day::run(rig.job(), after(D), ONE).await.unwrap().is_none());
+    other.unlock("day_pass").await.unwrap();
+
+    rig.ch("ALTER TABLE headline_log ADD CONSTRAINT held CHECK value < 0")
+        .await;
+    let report = job(&rig, D).await;
+    let failed: Vec<_> = report.failed.iter().map(|f| (f.table, f.day)).collect();
+    assert_eq!(failed, [("headline_log", D)]);
+    assert!(rig.read(LOG).await.is_empty());
+    rig.ch("ALTER TABLE headline_log DROP CONSTRAINT held").await;
+    // The next run comes with the next day closed: the rows of D are written before a table starts D + 1.
+    let report = job(&rig, D + 1).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(log_of(&rig, "2026-12-09").await, first_cut("2026-12-09"));
+    let mut before_the_months = second_cut();
+    before_the_months.retain(|row| {
+        let name = row.split(' ').nth(1).unwrap();
+        first_cut("").iter().any(|r| r.contains(&format!(" {name} ")))
+    });
+    assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months);
+    quiet(&rig, D + 1).await;
+
+    // A stop between the insert and the mark.
+    rig.pg("UPDATE job SET checkpoint = jsonb_set(checkpoint, '{open}', 'true') WHERE name = 'headline'")
+        .await;
+    let stored = rig.read(STORED).await;
+    job(&rig, D + 1).await;
+    assert_eq!(rig.read(STORED).await, stored);
+    quiet(&rig, D + 1).await;
+}
+
+// Property: a rebuild of a table and a removal of a whole month leave each row of the log as it was. After the removal
+// the totals of authors are of all time while `author_kind` counts the month, and from the oldest month that it counts
+// once a rebuild has lost it. Source of truth: the rows as stored, with their time, and docs/spec/statistics.md#rebuild,
+// step 5.
+#[tokio::test]
+async fn not_rebuilt() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    rig.run(D).await;
+    months(&rig).await;
+    rig.run(D + 1).await;
+    let stored = rig.read(STORED).await;
+    let rebuild = async |tables: &[&str], day: i32| {
+        let ran = rebuild::run(rig.job(), tables, Removed::Keep, after(day), ONE).await;
+        let ran = ran.unwrap().unwrap();
+        assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    };
+    rebuild(&["kind_day"], D + 1).await;
+    let action = Action::Before {
+        month: Month::parse("2026-11").unwrap(),
+        since: History::LiveOnly,
+    };
+    prune::apply(rig.db.store(), action, Some("2026-11"), false)
+        .await
+        .unwrap();
+    rebuild(&["kind_day"], D + 1).await;
+    assert_eq!(rig.read(STORED).await, stored);
+
+    let totals = async |day: &str| {
+        let mut rows = log_of(&rig, day).await;
+        rows.retain(|r| r.contains("authors_total") || r.contains(" events_total"));
+        rows
+    };
+    rig.write(&[ev(14, 1, 1, T + 2 * DAY, &[1], D + 2)]).await;
+    rig.run(D + 2).await;
+    let of_all = ["authors_total all 4 - - -", "events_total all 14 - - -"];
+    assert_eq!(
+        totals("2026-12-11").await,
+        of_all.map(|r| format!("2026-12-11 {r}"))
+    );
+    rebuild(&["author_kind", "author_dist"], D + 2).await;
+    rig.write(&[ev(15, 1, 1, T + 3 * DAY, &[1], D + 3)]).await;
+    rig.run(D + 3).await;
+    let kept = [
+        "authors_total 2026-11-01 5 - - -",
+        "events_total all 15 - - -",
+    ];
+    assert_eq!(
+        totals("2026-12-12").await,
+        kept.map(|r| format!("2026-12-12 {r}"))
+    );
+}
+
+// Property: a name whose table does not stand at the day has no row for it, then or later, and the other names have
+// theirs: a table that is not built, one in state `rebuilding`, and one that failed on the day and caught up after the
+// others had passed the day after it. Source of truth: the two cuts counted by hand.
+#[tokio::test]
+async fn no_table_no_row() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    rig.pg("DELETE FROM derived WHERE tbl = 'author_cohort'")
+        .await;
+    rig.ch("ALTER TABLE active_authors ADD CONSTRAINT held CHECK n < 0")
+        .await;
+    let without = |rows: Vec<String>, gone: &[&str]| -> Vec<String> {
+        let left = rows.into_iter();
+        left.filter(|row| !gone.iter().any(|name| row.contains(name)))
+            .collect()
+    };
+    let of_active = ["authors_day", "authors_week", "authors_month"];
+    let report = job(&rig, D).await;
+    assert_eq!(report.failed.len(), 1);
+    let first = without(first_cut("2026-12-09"), &of_active);
+    assert_eq!(rig.read(LOG).await, first);
+    months(&rig).await;
+    rig.checkpoint("holder_month", D, "rebuilding").await;
+    job(&rig, D + 1).await;
+    let gone = ["authors_new_month", "relays_month", "relays_half", "relays_90"];
+    let second = without(second_cut(), &[&of_active[..], &gone].concat());
+    assert_eq!(log_of(&rig, "2026-12-10").await, second);
+
+    rig.ch("ALTER TABLE active_authors DROP CONSTRAINT held").await;
+    rig.checkpoint("holder_month", D, "ok").await;
+    let report = job(&rig, D + 1).await;
+    assert_eq!(report.days.len(), 2);
+    assert_eq!(rig.read(LOG).await, [first, second].concat());
+}
