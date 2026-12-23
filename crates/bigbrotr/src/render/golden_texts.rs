@@ -753,7 +753,7 @@ fn stop_line_of_each_long_command() {
             Plan::Stop(crate::rebuild::stop(Table::Locator(Locator::IdIndex))),
             "safe",
             "safe",
-            "the same command starts the table again; until it ends, a read can miss a stored event",
+            "the same command, or maintain, starts the table again; until it ends, a read can miss a stored event",
         ),
     ] {
         let text = plan::begin(&plan, &TTY);
