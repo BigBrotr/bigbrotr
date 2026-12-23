@@ -710,7 +710,7 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
             };
             format!("{no_month}: it counts what {from} {hold} now")
         } else {
-            format!("no removed month in {table}: every row of it stays")
+            format!("no removed month in {table}: nothing to drop")
         };
         return sentence(&text, style);
     }

@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use bigbrotr_store::coverage;
+
 use crate::fixture::{Dir, command, duckdb, export_at, has_duckdb, sorted};
 use crate::rig::{A, B, D, DAY, Ev, T};
 use crate::views::{
@@ -116,8 +118,9 @@ async fn v04_run() {
     for row in rig.read(&direct(holders)).await {
         let kind = row.split(' ').next().unwrap().parse().unwrap();
         let cut = u16::try_from(LAST).unwrap();
-        let of = reader.denominators(202_611, Some(kind), cut).await;
-        let of = of.unwrap().unwrap();
+        let count = (202_611, Some(kind));
+        let of = coverage::denominators(&reader, &[count], cut).await;
+        let of = &of.unwrap()[&count];
         want.push(format!(
             "{row} {} {}",
             of.relays_covered, of.relays_collected

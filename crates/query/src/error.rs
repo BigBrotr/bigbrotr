@@ -118,6 +118,8 @@ pub enum ReadError {
         /// The insert days marked for a rebuild, days since 1970-01-01; empty when the whole table is rebuilt.
         days: Vec<i32>,
     },
+    /// `503 statistics-unavailable`: `table`, which the question needs, has no complete insert day.
+    NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
     /// `404 not-found`: the registry holds no relay of this URL.
@@ -218,6 +220,15 @@ impl ReadError {
                     vec![format!("ask again after {end}")],
                 )
             }
+            ReadError::NoStatistics { table } => ProblemDoc::new(
+                ProblemType::StatisticsUnavailable,
+                "This statistic has no complete insert day yet".to_owned(),
+                format!(
+                    "the table {table} has no complete insert day yet: a day closes at 00:15 UTC of the next one, a \
+                     month on the first closed day after it, and then its statistics job runs"
+                ),
+                vec!["ask again after the next statistics job".to_owned()],
+            ),
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
@@ -256,7 +267,9 @@ impl ReadError {
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. } | ReadError::NoRelay { .. } => 4,
-            ReadError::IndexIncomplete { .. } | ReadError::Row { .. } => 1,
+            ReadError::IndexIncomplete { .. }
+            | ReadError::NoStatistics { .. }
+            | ReadError::Row { .. } => 1,
             ReadError::Store(e) => e.exit_code(),
         }
     }
@@ -309,7 +322,7 @@ fn field_text(f: &ProblemField) -> String {
 
 /// `YYYY-MM-DD` of a day number, days since 1970-01-01 (the civil calendar of H. Hinnant, "chrono-Compatible
 /// Low-Level Date Algorithms").
-fn date(days: i32) -> String {
+pub(crate) fn date(days: i32) -> String {
     let z = i64::from(days) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

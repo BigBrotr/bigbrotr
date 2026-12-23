@@ -22,6 +22,11 @@ pub use pass::pass;
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
+/// The tables that the job fills.
+pub(crate) fn tables() -> Vec<&'static str> {
+    STEPS.iter().map(|step| step.table).collect()
+}
+
 /// What one run of the job did.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -121,9 +126,10 @@ async fn days(
             pass: None,
             steps: Vec::new(),
         };
+        let mut slices = Vec::new();
         if tables.needs_pass(day) {
             let start = Instant::now();
-            pass(job, session, (ins, ins), limits.k).await?;
+            slices = pass(job, session, (ins, ins), limits.k).await?;
             done.pass = Some(start.elapsed());
         }
         for step in STEPS {
@@ -138,7 +144,7 @@ async fn days(
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, ins, holds, limits).await {
+            match step::run(job, session, step, (ins, holds), &slices, limits).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);

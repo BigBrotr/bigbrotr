@@ -7,6 +7,7 @@ use std::path::Path;
 use bigbrotr_core::kinds::{self, Line};
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::coverage;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::{LOCATORS, rebuild};
 
@@ -584,7 +585,7 @@ async fn denominators(rig: &Rig, view: &str, kind: &str) -> Vec<String> {
 // one row per key with the names and types of the documents: counts summed over the insert days, months and days in
 // UTC at both ends of a month and of the time that a table holds, a canonical relay for a pair that an alias brought,
 // none for the pseudo relay of an import, NULL for no value, and the last insert day of the job as `as_of`; an event
-// and a sighting of a day that is not closed are in none. The denominators are those of `Store::denominators` for each
+// and a sighting of a day that is not closed are in none. The denominators are those of the store for each
 // month and kind, and NULL in the row of every month before 2020. A day whose checkpoint is not written yet is in no
 // count. After a new relay map the views name the relays that the tables counted, up to the rebuild. `reader_public`
 // reads the views too. Source of truth: the direct queries over `events` and `sightings`, the rows written here, and
@@ -658,8 +659,9 @@ async fn stats_views_exact_after_replay() {
             let month: u32 = cells[0][..7].replace('-', "").parse().unwrap();
             // the row of every month before 2020
             let many = !["replication", "replication_summary"].contains(&view) && month == 197_001;
-            let store = reader.denominators(month, cells[1].parse().ok(), cut).await;
-            let want = match store.unwrap() {
+            let count = (month, cells[1].parse().ok());
+            let store = coverage::denominators(&reader, &[count], cut).await;
+            let want = match store.unwrap().get(&count) {
                 Some(d) if !many => format!(
                     "{} {} {} {}",
                     d.relays_collected,

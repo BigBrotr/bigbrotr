@@ -604,7 +604,7 @@ SELECT id, pubkey, created_at, content FROM bb.feed(kind = 1) LIMIT 10
 
 Statistics view.
 
-Which list of an author named which key, and from when to when. Only the lists that this installation stored: the follows before a list that it missed hold longer here. A row with t_to = t_from never held.
+Which list of an author named which key, and from when to when. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.
 
 Answers: Who followed a key, and from when to when?
 

@@ -3,42 +3,18 @@
 
 use crate::io::Error;
 use crate::io::time::date;
+use crate::stats::day;
 use crate::stats::run::{self, Job};
 
-/// The statistics tables that the job of an insert day fills (docs/spec/statistics.md). Not among them: a locator,
-/// whose rebuild writes the day 0, `relay_health_day`, whose days are those of the checks, and a table of months.
-const DAY_TABLES: [&str; 22] = [
-    "active_authors",
-    "author_counts",
-    "author_day",
-    "author_kind",
-    "author_relay",
-    "coverage_month",
-    "coverage_span",
-    "current",
-    "deletion",
-    "facet_day",
-    "facet_month",
-    "follows",
-    "kind_day",
-    "relay_day",
-    "relay_declared",
-    "relay_kind_month",
-    "relay_list",
-    "relay_list_stats",
-    "relay_span",
-    "replication",
-    "seen_day",
-    "write_relay_span",
-];
-
-/// The last insert day that a folder can hold. `after` is the last day of the folder before this one: then a later
-/// day must be closed. Refused with the first day that can be exported when none is.
+/// The last insert day that a folder can hold: the last one that every table of the job of an insert day holds. Not one
+/// of them: a locator, whose rebuild writes the day 0, `relay_health_day`, whose days are those of the checks, and a
+/// table of months. `after` is the last day of the folder before this one: then a later day must be closed. Refused with
+/// the first day that can be exported when none is.
 pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Error> {
     let closed: Vec<Option<u16>> = run::rows(
         job,
         "SELECT minOrNull(done_ins) FROM derived_state FINAL WHERE state = 'ok' AND tbl IN {tables:Array(String)}",
-        &[("tables", DAY_TABLES.as_slice().into())],
+        &[("tables", day::tables().into())],
         "export.cut",
     )
     .await?;

@@ -10,6 +10,8 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
+use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_replay::fixtures::synthetic;
@@ -159,6 +161,7 @@ async fn steps_in_order() {
         ("write_relay_span", "current.attach"),
         ("relay_declared", "relay_list.exchange"),
         ("relay_declared", "author_relay.attach"),
+        ("relay_lag", "write_relay_span.exchange"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -174,8 +177,12 @@ async fn steps_in_order() {
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
                 (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
                 (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared), \
-                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1"]);
+                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month), \
+                (SELECT sum(n) FROM delay_first), (SELECT sum(n) FROM relay_lag)";
+    assert_eq!(
+        one(rows).await,
+        ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1 10 10"]
+    );
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
@@ -472,6 +479,7 @@ async fn sum_table_fails_before_and_after_its_mark() {
             ("relay_list_stats", D - 1, "ok"),
             ("write_relay_span", D - 1, "ok"),
             ("relay_declared", D - 1, "ok"),
+            ("relay_lag", D - 1, "ok"),
         ]
     };
     rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")
@@ -497,6 +505,57 @@ async fn sum_table_fails_before_and_after_its_mark() {
     }
     assert_eq!(rig.checkpoints().await, all_but(D, &wait("failed")));
     assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["3"]);
+}
+
+// Property: with the step of `write_relay_span` failed, `relay_lag` alone waits a day behind the others, and a folder
+// ends at the day before; when the next run of the job has ended both, it holds that day too. Source of truth: the
+// checkpoints, and "whose statistics job has ended" of docs/spec/data.md#export.
+#[tokio::test]
+async fn a_table_that_waits_holds_the_export() {
+    let rig = Rig::new().await;
+    rig.write(&[one_of_each(D, 1), one_of_each(D + 1, 2)].concat())
+        .await;
+    rig.run(D).await;
+    let cut = async || {
+        let cmd = ExportCmd {
+            out: rig.db.name().into(),
+            kinds: Vec::new(),
+            since: None,
+            until: None,
+            month: None,
+            relay: None,
+            format: Form::Parquet,
+            after: None,
+            dry_run: true,
+        };
+        let run = export::Run {
+            job: rig.job(),
+            version: "0.4.0",
+            commit: "3f9c2ab",
+            now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
+        };
+        let mut day = String::new();
+        let mut hears = |said: Said<'_>| {
+            if let Said::Plan(plan) = said {
+                day.clone_from(&plan.as_of);
+            }
+        };
+        let ran = cmd.run(run, &mut hears).await;
+        ran.unwrap();
+        day
+    };
+    rig.ch("ALTER TABLE write_relay_span ADD CONSTRAINT held CHECK t_from = 0")
+        .await;
+    let report = rig.run_k(D + 1, ONE).await;
+    assert_eq!(failed(&report), [("write_relay_span", D + 1)]);
+    let waits = [("write_relay_span", D, "failed"), ("relay_lag", D, "ok")];
+    assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
+    assert_eq!(cut().await, "2026-12-09");
+
+    rig.ch("ALTER TABLE write_relay_span DROP CONSTRAINT held")
+        .await;
+    rig.run(D + 1).await;
+    assert_eq!(cut().await, "2026-12-10");
 }
 
 async fn queued(rig: &Rig) -> Vec<String> {

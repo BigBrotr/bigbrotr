@@ -144,7 +144,9 @@ async fn heavy(rig: &Rig, n: u64, tags: u64, second: &str, author: &str) {
 async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
-    day::pass(rig.job_on(store), &session, (day, day), ONE).await
+    day::pass(rig.job_on(store), &session, (day, day), ONE)
+        .await
+        .map(|_| ())
 }
 
 // Property: a day whose bodies do not fit one statement gives the working tables of the pass with no limit, though each

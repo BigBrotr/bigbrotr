@@ -67,8 +67,20 @@ pub(crate) async fn turn() {
 
 /// A test that waits longer than this on the paused clock for a report has lost its actor.
 const LOST: Duration = Duration::from_secs(48 * 3_600);
-/// Turns of the runtime that `Run::held` gives the actor: a frame on loopback takes a few.
-const HELD_TURNS: usize = 1_000;
+
+/// Holds the paused clock until it drops: only `tokio::time::advance` moves it. When every task waits, tokio moves a
+/// paused clock to the next timer, also while bytes of a socket are on their way, which takes real time: in some µs the
+/// clock can pass two pings, and the keepalive ends the socket in the middle of a message. tokio moves no clock while a
+/// blocking task runs, and this one runs until the guard drops. With the clock held no timeout ends a wait: a test
+/// whose report never comes ends at the time limit of the gate.
+pub(crate) struct Held(std::sync::mpsc::Sender<()>);
+
+pub(crate) fn hold_clock() -> Held {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    // The task ends when the sender drops.
+    drop(tokio::task::spawn_blocking(move || rx.recv()));
+    Held(tx)
+}
 
 /// The tokio clock, paused in the tests, as the monotonic clock and as Unix time from `BASE_MS`.
 pub(crate) struct Paused {
@@ -580,18 +592,11 @@ impl Run {
             .expect("the actor ended")
     }
 
-    /// The next report, with the paused clock held. When the runtime parks, tokio moves a paused clock to the next
-    /// timer even while a spawned task has a frame to read, so a timer of the actor can fire before a frame that
-    /// came earlier. Here the test only yields: the runtime reads the sockets and runs the tasks, and the clock
-    /// does not move.
+    /// The next report, with the paused clock held: the actor reads each frame at the instant the test wrote it, and no
+    /// timer of the actor fires before a frame that came earlier.
     pub(crate) async fn held(&mut self) -> Report {
-        for _ in 0..HELD_TURNS {
-            if let Ok(r) = self.reports.try_recv() {
-                return r;
-            }
-            turn().await;
-        }
-        panic!("no report while the clock was held");
+        let _clock = hold_clock();
+        self.next().await
     }
 
     pub(crate) async fn open(&mut self) -> SessionOpen {

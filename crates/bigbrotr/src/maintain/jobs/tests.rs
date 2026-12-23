@@ -1555,8 +1555,8 @@ async fn announce_ends_rewrite() {
     let took = "SELECT pg_try_advisory_lock(x'6262736368656d61'::bigint)";
     let free: bool = pg.query_one(took, &[]).await.unwrap().get(0);
     assert!(free, "maintain holds the schema lock");
-    let at_first = ("running".to_owned(), Some("202501".to_owned()));
-    assert_eq!(rewrites(&db).await, [at_first.clone()]);
+    let at_first = [("running".to_owned(), Some("202501".to_owned()))];
+    assert_eq!(rewrites(&db).await, at_first);
     pg.batch_execute("DELETE FROM migration_announce; SELECT pg_advisory_unlock_all()")
         .await
         .unwrap();
@@ -1565,7 +1565,7 @@ async fn announce_ends_rewrite() {
     m.stop(at(now + TICK_MS)).await;
     unlock(m).await;
     assert_eq!(unfinished(&db).await, 1, "the DELETE alone");
-    assert_eq!(rewrites(&db).await, [at_first]);
+    assert_eq!(rewrites(&db).await, at_first);
     merges("START").await;
     let mut m = with_files(&db, known, DiskFreeMin::Bytes(1)).await;
     let (_, now) = rewrite_until(&db, &mut m, now + HOUR_MS, |r| r.is_none()).await;

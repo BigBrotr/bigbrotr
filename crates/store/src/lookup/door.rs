@@ -86,7 +86,7 @@ impl<'s> Door<'s> {
 
     /// The ClickHouse client of the store for the next statement, which it sends with the limits: the rows, and the
     /// time that is left.
-    pub(super) fn clickhouse(&self) -> clickhouse::Client {
+    pub(crate) fn clickhouse(&self) -> clickhouse::Client {
         let client = self.store.clickhouse().clone();
         let Some((rows, ends)) = self.limits else {
             return client;
@@ -103,7 +103,7 @@ impl<'s> Door<'s> {
 
     /// What `lookup` gives, or `Limit::Time` at the end of the time: also the reads of PostgreSQL end with it. A
     /// request with no time left starts no statement.
-    pub(super) async fn within<T>(
+    pub(crate) async fn within<T>(
         self,
         lookup: impl Future<Output = Result<T, LookupError>>,
     ) -> Result<T, LookupError> {

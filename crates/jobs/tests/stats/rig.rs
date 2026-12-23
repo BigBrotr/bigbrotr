@@ -18,7 +18,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 22] = [
+pub(crate) const TABLES: [&str; 24] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -37,6 +37,8 @@ pub(crate) const TABLES: [&str; 22] = [
     "write_relay_span",
     "author_relay",
     "relay_declared",
+    "delay_first",
+    "relay_lag",
     "seen_day",
     "facet_month",
     "facet_day",

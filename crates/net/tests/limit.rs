@@ -38,13 +38,16 @@ mod limit {
     use tokio_tungstenite::tungstenite::Message;
     use tracing::Level;
 
-    use crate::common::actor::{Counter, POOL_BYTES, Run, limits, spawn_with, spawn_wss, turn};
+    use crate::common::actor::{
+        Counter, POOL_BYTES, Run, hold_clock, limits, spawn_with, spawn_wss, turn,
+    };
     use crate::common::log::{Line, Lines};
     use crate::common::raw::{Conn, Raw, event_message, frame, header, live_event};
     use crate::common::tls::{self, Front};
 
     /// The keepalive of docs/spec/collect.md: a ping every 60 s, and the second missed pong closes the socket.
     const KEEPALIVE_END_MS: i64 = 3 * 60_000;
+    const PING_EVERY: Duration = Duration::from_secs(60);
     /// A message above the message limit of the start values: the size that wss://relay.ditto.pub sent live (#1230).
     const HUGE: usize = 600_000;
     /// The first bytes of a dropped message, which its first mark counts in the session it ends.
@@ -124,6 +127,7 @@ mod limit {
     /// The session `ended` ends at a dropped message with the gap, and the next live session starts at that instant
     /// on the same subscription.
     async fn resumed(run: &mut Run, ended: &SessionOpen, start: &str) -> (SessionEnd, SessionOpen) {
+        let _clock = hold_clock();
         let end = ended_with_gap(run, ended, start).await;
         let next = run.open().await;
         assert_eq!(next.method, Method::Live);
@@ -132,7 +136,9 @@ mod limit {
         (end, next)
     }
 
+    /// The clock is held: the message is on its way, and it takes no time of the actor.
     async fn ended_with_gap(run: &mut Run, ended: &SessionOpen, start: &str) -> SessionEnd {
+        let _clock = hold_clock();
         let (before, end) = run.until_end().await;
         assert!(before.is_empty(), "{before:?}");
         assert_eq!(
@@ -171,6 +177,17 @@ mod limit {
         }
     }
 
+    /// The next ping of the actor and the answer of the relay, with the clock held by the caller. The pong to a ping of
+    /// the relay behind the answer says that the actor has read the answer.
+    async fn keepalive(conn: &mut Conn) {
+        let Some(Message::Ping(p)) = conn.next().await else {
+            panic!("want a ping");
+        };
+        conn.send(&frame(true, 0xA, &p)).await;
+        conn.send(&frame(true, 9, b"read")).await;
+        assert_eq!(conn.next().await, Some(Message::Pong("read".into())));
+    }
+
     /// One connection, by the counter of the host budget.
     fn one_connection(run: &Run) {
         assert_eq!(run.metrics.connections_opened.get(), 1);
@@ -207,7 +224,7 @@ mod limit {
             (1 + 3, EOSE + len(max() - 1 + max()) + HEAD)
         );
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[1].id, Method::Live, next.session.0)
         );
         one_connection(&run);
@@ -250,7 +267,7 @@ mod limit {
         let (end, next) = resumed(&mut run, &open, "eose").await;
         assert_eq!((end.messages, end.bytes), (1 + 1, EOSE + len(2 * third)));
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[1].id, Method::Live, next.session.0)
         );
         assert_eq!(conn.next().await, Some(Message::Pong("between".into())));
@@ -264,6 +281,7 @@ mod limit {
 
     /// Ten events with a bad signature: the 1% rule ends the live session `violation` (docs/spec/collect.md#verification).
     async fn violate(run: &mut Run, conn: &mut Conn, live: &SessionOpen) {
+        let _clock = hold_clock();
         for mut e in fixtures::synthetic(10) {
             e.sig[0] ^= 1;
             conn.send(&frame(true, 1, &live_event(&e))).await;
@@ -313,6 +331,7 @@ mod limit {
     #[tokio::test(start_paused = true)]
     async fn flood_of_messages_over_the_limit() {
         const FLOOD: usize = 8;
+        let _clock = hold_clock();
         let lines = Lines::start();
         let Wss {
             raw: _raw,
@@ -334,17 +353,16 @@ mod limit {
         let kept_at = Instant::now();
         // The third and the ones after it: the same session, which holds the gap, reads the event.
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[FLOOD].id, Method::Live, second.session.0)
         );
 
-        // The relay answers the keepalive for an hour of the paused clock.
-        while Instant::now() < kept_at + Duration::from_secs(3_600) {
-            let Some(Message::Ping(p)) = conn.next().await else {
-                panic!("want a ping");
-            };
-            conn.send(&frame(true, 0xA, &p)).await;
+        // The relay answers the keepalive for an hour.
+        for _ in 0..60 {
+            tokio::time::advance(PING_EVERY).await;
+            keepalive(&mut conn).await;
         }
+        assert_eq!(Instant::now() - kept_at, Duration::from_secs(3_600));
         conn.send(&frame(true, 1, &event_message(events[0].clone(), HUGE)))
             .await;
         conn.send(&frame(true, 1, &live_event(&events[FLOOD + 1])))
@@ -356,7 +374,7 @@ mod limit {
             (len(FLOOD), len((FLOOD - 1) * HUGE + after.len()))
         );
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[FLOOD + 1].id, Method::Live, third.session.0)
         );
         one_connection(&run);
@@ -397,8 +415,7 @@ mod limit {
     /// "In the last hour" of the bound, to the millisecond. Two messages above the limit end their live sessions at
     /// the instant `t`. One at `t` + 1 h - 1 ms is the third within the hour: the running live session holds the gap
     /// and reads the event after it. One at `t` + 1 h is the first of the next hour: it ends the live session. The
-    /// clock is held while the actor reads (`Run::held`), so the actor reads each message at the instant the test
-    /// wrote it.
+    /// clock is held while the actor reads (`Run::held`).
     #[tokio::test(start_paused = true)]
     async fn bound_counts_the_hour_to_the_millisecond() {
         const HOUR: Duration = Duration::from_secs(3_600);
@@ -461,6 +478,7 @@ mod limit {
 
         // The next socket: the live `REQ` gets no `EOSE`, so a message of `live` belongs to the early answer.
         let mut conn = raw.accept().await;
+        let _clock = hold_clock();
         for sub in ["live", "gap"] {
             let Some(Message::Text(req)) = conn.next().await else {
                 panic!("want the REQ of {sub}");
@@ -500,6 +518,7 @@ mod limit {
     async fn message_over_the_limit_every_ten_seconds() {
         const EVERY: Duration = Duration::from_secs(10);
         const HOUR_MS: i64 = 3_600_000;
+        let _clock = hold_clock();
         let lines = Lines::start();
         let Wss {
             raw: _raw,
@@ -510,31 +529,25 @@ mod limit {
         } = start().await;
         // One each 10 s from 0 s to 3,660 s: past the hour after the first two.
         let events = fixtures::synthetic(367);
-        let mut sent = 0;
         let mut bytes = 0;
         let mut seen = Vec::new();
-        let mut copies = 0;
-        let mut tick = tokio::time::interval(EVERY);
-        while copies < events.len() {
-            tokio::select! {
-                _ = tick.tick(), if sent < events.len() => {
-                    let event = live_event(&events[sent]);
-                    conn.send(&frame(true, 1, &event_message(events[sent].clone(), HUGE)))
-                        .await;
-                    conn.send(&frame(true, 1, &event)).await;
-                    bytes += HUGE + event.len();
-                    sent += 1;
+        for (sent, e) in events.iter().enumerate() {
+            if sent > 0 {
+                tokio::time::advance(EVERY).await;
+                if sent % 6 == 0 {
+                    keepalive(&mut conn).await;
                 }
-                m = conn.next() => {
-                    let Some(Message::Ping(p)) = m else {
-                        panic!("want a ping, got {m:?}");
-                    };
-                    conn.send(&frame(true, 0xA, &p)).await;
-                }
-                r = run.reports.recv() => {
-                    let r = r.expect("the actor ended");
-                    copies += usize::from(matches!(r, Report::Copy { .. }));
-                    seen.push(r);
+            }
+            let event = live_event(e);
+            conn.send(&frame(true, 1, &event_message(e.clone(), HUGE)))
+                .await;
+            conn.send(&frame(true, 1, &event)).await;
+            bytes += HUGE + event.len();
+            // Every message is read at the instant it comes.
+            loop {
+                seen.push(run.next().await);
+                if matches!(seen.last(), Some(Report::Copy { .. })) {
+                    break;
                 }
             }
         }
@@ -612,7 +625,9 @@ mod limit {
         let after = live_event(&events[1]);
         conn.send(&frame(true, 1, &after)).await;
 
-        let open = run.open().await;
+        let Report::SessionOpen(open) = run.held().await else {
+            panic!("want the live session that the message starts");
+        };
         assert_eq!(open.filter, r#"{"limit":0,"start":"first_event"}"#);
         let (end, next) = resumed(&mut run, &open, "first_event").await;
         assert_eq!(
@@ -621,7 +636,7 @@ mod limit {
         );
         assert_eq!((end.messages, end.bytes), (1, HEAD));
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[1].id, Method::Live, next.session.0)
         );
         one_connection(&run);
@@ -654,7 +669,7 @@ mod limit {
         conn.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
         let mut reports = Vec::new();
         loop {
-            let r = run.next().await;
+            let r = run.held().await;
             let live = matches!(&r, Report::SessionOpen(o) if o.method == Method::Live);
             reports.push(r);
             if live {
@@ -792,6 +807,7 @@ mod limit {
             conn.send(&header(true, 1, len(HUGE))).await;
             conn.send(&huge[..sent]).await;
             drop(conn);
+            let clock = hold_clock();
             let (cut, read) = if sent >= 128 {
                 (
                     resumed(&mut run, &open, "eose").await.1,
@@ -808,6 +824,8 @@ mod limit {
             );
             assert!(!end.filter.contains("gap"), "{sent} B sent: {}", end.filter);
             assert_eq!((end.messages, end.bytes), read);
+            // The next dial waits on the failure ladder.
+            drop(clock);
             let mut again = raw.accept().await;
             again.subscribe().await;
             assert_eq!(run.metrics.connections_opened.get(), 2);
@@ -891,7 +909,7 @@ mod limit {
         conn.send(&frame(true, 1, &live_event(&events[1]))).await;
         let (_, next) = resumed(&mut run, &open, "eose").await;
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[1].id, Method::Live, next.session.0)
         );
         one_connection(&run);
@@ -917,7 +935,7 @@ mod limit {
         let event = fixtures::synthetic(1).remove(0);
         conn.send(&frame(true, 1, &live_event(&event))).await;
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (event.id, Method::Live, open.session.0)
         );
         assert_eq!(conn.next().await, Some(Message::Pong(payload.into())));
@@ -947,7 +965,7 @@ mod limit {
         let event = fixtures::synthetic(1).remove(0);
         conn.send(&frame(true, 1, &live_event(&event))).await;
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (event.id, Method::Live, open.session.0)
         );
         let last = stopped(run).await;
@@ -970,6 +988,12 @@ mod limit {
         conn.subscribe().await;
         let open = run.open().await;
         (raw, run, conn, pool, open)
+    }
+
+    /// The session end that a message on its way gives, with the clock held.
+    async fn ended_held(run: &mut Run) -> SessionEnd {
+        let _clock = hold_clock();
+        run.end().await
     }
 
     /// The actor reads what the relay sent, with the clock held: the instant at which it stopped.
@@ -998,7 +1022,7 @@ mod limit {
             .await;
         conn.send(&frame(true, 1, &live_event(&events[1]))).await;
         assert_eq!(
-            copy_of(&run.next().await),
+            copy_of(&run.held().await),
             (events[1].id, Method::Live, open.session.0)
         );
 
@@ -1021,7 +1045,7 @@ mod limit {
         let freed_ms = run.clock.unix_ms();
         assert!(freed_ms - stalled_ms > 10_000);
         drop(held);
-        let (id, method, _) = copy_of(&run.next().await);
+        let (id, method, _) = copy_of(&run.held().await);
         assert_eq!((id, method), (events[2].id, Method::Live));
         assert_eq!(pool.in_use(PoolKind::Message), 0);
         let unread = run.metrics.read_pause_seconds.get();
@@ -1041,7 +1065,7 @@ mod limit {
             &event_message(events[0].clone(), RESERVE + rest),
         ))
         .await;
-        let end = run.end().await;
+        let end = ended_held(&mut run).await;
         assert_eq!(
             (end.session, end.status),
             (open.session, Status::Interrupted)
@@ -1061,7 +1085,7 @@ mod limit {
         let message = event_message(events[0].clone(), RESERVE + 1_500);
         conn.send(&frame(false, 1, &message[..RESERVE + 600])).await;
         conn.send(&frame(true, 0, &message[RESERVE + 600..])).await;
-        let end = run.end().await;
+        let end = ended_held(&mut run).await;
         assert_eq!(
             (end.session, end.status),
             (open.session, Status::Interrupted)
