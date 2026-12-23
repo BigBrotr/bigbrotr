@@ -3,6 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Source;
@@ -37,6 +38,13 @@ pub(crate) async fn app(db: &TempDb) -> Arc<App> {
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, "bigbrotr").await)
 }
+
+/// The limits of the specification for an hour in place of a minute: a stall of the shared engines ends no window in
+/// the middle of a test.
+pub(crate) const HOUR: Limits = Limits {
+    window: Duration::from_secs(3_600),
+    ..Limits::START
+};
 
 /// `bare` with these limits, and with the proxies of `trust`.
 pub(crate) async fn limited(db: &TempDb, limits: Limits, trust: Trust) -> Arc<App> {

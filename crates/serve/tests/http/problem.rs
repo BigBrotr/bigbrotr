@@ -3,21 +3,14 @@
 use std::sync::Arc;
 
 use bigbrotr_serve::access::Access;
-use bigbrotr_serve::http::{App, Caller, Document, Limits, Problem, Routes, Trust};
+use bigbrotr_serve::http::{App, Limits, Routes, Trust};
 use bigbrotr_serve::tokens;
 use bigbrotr_store::testkit::TempDb;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::common::{Answer, COOKIE_KEY, OPS, get, query, send, start};
-use crate::record::{database, run};
-
-/// A read of one row.
-#[utoipa::path(get, path = "/v1/probe/row")]
-async fn row(caller: Caller) -> Result<Document<Value>, Problem> {
-    let id = "0".repeat(64);
-    caller.query().resolve(&id, caller.budget()).await?;
-    Ok(Document(json!({})))
-}
+use crate::access::{__path_relays, checked, relays};
+use crate::common::{Answer, COOKIE_KEY, HOUR, OPS, get, query, send, start};
+use crate::record::database;
 
 /// A serve over `db` whose token `ops` has 1 M rows a minute.
 async fn serve(db: &TempDb, limits: Limits) -> std::net::SocketAddr {
@@ -28,7 +21,7 @@ async fn serve(db: &TempDb, limits: Limits) -> std::net::SocketAddr {
     let app = App::public(access, operator, anonymous).limited(limits);
     let app = Arc::new(app.trusting(Trust::default()));
     let pages = bigbrotr_serve::web::pages();
-    start(app, Routes::default().public(__path_row, row), pages).await
+    start(app, Routes::default().public(__path_relays, relays), pages).await
 }
 
 // Property: a `429` names the quota that is used, with the wait in its body and in `Retry-After`, the state of that
@@ -38,13 +31,7 @@ async fn serve(db: &TempDb, limits: Limits) -> std::net::SocketAddr {
 #[tokio::test]
 async fn quota_is_named() {
     let db = database().await;
-    // The read of a missing id reads the first granule of the index.
-    run(
-        &db,
-        "INSERT INTO id_index (id8, kind, created_at, pk4, id4) SELECT reinterpretAsFixedString(number), 1, 1, \
-         toFixedString('', 4), toFixedString('', 4) FROM numbers(1000)",
-    )
-    .await;
+    checked(&db, 1_100_000).await;
     let check = |answer: &Answer, quota: &str, policy: &str, what: &str| {
         let doc = answer.json();
         assert_eq!(
@@ -54,7 +41,7 @@ async fn quota_is_named() {
         );
         assert_eq!(doc["type"], "/docs/problems#rate-limited");
         let wait = doc["retry_after_s"].as_u64().unwrap();
-        assert!((1..=60).contains(&wait), "{what}: {wait}");
+        assert!((1..=3_600).contains(&wait), "{what}: {wait}");
         assert_eq!(
             answer.header("retry-after"),
             Some(wait.to_string().as_str())
@@ -63,15 +50,15 @@ async fn quota_is_named() {
         assert_eq!(answer.header("ratelimit-policy"), Some(policy), "{what}");
         assert!(doc["detail"].as_str().unwrap().contains(what), "{doc}");
     };
-    let rows = |q: u64| format!("\"rows\";q={q};w=60");
+    let rows = |q: u64| format!("\"rows\";q={q};w=3600");
     let few = Limits {
         address_rows: 1,
-        ..Limits::START
+        ..HOUR
     };
     let addr = serve(&db, few).await;
-    get(addr, "/v1/probe/row").await.ok();
+    get(addr, "/v1/probe/relays").await.ok();
     check(
-        &get(addr, "/v1/probe/row").await,
+        &get(addr, "/v1/probe/relays").await,
         "address",
         &rows(1),
         "its rows",
@@ -81,24 +68,24 @@ async fn quota_is_named() {
         &db,
         Limits {
             address_open: 0,
-            ..Limits::START
+            ..HOUR
         },
     )
     .await;
-    let open = get(addr, "/v1/probe/row").await;
+    let open = get(addr, "/v1/probe/relays").await;
     check(&open, "address", &rows(200_000_000), "at once");
 
     let addr = serve(
         &db,
         Limits {
             anonymous_rows: 1,
-            ..Limits::START
+            ..HOUR
         },
     )
     .await;
-    get(addr, "/v1/probe/row").await.ok();
+    get(addr, "/v1/probe/relays").await.ok();
     check(
-        &get(addr, "/v1/probe/row").await,
+        &get(addr, "/v1/probe/relays").await,
         "global",
         &rows(1),
         "all readers",
@@ -112,19 +99,13 @@ async fn quota_is_named() {
     assert_eq!((last.status, last.header("set-cookie")), (429, None));
     assert_eq!(
         last.header("ratelimit-policy"),
-        Some("\"logins\";q=10;w=60")
+        Some("\"logins\";q=10;w=3600")
     );
     assert!(last.text().contains("too often"), "{}", last.text());
 
     // Beside a full quota of all the addresses the token reads on, to the end of its own.
-    run(
-        &db,
-        "INSERT INTO id_index (id8, kind, created_at, pk4, id4) SELECT toFixedString('', 8), 1, number, \
-         toFixedString('', 4), toFixedString('', 4) FROM numbers(1100000)",
-    )
-    .await;
     let bearer = format!("authorization: Bearer {OPS}");
-    let token = async || send(addr, "GET", "/v1/probe/row", &[&bearer], "").await;
+    let token = async || send(addr, "GET", "/v1/probe/relays", &[&bearer], "").await;
     assert_eq!(token().await.status, 200);
     check(&token().await, "token", &rows(1_000_000), "the token");
 }

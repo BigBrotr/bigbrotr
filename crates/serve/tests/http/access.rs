@@ -9,7 +9,7 @@ use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get as page;
-use bigbrotr_core::doc::PresenceWord;
+use bigbrotr_core::doc::{PresenceWord, RelaysDoc};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
@@ -29,7 +29,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{
-    Answer, COOKIE_KEY, OPS, READ, access, get, limited, query, send, send_from, start,
+    Answer, COOKIE_KEY, HOUR, OPS, READ, access, get, limited, query, send, send_from, start,
 };
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R, Ses};
@@ -909,10 +909,7 @@ const EDGE: &str = "127.9.0.0/28";
 /// A serve in `public` mode with one try a minute at the login for each address, and with the proxies of `edge` and
 /// `127.8.0.1`. The second try of a key is refused, so two requests show whether they have one key.
 async fn one_try(db: &TempDb) -> SocketAddr {
-    let limits = Limits {
-        logins: 1,
-        ..Limits::START
-    };
+    let limits = Limits { logins: 1, ..HOUR };
     let trust = Trust {
         edge: Some(EDGE.parse().unwrap()),
         proxies: vec!["127.8.0.1".parse().unwrap()],
@@ -1001,28 +998,29 @@ async fn xff_used_from_trusted_proxy() {
     assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
 }
 
-/// Rows of the feed of kind 1 with no body behind them: a count reads `rows` of them and nothing else.
-async fn feed(db: &TempDb, rows: u64) {
+/// `rows` checks of the last hour of one relay. The relay list aggregates every check of the last 30 days, in one
+/// statement whose filter drops none of these, so each page reads them all again.
+pub(crate) async fn checked(db: &TempDb, rows: u64) {
+    world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
     run(
         db,
         &format!(
-            "INSERT INTO by_time SELECT 1, {AT} + number % 86400, reinterpretAsFixedString(number + 1), \
-             reinterpretAsFixedString(toUInt32(number)) FROM numbers({rows})"
+            "INSERT INTO checks (type, host, relay, at, method, status, ms) \
+             SELECT 'open', 1, 1, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', 20 FROM numbers({rows})"
         ),
     )
     .await;
 }
 
-/// A count of the notes, with no limit of rows of the core.
-#[utoipa::path(get, path = "/v1/probe/count")]
-async fn count(caller: Caller) -> Result<Document<Value>, Problem> {
-    let filter = Filter::parse(br#"{"kinds": [1]}"#, 0)?;
+/// A page of the relay list, with no limit of rows of the core.
+#[utoipa::path(get, path = "/v1/probe/relays")]
+pub(crate) async fn relays(caller: Caller) -> Result<Document<RelaysDoc>, Problem> {
     let budget = Budget {
         max_rows_to_read: u64::MAX,
         ..budget(&caller)
     };
-    let doc = caller.query().count(&filter, budget).await?;
-    Ok(Document(serde_json::to_value(doc).unwrap()))
+    let (query, all) = (caller.query(), RelayFilter::default());
+    Ok(Document(query.relays(&all, 10, None, budget).await?))
 }
 
 /// The number after `name=` in a RateLimit header.
@@ -1033,39 +1031,40 @@ fn number(header: Option<&str>, name: &str) -> u64 {
     n.parse().unwrap()
 }
 
-// Property: the engine holds the budget of an anonymous reader, also when the core lets a read through: a count over
+// Property: the engine holds the budget of an anonymous reader, also when the core lets a read through: a page over
 // more than 20 M rows, with no limit of the core, is `422 query-too-broad` for a request without a token, and an answer
 // for a token. Source of truth: docs/spec/api.md#budget (20 M rows, "the limit holds even when the estimate is wrong"),
 // and `system.query_log`: ClickHouse itself refused the statement with TOO_MANY_ROWS.
 #[tokio::test]
 async fn public_budget_enforced_by_engine() {
     let db = database().await;
-    feed(&db, 20_100_000).await;
-    let addr = public(&db, Routes::default().public(__path_count, count)).await;
-    let answer = get(addr, "/v1/probe/count").await;
+    checked(&db, 20_100_000).await;
+    let addr = public(&db, Routes::default().public(__path_relays, relays)).await;
+    let answer = get(addr, "/v1/probe/relays").await;
     assert_eq!(answer.status, 422, "{}", answer.text());
     assert_eq!(problem(&answer).0, "query-too-broad");
     let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND endsWith(user, '_reader_public') \
                AND exception_code = 158 HAVING count() > 0";
     let refused: Vec<u64> = db.query_log(sql, 1).await;
     assert!(refused.first().is_some_and(|n| *n > 0), "{refused:?}");
-    let counted = asked(addr, "/v1/probe/count", OPS).await.ok();
-    assert_eq!(counted["count"], 20_100_000, "{counted}");
+    let page = asked(addr, "/v1/probe/relays", OPS).await.ok();
+    assert_eq!(page["items"][0]["url"], "wss://a.example.com", "{page}");
 }
 
 // Property: the quota of a token counts the rows that ClickHouse read for its answers: after each answer the headers
 // give the quota less those rows, and the first request after the quota is used gets `429` with the wait; another token
-// is not touched. Source of truth: `system.query_log` (`read_rows` of the finished statements of this database), the
+// is not touched. And each statement ends with its client. Source of truth: `system.query_log` (`read_rows` of the finished statements of this database), the
 // quota of the tokens file written here, and the header form of docs/spec/api.md#access.
 #[tokio::test]
 async fn quota_counts_rows() {
     let db = database().await;
-    feed(&db, 400_000).await;
+    checked(&db, 400_000).await;
     let reader = db.reader().await;
     let file = format!("ops {OPS} unlimited ops\nagent {READ} 1M read\n");
     let access = Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY);
-    let app = Arc::new(App::private(access, query(&db, &reader).await));
-    let api = Routes::default().public(__path_count, count);
+    let app = App::private(access, query(&db, &reader).await).limited(HOUR);
+    let app = Arc::new(app);
+    let api = Routes::default().public(__path_relays, relays);
     let addr = start(app, api, Pages::default()).await;
     let start_us: String = db
         .clickhouse()
@@ -1075,10 +1074,10 @@ async fn quota_counts_rows() {
         .unwrap();
     let mut answers = 0;
     let refused = loop {
-        let answer = asked(addr, "/v1/probe/count", READ).await;
+        let answer = asked(addr, "/v1/probe/relays", READ).await;
         assert_eq!(
             answer.header("ratelimit-policy"),
-            Some("\"rows\";q=1000000;w=60")
+            Some("\"rows\";q=1000000;w=3600")
         );
         let left = number(answer.header("ratelimit"), "r");
         if answer.status == 429 {
@@ -1088,25 +1087,27 @@ async fn quota_counts_rows() {
         answers += 1;
         answer.ok();
         assert!(answers < 10, "no end of the quota");
-        // Two statements for each answer at least: the estimate and the read.
+        // The log gets a statement some time after its answer, so it is read until it has the rows that serve counted.
+        let counted = 1_000_000 - left;
         let sql = format!(
-            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND user = '{reader}' \
-             AND type = 'QueryFinish' AND query_start_time_microseconds >= '{start_us}'"
+            "SELECT sum(read_rows), min(Settings['cancel_http_readonly_queries_on_client_close']) \
+             FROM system.query_log WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
+             AND query_start_time_microseconds >= '{start_us}' HAVING sum(read_rows) >= {counted}"
         );
-        let read: Vec<u64> = db.query_log(&sql, 2 * answers).await;
-        let read: u64 = read.iter().sum();
+        let read: Vec<(u64, String)> = db.query_log(&sql, 1).await;
+        let (read, ends_with_client) = &read[0];
+        assert_eq!(counted, (*read).min(1_000_000), "after {answers} answers");
         assert_eq!(
-            left,
-            1_000_000_u64.saturating_sub(read),
-            "after {answers} answers"
+            ends_with_client, "1",
+            "a statement that runs on without its client"
         );
     };
     assert_eq!(answers, 3, "3 x 400,000 rows and a few pass 1 M");
     assert_eq!(problem(&refused).0, "rate-limited");
     let wait: u64 = refused.header("retry-after").unwrap().parse().unwrap();
     assert_eq!(wait, number(refused.header("ratelimit"), "t"));
-    assert!((1..=60).contains(&wait), "{wait}");
-    let other = asked(addr, "/v1/probe/count", OPS).await;
+    assert!((1..=3_600).contains(&wait), "{wait}");
+    let other = asked(addr, "/v1/probe/relays", OPS).await;
     assert_eq!((other.status, other.header("ratelimit")), (200, None));
 }
 
@@ -1131,7 +1132,7 @@ async fn queues_apart() {
         address_open: 8,
         anonymous_slots: 1,
         waiting: 1,
-        ..Limits::START
+        ..HOUR
     };
     let app = limited(&db, limits, Trust::default()).await;
     let addr = start(
@@ -1186,12 +1187,12 @@ async fn queues_apart() {
 #[tokio::test]
 async fn global_cap() {
     let db = database().await;
-    feed(&db, 50_000).await;
+    checked(&db, 50_000).await;
     let reader = db.reader().await;
     let limits = Limits {
         address_rows: 200_000,
         anonymous_rows: 2_000_000,
-        ..Limits::START
+        ..HOUR
     };
     let trust = Trust {
         edge: Some(EDGE.parse().unwrap()),
@@ -1202,7 +1203,7 @@ async fn global_cap() {
     let app = Arc::new(app.limited(limits).trusting(trust));
     let addr = start(
         app,
-        Routes::default().public(__path_count, count),
+        Routes::default().public(__path_relays, relays),
         Pages::default(),
     )
     .await;
@@ -1212,7 +1213,7 @@ async fn global_cap() {
             "127.9.0.2".parse().unwrap(),
             addr,
             "GET",
-            "/v1/probe/count",
+            "/v1/probe/relays",
             &[&said],
             "",
         )
@@ -1231,5 +1232,5 @@ async fn global_cap() {
     }
     // 2 M rows of at least 50,000 each: 40 answers at most, and fewer by the few rows of the other reads.
     assert!((30..=40).contains(&answered), "{answered}");
-    assert_eq!(asked(addr, "/v1/probe/count", OPS).await.status, 200);
+    assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
 }

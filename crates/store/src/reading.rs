@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use clickhouse::error::{Error, Result};
 use clickhouse::query::RowCursor;
@@ -42,6 +43,26 @@ impl From<clickhouse::Client> for Reading {
 }
 
 impl Reading {
+    /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,
+    /// and the `rows` that it may read, none for an estimate, which reads none. It ends with its client, so a request
+    /// whose reader went away frees its slot. `reader_public` has all this in its profile, which takes no setting.
+    #[must_use]
+    pub fn limited(self, left: Duration, rows: Option<u64>) -> Reading {
+        // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
+        let seconds = left.as_secs_f64().ceil().max(1.0);
+        let client = self
+            .0
+            .with_setting("max_execution_time", format!("{seconds}"))
+            .with_setting("timeout_overflow_mode", "throw")
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
+        Reading(match rows {
+            Some(rows) => client
+                .with_setting("max_rows_to_read", rows.to_string())
+                .with_setting("read_overflow_mode", "throw"),
+            None => client,
+        })
+    }
+
     pub fn query(&self, sql: &str) -> Read {
         Read(self.0.query(sql))
     }

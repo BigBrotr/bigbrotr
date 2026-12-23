@@ -1288,7 +1288,8 @@ impl<'q> Reads<'q> {
         // With a row limit the engine would refuse to plan an estimate of a range over it.
         let rows = (step == READ).then_some(self.budget.max_rows_to_read);
         let log = format!("query {} {step}", self.plan.as_str());
-        let mut query = self.q.statement(sql, self.remaining(f)?, rows, log);
+        let left = self.remaining(f)?;
+        let mut query = self.q.statement(sql, left, rows, log);
         let uses = |name: &str| sql.contains(&format!("{{{name}:"));
         if uses("ids") {
             let ids: Vec<String> = f.ids.iter().map(|i| hex::encode(i.0)).collect();
@@ -1307,7 +1308,9 @@ impl<'q> Reads<'q> {
         if let (Some(relay), true) = (&f.relay, uses("relay")) {
             query = query.param("relay", relay.as_str());
         }
-        match query.fetch_all().await {
+        // The profile of `reader_public` gives each statement the time of a whole request.
+        let answer = tokio::time::timeout(left, query.fetch_all()).await;
+        match answer.unwrap_or(Err(clickhouse::error::Error::TimedOut)) {
             Ok(rows) => Ok(rows),
             // the hard limits of the budget
             Err(source) => Err(match Limit::of(&source) {

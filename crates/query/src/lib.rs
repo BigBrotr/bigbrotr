@@ -270,22 +270,12 @@ impl Query {
     /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log. A user whose
     /// profile holds the limits gets the bare statement.
     fn statement(&self, sql: &str, left: Duration, rows: Option<u64>, log: String) -> Read {
-        let query = self.store.reading().query(&self.target.statement(sql));
+        let (reading, sql) = (self.store.reading(), self.target.statement(sql));
         if self.limits_in_profile {
-            return query;
+            return reading.query(&sql);
         }
-        // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
-        let seconds = left.as_secs_f64().ceil().max(1.0);
-        let query = query
-            .with_setting("max_execution_time", format!("{seconds}"))
-            .with_setting("timeout_overflow_mode", "throw")
-            .with_setting("log_comment", log);
-        match rows {
-            Some(rows) => query
-                .with_setting("max_rows_to_read", rows.to_string())
-                .with_setting("read_overflow_mode", "throw"),
-            None => query,
-        }
+        let query = reading.limited(left, rows).query(&sql);
+        query.with_setting("log_comment", log)
     }
 
     /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no stored event.

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{Answer, OPS, READ, app, bare, get, limited, send, start};
+use crate::common::{Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;
@@ -343,13 +343,13 @@ async fn problem_types() {
         get(addr, "/v1/probe/broad?kinds=1").await,
         refusing(Limits {
             address_open: 0,
-            ..Limits::START
+            ..HOUR
         })
         .await,
         refusing(Limits {
             anonymous_slots: 0,
             waiting: 0,
-            ..Limits::START
+            ..HOUR
         })
         .await,
         get(addr, "/v1/probe/problem/store").await,
