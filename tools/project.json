@@ -14,7 +14,7 @@
   "lane_cap": {
     "default": 3,
     "store": 4,
-    "app": 3,
+    "app": 5,
     "collect": 4,
     "store-schema": 2
   },
