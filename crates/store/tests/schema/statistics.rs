@@ -8,7 +8,7 @@ use bigbrotr_store::testkit::TempDb;
 /// The statistics tables of v0.4 and v0.5. Source of truth: the release lines of docs/spec/statistics.md, from
 /// `kind_day` to `coverage_month`, and the two sets of its section "The tables that read authors, the current state
 /// and time" without `expiration`.
-pub(crate) const STATISTICS: [&str; 23] = [
+pub(crate) const STATISTICS: [&str; 22] = [
     "active_authors",
     "author_day",
     "author_kind",
@@ -18,14 +18,13 @@ pub(crate) const STATISTICS: [&str; 23] = [
     "current",
     "delay_first",
     "deletion",
-    "follows",
     "kind_day",
+    "list_span",
     "overlap",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
     "relay_lag",
-    "relay_list",
     "relay_removal_month",
     "relay_span",
     "replication",
@@ -45,10 +44,8 @@ pub(crate) const V08: [&str; 6] = [
 ];
 
 /// The tables of docs/spec/statistics.md#v010, without `relay_reach`, which is a table of v0.5.
-pub(crate) const V010: [&str; 8] = [
+pub(crate) const V010: [&str; 6] = [
     "author_counts",
-    "follow_span",
-    "mutes",
     "rank",
     "rank_runs",
     "zap_invoice",
@@ -65,12 +62,18 @@ pub(crate) const REACH: &str = "relay_reach";
 
 /// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags) and of the month step of
 /// `selective_absence`, which each run makes new.
-pub(crate) const WORKING: [&str; 5] = [
+pub(crate) const WORKING: [&str; 11] = [
     "absence_pairs",
+    "day_bodies",
     "day_events",
+    "day_faults",
+    "day_known",
     "day_new",
     "day_pairs",
     "day_tags",
+    "list_versions",
+    "month_bodies",
+    "month_events",
 ];
 
 /// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of

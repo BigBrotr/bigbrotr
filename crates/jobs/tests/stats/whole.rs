@@ -1,0 +1,211 @@
+//! The tables of lists that a day changes for its authors alone (docs/spec/statistics.md#changed-authors).
+
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
+
+use crate::graph::open;
+use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
+
+const LISTS: [&str; 2] = ["list_span", "write_relay_span"];
+
+/// The numbers of splitmix64 from `seed`, so each run of a test writes the same versions.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (z ^ (z >> 31)) % n
+    }
+}
+
+/// `n` versions of the lists of five authors that enter on the insert day `day`: with a few keys or relays, at times of
+/// two months in no order, some at one second and some dated more than a day after they came, one of six at `meta`.
+fn versions(numbers: &mut Numbers, day: i32, n: u64) -> Vec<Ev> {
+    let arrived = u64::try_from(day).unwrap() * DAY;
+    (0..n)
+        .map(|i| {
+            let author = hex32(u8::try_from(numbers.below(5) * 60).unwrap(), 1);
+            let kind = [3, 10_000, 10_002][usize::try_from(numbers.below(3)).unwrap()];
+            let at = match numbers.below(8) {
+                0 => arrived + 3 * DAY,
+                1 => T - 7 * DAY,
+                2 => T - 50 * DAY,
+                _ => arrived - numbers.below(40 * 24) * 3_600,
+            };
+            let id = hex32(
+                u8::try_from(numbers.below(256)).unwrap(),
+                u64::try_from(day).unwrap() * 1_000 + i,
+            );
+            let mut event = Ev::new(kind, &author, at, &id, day).arrives(arrived + i);
+            for _ in 0..numbers.below(5) {
+                event = if kind == 10_002 {
+                    let url = [A, B, ALIAS][usize::try_from(numbers.below(3)).unwrap()];
+                    let marker = ["", "read", "write"][usize::try_from(numbers.below(3)).unwrap()];
+                    event.tag(&["r", url, marker])
+                } else {
+                    event.tag(&["p", &hex32(0xb0, numbers.below(4))])
+                };
+            }
+            if numbers.below(6) == 0 {
+                event = event.level("meta");
+            }
+            event
+        })
+        .collect()
+}
+
+/// Rebuilds the two tables, which hold the same rows before and after it.
+async fn equals_a_rebuild(rig: &Rig, day: i32) {
+    let of_days = [rows(rig, LISTS[0]).await, rows(rig, LISTS[1]).await];
+    let ran = rebuild::run(rig.job(), &LISTS, Removed::Keep, after(day), ONE).await;
+    let failed = ran.unwrap().unwrap().failed;
+    assert!(failed.is_empty(), "{failed:?}");
+    for (table, of_days) in LISTS.into_iter().zip(of_days) {
+        assert_eq!(of_days, rows(rig, table).await, "{table} on the day {day}");
+    }
+}
+
+// Property: a day reads the lists of the authors with a new version alone, and after each day the two tables equal a
+// rebuild from every version: with versions in a random order, late ones between two older ones, two of one second, a
+// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions
+// of it out by the rebuild that it queues, and the day after it goes on right. Source of truth: the rebuild, whose rows
+// `graph::follow_span_equals_direct` and `authors::relay_list_equals_direct` compare with the record.
+#[tokio::test]
+async fn changed_authors_equals_rebuild() {
+    let rig = Rig::new().await;
+    let mut numbers = Numbers(2_675);
+    for day in D..D + 4 {
+        rig.write(&versions(&mut numbers, day, 14)).await;
+        rig.run(day).await;
+        equals_a_rebuild(&rig, day).await;
+    }
+    let spans = "SELECT countIf(t_to = t_from) > 0, countIf(target != toFixedString('', 32)) > 20 FROM list_span FINAL";
+    assert_eq!(
+        rig.read(spans).await,
+        ["1 1"],
+        "the versions meet the cases"
+    );
+
+    let before = rows(&rig, LISTS[0]).await;
+    prune_before(&rig, "2026-11").await;
+    let ended = trigger(&rig, D + 3).await.unwrap().ended;
+    for table in LISTS {
+        assert!(ended.iter().any(|ended| ended.table == table), "{ended:?}");
+    }
+    assert_ne!(rows(&rig, LISTS[0]).await, before);
+    rig.write(&versions(&mut numbers, D + 4, 14)).await;
+    rig.run(D + 4).await;
+    equals_a_rebuild(&rig, D + 4).await;
+}
+
+// Property: the differences of many days add up to the table of a rebuild: runs of one to three days, with no rebuild
+// between them. Source of truth: a rebuild on another database, from the same versions.
+#[tokio::test]
+async fn days_add_up_to_a_rebuild() {
+    let (days, whole) = tokio::join!(Rig::new(), Rig::new());
+    let mut numbers = Numbers(77);
+    let mut first = D;
+    while first < D + 10 {
+        let last = first + i32::try_from(numbers.below(3)).unwrap();
+        for day in first..=last {
+            let new = versions(&mut numbers, day, 14);
+            days.write(&new).await;
+            whole.write(&new).await;
+        }
+        days.run(last).await;
+        first = last + 1;
+    }
+    let run = Box::pin(rebuild::run(
+        whole.job(),
+        &LISTS,
+        Removed::Keep,
+        after(first - 1),
+        ONE,
+    ));
+    let ran = whole.beside_collect(run).await.unwrap().unwrap();
+    assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    for table in LISTS {
+        assert_eq!(
+            rows(&days, table).await,
+            rows(&whole, table).await,
+            "{table}"
+        );
+    }
+    let gone = "SELECT countIf(gone = 1) > 0 FROM list_span";
+    assert_eq!(days.read(gone).await, ["1"], "a late version moved a span");
+}
+
+/// The current follows are those that a rebuild gives.
+async fn follows_stand(rig: &Rig, day: i32) {
+    let follows = rig.read(&open(3)).await;
+    assert!(!follows.is_empty());
+    let run = Box::pin(rebuild::run(
+        rig.job(),
+        &LISTS,
+        Removed::Keep,
+        after(day),
+        ONE,
+    ));
+    rig.beside_collect(run).await.unwrap().unwrap();
+    assert_eq!(rig.read(&open(3)).await, follows);
+}
+
+// Property: a list that an import left at `meta` and a refetch brought in full, with no raise in `config_log`, has its
+// keys after the rebuild that the end of the refetch asks for, also those that the next list of the author names again.
+// Source of truth: the two lists written here, and a rebuild.
+#[tokio::test]
+async fn a_refetched_list_has_its_keys() {
+    let rig = whole_rig().await;
+    let author = hex32(0xa1, 1);
+    let to = |n: u64| hex32(0xb1, n);
+    let list = Ev::new(3, &author, T, &hex32(1, 1), D);
+    rig.write(&[list.clone().level("meta")]).await;
+    rig.run(D).await;
+    rig.write(&[list.tag(&["p", &to(1)]).tag(&["p", &to(2)]).unseen()])
+        .await;
+    rig.pg(
+        "INSERT INTO job (name, state, started, ended) VALUES ('refetch:3', 'done', now(), now())",
+    )
+    .await;
+    let ended = trigger(&rig, D).await.unwrap().ended;
+    assert!(ended.iter().any(|ended| ended.table == "list_span"));
+    assert_eq!(rig.read(&open(3)).await.len(), 2);
+
+    let next = Ev::new(3, &author, T + DAY, &hex32(1, 2), D + 1);
+    rig.write(&[next.tag(&["p", &to(1)]).tag(&["p", &to(3)])])
+        .await;
+    rig.run(D + 1).await;
+    let edges = [1, 3].map(|n| format!("{author} {}", to(n)));
+    assert_eq!(rig.read(&open(3)).await, edges);
+    follows_stand(&rig, D + 1).await;
+}
+
+// Property: a prune that takes only sightings asks for a rebuild too: a list dated more than a day after it came does
+// not compete, and does once its arrival is only its insert day. The lists after it close the right one. Source of
+// truth: the lists written here, and a rebuild.
+#[tokio::test]
+async fn a_prune_of_sightings_rebuilds_the_lists() {
+    let rig = whole_rig().await;
+    let author = hex32(0xa1, 1);
+    let list = |at: u64, n: u64, day: i32| {
+        Ev::new(3, &author, at, &hex32(1, n), day).tag(&["p", &hex32(0xb1, n)])
+    };
+    let ahead = list(T + 36 * 3_600, 2, D).arrives(T + 6 * 3_600);
+    rig.write(&[list(T, 1, D), ahead]).await;
+    rig.run(D).await;
+    let edge = |n: u64| [format!("{author} {}", hex32(0xb1, n))];
+    assert_eq!(rig.read(&open(3)).await, edge(1));
+    rig.ch("INSERT INTO prune_log VALUES (7, now64(3), 'provenance', '[202612]', ['sightings'], 'done', 3, 0, now64(3))")
+        .await;
+    rig.ch("ALTER TABLE sightings DROP PARTITION ID '202612'")
+        .await;
+    let ended = trigger(&rig, D).await.unwrap().ended;
+    assert!(ended.iter().any(|ended| ended.table == "list_span"));
+    rig.write(&[list(T + 3 * DAY, 3, D + 3)]).await;
+    rig.run(D + 3).await;
+    assert_eq!(rig.read(&open(3)).await, edge(3));
+    follows_stand(&rig, D + 3).await;
+}

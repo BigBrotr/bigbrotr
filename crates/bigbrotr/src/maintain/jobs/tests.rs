@@ -497,7 +497,7 @@ async fn no_heavy_step_without_go_ahead() {
     assert_eq!(
         started,
         [
-            "day_checks",
+            "statistics",
             "backup",
             "backup_verify",
             "marked_days",
@@ -736,7 +736,7 @@ async fn locators_after_a_restore() {
         }
         names
     });
-    assert_eq!(first.await, ["relay_map", "keep", "day_checks", "locators"]);
+    assert_eq!(first.await, ["relay_map", "keep", "locators"]);
     assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
@@ -748,7 +748,6 @@ async fn locators_after_a_restore() {
         [
             "relay_map",
             "keep",
-            "day_checks",
             "backup",
             "backup_verify",
             "locators",
@@ -786,14 +785,7 @@ async fn queued_locator_is_rebuilt() {
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
     assert_eq!(
         started,
-        [
-            "relay_map",
-            "keep",
-            "day_checks",
-            "monthly",
-            "compaction",
-            "scrub"
-        ]
+        ["relay_map", "keep", "monthly", "compaction", "scrub"]
     );
 
     lose_id_index(&db).await;
@@ -869,7 +861,7 @@ async fn queued_locator_is_rebuilt() {
     person.unlock("rebuild:id_index").await.unwrap();
     let mut m = working(&db, no_target()).await;
     let (started, now) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
-    assert_eq!(started, ["day_checks", "locators"]);
+    assert_eq!(started, ["locators"]);
     let left = rebuilds(&db, Locator::IdIndex).await;
     assert_eq!(left, ["done", "done", "done"]);
     assert_eq!(unfound(&db).await, 0);
@@ -882,7 +874,7 @@ async fn queued_locator_is_rebuilt() {
     queue(&db, Locator::IdIndex).await;
     let mut m = working(&db, no_target()).await;
     let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + HOUR_MS)).await;
-    assert_eq!(started, ["day_checks", "locators"]);
+    assert_eq!(started, ["locators"]);
     let left = rebuilds(&db, Locator::IdIndex).await;
     assert_eq!(left, ["done", "done", "done", "done"]);
     assert_eq!(unfound(&db).await, 0);
@@ -987,7 +979,6 @@ async fn marked_days_close() {
         [
             "relay_map",
             "keep",
-            "day_checks",
             "marked_days",
             "monthly",
             "compaction",
@@ -999,8 +990,8 @@ async fn marked_days_close() {
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job at once: the relay map with
 // one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs once, at 03:00 UTC:
 // the part snapshot is replaced in one transaction, and the relay map, which has no change, is not loaded again. The
-// checks of the insert day that ended run first at 00:15 UTC, once, and so do the rebuilds of the statistics tables,
-// which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs
+// job of the statistics runs at 00:15 UTC, once, for the checks of the insert day that ended, and after it the rebuilds
+// of the statistics tables, which have no row yet. Source of truth: docs/spec/code.md#maintain-jobs
 // and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of `part_snapshot`, `invariant_day`, the
 // `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
@@ -1031,14 +1022,7 @@ async fn daily_jobs() {
     let (started, _) = until_idle(&mut m, NOW).await;
     assert_eq!(
         started,
-        [
-            "relay_map",
-            "keep",
-            "day_checks",
-            "monthly",
-            "compaction",
-            "scrub"
-        ]
+        ["relay_map", "keep", "monthly", "compaction", "scrub"]
     );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
     let first = snapshots(&db).await;
@@ -1048,16 +1032,12 @@ async fn daily_jobs() {
     events(&db, FEBRUARY, 10).await;
     let midnight = (TODAY + 1) * DAY_MS;
     let mut daily = Vec::new();
-    let mut checks = Vec::new();
     let minutes = [
         -900, -600, -300, -1, 0, 14, 15, 16, 19, 20, 60, 120, 179, 180, 181, 300, 530,
     ];
     for minute in minutes {
         for name in until_idle(&mut m, midnight + minute * MINUTE_MS).await.0 {
-            match name {
-                "day_checks" => checks.push(minute),
-                _ => daily.push((minute, name)),
-            }
+            daily.push((minute, name));
         }
         let written = snapshots(&db).await;
         assert_eq!(written.len(), 1, "a snapshot of two transactions");
@@ -1075,6 +1055,7 @@ async fn daily_jobs() {
     assert_eq!(
         daily,
         [
+            (15, "statistics"),
             (15, "rebuilds"),
             (180, "relay_map"),
             (180, "keep"),
@@ -1082,10 +1063,6 @@ async fn daily_jobs() {
             (180, "compaction"),
             (180, "scrub")
         ]
-    );
-    assert_eq!(
-        checks,
-        [-900, -600, -300, -1, 15, 20, 60, 120, 179, 300, 530]
     );
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
 }
@@ -1146,22 +1123,21 @@ async fn a_failing_job_stops_no_other() {
     let all = [
         "relay_map",
         "keep",
-        "day_checks",
         "backup",
         "monthly",
         "compaction",
         "scrub",
     ];
     assert_eq!(started, all);
-    // The tick that took the result of the backup, the fourth one started, is 40 s after the first.
-    let failed = NOW + 4 * TICK_MS;
+    // The tick that took the result of the backup, the third one started, is 30 s after the first.
+    let failed = NOW + 3 * TICK_MS;
     let due = |rows: Vec<(String, i64)>| rows.into_iter().find(|(j, _)| j == "backup").unwrap().1;
     assert_eq!(due(next(&db).await), failed + HOUR_MS);
     let row = stored_row(&db, "BackupLate").await;
     assert_eq!(row.state, alert_state::State::Resolved);
     assert!(after < failed + HOUR_MS);
     let again = failed + HOUR_MS;
-    assert_eq!(step(&mut m, again - TICK_MS).await, Some("day_checks"));
+    assert_eq!(step(&mut m, again - TICK_MS).await, None);
     assert_eq!(step(&mut m, again).await, Some("backup"));
 }
 
@@ -1194,7 +1170,7 @@ async fn a_wrong_row_raises_scrub_failed() {
     let written = snapshots(&db).await;
     let mut m = working(&db, no_target()).await;
     let (started, _) = until_idle(&mut m, after + 5 * MINUTE_MS).await;
-    assert_eq!(started, ["day_checks"]);
+    assert!(started.is_empty(), "{started:?}");
     assert_eq!(snapshots(&db).await, written);
     fires().await;
 }
@@ -1215,20 +1191,13 @@ async fn two_maintains_run_one_heavy_job() {
     let (started, after) = until_idle(&mut second, NOW).await;
     assert_eq!(
         started,
-        [
-            "relay_map",
-            "keep",
-            "day_checks",
-            "monthly",
-            "compaction",
-            "scrub"
-        ]
+        ["relay_map", "keep", "monthly", "compaction", "scrub"]
     );
     assert_eq!(snapshots(&db).await, Vec::<String>::new());
     job.unlock("maintain:heavy").await.unwrap();
 
     let (started, after) = until_idle(&mut first, after).await;
-    assert_eq!(started, ["day_checks", "monthly", "compaction", "scrub"]);
+    assert_eq!(started, ["monthly", "compaction", "scrub"]);
     let written = snapshots(&db).await;
     assert_eq!(written.len(), 1);
     until_idle(&mut second, after + 5 * MINUTE_MS).await;

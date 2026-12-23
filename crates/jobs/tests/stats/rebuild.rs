@@ -75,16 +75,18 @@ pub(crate) async fn rig() -> Rig {
     rig
 }
 
-/// Runs every month, and every whole table of the month end, that is due. Returns the name of the table of each run.
+/// Runs every month, and every whole table of the month end, that is due, as `maintain` does: one run of a month for
+/// all of its tables. Returns the name of the table of each run.
 pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
-    for table in monthly::tables().unwrap() {
-        for month in monthly::due(rig.job(), &session, table).await.unwrap() {
-            let run = Box::pin(monthly::run(rig.job(), &session, table, month, ONE));
-            rig.beside_collect(run).await.unwrap().unwrap();
-            ran.push(table.name);
-        }
+    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        let run = Box::pin(monthly::run(rig.job(), &session, &tables, month, ONE));
+        let run = rig.beside_collect(run).await.unwrap();
+        assert!(run.failed.is_empty(), "{:?}", run.failed);
+        // One step writes the two tables of the absences.
+        let names = run.done.into_iter().map(|(table, _)| table);
+        ran.extend(names.filter(|table| *table != "selective_absence_author"));
     }
     for table in whole::TABLES {
         if whole::due(&session, table).await.unwrap() {
@@ -109,12 +111,8 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 /// and a rebuild writes every row on one.
 pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
-        "follows"
-        | "follow_span"
-        | "mutes"
-        | "relay_list"
-        | "write_relay_span"
-        | "relay_declared"
+        "list_span" => "SELECT * EXCEPT (written, gone) FROM list_span FINAL".to_owned(),
+        "relay_declared"
         | "relay_list_stats"
         | "author_volume_month"
         | "selective_absence"
@@ -368,7 +366,10 @@ async fn month_in_slices() {
     let one = every_row(&rig).await;
     let filled = async || crate::run::sent(&rig, "day_pairs", 1).await.len();
     let before = filled().await;
-    run(&rig, &all(), Removed::Keep, D, 1_000).await;
+    // A slice of a month has 8 times fewer events than K.
+    run(&rig, &TABLES, Removed::Keep, D, 1_000).await;
+    let of_months: Vec<_> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
+    run(&rig, &of_months, Removed::Keep, D, 8 * 1_000).await;
     assert_eq!(every_row(&rig).await, one);
     // 5,000 events and their sightings, with at most 1,000 rows of both in a slice.
     let slices = filled().await - before;
@@ -1241,7 +1242,7 @@ async fn triggers() {
     assert!(trigger(&rig, D + 1).await.is_none());
 
     let days = rig.run(D + 2).await.days;
-    assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), [D + 2]);
+    assert!(days.iter().all(|d| d.days == (D + 2, D + 2)), "{days:?}");
     assert_eq!(rig.read(AUTHORS).await, rig.read(&direct(D + 2)).await);
 }
 

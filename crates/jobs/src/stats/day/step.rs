@@ -7,11 +7,12 @@ use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
-use super::pass::{EVENTS, FACETS, NEW, PAIRS, RECORD, TAGS};
+use super::lists;
+use super::pass::{COUNTED, EVENTS, FACETS, NEW, PAIRS, TAGS};
 use crate::Error;
 use crate::stats::run::place::Target;
 use crate::stats::run::{
-    self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, place, sliced,
+    self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, count, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -31,10 +32,13 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
-    /// One statement on the record itself, no working table, for the insert days and the `created_at` `{a}` to `{b}`, cut
-    /// where it does not fit; and one that reads windows, which have no id to cut by. The rows go into `<table>_part`.
+    /// One statement per slice on the record itself, no working table; and one that reads windows, which have no id to
+    /// cut by. The slices count the rows of the insert days that the step starts from: those of the table `of`, from
+    /// `back.0` days before the first day to `back.1` before the last one. The rows go into `<table>_part`.
     Range {
         file: &'static str,
+        of: &'static str,
+        back: (u16, u16),
         windows: Option<&'static str>,
     },
     /// The statements of a table of facets, with the bound of free text.
@@ -46,13 +50,10 @@ enum Fill {
     Periods(&'static str),
     /// One statement per class of `relay_list_stats`: `{class}`.
     Classes(&'static str),
-    /// One statement per first byte `{c}` of the authors with a current version of `kind`.
-    Chunks { kind: u16, file: &'static str },
-    /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
-    RelayList,
-    /// One statement per first byte `{c}` of the authors with a version of `kind`, current or not.
-    Versions { kind: u16, file: &'static str },
-    /// `write_relay_span`: every kind 10002 version, by the first byte of its author, through the URL rules.
+    /// `list_span`: the lists of these kinds, for the authors with a new version (`lists`).
+    Lists(&'static [u16]),
+    /// `write_relay_span`: the lists of kind 10002, for the authors with a new version, through the URL rules
+    /// (`lists`).
     WriteRelays,
     /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
     Sessions(&'static str),
@@ -89,12 +90,26 @@ impl Step {
     }
 
     /// Whether a rebuild fills the table one month at a time, of `created_at` or `asked_at`: the working tables, the
-    /// record itself or `samples` give all of its rows. `active_authors` also reads the working tables, but to find the
-    /// periods of a day: it is made from the whole of `author_day`.
+    /// record itself or `samples` give all of its rows. Two more read the working tables only to find what a day
+    /// touched, the periods of `active_authors` and the authors of a list: a rebuild makes them from every row, by
+    /// their step.
     pub(in crate::stats) fn by_month(&self) -> bool {
         self.of_samples()
             || matches!(self.fill, Fill::Range { .. })
-            || (self.reads_pass() && !matches!(self.fill, Fill::Periods(_)))
+            || (self.reads_pass()
+                && !matches!(
+                    self.fill,
+                    Fill::Periods(_) | Fill::Lists(_) | Fill::WriteRelays
+                ))
+    }
+
+    /// The kinds of the lists that the table holds; `None`: it is no table of lists.
+    pub(in crate::stats) fn lists(&self) -> Option<&'static [u16]> {
+        match self.fill {
+            Fill::Lists(kinds) => Some(kinds),
+            Fill::WriteRelays => Some(&[10_002]),
+            _ => None,
+        }
     }
 
     /// Whether the rows count `samples`, whose months are those of `asked_at`.
@@ -193,7 +208,7 @@ pub(in crate::stats) const OF_DATE: &str =
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
 
-/// Every step, each one below the steps of `after`.
+/// Every step, each one below the steps of `after`: the whole tables last.
 pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
@@ -313,67 +328,22 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Deletion,
     },
     Step {
-        table: "follows",
-        pass: &[],
+        table: "list_span",
+        pass: &[NEW],
         relays: false,
         month: None,
-        after: &["current"],
-        place: Place::Whole,
-        fill: Fill::Chunks {
-            kind: 3,
-            file: "follows",
-        },
-    },
-    Step {
-        table: "relay_list",
-        pass: &[],
-        relays: false,
-        month: None,
-        after: &["current"],
-        place: Place::Whole,
-        fill: Fill::RelayList,
-    },
-    Step {
-        table: "relay_list_stats",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &["author_day", "current", "relay_list"],
-        place: Place::Whole,
-        fill: Fill::Classes("relay_list_stats"),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Lists(&[3, 10_000]),
     },
     Step {
         table: "write_relay_span",
-        pass: &[],
+        pass: &[NEW],
         relays: false,
         month: None,
-        after: &["current"],
-        place: Place::Whole,
+        after: &[],
+        place: Place::Attach,
         fill: Fill::WriteRelays,
-    },
-    Step {
-        table: "follow_span",
-        pass: &[],
-        relays: false,
-        month: None,
-        after: &["current"],
-        place: Place::Whole,
-        fill: Fill::Versions {
-            kind: 3,
-            file: "follow_span",
-        },
-    },
-    Step {
-        table: "mutes",
-        pass: &[],
-        relays: false,
-        month: None,
-        after: &["current"],
-        place: Place::Whole,
-        fill: Fill::Chunks {
-            kind: 10_000,
-            file: "mutes",
-        },
     },
     Step {
         table: "author_relay",
@@ -385,15 +355,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::File("author_relay"),
     },
     Step {
-        table: "relay_declared",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &["relay_list", "author_relay"],
-        place: Place::Whole,
-        fill: Fill::File("relay_declared"),
-    },
-    Step {
         table: "arrival_spread",
         pass: &[],
         relays: true,
@@ -402,6 +363,9 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Range {
             file: "arrival_spread",
+            // The arrivals of 8 days before, and those written just after midnight.
+            of: "sightings",
+            back: (8, 7),
             windows: None,
         },
     },
@@ -414,6 +378,8 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Range {
             file: "relay_removal_month",
+            of: "transitions",
+            back: (0, 0),
             windows: Some("relay_removal_month_windows"),
         },
     },
@@ -481,6 +447,24 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Reach,
     },
+    Step {
+        table: "relay_list_stats",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &["author_day", "current", "write_relay_span"],
+        place: Place::Whole,
+        fill: Fill::Classes("relay_list_stats"),
+    },
+    Step {
+        table: "relay_declared",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &["write_relay_span", "author_relay"],
+        place: Place::Whole,
+        fill: Fill::File("relay_declared"),
+    },
 ];
 
 /// The day of the first round of the census, and the last day that has ended for it: a round finished after its end, so
@@ -492,18 +476,18 @@ pub(in crate::stats) async fn census_days(job: Job<'_>) -> Result<Option<(u16, u
     Ok(ended.map(|&(first, open)| (first, open - 1)))
 }
 
-/// Runs `step` for the insert day `day`, whose working tables have `slices`, and writes its checkpoint with `done`, the
-/// last insert day that the table then holds. The error of a step leaves `failed` in the checkpoint, but for a `sum`
-/// table whose rows never began to go in place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+/// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last
+/// one. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
+/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
 pub(super) async fn run(
     job: Job<'_>,
     session: &Session,
     step: &Step,
-    (day, done): (u16, i32),
+    days: (u16, u16),
     slices: &[Slice],
     limits: Limits,
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, (day, done), slices, limits).await else {
+    let Err(error) = in_place(job, session, step, days, slices, limits).await else {
         return Ok(());
     };
     if step.place != Place::Once {
@@ -520,15 +504,13 @@ async fn in_place(
     job: Job<'_>,
     session: &Session,
     step: &Step,
-    (day, done): (u16, i32),
+    days: (u16, u16),
     slices: &[Slice],
     limits: Limits,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
-    // A whole table reads its rows up to `done`, as far as the tables of `after` go.
-    let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
     let rows = Rows {
-        days: (day, last),
+        days,
         seconds: (0, u64::MAX),
         asked: (0, u32::MAX),
         into: &format!("{}_next", step.table),
@@ -565,7 +547,7 @@ async fn in_place(
     session
         .change(job, step.table, |row| {
             row.state = State::Ok;
-            row.done_ins = done;
+            row.done_ins = days.1.into();
         })
         .await
 }
@@ -584,7 +566,12 @@ pub(in crate::stats) async fn fill(
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
         }
-        Fill::Range { file, windows } => {
+        Fill::Range {
+            file,
+            of,
+            back,
+            windows,
+        } => {
             let (a, b) = rows.seconds;
             let gone = run::removed(job, FROM_SIGHTINGS).await?;
             let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
@@ -593,11 +580,16 @@ pub(in crate::stats) async fn fill(
                 target: Target::Part(step.table),
                 sql: sql::load(file)?,
                 params: &[&days[..], &every].concat(),
-                tables: RECORD,
-                // The day of a row is not the insert day of its event, which can be any day before it.
-                days: (0, d2),
+                tables: &[of],
+                days: (d1.saturating_sub(back.0), d2.saturating_sub(back.1)),
             };
-            sliced(job, session, fill, Slice::new(a, b)).await?;
+            let k = rows.limits.k;
+            let counts = count(job, fill.tables, fill.days, a..=b, k).await?;
+            for mut slice in slices(&counts, k) {
+                // A cell at an end of the seconds can begin before it or end after it.
+                (slice.a, slice.b) = (slice.a.max(a), slice.b.min(b));
+                sliced(job, session, fill, slice).await?;
+            }
             let Some(file) = windows else { return Ok(()) };
             let range = [("a", a.into()), ("b", b.into())];
             send(job, session, file, &[&days[..], &range].concat()).await
@@ -618,7 +610,7 @@ pub(in crate::stats) async fn fill(
                     target: Target::Part(step.table),
                     sql: sql::load(file)?,
                     params: &days,
-                    tables: RECORD,
+                    tables: COUNTED,
                     days: rows.days,
                 };
                 sliced(job, session, fill, slice).await?;
@@ -643,18 +635,8 @@ pub(in crate::stats) async fn fill(
             }
             Ok(())
         }
-        Fill::Chunks { kind, file } => {
-            for c in current_bytes(job, kind).await? {
-                send(job, session, file, &[("c", c.into())]).await?;
-            }
-            Ok(())
-        }
-        Fill::Versions { kind, file } => {
-            for c in version_bytes(job, kind, d2).await? {
-                send(job, session, file, &[("c", c.into()), ("d", d2.into())]).await?;
-            }
-            Ok(())
-        }
+        Fill::Lists(kinds) => lists::spans(job, session, kinds, rows.days, rows.limits.k).await,
+        Fill::WriteRelays => lists::relays(job, session, rows.days, rows.limits.k).await,
         Fill::Sessions(file) => {
             let asked = job.store.asked_at(d2).await?;
             let since = asked.map_or(u64::MAX, |asked| asked.since);
@@ -666,8 +648,6 @@ pub(in crate::stats) async fn fill(
             let params = [&days[..], &[("m1", m1.into()), ("m2", m2.into())]].concat();
             send(job, session, file, &params).await
         }
-        Fill::RelayList => relay_list(job, session).await,
-        Fill::WriteRelays => write_relays(job, session, d2).await,
         Fill::Deletion => {
             send(job, session, "deletion", &days).await?;
             vanish(job, session).await
@@ -712,85 +692,6 @@ async fn send(
     params: Params<'_>,
 ) -> Result<(), Error> {
     run::statement(job, session, sql::load(file)?, params, file).await
-}
-
-/// The first bytes of the authors with a current version of `kind`: the chunks of a whole table, at most 256
-/// (docs/spec/statistics.md#follows).
-async fn current_bytes(job: Job<'_>, kind: u16) -> Result<Vec<u8>, Error> {
-    const FILE: &str = "current_bytes";
-    run::rows(job, sql::load(FILE)?, &[("kind", kind.into())], FILE).await
-}
-
-/// The first bytes of the authors with a version of `kind` up to the insert day `last`. They come from the versions and
-/// not from `current`, which leaves out one that came again after its month was removed: an author with no other version
-/// would have no row.
-async fn version_bytes(job: Job<'_>, kind: u16, last: u16) -> Result<Vec<u8>, Error> {
-    const FILE: &str = "version_bytes";
-    let params = [("kind", kind.into()), ("d", last.into())];
-    run::rows(job, sql::load(FILE)?, &params, FILE).await
-}
-
-/// One URL of a relay list, as `relay_list.sql` reads it and `relay_list_rows.sql` writes it.
-#[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Listed {
-    author: String,
-    url: String,
-    marker: String,
-}
-
-/// The rows of `relay_list`: each listed URL in canonical form, without the URLs that the rules reject and without the
-/// duplicates (docs/spec/statistics.md#relay-list).
-async fn relay_list(job: Job<'_>, session: &Session) -> Result<(), Error> {
-    const FILE: &str = "relay_list";
-    for c in current_bytes(job, 10_002).await? {
-        let listed: Vec<Listed> =
-            run::rows(job, sql::load(FILE)?, &[("c", c.into())], FILE).await?;
-        let rows = canonical_rows(listed, |row| Some(&mut row.url));
-        insert(job, session, "relay_list_rows", &rows).await?;
-    }
-    Ok(())
-}
-
-/// One row of `write_relay_span.sql`: a version, or one of its write relays.
-#[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Written {
-    author: String,
-    /// `''`: the row of the version itself.
-    url: String,
-    t_from: u64,
-    t_to: u64,
-    list: String,
-    known: u8,
-}
-
-/// The rows of `write_relay_span` from the versions up to the insert day `last`, the last one that `current` holds
-/// (docs/spec/statistics.md#write-relay-span).
-async fn write_relays(job: Job<'_>, session: &Session, last: u16) -> Result<(), Error> {
-    const FILE: &str = "write_relay_span";
-    for c in version_bytes(job, 10_002, last).await? {
-        let params = [("c", c.into()), ("d", last.into())];
-        let written: Vec<Written> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
-        let rows = canonical_rows(written, |row| (!row.url.is_empty()).then_some(&mut row.url));
-        insert(job, session, "write_relay_span_rows", &rows).await?;
-    }
-    Ok(())
-}
-
-/// `rows` with the URL of each one, where `url` gives one, in canonical form, without the rows whose URL the rules reject
-/// and without the duplicates that the forms of one URL make.
-fn canonical_rows<T: Ord>(rows: Vec<T>, url: impl Fn(&mut T) -> Option<&mut String>) -> Vec<T> {
-    let mut rows: Vec<T> = rows
-        .into_iter()
-        .filter_map(|mut row| {
-            if let Some(url) = url(&mut row) {
-                *url = canonical(url).ok()?.as_str().to_owned();
-            }
-            Some(row)
-        })
-        .collect();
-    rows.sort_unstable();
-    rows.dedup();
-    rows
 }
 
 /// One vanish request, as `deletion_vanish.sql` reads it and `deletion_vanish_rows.sql` writes it.
@@ -862,13 +763,8 @@ mod tests {
         }
         for (table, after) in [
             ("active_authors", "author_day"),
-            ("follows", "current"),
-            ("relay_list", "current"),
-            ("relay_list_stats", "relay_list"),
-            ("write_relay_span", "current"),
-            ("follow_span", "current"),
-            ("mutes", "current"),
-            ("relay_declared", "relay_list"),
+            ("relay_list_stats", "write_relay_span"),
+            ("relay_declared", "write_relay_span"),
             ("relay_declared", "author_relay"),
             ("relay_removal_month", "current"),
             ("relay_removal_month", "deletion"),
@@ -889,6 +785,7 @@ mod tests {
             let names = match (step.fill, step.table) {
                 (Fill::Facets(files), _) => files,
                 (_, "deletion") => &["deletion", "deletion_vanish"],
+                (Fill::Lists(_) | Fill::WriteRelays, _) => &["list_weights", "list_versions"],
                 (_, table) => &[table][..],
             };
             let files: Vec<&str> = names.iter().map(|n| sql::load(n).unwrap()).collect();

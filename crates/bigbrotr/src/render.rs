@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::backup::Report;
-use bigbrotr_store::ops::doctor::{DoctorDoc, Severity};
+use bigbrotr_store::ops::doctor::{DoctorDoc, NotChecked, Severity};
 use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
@@ -141,6 +141,7 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
                     .chain(kept.map(|n| {
                         Item::noted("events_kept_by_prune", n, "with no sighting, not counted")
                     }))
+                    .chain(doc.invariants_not_checked.as_ref().map(Item::not_checked))
                     .collect(),
             ));
         }
@@ -292,6 +293,22 @@ impl Item {
         }
     }
 
+    /// The closed insert days that the record checks do not cover: `not checked insert day 2027-05-17`.
+    fn not_checked(days: &NotChecked) -> Item {
+        let NotChecked { from, to } = days;
+        let text = if from == to {
+            format!("insert day {from}")
+        } else {
+            format!("insert days {from} to {to}")
+        };
+        Item {
+            key: "not_checked",
+            text,
+            bare: format!("{from}\t{to}"),
+            good: None,
+        }
+    }
+
     /// `clickhouse 0014 ✓`, `hashes match ✓`.
     fn text(&self, mark: &impl Fn(bool) -> String) -> String {
         let mut words = vec![self.key.replace('_', " ")];
@@ -361,7 +378,7 @@ fn plural(n: usize, word: &str) -> String {
 mod tests {
     use bigbrotr_store::ops::doctor::{
         Data, DiskFree, DoctorDoc, DoctorFormat, EngineState, Engines, Finding, Invariants,
-        PruneInProgress, SchemaState, Schemas, Severity, Summary,
+        NotChecked, PruneInProgress, SchemaState, Schemas, Severity, Summary,
     };
     use bigbrotr_store::ops::prune::{PruneDoc, PruneFormat};
     use bigbrotr_store::ops::scrub::{ScrubDoc, ScrubFormat};
@@ -437,6 +454,7 @@ mod tests {
             }),
             events_kept_by_prune: None,
             invariants_checked_to: None,
+            invariants_not_checked: None,
             detached_parts: None,
             parts: None,
             disk: DiskFree {
@@ -626,6 +644,29 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             &TERMINAL,
         );
         assert!(judged.contains("events without sighting 6 ✗"), "{judged}");
+    }
+
+    // Property: the closed insert days that no pass has checked are named beside the counts, with no mark: one day and
+    // a range, for people and in a pipe. Source of truth: docs/spec/cli.md#doctor ("not checked").
+    #[test]
+    fn doctor_names_the_days_not_checked() {
+        let of = |from: &str, to: &str| DoctorDoc {
+            invariants_not_checked: Some(NotChecked {
+                from: from.into(),
+                to: to.into(),
+            }),
+            ..doctor_doc(0)
+        };
+        let one = of("2027-05-17", "2027-05-17");
+        let text = doctor(&one, &TERMINAL);
+        let line = "\n            not checked insert day 2027-05-17\n";
+        assert!(text.contains(line), "{text}");
+        let text = doctor(&of("2027-05-15", "2027-05-17"), &TERMINAL);
+        let line = "\n            not checked insert days 2027-05-15 to 2027-05-17\n";
+        assert!(text.contains(line), "{text}");
+        let pipe = doctor(&one, &PIPE);
+        let row = "\ninvariants\tnot_checked\t2027-05-17\t2027-05-17\n";
+        assert!(pipe.contains(row), "{pipe}");
     }
 
     // Property: the events that a prune kept with no sighting have a line of their own in the section, with their number

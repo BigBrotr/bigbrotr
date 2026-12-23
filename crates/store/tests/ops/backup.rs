@@ -3098,7 +3098,8 @@ async fn list_from_before_env() {
         (fresh.store(), None),
         (db.store(), Some(url.as_str())),
     ] {
-        assert_eq!(listed(store, backup_url).await, [done.id.as_str()]);
+        let ids = Box::pin(listed(store, backup_url)).await;
+        assert_eq!(ids, [done.id.as_str()]);
     }
 
     let other = url.replacen("bigbrotr-test", "bigbrotr-other", 1);

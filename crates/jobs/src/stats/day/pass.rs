@@ -1,28 +1,40 @@
-//! The day pass (docs/spec/statistics.md#day-job): the working tables that every step of a day reads. A rebuild
-//! runs the same files for one month of `created_at` at a time (docs/spec/statistics.md#rebuild).
+//! The day pass (docs/spec/statistics.md#day-job): the working tables that every step of a range of insert days reads.
+//! A rebuild runs the same files for one month of `created_at` at a time (docs/spec/statistics.md#rebuild).
 
 use std::ops::RangeInclusive;
+
+use bigbrotr_store::ops::doctor::{Day, off_days};
+use bigbrotr_store::pg::rows::invariant_day::Invariant;
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, count, removed, sliced, slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, count, removed, sliced, slices,
 };
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
-pub(in crate::stats) const TABLES: [&str; 4] = [PAIRS, EVENTS, NEW, TAGS];
+pub(in crate::stats) const TABLES: [&str; 7] = [BODIES, KNOWN, PAIRS, EVENTS, NEW, TAGS, FAULTS];
+/// The copy of the body rows of the days, and the events of the days that had a body before: every fill makes both.
+const BODIES: &str = "day_bodies";
+const KNOWN: &str = "day_known";
 pub(in crate::stats) const PAIRS: &str = "day_pairs";
 pub(in crate::stats) const EVENTS: &str = "day_events";
 pub(in crate::stats) const NEW: &str = "day_new";
 pub(in crate::stats) const TAGS: &str = "day_tags";
+/// The events that can break an invariant of the days, which `faults` reads.
+pub(super) const FAULTS: &str = "day_faults";
 /// The column `facets` of `day_new`, which is empty unless a step wants it: it takes a read of `content`.
 pub(in crate::stats) const FACETS: &str = "facets";
-/// The record tables that they are made from, whose rows the slices count.
-pub(in crate::stats) const RECORD: &[&str] = &["sightings", "events"];
+/// The tables whose rows the slices of a pass count.
+pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 
-/// Makes the working tables new and fills them with the insert days `d1` to `d2`, one slice of at most `k` rows of
-/// those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
+/// The statement of `day_known` holds 8 bytes of an id in a set, and a slice about 400 B for each row
+/// (docs/spec/statistics.md#slices): so it takes this many slices at once.
+const KNOWN_SLICES: u64 = 8;
+
+/// Makes the working tables new and fills all of them with the insert days `d1` to `d2`, one slice of at most `k` rows
+/// of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
 pub async fn pass(
     job: Job<'_>,
     session: &Session,
@@ -33,11 +45,11 @@ pub async fn pass(
     fill(job, session, &wanted, days, 0..=u64::MAX, k).await
 }
 
-/// Makes the working tables new and fills those of `wanted` with the events whose `created_at` is in `range`. From the
-/// insert day 0 on every row is wanted, so no statement looks for the keys that the days touched. With no `day_events`
-/// the arrival of an event in `day_new` is the end of its insert day. With `FACETS` wanted, `day_new` takes two sends
-/// per slice: the kinds whose content gives a facet, then every other kind, whose content it does not read. Returns the
-/// slices, which hold every row.
+/// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
+/// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys
+/// that the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is
+/// the end of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content
+/// gives a facet, then every other kind, whose content it does not read. Returns the slices, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
@@ -53,44 +65,97 @@ pub(in crate::stats) async fn fill(
     let months = async |what| -> Result<Vec<u32>, Error> {
         Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
     };
+    let wants = |table| wanted.contains(&table);
+    let (facets, pairs) = (wants(FACETS), wants(PAIRS) || wants(FAULTS));
+    let (off, unseen) = if wants(FAULTS) {
+        (off_days(job.store).await?, months(&["provenance"]).await?)
+    } else {
+        Default::default()
+    };
     let params = [
         ("d1", days.0.into()),
         ("d2", days.1.into()),
         ("every", (days.0 == 0).into()),
         ("removed_ev", months(FROM_EVENTS).await?.into()),
         ("removed_sg", months(FROM_SIGHTINGS).await?.into()),
+        ("bodies", wants(NEW).into()),
+        ("facets", facets.into()),
+        ("pairs", pairs.into()),
+        ("off", off.into()),
+        ("unseen", unseen.into()),
     ];
-    let tables: &[&str] = if wanted.contains(&PAIRS) {
-        RECORD
-    } else {
-        &["events"]
+    let whole = Slice::new(*range.start(), *range.end());
+    let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
+    for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
+        let fill = Sliced {
+            target: Target::Working(BODIES),
+            sql: sql::load(BODIES)?,
+            params: &params,
+            tables: &["events"],
+            days,
+        };
+        sliced(job, session, fill, whole).await?;
+    }
+    let tables = if pairs { COUNTED } else { &COUNTED[1..] };
+    let counts = count(job, tables, days, range, k).await?;
+    let send = async |table, slice| {
+        let fill = Sliced {
+            target: Target::Working(table),
+            sql: sql::load(table)?,
+            params: &params,
+            tables,
+            days,
+        };
+        sliced(job, session, fill, slice).await
     };
-    let facets = wanted.contains(&FACETS);
-    let sends = |content: bool| {
-        let of_facets = [("facets", facets.into()), ("content", content.into())];
-        [&params[..], &of_facets[..]].concat()
-    };
-    let (of_content, of_others) = (sends(true), sends(false));
-    let slices = slices(&count(job, tables, days, range, k).await?, k);
+    if days.0 > 0 {
+        for slice in slices(&counts, k.saturating_mul(KNOWN_SLICES)) {
+            send(KNOWN, slice).await?;
+        }
+    }
+    let slices = slices(&counts, k);
     for &slice in &slices {
-        for table in TABLES.into_iter().filter(|table| wanted.contains(table)) {
-            let both = [&of_content[..], &of_others[..]];
-            let sends = if table == NEW && facets {
-                &both[..]
-            } else {
-                &both[1..]
-            };
-            for &params in sends {
-                let fill = Sliced {
-                    target: Target::Working(table),
-                    sql: sql::load(table)?,
-                    params,
-                    tables,
-                    days,
-                };
-                sliced(job, session, fill, slice).await?;
+        for table in [PAIRS, EVENTS, NEW, TAGS, FAULTS] {
+            if wants(table) {
+                send(table, slice).await?;
             }
         }
     }
     Ok(slices)
+}
+
+/// How many events break an invariant on an insert day `d1` to `d2` of the pass that filled `day_faults` in `slices`
+/// (docs/spec/data.md#write-chain); more than one row can count one day, and a day with no row has none. The record is
+/// read again only for the events of `day_faults`, and most days leave none there.
+pub(super) async fn faults(
+    job: Job<'_>,
+    days: (u16, u16),
+    slices: &[Slice],
+) -> Result<Vec<(Day, Invariant, u64)>, Error> {
+    const FILE: &str = "day_faults_left";
+    let mut faults = Vec::new();
+    let left: Vec<u64> = run::read(job, "SELECT count() FROM day_faults", &[], FAULTS).await?;
+    if left == [0] {
+        return Ok(faults);
+    }
+    for slice in slices {
+        let params = [
+            ("d1", days.0.into()),
+            ("d2", days.1.into()),
+            ("a", slice.a.into()),
+            ("b", slice.b.into()),
+            ("i", hex::encode(slice.i).into()),
+            ("j", hex::encode(slice.j).into()),
+        ];
+        let found: Vec<(u8, u16, u64)> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+        faults.extend(found.into_iter().map(|(has_body, day, n)| {
+            let invariant = if has_body == 1 {
+                Invariant::EventsWithoutSighting
+            } else {
+                Invariant::SightingsWithoutEvent
+            };
+            (day.into(), invariant, n)
+        }));
+    }
+    Ok(faults)
 }

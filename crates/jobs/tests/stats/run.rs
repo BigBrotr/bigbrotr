@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 
+use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
-use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
 use crate::day_job::{all_at, bounds, session as pg, working};
 use crate::monthly::{self as months, TABLE};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
@@ -459,7 +459,7 @@ async fn other_error_is_sent_once() {
     rig.ch("ALTER TABLE relay_month ADD CONSTRAINT held CHECK relay > 100")
         .await;
     let session = Session::open(rig.job()).await.unwrap();
-    let refused = monthly::run(rig.job(), &session, TABLE, 202_611, 1).await;
+    let refused = rig::month(rig.job(), &session, TABLE, 202_611, 1).await;
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("Code: 469."), "{refused}");
     assert_eq!(months::state(&rig).await.1, "failed");
