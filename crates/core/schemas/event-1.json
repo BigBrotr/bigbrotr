@@ -5,6 +5,17 @@
   "description": "One event, its storage level, its presence summary and the author's write relays at its `created_at`.",
   "type": "object",
   "properties": {
+    "deletion_request": {
+      "description": "The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest\nid; null when there is none, and before v0.4.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EventRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "event": {
       "$ref": "#/$defs/EventBody"
     },
@@ -63,6 +74,17 @@
         }
       ]
     },
+    "vanish_request": {
+      "description": "As `deletion_request`, for `marks.vanish_requested`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EventRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "verified": {
       "$ref": "#/$defs/Verified"
     },
@@ -98,6 +120,8 @@
     "presence",
     "write_relays",
     "marks",
+    "deletion_request",
+    "vanish_request",
     "versions",
     "references",
     "missing",
@@ -204,12 +228,12 @@
     "EventLinks": {
       "type": "object",
       "properties": {
-        "sightings": {
+        "relays": {
           "type": "string"
         }
       },
       "required": [
-        "sightings"
+        "relays"
       ]
     },
     "EventPresence": {
@@ -280,6 +304,25 @@
         "unknown",
         "gone_by_cause",
         "unknown_by_reason"
+      ]
+    },
+    "EventRequest": {
+      "description": "An event by which the author asked for something: a kind 5 (NIP-09) or a kind 62 (NIP-62).",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "id",
+        "created_at"
       ]
     },
     "GoneByCause": {

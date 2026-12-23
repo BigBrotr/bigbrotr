@@ -58,9 +58,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion, Periodic};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
-use bigbrotr_store::pg::rows::relay_status::{
-    Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState,
-};
+use bigbrotr_store::pg::rows::relay_status::{RelayStatus, Socket as SocketState};
 use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
@@ -1165,7 +1163,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     .success_ms(s.relay, status)
                     .is_some_and(|t| (0..=SUCCESS_MS).contains(&(s.at_ms - t)));
             if let Err(e) = coordination
-                .count_refusal(s.relay, at, counted(refusal), after_success)
+                .count_refusal(s.relay, at, refusal.into(), after_success)
                 .await
             {
                 tracing::warn!(relay = s.relay.0, error = %e, "a refusal is not counted");
@@ -1182,17 +1180,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// that it answered (`answered`), the answered new connection of collect and the last event on collect's live
     /// socket that its status row holds.
     fn success_ms(&self, relay: RelayId, status: Option<&RelayStatus>) -> Option<i64> {
-        let collect = status.map(|s| &s.tick).into_iter().flat_map(|t| {
-            [
-                t.outcome_at.filter(|_| t.outcome == Some(Last::Answered)),
-                t.live_event_at,
-            ]
-        });
-        collect
-            .flatten()
+        status
+            .and_then(|s| s.tick.success_at())
             .map(unix_ms)
-            .chain(self.successes().get(&relay).copied())
-            .max()
+            .max(self.successes().get(&relay).copied())
     }
 }
 
@@ -1345,18 +1336,6 @@ pub(crate) fn full(status: Option<&RelayStatus>, at_ms: i64, kept: usize) -> boo
         .filter(|s| s.hour_start.map(unix_ms) == Some(hour))
         .map_or(0, |s| usize::try_from(s.conns_hour).unwrap_or(0));
     conns.saturating_add(kept) >= CONNECTIONS_PER_RELAY
-}
-
-/// The key of `refusal` in `refusals_day` (docs/spec/data.md#postgresql).
-fn counted(refusal: Refusal) -> Counted {
-    match refusal {
-        Refusal::Http(429) => Counted::Http429,
-        Refusal::Http(403) => Counted::Http403,
-        // The refused class holds one more status: 503 with `Retry-After` (`Refusal::from_upgrade`).
-        Refusal::Http(_) => Counted::Http503,
-        Refusal::ClosedRateLimited => Counted::RateLimited,
-        Refusal::Notice => Counted::Notice,
-    }
 }
 
 /// Collect reads a relay when its socket state is `connected` or `backoff`: its live socket, or its own connection

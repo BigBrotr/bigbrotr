@@ -330,6 +330,7 @@ impl Jobs {
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
+            daily: true,
             ..facts
         };
         Jobs {
@@ -723,6 +724,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 disk_free_min: config.disk_free_min,
                 lock_wait: LOCK_WAIT,
                 sample: verify::SAMPLE,
+                daily: with.facts.daily,
             };
             let target = with.facts.target()?;
             match Box::pin(verify::run(store, &target, None, Scope::Next, &v)).await? {

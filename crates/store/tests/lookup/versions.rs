@@ -2,11 +2,11 @@
 //! URLs: each statement stays inside `max_query_size` of the reader (docs/spec/data.md#current-state).
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::{EventDoc, Sighting, WriteRelayCounts};
+use bigbrotr_core::doc::{EventDoc, WriteRelayCounts};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, LookupError, Word};
+use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 
 use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, n64};
 use super::{C0, id, key, r_tag};
@@ -221,9 +221,9 @@ async fn write_relays_of_3000_lists() {
 }
 
 // Property (hostile): relay URLs of 2,000 characters, 140 of them, are more text than one statement takes. An author's
-// list that names them all, and a page of the sightings of an event that they all served, still give each relay its
+// list that names them all, and a page of the relays of an event that they all served, still give each relay its
 // answer and each item its session. Source of truth: the rows below (docs/spec/api.md#res-event,
-// docs/spec/api.md#res-sightings).
+// docs/spec/api.md#res-event-relays).
 #[tokio::test]
 async fn long_relay_urls() {
     let db = fixture::database().await;
@@ -271,16 +271,14 @@ async fn long_relay_urls() {
             unknown: 0,
         })
     );
-    let page = lookup::sightings(&store, &id(&e.id), Some(AT), NOW_MS, Word::Seen, 200, None)
+    let filter = EventRelayFilter::default();
+    let page = lookup::event_relays(&store, &id(&e.id), Some(AT), NOW_MS, &filter, 200, None)
         .await
         .unwrap();
     let mut got: Vec<(String, u64)> = page
         .items
         .iter()
-        .map(|i| match i {
-            Sighting::Seen { relay, session, .. } => (relay.clone(), *session),
-            other => panic!("not a served item: {other:?}"),
-        })
+        .map(|i| (i.relay.clone(), i.sightings[0].session.unwrap()))
         .collect();
     let mut want: Vec<(String, u64)> = relays
         .iter()

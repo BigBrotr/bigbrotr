@@ -1,18 +1,20 @@
 //! `bigbrotr event` (docs/spec/cli.md#event): the event, where it was seen and where its absence is proven, from
-//! `bigbrotr.event/1` and the first page of its `bigbrotr.sightings/1`; `--absence` from the page of the absent
-//! relays. The content, the tags and every relay URL are stranger text: each passes `inert`, cut to a line.
+//! `bigbrotr.event/1` and the first page of its `bigbrotr.event_relays/1`; `--relays` from the page that it asks
+//! for. The content, the tags and every relay URL are stranger text: each passes `inert`, cut to a line.
 
 use std::fmt::Write;
+use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    EventDoc, Presence, Proof, Provenance, Sighting, SightingsDoc, Transition,
+    EventDoc, EventRelay, EventRelaysDoc, Presence, Proof, Provenance, RelaySighting,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::{Kind, PubKey};
+use bigbrotr_core::{Access, Kind, Method, PubKey};
 
 use super::form::{
-    DASH, DOT, Listing, count, day, labelled, milli, minute, second, secs_ms, span, table, word,
+    DASH, DOT, Listing, count, day, labelled, milli, minute, second, secs_ms, span, table,
+    thousands, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_line};
 use crate::cli::Style;
@@ -22,7 +24,7 @@ const LABEL: usize = 9;
 
 /// The text of `event`: the event block, the write relays and the presence line, the relays that served or announced
 /// it, then what `absent` and `unknown` mean.
-pub(crate) fn event(doc: &EventDoc, page: &SightingsDoc, style: &Style) -> String {
+pub(crate) fn event(doc: &EventDoc, page: &EventRelaysDoc, style: &Style) -> String {
     let mut s = String::new();
     let sep = if style.tty { DOT } else { "\t" };
     let e = &doc.event;
@@ -43,10 +45,14 @@ pub(crate) fn event(doc: &EventDoc, page: &SightingsDoc, style: &Style) -> Strin
     let line = |s: &mut String, label: &str, text: &str| labelled(s, style, LABEL, label, text);
     line(&mut s, "id", &inert_line(&e.id));
     if let Some(address) = address(e.kind, &e.pubkey, e.tags.as_deref()) {
-        let version = if doc.marks.replaced {
-            "replaced by a newer version"
-        } else {
-            "current version (older ones: --json, marks.replaced)"
+        let stored = doc.versions.map_or(1, NonZeroU64::get);
+        let version = match (doc.marks.replaced, stored) {
+            (true, _) => "replaced by a newer version".to_owned(),
+            (false, 1) => "current version, the only one stored".to_owned(),
+            (false, n) => format!(
+                "current version of {} (older ones: --json, marks.replaced)",
+                thousands(n)
+            ),
         };
         line(&mut s, "address", &format!("{address}{sep}{version}"));
     }
@@ -84,26 +90,19 @@ pub(crate) fn event(doc: &EventDoc, page: &SightingsDoc, style: &Style) -> Strin
         }
     );
     presence_lines(&mut s, style, presence.at_ms, &presence.counts);
+    let row = |item: &EventRelay, seen: &RelaySighting| {
+        vec![
+            relay_cell(style, &item.relay),
+            word(&item.presence),
+            how(seen),
+            milli(seen.first_seen_ms),
+            seen.delay_ms.map_or_else(|| DASH.to_owned(), delay),
+        ]
+    };
     let rows: Vec<Vec<String>> = page
         .items
         .iter()
-        .filter_map(|item| match item {
-            Sighting::Seen {
-                relay,
-                presence,
-                method,
-                first_seen_ms,
-                delay_ms,
-                ..
-            } => Some(vec![
-                relay_cell(style, relay),
-                word(presence),
-                word(method),
-                milli(*first_seen_ms),
-                delay_ms.map_or_else(|| DASH.to_owned(), delay),
-            ]),
-            _ => None,
-        })
+        .flat_map(|item| item.sightings.iter().map(move |seen| row(item, seen)))
         .collect();
     if !rows.is_empty() {
         let header = [
@@ -160,7 +159,7 @@ fn legend(s: &mut String, p: &Presence, created_at: u64) {
         let _ = writeln!(
             s,
             "absent    an ok history session covered {} without it, or a later audit found it gone · each as of \
-             its session's end\n          --absence lists them with proofs and dates",
+             its session's end\n          --relays --presence absent lists them with proofs and dates",
             super::form::clock(secs_ms(created_at))
         );
     }
@@ -175,63 +174,37 @@ fn legend(s: &mut String, p: &Presence, created_at: u64) {
     }
 }
 
-/// `event --absence`: each relay of the page with its word, the time its absence holds from, and its proof.
-pub(crate) fn absence(page: &SightingsDoc, style: &Style, listing: &mut Listing) -> String {
+/// `event --relays`: each relay of the page with its word, the time that its absence holds from, and what proves the
+/// word.
+pub(crate) fn relays(page: &EventRelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if page.provenance == Provenance::Off {
         let _ = writeln!(s, "provenance not recorded in this period");
         return s;
     }
-    let rows: Vec<Vec<String>> = page
-        .items
-        .iter()
-        .map(|item| match item {
-            Sighting::Absent {
-                relay,
-                presence,
-                absent_as_of_ms,
-                proof,
-            } => vec![
-                relay_cell(style, relay),
-                word(presence),
-                minute(*absent_as_of_ms),
-                proof_text(proof),
-            ],
-            Sighting::Unknown {
-                relay,
-                presence,
-                reason,
-            } => vec![
-                relay_cell(style, relay),
-                word(presence),
-                DASH.to_owned(),
-                word(reason).replace('_', " "),
-            ],
-            Sighting::Seen {
-                relay,
-                presence,
-                method,
-                first_seen_ms,
-                ..
-            } => vec![
-                relay_cell(style, relay),
-                word(presence),
-                DASH.to_owned(),
-                format!("{} {}", word(method), milli(*first_seen_ms)),
-            ],
-        })
-        .collect();
+    let row = |item: &EventRelay| {
+        vec![
+            relay_cell(style, &item.relay),
+            word(&item.presence),
+            item.absent_as_of_ms.map_or_else(|| DASH.to_owned(), minute),
+            proof(item, style),
+        ]
+    };
+    let rows: Vec<Vec<String>> = page.items.iter().map(row).collect();
     let header = ["RELAY", "PRESENCE", "AS OF (UTC)", "PROOF"];
     listing.rows(&mut s, style, &header, &[], &rows);
     listing.next(&mut s, style, page.next.as_ref());
     s
 }
 
-/// The proof of an `absent`: the session that covered the time without the event, or the audit that found it gone
-/// after the relay served it; the time it holds from is the column before.
-fn proof_text(proof: &Proof) -> String {
-    match proof {
-        Proof::Session { session: p } => format!(
+/// What proves the word of a relay: the proof of an `absent`, the reason of an `unknown`, else its sightings.
+fn proof(item: &EventRelay, style: &Style) -> String {
+    let removed = |at_ms: i64, how: String| match served_before(item, at_ms) {
+        Some(served) => format!("served {served}, {how}"),
+        None => how,
+    };
+    match (&item.proof, &item.reason) {
+        (Some(Proof::Session(p)), _) => format!(
             "session {} {} {} over {} → {}, {}",
             p.id,
             word(&p.method),
@@ -240,33 +213,51 @@ fn proof_text(proof: &Proof) -> String {
             day(secs_ms(p.t_to)),
             word(&p.status)
         ),
-        Proof::Transition {
-            transition: Transition { session, cause, .. },
-            served_before,
-        } => format!(
-            "served {} {}, gone in session {}{}",
-            word(&served_before.method),
-            milli(served_before.first_seen_ms),
-            session,
-            cause.map_or_else(String::new, |c| format!(
-                " ({})",
-                word(&c).replace('_', " ")
-            ))
+        (Some(Proof::Transition(t)), _) => {
+            let cause = t.cause.map_or_else(String::new, |c| {
+                format!(" ({})", word(&c).replace('_', " "))
+            });
+            removed(t.at_ms, format!("gone in session {}{cause}", t.session))
+        }
+        (Some(Proof::Retention(r)), _) => removed(
+            r.at_ms,
+            format!(
+                "below the horizon {} of session {} ({})",
+                second(secs_ms(r.t_min)),
+                r.session,
+                word(&r.cause)
+            ),
         ),
-        Proof::Retention {
-            retention: r,
-            served_before,
-        } => format!(
-            "{}below the horizon {} of session {} ({})",
-            served_before.map_or_else(String::new, |s| format!(
-                "served {} {}, ",
-                word(&s.method),
-                milli(s.first_seen_ms)
-            )),
-            second(secs_ms(r.t_min)),
-            r.session,
-            word(&r.cause)
-        ),
+        (None, Some(reason)) => word(reason).replace('_', " "),
+        (None, None) => {
+            let seen = |s: &RelaySighting| {
+                let alias = s.alias.as_ref();
+                let by =
+                    alias.map_or_else(String::new, |a| format!(" by {}", relay_cell(style, a)));
+                format!("{} {}{by}", how(s), milli(s.first_seen_ms))
+            };
+            let all: Vec<String> = item.sightings.iter().map(seen).collect();
+            all.join(", ")
+        }
+    }
+}
+
+/// The first sighting that brought the event from the relay before the removal of `at_ms`: `live 2026-11-28 …`.
+fn served_before(item: &EventRelay, at_ms: i64) -> Option<String> {
+    let before = |s: &&RelaySighting| s.method != Method::Neg && s.first_seen_ms <= at_ms;
+    let first = item.sightings.iter().find(before)?;
+    Some(format!("{} {}", how(first), milli(first.first_seen_ms)))
+}
+
+/// How a sighting came: its method, `auth` when the session was logged in, or the import run that brought it.
+fn how(seen: &RelaySighting) -> String {
+    let method = match seen.import_id {
+        Some(id) => format!("imported (import {id})"),
+        None => word(&seen.method),
+    };
+    match seen.access {
+        Access::Anon => method,
+        Access::Auth => format!("{method} auth"),
     }
 }
 

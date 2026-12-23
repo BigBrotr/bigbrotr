@@ -1,5 +1,5 @@
-//! `bigbrotr.event/1` (docs/spec/api.md#res-event) and `bigbrotr.sightings/1` (docs/spec/api.md#res-sightings): one
-//! event with its presence summary, and the presence word of each collected relay with its proof.
+//! `bigbrotr.event/1` (docs/spec/api.md#res-event) and `bigbrotr.event_relays/1` (docs/spec/api.md#res-event-relays):
+//! one event with its presence summary, and each collected relay of it with its word, its sightings and its proof.
 
 use std::num::NonZeroU64;
 
@@ -10,7 +10,7 @@ use super::{Missing, Presence, Provenance, WriteRelays};
 use crate::{Access, Method};
 
 format_word!(EventFormat, "bigbrotr.event/1");
-format_word!(SightingsFormat, "bigbrotr.sightings/1");
+format_word!(EventRelaysFormat, "bigbrotr.event_relays/1");
 
 /// One event, its storage level, its presence summary and the author's write relays at its `created_at`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +30,11 @@ pub struct EventDoc {
     /// `meta`, and with provenance `off`.
     pub write_relays: Option<WriteRelays>,
     pub marks: Marks,
+    /// The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest
+    /// id; null when there is none, and before v0.4.
+    pub deletion_request: Option<EventRequest>,
+    /// As `deletion_request`, for `marks.vanish_requested`.
+    pub vanish_request: Option<EventRequest>,
     /// Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never
     /// 0; null for a kind that is neither replaceable nor addressable.
     pub versions: Option<NonZeroU64>,
@@ -37,6 +42,14 @@ pub struct EventDoc {
     pub references: Option<References>,
     pub missing: Missing,
     pub links: EventLinks,
+}
+
+/// An event by which the author asked for something: a kind 5 (NIP-09) or a kind 62 (NIP-62).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EventRequest {
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+    pub id: String,
+    pub created_at: u64,
 }
 
 /// The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.
@@ -129,73 +142,83 @@ pub struct References {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventLinks {
-    pub sightings: String,
+    pub relays: String,
 }
 
-/// A page of the collected relays of one event with their presence word at `at_ms`.
+/// A page of the collected relays of one event at `at_ms`, one item each: the relays with a sighting first, by
+/// (`first_seen_ms`, `relay`), then the others by `relay`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SightingsDoc {
-    pub format: SightingsFormat,
+pub struct EventRelaysDoc {
+    pub format: EventRelaysFormat,
     pub at_ms: i64,
-    /// Empty with provenance `off`.
-    pub items: Vec<Sighting>,
     pub provenance: Provenance,
     /// Null with provenance `off`.
     pub presence: Option<Presence>,
+    /// Empty with provenance `off`.
+    pub items: Vec<EventRelay>,
     pub missing: Missing,
     pub next: Option<String>,
     pub plan: String,
     pub as_of_ms: i64,
 }
 
-/// One item of the page: its keys depend on the presence word.
+/// One collected relay of the event. Every item has every key, whatever its word.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum Sighting {
-    /// `served` or `announced`: one item per relay and method, with the first time seen.
-    Seen {
-        relay: String,
-        presence: SeenWord,
-        method: Method,
-        /// `0` for this installation, else the import's id.
-        src: u16,
-        first_seen_ms: i64,
-        /// First seen minus `created_at`, only for `live`; null for the other methods.
-        delay_ms: Option<i64>,
-        session: u64,
-        transitions: Vec<Transition>,
-    },
-    Absent {
-        relay: String,
-        presence: AbsentWord,
-        /// The end of the proving session, or the time of the removal.
-        absent_as_of_ms: i64,
-        proof: Proof,
-    },
-    Unknown {
-        relay: String,
-        presence: UnknownWord,
-        reason: UnknownReason,
-    },
+pub struct EventRelay {
+    pub relay: String,
+    pub presence: PresenceWord,
+    /// Why the word is `unknown`; null for the other words.
+    pub reason: Option<UnknownReason>,
+    /// For `absent`: the end of the proving session, or the time of the removal; else null.
+    pub absent_as_of_ms: Option<i64>,
+    /// The first sighting of any method; null when there is none.
+    pub first_seen_ms: Option<i64>,
+    /// The sightings up to `at_ms`, one per method, access and import run, by `first_seen_ms`.
+    pub sightings: Vec<RelaySighting>,
+    /// The `gone` and `back` of later audits, by `at_ms`.
+    pub transitions: Vec<Transition>,
+    /// For `absent`; else null. The sightings before a removal are in `sightings`.
+    pub proof: Option<Proof>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The words of docs/spec/api.md#presence.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
-pub enum SeenWord {
+pub enum PresenceWord {
     Served,
     Announced,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum AbsentWord {
     Absent,
+    Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum UnknownWord {
-    Unknown,
+impl PresenceWord {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PresenceWord::Served => "served",
+            PresenceWord::Announced => "announced",
+            PresenceWord::Absent => "absent",
+            PresenceWord::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelaySighting {
+    pub method: Method,
+    pub access: Access,
+    /// The import run that brought it; null for this installation.
+    pub import_id: Option<u16>,
+    pub first_seen_ms: i64,
+    /// First seen minus `created_at`, only for a `live` sighting of this installation; else null.
+    pub delay_ms: Option<i64>,
+    /// The session of the relay and method that was open at `first_seen_ms`; null when none of this installation was.
+    pub session: Option<u64>,
+    /// The other URL of the relay by which the sighting came; absent when it came by the relay's own URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub alias: Option<String>,
 }
 
 /// The five reasons of docs/spec/api.md#presence.
@@ -212,7 +235,7 @@ pub enum UnknownReason {
 /// A `gone` or `back` of a later audit (docs/spec/collect.md#audit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
-    pub state: TransitionState,
+    pub change: TransitionState,
     pub at_ms: i64,
     pub session: u64,
     /// The removal cause of a `gone`, computed at read time; null for `back`.
@@ -238,24 +261,17 @@ pub enum RemovalCause {
     Unexplained,
 }
 
-/// The proof of an `absent` (docs/spec/api.md#res-sightings): a closed session that covered the event's time and did
-/// not find it; a later `gone` row after the relay served it (v0.5); or a retention horizon of the relay below which
-/// the event's `created_at` falls (v0.5).
+/// The proof of an `absent` (docs/spec/api.md#presence).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(rename_all = "lowercase")]
 pub enum Proof {
-    Session {
-        session: ProofSession,
-    },
-    Transition {
-        transition: Transition,
-        served_before: ServedBefore,
-    },
-    Retention {
-        retention: RetentionProof,
-        /// Null when the relay never served the event: it is then `absent` but not `gone`.
-        served_before: Option<ServedBefore>,
-    },
+    /// A closed session that covered the event's time and did not find it.
+    Session(ProofSession),
+    /// A `gone` row of a later audit, after the relay served the event (v0.5).
+    Transition(Transition),
+    /// A retention horizon of the relay below which the event's `created_at` falls (v0.5). A relay with no sighting is
+    /// then `absent` but not `gone`.
+    Retention(RetentionProof),
 }
 
 /// The session that proves absence at its end.
@@ -268,13 +284,6 @@ pub struct ProofSession {
     pub t_to: u64,
     pub status: crate::session::Status,
     pub ended_ms: i64,
-}
-
-/// The sighting before the removal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ServedBefore {
-    pub method: Method,
-    pub first_seen_ms: i64,
 }
 
 /// The `retention` row of the relay whose `[t_from, t_min)` holds the event's `created_at`

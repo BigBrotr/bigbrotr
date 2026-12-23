@@ -1606,6 +1606,77 @@ mod chain {
         assert_eq!(key_reads(&db, 1).await, 1);
     }
 
+    // Property: `seen` holds each acknowledged epoch once: the bodies whose id no epoch before stored, every sighting
+    // row, and each relay with a sighting. An epoch whose transaction failed after its rows were on disk, and one sent
+    // again after its acknowledgement, count once; a writer that opens later goes on from the stored values. The next
+    // day moves the count of the day, and a day before it (the clock was set back) starts both again. Source of truth:
+    // the copies written here, by hand, and docs/spec/data.md#postgresql (`seen`).
+    #[tokio::test]
+    async fn seen_counts_each_epoch_once() {
+        use bigbrotr_store::pg::rows::seen;
+
+        const DAY_MS: i64 = 86_400_000;
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 3).await;
+        let ev = synthetic(5);
+        let epoch = |n: u64, at_ms: i64, copies: &[(usize, usize, Seen)]| {
+            let mut e = testkit::epoch(n);
+            for &(event, relay, seen) in copies {
+                e.push(copy(&ev[event], r[relay], RECV0), seen);
+            }
+            testkit::seal(&mut e, at_ms, at_ms);
+            e
+        };
+        // The counts, the relays, and the new events of the day of `at_ms` and of the day before it.
+        let read = async |at_ms: i64| {
+            let s = seen::read(db.postgres()).await.unwrap().unwrap();
+            let day = at_ms.div_euclid(DAY_MS);
+            let days = [s.events_of(day), s.events_of(day - 1), s.events_of(day + 1)];
+            let since = s.since.duration_since(std::time::UNIX_EPOCH).unwrap();
+            assert_eq!(since, Duration::from_millis(SEAL_MS.cast_unsigned()));
+            (s.events, s.sightings, s.relays, days)
+        };
+        assert_eq!(seen::read(db.postgres()).await.unwrap(), None);
+
+        let mut w = db.writer().await;
+        let first = epoch(
+            1,
+            SEAL_MS,
+            &[(0, 0, Seen::New), (0, 1, Seen::New), (1, 0, Seen::New)],
+        );
+        w.commit(&first).await.unwrap();
+        assert_eq!(read(SEAL_MS).await, (2, 3, 2, [2, 0, 0]));
+
+        // One stored id and one new id; the ClickHouse rows land and the transaction fails once.
+        let second = epoch(2, SEAL_MS, &[(0, 2, Seen::Unsure), (2, 0, Seen::Unsure)]);
+        db.refuse_insert_postgres("batch").await;
+        assert!(w.commit(&second).await.is_err());
+        assert_eq!(read(SEAL_MS).await, (2, 3, 2, [2, 0, 0]));
+        db.allow_insert_postgres("batch").await;
+        for _ in 0..2 {
+            w.commit(&second).await.unwrap();
+            assert_eq!(read(SEAL_MS).await, (3, 5, 3, [3, 0, 0]));
+        }
+        drop(w);
+
+        let mut w = db.writer().await;
+        let next = SEAL_MS + DAY_MS;
+        w.commit(&epoch(3, next, &[(3, 1, Seen::New)]))
+            .await
+            .unwrap();
+        assert_eq!(read(next).await, (4, 6, 3, [1, 3, 0]));
+        w.commit(&epoch(4, next + DAY_MS, &[])).await.unwrap();
+        assert_eq!(read(next + DAY_MS).await, (4, 6, 3, [0, 1, 0]));
+        w.commit(&epoch(5, SEAL_MS, &[(4, 0, Seen::New)]))
+            .await
+            .unwrap();
+        assert_eq!(read(SEAL_MS).await, (5, 7, 3, [1, 0, 0]));
+        w.commit(&epoch(6, SEAL_MS + 9 * DAY_MS, &[]))
+            .await
+            .unwrap();
+        assert_eq!(read(SEAL_MS + 9 * DAY_MS).await, (5, 7, 3, [0, 0, 0]));
+    }
+
     // Property: a repeat across epochs is counted by the later epoch, also when its copy came while the earlier epoch
     // was in flight with its `events` step not done: the read of an epoch runs at its commit, after the epoch before
     // is acknowledged. Source of truth: `events` by SQL with merges stopped.
