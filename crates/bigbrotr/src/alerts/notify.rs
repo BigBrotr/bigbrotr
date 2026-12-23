@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::eval::{Change, at};
+use super::metrics::AlertMetrics;
 use super::{Severity, anchor};
 use crate::date::unix_ms;
 use crate::status::HEARTBEAT;
@@ -244,8 +245,7 @@ pub(crate) struct Courier {
     ),
     /// The last heartbeat request; `None` before the first.
     beat: Option<Beat>,
-    /// The posts that failed, each attempt counted once.
-    pub(crate) failed: u64,
+    pub(crate) metrics: AlertMetrics,
 }
 
 impl Courier {
@@ -254,6 +254,7 @@ impl Courier {
         targets: Targets,
         instance: String,
         answer_within: Duration,
+        metrics: AlertMetrics,
     ) -> Result<Courier, String> {
         // ring, never aws-lc-rs (docs/spec/code.md#admission), as the backup target of the store.
         #[allow(deprecated)]
@@ -273,7 +274,7 @@ impl Courier {
             in_flight: BTreeSet::new(),
             answers: mpsc::unbounded_channel(),
             beat: None,
-            failed: 0,
+            metrics,
         })
     }
 
@@ -378,6 +379,7 @@ impl Courier {
             }
         }
         if beat {
+            self.metrics.heartbeat_sent.inc();
             self.request(Sent::Heartbeat, now_ms);
         }
     }
@@ -401,7 +403,7 @@ impl Courier {
             tries,
         } = &a.sent
         {
-            self.failed += 1;
+            self.metrics.notify_failed.inc();
             let newer = self
                 .queue
                 .iter()

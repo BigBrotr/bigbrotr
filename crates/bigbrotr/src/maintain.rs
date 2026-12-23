@@ -2,6 +2,7 @@
 //! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
 //! starts its jobs (`jobs`).
 
+mod health;
 mod jobs;
 mod tick;
 
@@ -9,15 +10,18 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
+use bigbrotr_store::pg::rows::role_status::State;
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
-use crate::cli::{Failure, Global, Out};
+use crate::cli::{Failure, Global, Out, Role};
 use crate::collect::{Signals, Stopped};
 use crate::config;
 use jobs::Jobs;
 use tick::Maintain;
+
+pub(crate) use health::readiness;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
 const TICK: Duration = Duration::from_secs(10);
@@ -61,24 +65,51 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let instance = instance(&config, env("BIGBROTR_INSTANCE"));
-    let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN) {
-        Ok(c) => c,
-        Err(why) => {
-            return Failure::internal("the TLS of the alert targets does not start".into(), why)
+    crate::metrics::serving(Role::Maintain, out, |handles| {
+        let instance = instance(&config, env("BIGBROTR_INSTANCE"));
+        let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
+            Ok(c) => c,
+            Err(why) => {
+                return Failure::internal(
+                    "the TLS of the alert targets does not start".into(),
+                    why,
+                )
                 .print(out);
+            }
+        };
+        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier)) {
+            Ok(Stopped::Interrupt) => 130,
+            Ok(Stopped::Term) => 0,
+            Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+            Err(Ended::Signals(e)) => {
+                Failure::internal("a signal handler does not start".into(), e.to_string())
+                    .print(out)
+            }
         }
-    };
-    let started = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
-        let coordination = Coordination::connect(&pg).await?;
-        start(&store).await?;
-        Ok::<_, Error>((store, coordination, Store::connect(&ch, &pg).await?))
-    });
-    let (store, coordination, own) = match started {
-        Ok(s) => s,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
-    };
+    })
+}
+
+/// Why a run ended by itself.
+enum Ended {
+    Store(Error),
+    Signals(std::io::Error),
+}
+
+impl From<Error> for Ended {
+    fn from(e: Error) -> Ended {
+        Ended::Store(e)
+    }
+}
+
+/// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
+async fn run(
+    global: &Global,
+    config: &config::Config,
+    derived: config::Derived,
+    (ch, pg): (&str, &str),
+    courier: Courier,
+) -> Result<Stopped, Ended> {
+    let store = Store::connect(ch, pg).await?;
     let listed = match &config.relays {
         config::Relays::Discovered => None,
         config::Relays::Listed(urls) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
@@ -97,9 +128,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         disk_free_min: config.disk_free_min.of_store(),
         clickhouse_share: derived.split.clickhouse,
     };
+    let own = Store::connect(ch, pg).await?;
     let mut m = Maintain {
         store: &store,
-        coordination,
+        coordination: Coordination::connect(pg).await?,
         derived,
         listed,
         target: facts.backup_url.is_some(),
@@ -114,34 +146,27 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         lock: None,
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
-        jobs: Jobs::new(&jobs::TABLE, own, pg.clone(), checked, facts),
+        answered_ms: None,
+        jobs: Jobs::new(&jobs::TABLE, own, pg.to_owned(), checked, facts),
     };
-    runtime.block_on(async {
-        let mut signals = match Signals::new() {
-            Ok(s) => s,
-            Err(e) => {
-                return Failure::internal("a signal handler does not start".into(), e.to_string())
-                    .print(out);
+    // The row of a run before this one says nothing of it: with its last tick, this one would be ready before its first.
+    m.status(SystemTime::now(), State::Running).await;
+    start(&store).await?;
+    let mut signals = Signals::new().map_err(Ended::Signals)?;
+    tracing::info!("maintain starts");
+    let mut every = tokio::time::interval(TICK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let how = loop {
+        tokio::select! {
+            how = signals.next() => break how,
+            _ = every.tick() => {
+                m.tick(SystemTime::now()).await;
             }
-        };
-        tracing::info!("maintain starts");
-        let mut every = tokio::time::interval(TICK);
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let how = loop {
-            tokio::select! {
-                how = signals.next() => break how,
-                _ = every.tick() => {
-                    m.tick(SystemTime::now()).await;
-                }
-            }
-        };
-        m.stop(SystemTime::now()).await;
-        tracing::info!("maintain stopped");
-        match how {
-            Stopped::Interrupt => 130,
-            Stopped::Term => 0,
         }
-    })
+    };
+    m.stop(SystemTime::now()).await;
+    tracing::info!("maintain stopped");
+    Ok(how)
 }
 
 /// The work before the first job: each `running` action of `prune_log` runs its next steps to `done`. An action that

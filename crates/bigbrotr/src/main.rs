@@ -145,11 +145,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
-        Command::Health {
-            role: Role::Collect,
-        } => collect::health(out),
+        Command::Health { role } => metrics::health(role, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
-        Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
         Command::Status(args) => status::command(args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),

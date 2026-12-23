@@ -1,7 +1,8 @@
 //! The metrics of the process (docs/spec/code.md#metrics): one explicit registry, with the sub-registry of each crate
 //! (`bb_core`, `bb_net`, `bb_store`, `bb_census`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of
 //! docs/spec/flow.md#metrics, and the metrics reference that `bigbrotr schema metrics` prints from the HELP lines.
-//! The endpoints are in `serve`. The names of the admission stage are registered by `collect/metrics.rs`.
+//! The endpoints are in `serve`. The names of the admission stage are registered by `collect/metrics.rs`, and those of
+//! the alerts (`bb_jobs`) by `alerts/metrics.rs`.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -17,8 +18,9 @@ use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
-pub(crate) use serve::serving;
+pub(crate) use serve::{health, serving};
 
+use crate::alerts::metrics::AlertMetrics;
 use crate::collect::metrics::AdmitMetrics;
 
 /// The handles that the `register` of each crate returns. Clones count into the same series.
@@ -31,6 +33,7 @@ pub(crate) struct Handles {
     pub(crate) bigbrotr: BigbrotrMetrics,
     pub(crate) admission: AdmitMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
+    pub(crate) alerts: AlertMetrics,
 }
 
 /// The registry of a role and the handles of each crate: the one place where the crates register, so the served
@@ -45,6 +48,7 @@ pub(crate) fn registry() -> (Registry, Handles) {
         bigbrotr: register(&mut registry),
         admission: crate::collect::metrics::register(&mut registry),
         census: bigbrotr_census::metrics::register(&mut registry),
+        alerts: crate::alerts::metrics::register(&mut registry),
     };
     (registry, handles)
 }
@@ -577,8 +581,9 @@ mod tests {
     }
 
     // Property: no registered metric has a label named `relay`, `url` or `host`, and no label value holds a URL or a
-    // host: each value is one lower-case word. Every series of this crate exists from the start; a family of another
-    // crate with a free-text label has one series in the reference registry, so that its label name shows.
+    // host: each value is one lower-case word, or the name of an alert rule. Every series of this crate exists from the
+    // start; a family of another crate with a free-text label has one series in the reference registry, so that its
+    // label name shows.
     // Source of truth: docs/spec/code.md#metrics ("No per-relay label"); the text exposition of the registry.
     #[test]
     fn no_relay_label() {
@@ -599,6 +604,11 @@ mod tests {
                     continue;
                 }
                 assert!(!["relay", "url", "host"].contains(&name), "{line}");
+                if name == "alert" {
+                    assert!(crate::alerts::rule(value).is_some(), "{line}");
+                    labels += 1;
+                    continue;
+                }
                 assert!(
                     !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
                     "{line}"
@@ -609,8 +619,12 @@ mod tests {
         // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
-        // and health of the census relays.
-        assert_eq!(labels, 15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2);
+        // and health of the census relays; one series per alert rule.
+        let rules = crate::alerts::RULES.len();
+        assert_eq!(
+            labels,
+            15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2 + rules
+        );
     }
 
     // Property: the registry that `/metrics` serves and the one that the reference reads hold the same metrics of the
@@ -630,6 +644,7 @@ mod tests {
             "bb_bigbrotr_live_lag_seconds",
             "bb_bigbrotr_admitted",
             "bb_census_canary_ok",
+            "bb_jobs_alerts_firing",
         ] {
             assert!(served.iter().any(|n| n == name), "{name}: {served:?}");
         }

@@ -123,6 +123,11 @@ pub(crate) fn idle(c: &Courier) -> bool {
     c.queue.is_empty() && c.in_flight.is_empty()
 }
 
+/// No request is on its way; a post that failed can wait for its next attempt.
+pub(crate) fn all_answered(c: &Courier) -> bool {
+    c.in_flight.is_empty()
+}
+
 /// A courier with `notify` and `heartbeat` as its targets.
 pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
     let targets = Targets {
@@ -132,7 +137,13 @@ pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
             url,
         }),
     };
-    Courier::new(targets, "attic".to_owned(), NO_BOUND).unwrap()
+    Courier::new(
+        targets,
+        "attic".to_owned(),
+        NO_BOUND,
+        AlertMetrics::default(),
+    )
+    .unwrap()
 }
 
 /// One tick of maintain on the courier: the answers first, then what goes out. The answers that it took.
@@ -222,7 +233,7 @@ async fn notify_delivers() {
             "2027-05-12T08:54:13Z"
         )
     );
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
 
     // A dead webhook: the first attempt, then 3 retries at 1, 5 and 15 min.
     let (dead, mut seen) = receiver(Answering::Status(503)).await;
@@ -247,7 +258,7 @@ async fn notify_delivers() {
     sent.push(last.at_ms - NOW);
     assert_eq!(sent, [0, 60_000, 300_000, 900_000]);
     assert!(matches!(last.sent, Sent::Notify { tries: 3, .. }));
-    assert_eq!(c.failed, 4);
+    assert_eq!(c.metrics.notify_failed.get(), 4);
     assert!(c.queue.is_empty(), "a fourth retry");
     tick(&mut c, Some((&[], &e.verdict)), NOW + 3_600_000);
     for _ in 0..4 {
@@ -337,7 +348,7 @@ async fn notify_keeps_the_order() {
         tick(&mut c, Some((&[], &ended.verdict)), NOW + later);
     }
     assert!(c.queue.is_empty() && c.in_flight.is_empty());
-    assert_eq!(c.failed, 1);
+    assert_eq!(c.metrics.notify_failed.get(), 1);
     assert_eq!(
         bodies(&mut got),
         [
@@ -431,7 +442,7 @@ async fn heartbeat_stops_when_unhealthy() {
     }
     // Every 5 min (30 ticks) through ok and warn; none in fail or unread; one at the first ok tick (200), then 230.
     assert_eq!(beats, [0, 30, 60, 90, 200, 230]);
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
     drop(c);
     assert!(got.try_recv().is_err());
 
@@ -444,7 +455,7 @@ async fn heartbeat_stops_when_unhealthy() {
     seen.recv().await.unwrap();
     tick(&mut c, Some((&e.changes, &e.verdict)), NOW + 10_000);
     assert!(c.queue.is_empty());
-    assert_eq!(c.failed, 0);
+    assert_eq!(c.metrics.notify_failed.get(), 0);
 }
 
 // alerts::heartbeat_row. Property: the row `heartbeat` of `alert_state` holds the last request from the tick that sends

@@ -153,11 +153,22 @@ impl Command {
     }
 }
 
-/// The roles that `health` checks: collect at v0.1; census, serve and maintain with `/readyz` (v0.3).
+/// The roles with endpoints, which `health` checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Role {
     Collect,
     Census,
+    Maintain,
+}
+
+impl Role {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Role::Collect => "collect",
+            Role::Census => "census",
+            Role::Maintain => "maintain",
+        }
+    }
 }
 
 /// `status` (docs/spec/cli.md#status): the first screen, or the detail of one part of it.
