@@ -102,10 +102,7 @@ async fn read<T>(
     let of = counts
         .iter()
         .map(|&(month, kind)| match found.get(&(month, kind)) {
-            Some(d) => {
-                let name = format!("{:04}-{:02}", month / 100, month % 100);
-                Denominator::Of(print(name, kind, d))
-            }
+            Some(d) => Denominator::Of(print(month_name(month), kind, d)),
             None if (1..=12).contains(&(month % 100)) && month > last => Denominator::NotYet,
             None => Denominator::NotAsked,
         })
@@ -114,7 +111,12 @@ async fn read<T>(
 }
 
 /// The month (YYYYMM) of the insert day `day`.
-fn month_of(day: u16) -> u32 {
+pub(crate) fn month_of(day: u16) -> u32 {
     let digits: String = date(day.into()).split('-').take(2).collect();
     digits.parse().unwrap_or(0)
+}
+
+/// `YYYY-MM` of YYYYMM.
+pub(crate) fn month_name(month: u32) -> String {
+    format!("{:04}-{:02}", month / 100, month % 100)
 }
