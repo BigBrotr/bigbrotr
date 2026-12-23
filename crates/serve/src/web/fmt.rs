@@ -39,17 +39,7 @@ fn escaped(text: &str, escape: impl Fn(&mut String, char) -> std::fmt::Result) -
 }
 
 /// `1,993,155`: the default form of a count.
-pub fn count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+pub use bigbrotr_core::doc::thousands as count;
 
 /// A value and its unit, which never part at the end of a line.
 #[derive(Template)]
@@ -230,7 +220,12 @@ pub fn created_at(seconds: u64) -> Html {
     )
 }
 
-const DAY_MS: i64 = 86_400_000;
+pub(super) const DAY_MS: i64 = 86_400_000;
+
+/// `2026-11-28 14:03`, where the words around it say UTC.
+pub(super) fn moment(ms: i64, to: To) -> String {
+    format!("{} {}", day(ms.div_euclid(DAY_MS)), clock(ms, to))
+}
 
 /// The time of the day of an instant.
 pub(super) fn clock(ms: i64, to: To) -> String {

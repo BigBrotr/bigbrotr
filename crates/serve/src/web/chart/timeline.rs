@@ -6,13 +6,12 @@ use super::axis::{self, Tick, index};
 use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
-use super::{Cell, Frame, Head, Panel, both, figure, message, no_rows, table};
+use super::{Cell, Frame, Head, both, figure, message, no_rows, single, table};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
 /// So many sightings have a row each, and the marks of the later ones share the last row.
 const ROWS: usize = 24;
-const DAY_MS: i64 = 86_400_000;
 
 /// The first sighting of an event on one relay by one method (docs/spec/api.md#res-event-relays).
 #[derive(Clone, Debug)]
@@ -44,13 +43,10 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
         )
     } else {
         let forms = [false, true].map(|narrow| {
-            vec![Panel {
-                what: frame.what.to_owned(),
-                above: Html::text(
-                    "live sightings; under 2 s is one value, because created_at has whole seconds",
-                ),
-                drawing: draw(&live, narrow),
-            }]
+            let above = Html::text(
+                "live sightings; under 2 s is one value, because created_at has whole seconds",
+            );
+            single(frame, above, draw(&live, narrow))
         });
         both(frame, forms, &below(created_at))
     };
@@ -302,11 +298,7 @@ fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
             Cell::Name(fmt::visible(s.relay)),
             Cell::Text(s.presence.to_owned()),
             Cell::Text(s.method.as_str().to_owned()),
-            Cell::Text(format!(
-                "{} {}",
-                fmt::day(s.first_seen_ms.div_euclid(DAY_MS)),
-                fmt::clock(s.first_seen_ms, To::Milli)
-            )),
+            Cell::Text(fmt::moment(s.first_seen_ms, To::Milli)),
             after,
         ]
     });

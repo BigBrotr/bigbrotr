@@ -3,12 +3,13 @@
 //! the last insert day that `relay_day` holds, which each test writes.
 
 use bigbrotr_jobs::stats::monthly::{self, Run, Table};
-use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_jobs::stats::run::{Session, Slice};
 use bigbrotr_store::ops::prune::{self, History, Month};
 
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::run::{apart, limited, memory, sent, slice};
 
-const TABLE: Table = Table {
+pub(crate) const TABLE: Table = Table {
     name: "relay_month",
     sql: include_str!("relay_month.sql"),
 };
@@ -24,7 +25,7 @@ const ROWS: &str =
     "SELECT relay, month, sum(n), max(as_of) FROM relay_month GROUP BY ALL ORDER BY month, relay";
 
 /// A migrated pair with the table of the tests, which no rebuild works on.
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
     rig.ch(
         "CREATE TABLE relay_month (relay UInt32, month UInt32, n UInt64, as_of UInt16) \
@@ -62,7 +63,7 @@ async fn pairs(rig: &Rig, day: &str, ins: i32, n: u64) {
     .await;
 }
 
-async fn state(rig: &Rig) -> (i32, String, Vec<i32>) {
+pub(crate) async fn state(rig: &Rig) -> (i32, String, Vec<i32>) {
     let row = rig
         .db
         .postgres()
@@ -299,6 +300,59 @@ async fn slices_of_k_events() {
         let n: u64 = rig.read(&count).await[0].parse().unwrap();
         assert!(n <= K, "{from} to {to}: {n} events");
     }
+}
+
+// Property: a month whose slice did not fit one statement gives the rows of the month in one slice, also with a cut
+// inside one second that holds nine of ten events. Source of truth: the month in one slice, the number of the events
+// written here, and `system.query_log`.
+#[tokio::test]
+async fn cut_slices_equal_one() {
+    let rig = rig().await;
+    let a = u64::try_from(NOVEMBER).unwrap() * DAY;
+    let event = format!(
+        "{a} + if(number % 10 > 0, 90000, number * 4) AS created_at, \
+         toFixedString(unhex(hex(sipHash128(number))), 32) AS id FROM numbers(600000)"
+    );
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+         SELECT 1, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, arrayJoin([1, 2]), 'live', 0, now64(3), {D}, 1 FROM (SELECT {event})"
+    ))
+    .await;
+    run(&rig, 202_611, D).await;
+    let one = rig.read(ROWS).await;
+    assert_eq!(
+        one,
+        [
+            format!("1 202611 600000 {D}"),
+            format!("2 202611 600000 {D}")
+        ]
+    );
+
+    let store = limited(&rig, &memory(40_000_000)).await;
+    let ran = monthly::run(
+        rig.job_on(&store),
+        &session(&rig).await,
+        TABLE,
+        202_611,
+        ONE,
+    )
+    .await;
+    assert_eq!(ran.unwrap(), Some(Run::Done { as_of: D }));
+    assert_eq!(rig.read(ROWS).await, one);
+    let sent = sent(&rig, TABLE.name, 5).await;
+    assert_eq!((sent[0].code, sent[1].code), (0, 241));
+    let done = sent[1..].iter().filter(|s| s.code == 0);
+    let done: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
+    apart(&done);
+    assert!(
+        done.windows(2).any(|s| s[0].b == s[1].a),
+        "no cut by id: {done:?}"
+    );
 }
 
 // Property: a run that fails leaves the rows of the month as they were and the table `failed`, and the month is still

@@ -2,8 +2,9 @@
 //! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
 //! at its start and at each tick, then `rebuild_marked`; step 3 is v0.4.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::bulk::Ids;
@@ -90,9 +91,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         boot_id: boot_id.to_owned(),
     };
     let stored = checkpoint(store).await?;
-    let now_ms = now
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let now_ms = unix_ms(now);
     let marks = check(stored.as_ref().map(|c| &c.seen), &now_seen, now_ms);
     if marks.is_empty() {
         return Ok(Checked::default());

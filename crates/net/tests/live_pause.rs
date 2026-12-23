@@ -158,7 +158,7 @@ mod live {
         }
     }
 
-    /// The box of #588: a relay that keeps 2,048 unread events per connection and drops the rest; the chain stalls
+    /// A relay that keeps 2,048 unread events per connection and drops the rest; the chain stalls
     /// 60 s, so no live permit is free. Reading stops at once: the kernel queue of the actor's socket stays within its
     /// receive buffer and the relay drops what it cannot queue. The live session ends at the stall start; the copies
     /// read after the stall are `live` copies that no session covers; 60 s after the stall the next session starts and

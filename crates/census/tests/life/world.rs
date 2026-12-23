@@ -300,8 +300,8 @@ impl World {
     }
 
     /// `judge` when the next round checks `silent`, a relay that never answers: the timeouts of the check (10 s of the
-    /// tokio clock) pass at once, from the time that the check is counted in the budget on. Only for a next round that
-    /// checks no other relay: the check of a relay that answers could time out too.
+    /// tokio clock) pass at once, from the first dial to it on that the budget counts, its check or a probe before it.
+    /// Only for a next round that checks no other relay: the check of a relay that answers could time out too.
     pub(crate) async fn judge_silent(&mut self, next: i64, silent: &Relay) {
         let before = self.counted(silent).await;
         self.close(next);
