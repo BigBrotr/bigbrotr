@@ -12,7 +12,7 @@
 #                                           3,600 s. Then for 65 minutes, each minute from RUN_START, with its Unix
 #                                           time: the two shares of status/1 `roles.collect.ingest` (shares.tsv) and
 #                                           the sum of the cold bytes of the relay_status rows (cold.tsv); and every
-#                                           10 minutes, when the history credit is 0, the `status --why credit` text
+#                                           10 minutes, when the history credit is 0, the `status history` text
 #                                           (credit.txt)
 #   sh tests/acceptance/v0.2-run.sh         the check, after the run
 # The check counts only what was written since RUN_START, with its own SQL (CH: the staging ClickHouse; PG: its
@@ -33,7 +33,7 @@
 # - cold bytes above 0 in at least one reading of the relay_status rows (one a minute, since RUN_START): the run had
 #   cold months;
 # - each HistoryCreditZero: no alert rule runs before v0.3, so each 10-minute sample with history credit 0 (status/1
-#   `roles.collect.governor.credit_ratio`) is printed with the `status --why credit` text taken with it. The alert
+#   `roles.collect.governor.credit_share`) is printed with the `status history` text taken with it. The alert
 #   needs credit 0 for 30 minutes (docs/spec/flow.md#alerts), so at least two samples see each one;
 # - reported, no pass value: the relays whose host was paused in the run (refused_until at or after RUN_START), the
 #   relays with refused and inconsistent sessions and the broad-filter flags, each per family. The refusal measure
@@ -74,11 +74,11 @@ if [ "${1:-}" = start ]; then
   while [ "$(date +%s)" -lt "$end" ]; do
     t=$(date +%s)
     st=$($BB status --json 2> /dev/null) || st='{}'
-    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_ratio // "null") \(.roles.collect.ingest.repeated_bodies_ratio // "null")"' \
+    echo "$st" | jq -r --arg t "$t" '"\($t) \(.roles.collect.ingest.dedupe_hit_share // "null") \(.roles.collect.ingest.repeated_bodies_share // "null")"' \
       2> /dev/null | grep . >> "$RUN_LOG/shares.tsv" || echo "$t null null" >> "$RUN_LOG/shares.tsv"
     c=$($PG -c "SELECT coalesce(sum(cold_bytes), 0) FROM relay_status" < /dev/null) && echo "$t $c" >> "$RUN_LOG/cold.tsv"
-    if [ $((n % 10)) = 0 ] && echo "$st" | jq -e '.roles.collect.governor.credit_ratio == 0' > /dev/null 2>&1; then
-      { echo "--- $t"; $BB status --why credit || true; } >> "$RUN_LOG/credit.txt"
+    if [ $((n % 10)) = 0 ] && echo "$st" | jq -e '.roles.collect.governor.credit_share == 0' > /dev/null 2>&1; then
+      { echo "--- $t"; $BB status history || true; } >> "$RUN_LOG/credit.txt"
     fi
     n=$((n + 1))
     now=$(date +%s); sleep $((t + 60 > now ? t + 60 - now : 0))   # the next sample 60 s after this one began
@@ -121,9 +121,9 @@ awk -v t0="$((start / 1000))" 'function num(x) { return x ~ /^-?[0-9]+(\.[0-9]+)
     if (bad) { print bad " samples fail, the first at " b1; exit 1 } }' "$RUN_LOG/shares.tsv" \
   || fail "copies resolved in RAM under 99% or repeated bodies over 1% in a sample, or a minute without a sample"
 st=$($BB status --json)
-echo "$st" | jq -e '.roles.collect.ingest | has("dedupe_hit_ratio")' > /dev/null \
-  || fail "status/1 has no roles.collect.ingest.dedupe_hit_ratio yet: the copies resolved in RAM cannot be judged"
-echo "$st" | jq -e '.roles.collect.ingest | .dedupe_hit_ratio >= 0.99 and .repeated_bodies_ratio <= 0.01' > /dev/null \
+echo "$st" | jq -e '.roles.collect.ingest | has("dedupe_hit_share")' > /dev/null \
+  || fail "status/1 has no roles.collect.ingest.dedupe_hit_share yet: the copies resolved in RAM cannot be judged"
+echo "$st" | jq -e '.roles.collect.ingest | .dedupe_hit_share >= 0.99 and .repeated_bodies_share <= 0.01' > /dev/null \
   || fail "copies resolved in RAM under 99% or repeated bodies over 1% at the check"
 
 no_oom "$RUN_LOG" "$STAGING"

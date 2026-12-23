@@ -1064,6 +1064,17 @@ impl Role {
         self.steps.fetch_add(n, Ordering::SeqCst);
     }
 
+    /// Wakes one step of the plan, as a change of the governor does, and returns once it has read its clock: the step
+    /// before has ended. With `every` of a day the runner takes no other step than these and its first.
+    async fn step(&mut self) {
+        let (steps, before) = (Arc::clone(&self.steps), self.steps());
+        self.steer.neg.send_modify(|_| {});
+        self.until("the next step of the plan", || async {
+            steps.load(Ordering::SeqCst) > before
+        })
+        .await;
+    }
+
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
     fn plan_s(&self, n: u64) -> u64 {
         START_S + n.saturating_sub(1) * self.step_s

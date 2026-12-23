@@ -134,25 +134,51 @@ mod live {
         i64::try_from(d.as_millis()).unwrap()
     }
 
-    /// The bytes received and not read on the actor's sockets to `relay`, from `/proc/net/tcp`; `None` when it has
-    /// no socket there.
-    fn actor_rx(relay: SocketAddr) -> Option<usize> {
+    /// The two queues of the actor's sockets to `relay`, from `/proc/net/tcp`: the bytes that the actor received and did
+    /// not read, and those that the relay sent and the kernel of the actor did not acknowledge. `None` when the actor
+    /// has no socket there.
+    fn queues(relay: SocketAddr) -> Option<(usize, usize)> {
         let SocketAddr::V4(v4) = relay else {
             panic!("an IPv4 relay")
         };
-        let remote = format!(
+        let relay = format!(
             "{:08X}:{:04X}",
             u32::from_ne_bytes(v4.ip().octets()),
             v4.port()
         );
         let table = std::fs::read_to_string("/proc/net/tcp").unwrap();
-        let rows: Vec<usize> = table
+        let rows: Vec<Vec<&str>> = table
             .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>())
-            .filter(|f| f.get(2) == Some(&remote.as_str()))
-            .map(|f| usize::from_str_radix(f[4].split_once(':').unwrap().1, 16).unwrap())
+            .map(|l| l.split_whitespace().collect())
             .collect();
-        (!rows.is_empty()).then(|| rows.iter().sum())
+        let size = |hex: &str| usize::from_str_radix(hex, 16).unwrap();
+        let unread: Vec<usize> = rows
+            .iter()
+            .filter(|f| f.get(2) == Some(&relay.as_str()))
+            .map(|f| size(f[4].split_once(':').unwrap().1))
+            .collect();
+        // The listener has the address of the relay too; its queues hold connections, and it sends nothing.
+        let unsent = rows
+            .iter()
+            .filter(|f| f.get(1) == Some(&relay.as_str()))
+            .map(|f| size(f[4].split_once(':').unwrap().0))
+            .sum();
+        (!unread.is_empty()).then(|| (unread.iter().sum(), unsent))
+    }
+
+    /// The bytes received and not read on the actor's sockets to `relay`; `None` when it has no socket there.
+    fn actor_rx(relay: SocketAddr) -> Option<usize> {
+        queues(relay).map(|(unread, _)| unread)
+    }
+
+    /// Gives the runtime turns with the clock held until `done`. The limit for a hang is on the clock of the system:
+    /// the held clock ends no wait.
+    async fn turns_until(what: &str, done: impl Fn() -> bool) {
+        let hang = std::time::Instant::now() + Duration::from_secs(180);
+        while !done() {
+            assert!(std::time::Instant::now() < hang, "not reached: {what}");
+            turn().await;
+        }
     }
 
     /// A tenth of the start values of the bucket, for a relay at a tenth of the rate that meets those: every time of
@@ -1092,8 +1118,18 @@ mod live {
             rx <= 2 * RECEIVE_BUFFER,
             "the actor's socket holds {rx} unread bytes"
         );
-        // The reader takes again: the bucket alone holds the reads, and its passes in the restart wait count.
-        drain(&mut run, Instant::now() + 40 * SECOND, &mut seen).await;
+        // The reader takes again: the bucket alone holds the reads, and its passes in the restart wait count. The full
+        // receive buffer can drop a segment, which the kernel sends again by a timer of the wall clock: a paused clock
+        // that runs on would spend the 40 s with nothing to read. So it goes on only while the actor has bytes to read
+        // or the relay has none on their way.
+        let released = Instant::now();
+        for second in 1..=40 {
+            drain(&mut run, released + second * SECOND, &mut seen).await;
+            turns_until("the bytes that the relay sent", || {
+                queues(net.addr(0)).is_none_or(|(unread, unsent)| unread > 0 || unsent == 0)
+            })
+            .await;
+        }
 
         let (ended, waited) = live_rows(&seen);
         let [ended] = ended.as_slice() else {
@@ -1111,6 +1147,8 @@ mod live {
             "the session ended {} ms after its start",
             ended.ended_ms - live.started_ms
         );
+        // The session ends when the actor writes the `CLOSE`; the relay reads it some turns later.
+        turns_until("the `CLOSE` at the relay", || net.counters(0).closes > 0).await;
         let c = net.counters(0);
         assert_eq!((c.closes, c.upgrades.len()), (1, 1));
         assert!(c.skipped > 0, "the relay dropped nothing");

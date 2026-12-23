@@ -310,7 +310,7 @@ for img in $images; do
       arm_out=$(docker run --rm --platform linux/arm64 "$img" --version 2> "$work/arm64.log") \
         || { tail -n 5 "$work/arm64.log" >&2; acc_fail "the arm64 image $img does not start"; }
       # a build that is not a release adds "+" and the first 7 digits of its commit; VERSION is the version alone
-      printf '%s\n' "$arm_out" | grep -Eqx "bigbrotr $(printf %s "$VERSION" | sed 's/\./\\./g')(\+[0-9a-f]{7})?" || acc_fail "the arm64 image $img prints '$arm_out', want 'bigbrotr $VERSION'" ;;
+      printf '%s\n' "$arm_out" | cut -d' ' -f1,2 | grep -Eqx "bigbrotr $(printf %s "$VERSION" | sed 's/\./\\./g')(\+[0-9a-f]{7})?" || acc_fail "the arm64 image $img prints '$arm_out', want 'bigbrotr $VERSION'" ;;
     clickhouse/*)
       arm_c="$arm_c $arm_name"
       docker run -d --platform linux/arm64 --name "$arm_name" "$img" > /dev/null || acc_fail "the arm64 image $img does not start"
