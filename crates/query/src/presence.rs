@@ -13,7 +13,7 @@ use bigbrotr_store::lookup::{self, LookupError, Word};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused, rows};
-use crate::{Budget, Query, ReadError, from_lookup};
+use crate::{Budget, Query, ReadError};
 
 /// The kind of a deletion request (NIP-09).
 pub(crate) const DELETION: u16 = 5;
@@ -26,7 +26,7 @@ impl Query {
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`), with its presence at `at_ms`, by default
     /// `as_of`. An id that is not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown
     /// address is always `404`, as its body comes from the key of `events`. `references` is `null` when its count does
-    /// not fit what the rest of the document left of `budget`.
+    /// not fit `budget`, whose time the whole document shares.
     pub async fn event(
         &self,
         input: &Input,
@@ -43,10 +43,15 @@ impl Query {
             .await
             .map_err(refused)?
             .doc;
-        self.mark(&mut doc, input, rest).await.map_err(refused)?;
+        rest.within(self.mark(&mut doc, input, rest))
+            .await
+            .map_err(refused)?;
         match CITING.iter().find_map(|k| self.not_kept(*k)) {
             Some(word) => doc.missing.0.push(("references".to_owned(), word)),
-            None => doc.references = self.references(&doc.event.id, rest).await?,
+            None => {
+                let count = self.references(&doc.event.id, rest).await;
+                doc.references = count.map_err(refused)?;
+            }
         }
         Ok(doc)
     }
@@ -162,8 +167,11 @@ impl Query {
 
     /// The stored events that cite `id` (lower-case hex) with an `e` tag, by their rows in `tags`. `None` where the
     /// count would not be exact: it does not fit `rest`, or `tags` can lack rows (docs/spec/api.md#read-paths).
-    async fn references(&self, id: &str, rest: Rest) -> Result<Option<References>, ReadError> {
-        let before = self.look(Locator::Tags).await?;
+    async fn references(&self, id: &str, rest: Rest) -> Result<Option<References>, LookupError> {
+        let look = async || {
+            let look = self.coordination.lock().await.look(Locator::Tags).await;
+            look.map_err(LookupError::Store)
+        };
         let kinds: Vec<String> = CITING.iter().map(u16::to_string).collect();
         // the key of `tags` less the value: an event with two such tags, or with rows not merged yet, counts once
         let sql = format!(
@@ -171,26 +179,27 @@ impl Query {
              WHERE name = 'e' AND value = '{id}' AND kind IN ({}) GROUP BY kind",
             kinds.join(", ")
         );
-        let counts: Vec<(u16, u64)> = match self.read(&sql, "references of the event", rest).await {
-            Ok(counts) => counts,
-            Err(e) if e.limit().is_some() => return Ok(None),
-            Err(e) => return Err(from_lookup(e, Sought::Event)),
+        let count = async {
+            let before = look().await?;
+            let counts: Vec<(u16, u64)> = self.read(&sql, "references of the event", rest).await?;
+            if before.proves_miss(&look().await?).is_err() {
+                return Ok(None);
+            }
+            let of = |kinds: &[u16]| {
+                let of = counts.iter().filter(|(kind, _)| kinds.contains(kind));
+                of.map(|(_, n)| n).sum()
+            };
+            Ok(Some(References {
+                cited_by_notes: of(&[1]),
+                reactions: of(&[7]),
+                reposts: of(&[6, 16]),
+                zaps: of(&[9735]),
+            }))
         };
-        match self.missed(&before).await {
-            Ok(()) => {}
-            Err(ReadError::IndexIncomplete { .. }) => return Ok(None),
-            Err(e) => return Err(e),
+        match rest.within(count).await {
+            Err(e) if e.limit().is_some() => Ok(None),
+            count => count,
         }
-        let of = |kinds: &[u16]| {
-            let of = counts.iter().filter(|(kind, _)| kinds.contains(kind));
-            of.map(|(_, n)| n).sum()
-        };
-        Ok(Some(References {
-            cited_by_notes: of(&[1]),
-            reactions: of(&[7]),
-            reposts: of(&[6, 16]),
-            zaps: of(&[9735]),
-        }))
     }
 }
 
