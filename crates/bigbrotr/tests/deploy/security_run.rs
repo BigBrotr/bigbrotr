@@ -227,7 +227,8 @@ async fn no_other_outbound() {
         let out = release.compose(&["logs", "--no-log-prefix", "--no-color", service]);
         text(&out, "logs")
     };
-    // The census has asked each relay once: then its status row gets old, which is the alert RoleDown.
+    // The census has asked each relay once: then its status row gets old while its process
+    // lives, which is the alert RoleLate.
     until("the census asked each relay", || {
         let capture = log("capture-census");
         urls.iter()
@@ -252,7 +253,7 @@ async fn no_other_outbound() {
         count("SELECT count() FROM bigbrotr.sessions FINAL WHERE status NOT IN ('open', 'ok')") > 0
     });
     until("an alert and a heartbeat left", || {
-        let alert = posts.lock().unwrap().iter().any(|p| p.contains("RoleDown"));
+        let alert = posts.lock().unwrap().iter().any(|p| p.contains("RoleLate"));
         alert && !beats.lock().unwrap().is_empty()
     });
     until("maintain wrote to the backup target", || {

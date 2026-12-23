@@ -2001,7 +2001,7 @@ fn a_prune_has_collect_wait() {
 }
 
 // status::a_held_engine_is_no_role_down. Property: a collect that lives and gave no tick for 20 min is `RoleDown`, but
-// while `EngineDown` fires, whose engine holds its tick, the verdict is that alert and collect is late; one with no
+// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late; one with no
 // session is down beside it too, and an alert that ended is no excuse. Source of truth: docs/spec/flow.md#late-role; the
 // ages and the row of the alert written here.
 #[test]

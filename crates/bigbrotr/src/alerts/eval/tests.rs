@@ -746,8 +746,8 @@ const INPUTS: [(&str, Edit, Edit, Edit); 17] = [
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
 // fire starts at no such tick. Every rule is in the table but six: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle` and `RoleLate` always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
-// `a_restart_of_maintain_ends_no_restarts_alert`. Source of truth: docs/spec/flow.md#alerts (the alert state: "a value
-// that was not read ends no alert").
+// `a_restart_of_maintain_ends_no_restarts_alert` and `a_start_ends_no_role_down`. Source of truth:
+// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();
@@ -802,6 +802,52 @@ fn a_reading_that_fails_ends_no_alert() {
             assert_eq!(e.changes.len(), 1, "{name}");
         }
     }
+}
+
+// alerts::a_start_ends_no_role_down. Property: a census that ends at each start, before its first tick, is down from
+// its first tick missed: one post, through every session of a few seconds between; its first tick ends the alert, and
+// so does a session of more than 30 s with no tick, which is `RoleLate` after 1 min more and then never both. Source of
+// truth: docs/spec/flow.md#late-role; the rows and the sessions written here.
+#[test]
+fn a_start_ends_no_role_down() {
+    let since = NOW - 60 * MIN;
+    let of = |now: i64, tick: i64, session: Option<i64>| Inputs {
+        roles: role_rows(
+            &[census(tick, since, false)],
+            &session
+                .map(|s| ("census".to_owned(), Some(at(s))))
+                .into_iter()
+                .collect(),
+            None,
+            now,
+        ),
+        ..calm()
+    };
+    let mut prev = Previous::default();
+    let mut posts = Vec::new();
+    let mut go = |now: i64, tick: i64, session: Option<i64>| {
+        let e = evaluate(&of(now, tick, session), &prev, now);
+        posts.extend(e.changes.iter().map(|c| (c.rule.name, c.row.state, now)));
+        prev = e.next;
+        (prev.firing(), std::mem::take(&mut posts))
+    };
+    let t = |s: i64| NOW + s * 1_000;
+    assert_eq!(go(t(30), NOW, None), (vec![], vec![]));
+    let fired = vec![("RoleDown", State::Firing, t(40))];
+    assert_eq!(go(t(40), NOW, None), (vec!["RoleDown"], fired));
+    for k in 5..60 {
+        let session = (k % 3 == 0).then(|| t(k * 10 - 2));
+        let still = (vec!["RoleDown"], vec![]);
+        assert_eq!(go(t(k * 10), NOW, session), still, "{k}");
+    }
+    let session = Some(t(600));
+    assert_eq!(go(t(630), NOW, session), (vec!["RoleDown"], vec![]));
+    let ended = vec![("RoleDown", State::Resolved, t(640))];
+    assert_eq!(go(t(640), NOW, session), (vec![], ended));
+    let late = vec![("RoleLate", State::Firing, t(700))];
+    assert_eq!(go(t(700), NOW, session), (vec!["RoleLate"], late));
+    let well = vec![("RoleLate", State::Resolved, t(710))];
+    assert_eq!(go(t(710), t(705), session), (vec![], well));
 }
 
 // alerts::a_restart_of_maintain_ends_no_restarts_alert. Property: a `RoleDown` that an earlier maintain fired by the

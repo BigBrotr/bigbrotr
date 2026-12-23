@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bigbrotr_core::Kind as EventKind;
 use bigbrotr_core::kinds::{Family, LINES, Line};
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
@@ -954,9 +953,8 @@ async fn waits_for_shared_holders() {
     assert_eq!(seen.version, extra[0].full_name());
     assert!(!has_table(&db, "probe").await);
     // A reader sees both processes alive: the role that holds the lock, and the `migrate` that waits for it.
-    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     let alive = async || -> Vec<String> {
-        let (_, sessions) = reader.roles_alive().await.unwrap();
+        let (_, sessions) = db.store().roles_alive().await.unwrap();
         sessions.into_keys().collect()
     };
     assert_eq!(alive().await, ["collect", "migrate"]);

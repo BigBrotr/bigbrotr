@@ -140,6 +140,7 @@ pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
         age_ms,
         alive: false,
         no_row: false,
+        starts: false,
         held_by: None,
         engine_down: false,
         stopped: false,

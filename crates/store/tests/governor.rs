@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::Pool;
+use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
@@ -19,6 +20,9 @@ use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
 use prometheus_client::registry::Registry;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 const GB: u64 = 1_000_000_000;
@@ -1069,6 +1073,60 @@ async fn engine_unreadable_halves() {
     assert_eq!((r.at, r.p, r.m, r.l), (time(t), None, None, None));
     assert_eq!(r.disk_free, known.disk_free, "the last read, not 0");
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
+}
+
+// Property: a ClickHouse that takes each request and never answers holds no tick: the row, the heartbeat of collect, is
+// written with its time and no signal, as for one that refuses. Source of truth: docs/spec/flow.md#governor; a proxy of
+// this test that passes the requests until it is told to hold them; the row by SQL.
+#[tokio::test]
+async fn a_held_engine_holds_no_tick() {
+    let db = TempDb::new().await;
+    let ch = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let (user, address) = ch.trim_end_matches('/').rsplit_once('@').unwrap();
+    let (port, hold) = held_proxy(address.to_owned()).await;
+    let url = format!("{user}@127.0.0.1:{port}/{}", db.name());
+    let store = Store::connect(&url, &db.postgres_url()).await.unwrap();
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
+    g.tick(&store, time(5_000)).await.unwrap();
+    hold.send_replace(true);
+    let tick = g.tick(&store, time(5_010));
+    tokio::time::timeout(Duration::from_secs(60), tick)
+        .await
+        .expect("ClickHouse holds the tick")
+        .unwrap();
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!((r.at, r.p), (time(5_010), None));
+    assert!(r.reason.contains("engine read failed"), "{}", r.reason);
+}
+
+/// A proxy of `address` that passes its bytes while the channel says `false`: its port.
+async fn held_proxy(address: String) -> (u16, watch::Sender<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (hold, held) = watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = TcpStream::connect(&address).await.unwrap();
+            let (from_client, to_client) = client.into_split();
+            let (from_server, to_server) = server.into_split();
+            tokio::spawn(pass(from_client, to_server, held.clone()));
+            tokio::spawn(pass(from_server, to_client, held.clone()));
+        }
+    });
+    (port, hold)
+}
+
+async fn pass(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut held: watch::Receiver<bool>) {
+    let mut bytes = vec![0; 1 << 16];
+    while let Ok(n) = from.read(&mut bytes).await
+        && n > 0
+    {
+        if held.wait_for(|h| !h).await.is_err() || to.write_all(&bytes[..n]).await.is_err() {
+            return;
+        }
+    }
 }
 
 // Property: a governor whose first tick cannot read ClickHouse keeps the credit at 0 and writes no row, so no reader

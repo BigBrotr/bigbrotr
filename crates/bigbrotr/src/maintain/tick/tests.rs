@@ -1159,8 +1159,8 @@ async fn a_prune_is_no_alert() {
     assert!(idle(&m.courier) && got.try_recv().is_err());
 
     drop(life);
-    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
-    while reader
+    while db
+        .store()
         .roles_alive()
         .await
         .unwrap()

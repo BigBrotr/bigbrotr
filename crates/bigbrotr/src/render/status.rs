@@ -225,7 +225,7 @@ pub(super) fn state_mark(state: RoleState) -> Mark {
     }
 }
 
-/// The ticks of the role go on.
+/// The process of the role lives.
 pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }

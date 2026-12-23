@@ -430,7 +430,7 @@ impl Probes {
                 let (ack, ms) = opened.send(&outgoing, Some(w.signer), url, table).await;
                 row.ms = ms;
                 if let Some(refusal) = written(&mut row, ack, w.declared.min_pow) {
-                    w.refused(at_ms, refusal, false).await;
+                    w.refused(at_ms, refusal).await;
                 }
             }
         }
@@ -523,7 +523,9 @@ impl Probes {
         let back = opened
             .read_back(&ask, w.signer, &w.relay.url, &w.net.table)
             .await;
-        w.net.requests(w.relay.id, at_ms, back.requests).await;
+        for _ in 0..back.requests {
+            w.net.asks.request(w.relay.id, at_ms);
+        }
         match back.found {
             Found::Paused(_) => None,
             _ => Some((at_ms, Ok(back))),
@@ -569,18 +571,14 @@ impl<R: Resolve + Sync> Work<'_, R> {
     async fn dependency(&self, row: &mut CheckRow, why: Answer) {
         (row.status, row.reason) = (CheckStatus::Skip, Some(CheckReason::Dependency));
         if let Answer::Refused(refusal, _) = why {
-            // The relay is `up` or `flaky`: it answered in its last rounds.
-            let after_success = matches!(refusal, Refusal::Http(_));
-            self.refused(row.at_ms, refusal, after_success).await;
+            self.refused(row.at_ms, refusal).await;
         }
     }
 
     /// The pause that `refusal` set in the table of the process is for both roles.
-    async fn refused(&self, at_ms: i64, refusal: Refusal, after_success: bool) {
+    async fn refused(&self, at_ms: i64, refusal: Refusal) {
         if let Some(pause) = self.net.table.paused(&self.relay.url) {
-            self.net
-                .refusal(self.relay.id, at_ms, pause, refusal, after_success)
-                .await;
+            self.net.refusal(self.relay.id, at_ms, pause, refusal).await;
         }
     }
 

@@ -41,7 +41,7 @@ use super::super::StoreIds;
 use super::super::admit::{self, Admission};
 use super::super::evidence::Evidence;
 use super::super::metrics;
-use super::super::rows::Board;
+use super::super::rows::{Board, Rows};
 use super::*;
 use crate::config;
 use crate::date::now_ms;
@@ -964,7 +964,9 @@ struct Role {
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<(Rows, Result<Schema, std::borrow::Cow<'static, str>>)>,
+    /// The end of the write of the relay rows of each tick.
+    wrote: watch::Receiver<Option<SystemTime>>,
+    flow: tokio::task::JoinHandle<(Writing, Result<Schema, std::borrow::Cow<'static, str>>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
     /// The chain in flight, as the writer publishes it to the governor.
@@ -1116,7 +1118,7 @@ impl Role {
         schema.away = away;
         let rows = Rows::start(
             Coordination::connect(pg).await.unwrap(),
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -1145,6 +1147,7 @@ impl Role {
         );
         let (times, times_rx) = mpsc::channel(1);
         let (done, ticked) = mpsc::unbounded_channel();
+        let wrote = flow.rows.done();
         let flow = tokio::spawn(flow.run(
             db.store_on("collect", pg).await,
             schema,
@@ -1164,6 +1167,7 @@ impl Role {
             saw,
             times,
             ticked,
+            wrote,
             flow,
             asked,
             running,
@@ -1214,8 +1218,18 @@ impl Role {
             .collect()
     }
 
-    /// One tick at `at`, to its end.
+    /// One tick at `at`, to its end and that of the write of its relay rows.
     async fn tick(&mut self, at: SystemTime) {
+        self.wrote.mark_unchanged();
+        self.heartbeat(at).await;
+        tokio::time::timeout(DEADLINE, self.wrote.changed())
+            .await
+            .expect("the relay rows of the tick were not written in time")
+            .unwrap();
+    }
+
+    /// One tick at `at`, to its end: the write of its relay rows can go on.
+    async fn heartbeat(&mut self, at: SystemTime) {
         self.times.send(at).await.unwrap();
         tokio::time::timeout(DEADLINE, self.ticked.recv())
             .await
@@ -3122,6 +3136,7 @@ fn config_with(resources: &str) -> config::Derived {
 
 mod alerts;
 mod chain;
+mod counts;
 mod dedupe;
 mod evidence;
 mod hold;

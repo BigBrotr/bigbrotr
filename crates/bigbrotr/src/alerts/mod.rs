@@ -149,10 +149,13 @@ pub(crate) struct RoleRow {
     pub(crate) alive: bool,
     /// The role never gave a tick: it has no row.
     pub(crate) no_row: bool,
+    /// Its session is young and its tick old: a start that has given no tick. It proves nothing yet: a role can end at
+    /// each start, before its first tick.
+    pub(crate) starts: bool,
     /// What holds a role that does not tick, when it is known: a stage, by a row, or `PRUNE`, by its lock.
     pub(crate) held_by: Option<&'static str>,
-    /// `EngineDown` fires and the tick of the role reads ClickHouse: it can be late for as long as that lasts, and its
-    /// restart mends nothing.
+    /// `EngineDown` fires and the first tick of the role needs ClickHouse: it can be late for as long as that lasts, and
+    /// its restart mends nothing.
     pub(crate) engine_down: bool,
     /// The row says the role stopped cleanly: its operator stopped it, so it is not down.
     pub(crate) stopped: bool,
@@ -551,7 +554,9 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, w| {
             let missed =
                 |r: &RoleRow| !r.restarts_known && says(w, &format!("{} {RESTARTED}", r.role));
-            !i.roles.iter().any(missed)
+            // A role that ends at each start is down through all of them, with one post.
+            let starts = |r: &RoleRow| r.starts && says(w, r.role);
+            !i.roles.iter().any(|r| missed(r) || starts(r))
         },
         says: "the role is down or restarts again and again",
         fix: "`docker compose ps`; `docker compose logs <role>`",
@@ -763,6 +768,7 @@ fn role_rows(
             age_ms: last_sign(sessions, name, at_ms, now_ms),
             alive: sessions.contains_key(name),
             no_row: row.is_none(),
+            starts: starts(sessions, name, row.map(|r| unix_ms(r.at)), now_ms),
             held_by: None,
             engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
@@ -783,6 +789,13 @@ fn role_rows(
 fn last_sign(sessions: &Sessions, role: &str, at_ms: i64, now_ms: i64) -> i64 {
     let session = sessions.get(role).copied().flatten().map(unix_ms);
     now_ms.saturating_sub(session.map_or(at_ms, |s| s.max(at_ms)))
+}
+
+/// `RoleRow::starts` of `role`, whose last tick is `at_ms`.
+fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> bool {
+    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let recent = |at: i64| now_ms.saturating_sub(at) <= STALE_MS;
+    session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
@@ -811,6 +824,8 @@ pub(crate) fn roles(
             age_ms,
             alive,
             no_row: collect.is_none(),
+            // The session of a collect that waits for a prune is always young, and the wait is a sign of life.
+            starts: !prunes && starts(&rows.sessions, COLLECT, collect.map(|c| c.at_ms), now_ms),
             held_by: if prunes {
                 Some(PRUNE)
             } else {
