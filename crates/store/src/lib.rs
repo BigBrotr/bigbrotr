@@ -21,6 +21,7 @@ pub mod metrics;
 pub mod migrations;
 pub mod ops;
 pub mod pg;
+pub mod reading;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]
@@ -181,6 +182,13 @@ pub enum Error {
 }
 
 impl Error {
+    /// ClickHouse refused a query because its user runs as many as it may at once: the same query can pass later.
+    pub fn is_busy(&self) -> bool {
+        // TOO_MANY_SIMULTANEOUS_QUERIES
+        matches!(self, Error::ClickHouse { source: clickhouse::error::Error::BadResponse(text), .. }
+            if text.starts_with("Code: 202."))
+    }
+
     /// The exit code of docs/spec/cli.md#exit-codes: 2 for configuration and schema, 1 for an engine, 3 for a schema
     /// behind this binary, as `doctor` exits on it, 4 for a backup that is not there, 130 for Ctrl-C.
     pub fn exit_code(&self) -> u8 {
@@ -479,6 +487,11 @@ impl Store {
     /// The crates that may use it are those that may depend on an engine client (docs/spec/code.md#interfaces).
     pub fn clickhouse(&self) -> &clickhouse::Client {
         &self.ch
+    }
+
+    /// The client of this store for a read of the read path, which a request can count.
+    pub fn reading(&self) -> reading::Reading {
+        self.ch.clone().into()
     }
 
     pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {

@@ -34,12 +34,14 @@ use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
     Sort,
 };
+pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::Rest;
@@ -267,14 +269,8 @@ impl Query {
     /// `sql` as the user of the core, with the limits of its request (docs/spec/api.md#budget): the time `left`, and the
     /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log. A user whose
     /// profile holds the limits gets the bare statement.
-    fn statement(
-        &self,
-        sql: &str,
-        left: Duration,
-        rows: Option<u64>,
-        log: String,
-    ) -> clickhouse::query::Query {
-        let query = self.store.clickhouse().query(&self.target.statement(sql));
+    fn statement(&self, sql: &str, left: Duration, rows: Option<u64>, log: String) -> Read {
+        let query = self.store.reading().query(&self.target.statement(sql));
         if self.limits_in_profile {
             return query;
         }

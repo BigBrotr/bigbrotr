@@ -1,17 +1,21 @@
 //! The access check (docs/spec/api.md#access). The front layer turns each request into its caller before any route
 //! matches, and a handler that reads takes the `Caller`: the query core as the ClickHouse user of this caller, which
-//! gives a secret relay path to an `ops` token alone.
+//! gives a secret relay path to an `ops` token alone. To take it is to enter the queue of the class of the caller, under
+//! its quotas (`share`).
 
-use std::sync::Arc;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::{FromRequestParts, Request};
-use axum::http::HeaderMap;
 use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use bigbrotr_query::{Budget, Query};
+use bigbrotr_query::{Budget, Query, RowCount};
 
+use super::client::{Client, Trust};
 use super::problem::Problem;
+use super::share::{Limits, Pass, Shares, Standing};
 use crate::access::{Access, Holder};
 use crate::tokens::Scope;
 use crate::web::{self, Reader};
@@ -26,6 +30,8 @@ pub struct App {
     read: Arc<Query>,
     /// As `reader_public`; `None` in `private` mode, in which nobody asks without a token.
     anonymous: Option<Arc<Query>>,
+    trust: Trust,
+    shares: Arc<Shares>,
 }
 
 impl App {
@@ -36,6 +42,8 @@ impl App {
             read: Arc::new(operator.hiding_paths()),
             ops: Arc::new(operator),
             anonymous: None,
+            trust: Trust::default(),
+            shares: Arc::new(Shares::new(Limits::START)),
         }
     }
 
@@ -47,15 +55,47 @@ impl App {
         }
     }
 
-    /// The caller of a request for the raw `path`, at `now_s`. `None`: a request without a token in `private` mode, for
+    /// The peers whose forwarded headers count. None without this.
+    #[must_use]
+    pub fn trusting(self, trust: Trust) -> App {
+        App { trust, ..self }
+    }
+
+    /// Other limits than `Limits::START`.
+    #[must_use]
+    pub fn limited(self, limits: Limits) -> App {
+        App {
+            shares: Arc::new(Shares::new(limits)),
+            ..self
+        }
+    }
+
+    /// The client of a request from `peer`.
+    pub(super) fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Client {
+        self.trust.client(peer, headers)
+    }
+
+    /// One more try at the login from `address`: `429` over its limit.
+    pub(crate) fn try_login(&self, address: IpAddr) -> Result<(), Problem> {
+        self.shares.log_in(address)
+    }
+
+    /// The caller of a request from `address` for the raw `path`, at `now_s`. `None`: a request without a token in `private` mode, for
     /// one of the few files that everybody gets.
     pub(super) fn admit(
         &self,
         headers: &HeaderMap,
         path: &str,
+        address: IpAddr,
         now_s: u64,
     ) -> Result<Option<Caller>, Problem> {
         let public = self.anonymous.is_some();
+        let visit = Arc::new(Visit {
+            shares: Arc::clone(&self.shares),
+            address,
+            rows: RowCount::default(),
+            pass: Mutex::default(),
+        });
         let caller = match (self.access.holder(headers, now_s)?, &self.anonymous) {
             (Some(holder), _) => {
                 let ops = holder.scope == Scope::Ops;
@@ -63,12 +103,14 @@ impl App {
                     holder: Some(holder),
                     query: Arc::clone(if ops { &self.ops } else { &self.read }),
                     reader: Reader::Token { public, ops },
+                    visit,
                 }
             }
             (None, Some(query)) => Caller {
                 holder: None,
                 query: Arc::clone(query),
                 reader: Reader::Visitor,
+                visit,
             },
             (None, None) if web::is_open(path) => return Ok(None),
             (None, None) => return Err(Problem::token_required()),
@@ -94,6 +136,21 @@ pub struct Caller {
     holder: Option<Holder>,
     query: Arc<Query>,
     reader: Reader,
+    visit: Arc<Visit>,
+}
+
+/// One request while it is answered. The clones of its `Caller` share it.
+struct Visit {
+    shares: Arc<Shares>,
+    address: IpAddr,
+    rows: RowCount,
+    pass: Mutex<Option<Pass>>,
+}
+
+impl Visit {
+    fn pass(&self) -> MutexGuard<'_, Option<Pass>> {
+        self.pass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Caller {
@@ -116,7 +173,32 @@ impl Caller {
         self.reader
     }
 
-    pub(crate) fn has_token(&self) -> bool {
+    /// Enters the queue of its class, once for a request. The slot is free again when the request ends.
+    async fn enter(&self) -> Result<(), Problem> {
+        if self.visit.pass().is_some() {
+            return Ok(());
+        }
+        let (visit, holder) = (&self.visit, self.holder.as_ref());
+        let pass = visit
+            .shares
+            .enter(holder, visit.address, visit.rows.clone())
+            .await?;
+        *visit.pass() = Some(pass);
+        Ok(())
+    }
+
+    /// The count of the rows of this request.
+    pub(super) fn rows(&self) -> &RowCount {
+        &self.visit.rows
+    }
+
+    /// Ends the reads of this request. The quota of its token after them, if it has one.
+    pub(super) fn leave(&self) -> Option<Standing> {
+        drop(self.visit.pass().take());
+        self.visit.shares.of_token(self.holder.as_ref()?)
+    }
+
+    fn has_token(&self) -> bool {
         self.holder.is_some()
     }
 
@@ -136,20 +218,22 @@ impl<S: Sync> FromRequestParts<S> for Caller {
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Problem> {
         let caller = parts.extensions.get::<Caller>().cloned();
-        caller.ok_or_else(Problem::token_required)
+        let caller = caller.ok_or_else(Problem::token_required)?;
+        caller.enter().await?;
+        Ok(caller)
     }
 }
 
-/// Around every route that is marked `ops`: a token with that scope, or the problem that says what is missing.
-pub(super) async fn ops_only(
-    caller: Result<Caller, Problem>,
-    request: Request,
-    next: Next,
-) -> Response {
-    match caller {
-        Ok(caller) if caller.is_ops() => next.run(request).await,
-        Ok(caller) if caller.has_token() => Problem::token_scope().into_response(),
-        Ok(_) => Problem::token_required().into_response(),
-        Err(problem) => problem.into_response(),
-    }
+/// Around every route that is marked `ops`: a token with that scope, or the problem that says what is missing. Nobody
+/// keeps an answer of such a route.
+pub(super) async fn ops_only(request: Request, next: Next) -> Response {
+    let mut response = match request.extensions().get::<Caller>() {
+        Some(caller) if caller.is_ops() => next.run(request).await,
+        Some(caller) if caller.has_token() => Problem::token_scope().into_response(),
+        _ => Problem::token_required().into_response(),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }

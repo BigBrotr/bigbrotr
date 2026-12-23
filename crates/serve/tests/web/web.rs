@@ -156,7 +156,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
             "/probe/problem/token",
             on_get(async || Problem::token_required()),
         )
-        .public("/probe/problem/busy", on_get(async || Problem::busy(7)))
+        .public("/probe/problem/busy", on_get(async || Problem::busy()))
         .public(
             "/probe/problem/store",
             on_get(async || {
