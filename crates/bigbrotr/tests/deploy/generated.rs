@@ -278,6 +278,16 @@ fn config_env_runs_in_the_cli() {
     let (code, doc) = stack.cli(&["config", "env"]);
     assert_eq!((code, doc["files"].to_string()), (0, "[]".into()), "{doc}");
 
+    // The cli reads the alert targets from the install folder: one that is there is on, a missing one is off.
+    stack
+        .install
+        .secret("notify_url", "https://chat.example/hook");
+    let (code, doc) = stack.cli(&["config", "check"]);
+    assert_eq!(code, 0, "{doc}");
+    let gaps = serde_json::json!(["backup none", "heartbeat off"]);
+    assert_eq!(doc["setup"], gaps, "{doc}");
+    fs::remove_file(dir.join("secrets/notify_url")).unwrap();
+
     fs::remove_file(dir.join("deploy/clickhouse/users.d/users.xml")).unwrap();
     fs::remove_dir(dir.join("data/postgres")).unwrap();
     let (code, doc) = stack.cli(&["config", "env"]);

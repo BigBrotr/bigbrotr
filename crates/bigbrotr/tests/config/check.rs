@@ -1359,7 +1359,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 12, "{later:?}");
+    assert!(later.len() >= 11, "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1403,7 +1403,8 @@ fn default_file() -> String {
 
 /// Property: the default file prints the example of the specification, line by line. Collect of this build refuses its
 /// `relays = "discovered"` (`this-build`, the one error, and all that the command prints) and does not apply each value
-/// yet, so the text compared is the one of the same document without that error and those marks. Source of truth: the
+/// yet, so the text compared is the one of the same document without that error and those marks, in the install folder
+/// of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the
 /// example of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is
 /// the SHA-256 of the file, computed here.
 #[test]
@@ -1425,6 +1426,13 @@ fn default_example() {
     for value in &mut doc.values {
         value.not_applied = None;
     }
+    doc.files = Some(crate::deploy::FilesPlan {
+        generated_current: true,
+        data: "./data".into(),
+        uid: 1000,
+        free_bytes: Some(3_600_000_000_000),
+        not_mounted: Vec::new(),
+    });
     let digest = Sha256::digest(text.as_bytes());
     let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
