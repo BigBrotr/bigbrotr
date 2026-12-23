@@ -37,7 +37,7 @@
 #   it, measured). The rows that a merge of B still collapsed since the restore start (system.part_log, MergeParts:
 #   read_rows less rows) are added back to their table and partition, as the row says. `events` is exact: in each
 #   partition the rows on disk (count() with `apply_deleted_mask = 0`, the rows that the orphan DELETE masked
-#   included) equal `rows`, and over the table `orphans_removed` equals the rows on disk less the visible rows;
+#   included) equal `rows`, and over the table `orphans_removed` equals the distinct events of the masked rows;
 #   `transitions` too: the rows on disk equal `rows`, and the masked ones are exactly those of the masked events;
 # - the removed rows are the orphans of docs/spec/data.md "After a restore", by the script's own SQL on B: no visible
 #   event with `ins` at or after the cut (BACKUP.json `epoch.insert_day`) lacks a restored sighting with `ins` at or after
@@ -75,10 +75,10 @@ parts() {
                                'follows_next', 'day_tags', 'author_month_work', 'holder_groups')
              AND NOT startsWith(table, '.inner') FORMAT TSV" > "$1.tsv" || acc_fail "system.parts of the old host cannot be read"
   tr '\t' ' ' < "$1.tsv" | LC_ALL=C sort -u > "$1"
-  # A masked row is on disk and in the backup but not in count(): the events counts of B need none on A.
-  n=$(ch "$a" "SELECT count() FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active AND has_lightweight_delete") \
+  # A masked row is on disk and in the backup but not in count(): the counts of events and transitions on B need none on A.
+  n=$(ch "$a" "SELECT count() FROM system.parts WHERE database = 'bigbrotr' AND table IN ('events', 'transitions') AND active AND has_lightweight_delete") \
     || acc_fail "system.parts of the old host cannot be read"
-  [ "$n" = 0 ] || acc_fail "the old host has $n active parts of events with masked rows: count() of BACKUP.json leaves them out, so the restored rows cannot be compared"
+  [ "$n" = 0 ] || acc_fail "the old host has $n active parts of events or transitions with masked rows: count() of BACKUP.json leaves them out, so the restored rows cannot be compared"
 }
 parts "$a/parts.before"
 # Restore adds rows of its own to `derived` and `job`, and can give them the ids of lost rows, so the counts and the ids
@@ -166,35 +166,36 @@ merged() { awk -F '\t' -v t="$1" -v p="$2" '$1 == t && $2 == p { n += $3 } END {
 jq -e '(.tables | length) > 0 and (.postgres | length) > 0' "$manifest" > /dev/null \
   || acc_fail "BACKUP.json names no ClickHouse partition, or no PostgreSQL table"
 jq -r '.tables[] | "\(.table) \(.partition) \(.rows)"' "$manifest" > "$b/manifest-rows.txt"
-vis=0; phys=0
+vis=0; phys=0; tvis=0; tphys=0
 while read -r t p want; do
   { [ -n "$p" ] && [ -n "$want" ]; } || acc_fail "BACKUP.json has a tables[] item of $t with no partition or no rows"
   got=$(ch "$b" "SELECT count() FROM bigbrotr.\`$t\` WHERE _partition_id = '$p'") || acc_fail "count of $t partition $p on B failed"
   m=$(merged "$t" "$p")
-  if [ "$t" = events ]; then
-    # Merges are stopped on every volume of B, so none collapsed rows of events; if one did, the masked rows on disk
+  if [ "$t" = events ] || [ "$t" = transitions ]; then  # restore masks rows of these two
+    # Merges are stopped on every volume of B, so none collapsed rows of them; if one did, the masked rows on disk
     # cannot be compared, and the failure says so.
-    [ "$m" = 0 ] || acc_fail "a merge of events ran on B (partition '$p', $m rows collapsed) although merges were stopped: the rows on disk cannot be compared"
-    ph=$(ch "$b" "SELECT count() FROM bigbrotr.events WHERE _partition_id = '$p' SETTINGS apply_deleted_mask = 0") \
-      || acc_fail "count of events partition $p with the masked rows on B failed"
+    [ "$m" = 0 ] || acc_fail "a merge of $t ran on B (partition '$p', $m rows collapsed) although merges were stopped: the rows on disk cannot be compared"
+    ph=$(ch "$b" "SELECT count() FROM bigbrotr.$t WHERE _partition_id = '$p' SETTINGS apply_deleted_mask = 0") \
+      || acc_fail "count of $t partition $p with the masked rows on B failed"
     [ "$ph" = "$want" ] \
-      || acc_fail "restored events partition '$p': $ph rows on disk (masked rows included; merges since the restore start collapsed $m), BACKUP.json $want"
-    vis=$((vis + got)); phys=$((phys + ph))
+      || acc_fail "restored $t partition '$p': $ph rows on disk (masked rows included; merges since the restore start collapsed $m), BACKUP.json $want"
+    if [ "$t" = events ]; then vis=$((vis + got)); phys=$((phys + ph)); else tvis=$((tvis + got)); tphys=$((tphys + ph)); fi
     continue
   fi
   [ "$m" = 0 ] || echo "$ACC_NAME: merges on B collapsed $m rows of $t partition '$p' before the counts"
-  if [ "$t" = transitions ]; then  # restore hides those of the events it removes: judged below
-    got=$(ch "$b" "SELECT count() FROM bigbrotr.transitions WHERE _partition_id = '$p' SETTINGS apply_deleted_mask = 0") \
-      || acc_fail "count of transitions partition $p with the masked rows on B failed"
-  fi
   got=$((got + m))
   case $t in
     relays|hosts) [ "$got" -ge "$want" ] || acc_fail "restored $t partition '$p' has $got rows, fewer than the $want of BACKUP.json" ;;
     *) [ "$got" = "$want" ] || acc_fail "restored $t partition '$p' has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-rows.txt"
-echo "$ACC_NAME: events: $phys rows on disk, $vis visible, $((phys - vis)) masked; orphans_removed $removed"
-[ "$removed" = $((phys - vis)) ] || acc_fail "orphans_removed $removed, but $((phys - vis)) events rows are masked on B ($phys on disk less $vis visible)"
+# orphans_removed counts events: two rows of one key that no merge has joined yet are one event.
+orph=$(ch "$b" "SELECT count() FROM (SELECT 1 FROM bigbrotr.events WHERE NOT _row_exists GROUP BY kind, pubkey, created_at, id)
+                  SETTINGS apply_deleted_mask = 0") || acc_fail "the masked events on B cannot be counted"
+echo "$ACC_NAME: events: $phys rows on disk, $vis visible, $((phys - vis)) masked ($orph events); orphans_removed $removed"
+echo "$ACC_NAME: transitions: $tphys rows on disk, $tvis visible, $((tphys - tvis)) masked"
+[ "$tphys" -gt 0 ] || echo "$ACC_NAME: BACKUP.json holds no transitions row: nothing of that table was compared"
+[ "$removed" = "$orph" ] || acc_fail "orphans_removed $removed, but $orph events are masked on B ($phys rows on disk, $vis visible)"
 # The orphans of docs/spec/data.md "After a restore", by the script's own SQL.
 prov=$(ch "$b" "SELECT count(), countIf(toString(provenance) != 'all') FROM bigbrotr.config_log") || acc_fail "config_log on B cannot be read"
 { [ "$(echo "$prov" | cut -f1)" -gt 0 ] && [ "$(echo "$prov" | cut -f2)" = 0 ]; } \

@@ -47,12 +47,12 @@
 #   docs/spec/cli.md#import) lists in `conflicts` every such address whose state in B differs from its state in the
 #   folder, with state_here the state in B and state_folder the state in the folder (the blocked address among them),
 #   and every item of `conflicts` is such an address with those two states.
-# Tools: docker compose, docker, gh, git, jq, duckdb, python3.
+# Tools: docker compose, docker, gh, git, jq, duckdb, comm, python3.
 set -eu
 ACC_NAME=v0.4-roundtrip
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
-need "docker compose" docker gh git jq duckdb python3
+need "docker compose" docker gh git jq duckdb comm python3
 day_window
 td=$(artefact candidate-test-dial)
 candidate "$td"
@@ -109,7 +109,15 @@ done < "$a/aliases.txt"
 n=$(grep -c . "$a/aliased.txt") || true
 [ "$n" -ge 3 ] || acc_fail "only $n path addresses have sightings on A to make an alias of (want at least 3)"
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
-(cd "$a" && docker compose stop collect census > /dev/null 2>&1) || acc_fail "docker compose stop collect census failed on A"
+(cd "$a" && docker compose stop collect > /dev/null 2>&1) || acc_fail "docker compose stop collect failed on A"
+# The export reads the state of a relay from ClickHouse, where only the census copies it, at the end of a round (5 min);
+# a stop drops the open round. So census stops only when every row of the state log is copied.
+end=$(($(date -u +%s) + 1200))
+until n=$(pg "$a" "SELECT count(*) FROM relay_state_log WHERE NOT copied") && [ "$n" = 0 ]; do
+  [ "$(date -u +%s)" -lt "$end" ] || acc_fail "census did not copy the relay states of A to ClickHouse in 20 minutes (rows left: $n)"
+  sleep 10
+done
+(cd "$a" && docker compose stop census > /dev/null 2>&1) || acc_fail "docker compose stop census failed on A"
 day=$(($(date -u +%s) / 86400)); as_of=$(date -u -d "@$((day * 86400))" +%F)
 [ "$(ch "$a" "SELECT min(ins), max(ins) FROM bigbrotr.events" | tr '\t' ' ')" = "$day $day" ] || acc_fail "the events of A are not all of the insert day $as_of"
 closed_day "$a" "$day" 4
