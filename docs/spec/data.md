@@ -1238,6 +1238,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   auth_required  boolean,                -- the relay refused an anonymous read
   refused_until  timestamptz,            -- end of the host pause, written into every relay row of the host (collect.md#backoff)
   refused_wait   integer,                -- current pause in seconds; doubles at each refusal in a row, up to 6 h
+  refused_daily  boolean NOT NULL DEFAULT false,  -- the pause is the 24 h one of HTTP 403 alone (collect.md#backoff, rule 7), not one that the relay asked for
   refused_since  timestamptz,            -- first refused round of the current run of refusals; NULL after an answer or a failure
   outcome        text CHECK (outcome IN ('answered', 'failed', 'refused')),  -- last new connection, any role; a status counter (the census evidence is the checks rows)
   outcome_reason text,                   -- check reason of census.md#check-result, or the refused answer

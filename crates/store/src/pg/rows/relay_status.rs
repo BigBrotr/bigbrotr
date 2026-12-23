@@ -192,6 +192,8 @@ pub struct RelayStatus {
     /// The host pause: its end and its current wait in seconds.
     pub refused_until: Option<SystemTime>,
     pub refused_wait: Option<i32>,
+    /// The pause is that of the 403 rule (`pause_403`), not one that the relay asked for.
+    pub refused_daily: bool,
     /// The first refused round of the current run of refusals, as the census wrote it (`refused_since`).
     pub refused_since: Option<SystemTime>,
     pub hour_start: Option<SystemTime>,
@@ -215,6 +217,8 @@ pub struct HostStatus {
     pub conns_day: i64,
     pub requests_day: i64,
     pub refusals_day: i64,
+    /// The live sockets of collect to the host (`connected`).
+    pub sockets: i64,
 }
 
 fn upsert_sql() -> &'static str {
@@ -324,7 +328,7 @@ fn select_sql(filter: &str) -> String {
     format!(
         "SELECT s.relay, r.url, s.at, s.refused_until, s.refused_wait, s.hour_start, s.conns_hour, \
            s.day - DATE '1970-01-01', s.conns_day, s.requests_day, s.refusals_day, s.refused_after_success, \
-           s.refused_since, {} \
+           s.refused_since, s.refused_daily, {} \
          FROM relay r LEFT JOIN relay_status s ON s.relay = r.id {filter} ORDER BY s.relay",
         tick.join(", ")
     )
@@ -332,8 +336,8 @@ fn select_sql(filter: &str) -> String {
 
 /// A row of `select_sql`.
 fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
-    // The tick columns start after the 13 others, in the order of TICK.
-    let t = |i: usize| 13 + i;
+    // The tick columns start after the 14 others, in the order of TICK.
+    let t = |i: usize| 14 + i;
     let tick = Tick {
         relay: get(r, 0, at)?,
         socket: get(r, t(0), at)?,
@@ -371,6 +375,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
             tick,
             refused_until: get(r, 3, at)?,
             refused_wait: get(r, 4, at)?,
+            refused_daily: get(r, 13, at)?,
             refused_since: get(r, 12, at)?,
             hour_start: get(r, 5, at)?,
             conns_hour: get(r, 6, at)?,
@@ -400,8 +405,26 @@ pub async fn read_url(
     url: &str,
 ) -> Result<Option<Option<RelayStatus>>, Error> {
     let at = "read the relay status row of a URL";
+    of_relay(c, "WHERE r.url = $1", &url, at).await
+}
+
+/// As `read_url`, of the relay `relay` while the census measures it: `None` also in the state `alias` or `blocked`.
+pub async fn read_measured(
+    c: &impl GenericClient,
+    relay: i32,
+) -> Result<Option<Option<RelayStatus>>, Error> {
+    let filter = "WHERE r.id = $1 AND r.state IN ('active', 'dormant')";
+    of_relay(c, filter, &relay, "read the status row of a measured relay").await
+}
+
+async fn of_relay(
+    c: &impl GenericClient,
+    filter: &str,
+    key: &(dyn ToSql + Sync),
+    at: &str,
+) -> Result<Option<Option<RelayStatus>>, Error> {
     let row = c
-        .query_opt(select_sql("WHERE r.url = $1").as_str(), &[&url])
+        .query_opt(select_sql(filter).as_str(), &[key])
         .await
         .map_err(pg_error(at))?;
     row.map(|r| {
@@ -436,7 +459,8 @@ pub async fn read_host(
                coalesce(sum(s.conns_hour) FILTER (WHERE s.hour_start = date_trunc('hour', $2::timestamptz, 'UTC')), 0)::bigint, \
                coalesce(sum(s.conns_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
                coalesce(sum(s.requests_day) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
-               coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint \
+               coalesce(sum(f.n) FILTER (WHERE s.day = ($2::timestamptz AT TIME ZONE 'UTC')::date), 0)::bigint, \
+               count(*) FILTER (WHERE s.socket = 'connected') \
              FROM relay_status s JOIN relay ON relay.id = s.relay \
              LEFT JOIN LATERAL (SELECT sum(value::bigint) AS n FROM jsonb_each_text(s.refusals_day)) f ON true \
              WHERE relay.host = $1",
@@ -451,14 +475,16 @@ pub async fn read_host(
         conns_day: get(&r, 3, step)?,
         requests_day: get(&r, 4, step)?,
         refusals_day: get(&r, 5, step)?,
+        sockets: get(&r, 6, step)?,
     })
 }
 
 /// Writes the pause of `host`, its end `until` and its wait in seconds, into the row of every relay of the host, in
 /// one statement, so a read of any one row obeys it. A relay without a row gets one. A row keeps the later end of two
 /// pauses, with the wait of that end (the larger wait of two equal ends), so a pause written late never shortens a
-/// newer one and two writers end with the same row in either order (docs/spec/collect.md#backoff, rule 1). The rows
-/// are taken in relay order, so two pauses of one host at once never deadlock. Returns the rows written.
+/// newer one and two writers end with the same row in either order (docs/spec/collect.md#backoff, rule 1). A pause that
+/// begins at `at` is not of the 403 rule; one that runs then and only gets longer stays what it was. The rows are taken
+/// in relay order, so two pauses of one host at once never deadlock. Returns the rows written.
 pub async fn pause_host(
     c: &impl GenericClient,
     host: i32,
@@ -466,43 +492,63 @@ pub async fn pause_host(
     until: SystemTime,
     wait: i32,
 ) -> Result<u64, Error> {
-    // In SET, `s` is the row before the statement: both columns compare with the old end.
+    // In SET, `s` is the row before the statement: each column compares with the old end.
+    let wait_of_the_end = "CASE \
+         WHEN s.refused_until IS NULL OR EXCLUDED.refused_until > s.refused_until THEN EXCLUDED.refused_wait \
+         WHEN EXCLUDED.refused_until = s.refused_until THEN greatest(s.refused_wait, EXCLUDED.refused_wait) \
+         ELSE s.refused_wait END";
+    let runs = "s.refused_daily AND s.refused_until > EXCLUDED.at";
+    pause(c, host, at, (until, wait, false), (wait_of_the_end, runs)).await
+}
+
+/// `pause_host`, of the 403 rule when `daily`, with `wait_sql` and `daily_sql` for the wait and the rule of a row that
+/// has a pause already.
+async fn pause(
+    c: &impl GenericClient,
+    host: i32,
+    at: SystemTime,
+    (until, wait, daily): (SystemTime, i32, bool),
+    (wait_sql, daily_sql): (&str, &str),
+) -> Result<u64, Error> {
     c.execute(
-        "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait) \
-         SELECT id, $2, $5, 0, $3, $4 FROM relay WHERE host = $1 ORDER BY id \
-         ON CONFLICT (relay) DO UPDATE SET \
-           refused_until = greatest(s.refused_until, EXCLUDED.refused_until), \
-           refused_wait = CASE \
-             WHEN s.refused_until IS NULL OR EXCLUDED.refused_until > s.refused_until THEN EXCLUDED.refused_wait \
-             WHEN EXCLUDED.refused_until = s.refused_until THEN greatest(s.refused_wait, EXCLUDED.refused_wait) \
-             ELSE s.refused_wait END",
-        &[&host, &at, &until, &wait, &NEW_SOCKET.as_str()],
+        &format!(
+            "INSERT INTO relay_status AS s (relay, at, socket, attempts, refused_until, refused_wait, refused_daily) \
+             SELECT id, $2, $5, 0, $3, $4, $6 FROM relay WHERE host = $1 ORDER BY id \
+             ON CONFLICT (relay) DO UPDATE SET \
+               refused_until = greatest(s.refused_until, EXCLUDED.refused_until), refused_wait = {wait_sql}, \
+               refused_daily = {daily_sql}"
+        ),
+        &[&host, &at, &until, &wait, &NEW_SOCKET.as_str(), &daily],
     )
     .await
     .map_err(pg_error("write the pause of a host"))
 }
 
-/// The pause of the 403 rule, in seconds: 24 h (docs/spec/census.md#refusals). A pause of the refusal rule is at most
-/// 6 h (docs/spec/collect.md#backoff), so this wait names a pause of the 403 rule.
-pub const WAIT_403: i32 = 86_400;
+/// The pause of the 403 rule, in seconds: 24 h (docs/spec/census.md#refusals).
+const WAIT_403: i32 = 86_400;
+
+/// The end of a pause of the 403 rule that a round at `at` begins or renews.
+fn until_403(at: SystemTime) -> SystemTime {
+    at + std::time::Duration::from_secs(WAIT_403.unsigned_abs().into())
+}
 
 /// Writes the pause of the 403 rule of `host` at `at`: `WAIT_403` seconds from `at`, as `pause_host` writes a pause,
-/// so a further 403 renews it and a longer pause stays. Returns the rows written.
+/// so a further 403 renews it. A longer pause stays (a relay can ask for 24 h itself, from its answer on), with the
+/// wait of the rule: the rule holds the host all the same. Returns the rows written.
 pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
-    let until = at + std::time::Duration::from_secs(WAIT_403.unsigned_abs().into());
-    pause_host(c, host, at, until, WAIT_403).await
+    let of_the_rule = ("EXCLUDED.refused_wait", "true");
+    pause(c, host, at, (until_403(at), WAIT_403, true), of_the_rule).await
 }
 
 /// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote, in one statement: the rows of
-/// the host whose pause has the wait of that rule and an end no later than `at` plus that wait get no pause, so the
-/// refusal rule starts again from its first wait. A pause of the refusal rule, also one written after the 403 pause,
-/// and a 403 pause renewed after `at` stay. Returns the rows written.
+/// the host whose pause is of that rule and ends no later than `at` plus its wait get no pause, so the refusal rule
+/// starts again from its first wait. A pause of the refusal rule, also one of 24 h that the relay asked for, and a 403
+/// pause renewed after `at` stay. Returns the rows written.
 pub async fn end_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
     c.execute(
-        "UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL FROM relay r \
-         WHERE r.id = s.relay AND r.host = $1 AND s.refused_wait = $3 \
-         AND s.refused_until <= $2::timestamptz + $3 * interval '1 second'",
-        &[&host, &at, &WAIT_403],
+        "UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM relay r \
+         WHERE r.id = s.relay AND r.host = $1 AND s.refused_daily AND s.refused_until <= $2",
+        &[&host, &until_403(at)],
     )
     .await
     .map_err(pg_error("end the 403 pause of a host"))
