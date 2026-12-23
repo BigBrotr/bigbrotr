@@ -1134,7 +1134,7 @@ async fn nip77(
 async fn tapped(corpus: Vec<Event>, max_sync: usize, play: Play) -> (bigbrotr_replay::Handle, Tap) {
     let nip77 = Nip77 {
         max_sync,
-        frame_max: 500_000,
+        ..Nip77::default()
     };
     served(corpus, nip77, play).await
 }
@@ -1403,7 +1403,7 @@ async fn remote_ids() {
         w,
         Class::Nip77,
         SessionId(101),
-        Some(LocalSet(local.clone())),
+        Some(LocalSet::from(local.clone())),
     );
     let got = session(&mut run, SessionId(101)).await;
 
@@ -1595,7 +1595,7 @@ async fn new_ids_cut_by_count() {
         let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, Play::pass(), small).await;
         let need = 1_000 - local.len();
         run.actor
-            .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+            .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
         let got = session(&mut run, SessionId(101)).await;
         assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
         assert_eq!(got.need.iter().map(Vec::len).sum::<usize>(), need);
@@ -1683,7 +1683,7 @@ async fn have_ids_count_in_the_room() {
     let mut local = local_of(&lost);
     local.extend(local_of(&there[..50]));
     run.actor
-        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
     let got = session(&mut run, SessionId(101)).await;
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
     assert_eq!(got.end.remote_ids, 100);
@@ -2777,7 +2777,7 @@ async fn refusal_keeps_frame_limit() {
     let seen = tap.log().len();
     let local = local_of(&spread(12_000, w, 32));
     run.actor
-        .history(w, Class::Nip77, SessionId(104), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(104), Some(LocalSet::from(local)));
     let got = session(&mut run, SessionId(104)).await;
     assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
     assert_eq!(got.have.len(), 12_000);
@@ -2805,7 +2805,7 @@ async fn halves_to_floor(play: Play) {
         let seen = tap.log().len();
         let id = SessionId(101 + n);
         run.actor
-            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+            .history(w, Class::Nip77, id, Some(LocalSet::from(local.clone())));
         let got = session(&mut run, id).await;
         let sent: Vec<Frame> = tap.log()[seen..]
             .iter()
@@ -3191,7 +3191,7 @@ async fn stop_mid_reconciliation() {
     let (_net, tap, mut run) = nip77(spread(100, w, 12), 1_000_000, play, limits()).await;
     let local = local_of(&spread(1_000, w, 13));
     run.actor
-        .history(w, Class::Nip77, SessionId(101), Some(LocalSet(local)));
+        .history(w, Class::Nip77, SessionId(101), Some(LocalSet::from(local)));
     let open = run.open().await;
     assert_eq!(open.method, Method::Neg);
     logged(&tap, "NEG-OPEN").await;
@@ -3230,7 +3230,7 @@ async fn local_set_holds_no_room() {
     };
     let corpus = spread(2_000, w, 14);
     let (local, lacks): (Vec<_>, Vec<_>) = corpus.iter().zip(0..).partition(|(_, i)| i % 50 != 0);
-    let local = local.iter().map(|(e, _)| (e.created_at, e.id)).collect();
+    let local: Vec<_> = local.iter().map(|(e, _)| (e.created_at, e.id)).collect();
     let mut small = limits();
     small.neg_kept_max = 100;
     let answer = u64::try_from(small.neg_message_max).unwrap();
@@ -3241,7 +3241,7 @@ async fn local_set_holds_no_room() {
         let _ = read.set((of.1.in_use(), of.0.in_use(PoolKind::History)));
     });
     let mut one = Beside::new(corpus.clone(), play, small, &rooms, false).await;
-    one.start(w, Some(LocalSet(local))).await;
+    one.start(w, Some(LocalSet::from(local))).await;
     let (reports, end) = one.run.until_end().await;
     assert_eq!((end.status, end.window), (Status::Ok, w));
     let need: Vec<EventId> = reports
@@ -3267,7 +3267,7 @@ async fn no_credit_ends_the_session() {
     };
     let (_net, tap, mut run) = nip77(spread(100, w, 18), 1_000_000, Play::pass(), limits()).await;
     run.pool.credit().set(0);
-    let local = LocalSet(local_of(&spread(10, w, 19)));
+    let local = LocalSet::from(local_of(&spread(10, w, 19)));
     run.actor
         .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
     let got = session(&mut run, SessionId(101)).await;
@@ -3371,7 +3371,7 @@ async fn credit_falls_to_zero_mid_session() {
         };
         let (_net, tap, mut run) = nip77(spread(1_000, w, 40), 1_000_000, play, limits()).await;
         assert!(pool.set(run.pool.clone()).is_ok());
-        let local = LocalSet(local_of(&spread(1_000, w, 41)));
+        let local = LocalSet::from(local_of(&spread(1_000, w, 41)));
         run.actor
             .history(w, Class::Nip77, SessionId(101), Some(local.clone()));
         if fall == Fall::BeforeOpen {

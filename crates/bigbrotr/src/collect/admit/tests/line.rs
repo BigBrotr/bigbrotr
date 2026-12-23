@@ -31,7 +31,7 @@ async fn row_on_disk_before_a_later_body_reads() {
     let now = now_ms();
     let e = synthetic_at(1, u64::try_from(now / 1_000).unwrap()).remove(0);
     let (hub, _toward, _) = Hub::new();
-    hub.run(SessionId(3), a, true);
+    hub.run(SessionId(3), a, Some(Sums::default()));
     let wall = Arc::new(chain::Wall);
     let mut run = Run::start_on(&db, 8, None, Vec::new(), wall, Some(hub.clone())).await;
     run.send(open(1, b, Method::Live, "{}", now)).await;
@@ -41,12 +41,7 @@ async fn row_on_disk_before_a_later_body_reads() {
         .batch_execute("BEGIN; LOCK TABLE wanted IN SHARE MODE")
         .await
         .unwrap();
-    run.send(Report::Need {
-        session: SessionId(3),
-        ids: vec![e.id, e.id],
-        room: bigbrotr_net::neg::ListPermit::default(),
-    })
-    .await;
+    run.send(need_list(3, &[e.id, e.id])).await;
     let recv = now_ms();
     run.send(copy(&e, b, 1, Method::Live, recv)).await;
     run.send(end_with(3, a, Method::Neg, (now, recv), 0, BTreeMap::new()))
@@ -86,27 +81,26 @@ fn lined(s: &Stage) -> Vec<(u64, usize)> {
     wants.collect()
 }
 
-/// The end of the session `n` that its actor ended `ok`, as the runner takes it from the Tally.
-fn judged(hub: &Hub, n: u64) -> (Status, bool) {
-    let window = Window { t_from: 1, t_to: 9 };
-    let counter = prometheus_client::metrics::counter::Counter::default();
-    let end = hub.tally(SessionId(n)).unwrap();
-    let end = end.end(Status::Ok, window, &counter);
-    (end.status, end.window == window)
-}
-
 fn ids(from: u8, to: u8) -> Vec<EventId> {
     (from..to).map(|n| EventId([n; 32])).collect()
 }
 
-// Property: a session adds rows only while its relay is below the cap, `wanted` is not above the bound of the governor
-// and the need ids that wait for PostgreSQL are below the cap. The ids past that are not kept, and the session covers
-// nothing, so a later one asks its window again; one that needs no more than the room covers its window. An id whose
-// body the map holds takes no room. Restricted: each cap reached, exactly and by one id. Race: the governor holds
-// between two pieces of a session that runs, and lets go before the third: the third adds rows, the session still
-// covers nothing. Source of truth: the numbers of each case, by hand from docs/spec/collect.md#wanted-room.
+/// The answer to the need list `ids` of the piece `window`: taken, its ids without a body, the room left.
+async fn took(s: &mut Stage, n: u64, window: Window, ids: &[EventId]) -> (bool, u64, u64) {
+    let (need, took) = piece(n, window, u64::try_from(ids.len()).unwrap(), ids);
+    assert!(s.report(need).await.is_ok());
+    let took = took.await.unwrap();
+    (took.taken, took.wanted, took.room)
+}
+
+// Property: the stage takes a piece whole or not at all, and says what room is left: that of the cap of its relay, of the
+// need ids that wait for PostgreSQL, and none while the governor holds `wanted`. An id whose body the map holds takes no
+// room, nor one that the session wants already. A piece of one second is taken past the room, up to 2,500 ids.
+// Restricted: each bound reached, exactly and by one id. Race: the governor holds between two pieces of a session that
+// runs, and lets go before the third. Hostile: a list that names an id twice. Source of truth: the numbers of each case,
+// by hand from docs/spec/collect.md#wanted-room.
 #[tokio::test]
-async fn need_ids_past_the_room_are_not_kept() {
+async fn pieces_past_the_room_are_not_taken() {
     let (a, b) = (RelayId(1), RelayId(2));
     let map: SharedMap = Arc::default();
     let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
@@ -126,46 +120,114 @@ async fn need_ids_past_the_room_are_not_kept() {
     neg_session(&mut s, &hub, 7, a).await;
     let held = synthetic(1);
     known(&map, &held);
-    need_of(&mut s, 7, &[&ids(1, 5)[..], &[held[0].id]].concat()).await;
+    let names = [&ids(1, 5)[..], &[held[0].id], &ids(1, 2)].concat();
+    let five = [&ids(1, 5)[..], &ids(9, 10)].concat();
+    assert_eq!(took(&mut s, 7, ALL, &five).await, (false, 5, 4));
+    assert_eq!(lined(&s), [], "nothing of a piece that was not taken");
+    assert_eq!(took(&mut s, 7, ALL, &names).await, (true, 4, 0));
     assert_eq!(lined(&s), [(7, 4)]);
     assert!(s.line_out().await.is_ok());
-    need_of(&mut s, 7, &[held[0].id]).await;
-    assert_eq!(judged(&hub, 7), (Status::Ok, true), "exactly at the cap");
-
-    // One id more than the room, which the rows on disk filled. The runner counted 6 again, as rows left.
-    s.board.wanted(a, 6);
-    neg_session(&mut s, &hub, 8, a).await;
-    need_of(&mut s, 8, &ids(1, 5)).await;
-    assert!(s.line_out().await.is_ok());
-    need_of(&mut s, 8, &ids(5, 6)).await;
-    assert_eq!(lined(&s), []);
-    assert_eq!(judged(&hub, 8), (Status::NoCredit, false));
+    let again = [&ids(1, 5)[..], &[held[0].id]].concat();
+    assert_eq!(took(&mut s, 7, ALL, &again).await, (true, 0, 0));
+    assert_eq!(took(&mut s, 7, ALL, &ids(5, 6)).await, (false, 1, 0));
 
     // The rows of the last session count for the next one of A, before the runner counts them.
     neg_session(&mut s, &hub, 12, a).await;
-    need_of(&mut s, 12, &ids(6, 7)).await;
-    assert_eq!(judged(&hub, 12), (Status::NoCredit, false));
+    assert_eq!(took(&mut s, 12, ALL, &ids(6, 7)).await, (false, 1, 0));
 
     // The governor holds during a session of B.
     neg_session(&mut s, &hub, 9, b).await;
-    need_of(&mut s, 9, &ids(10, 12)).await;
+    assert_eq!(took(&mut s, 9, ALL, &ids(10, 12)).await, (true, 2, 6));
     neg.send_replace(Neg::Hold);
-    need_of(&mut s, 9, &ids(12, 14)).await;
+    assert_eq!(took(&mut s, 9, ALL, &ids(12, 14)).await, (false, 2, 0));
+    assert_eq!(took(&mut s, 9, ALL, &[held[0].id]).await, (true, 0, 0));
     neg.send_replace(Neg::MayStart);
-    need_of(&mut s, 9, &ids(14, 15)).await;
+    assert_eq!(took(&mut s, 9, ALL, &ids(14, 15)).await, (true, 1, 5));
     assert_eq!(lined(&s), [(9, 2), (9, 1)]);
-    assert_eq!(judged(&hub, 9), (Status::NoCredit, false));
 
     // PostgreSQL takes nothing: the 3 ids that wait and 7 of C fill the line for D too. 7 is also the cap of C: a fifth
     // of the 37 rows that the 10 of A and the 3 of B leave.
     let (c, d) = (RelayId(3), RelayId(4));
     neg_session(&mut s, &hub, 10, c).await;
     neg_session(&mut s, &hub, 11, d).await;
-    need_of(&mut s, 10, &ids(20, 27)).await;
-    need_of(&mut s, 11, &ids(30, 31)).await;
+    assert_eq!(took(&mut s, 10, ALL, &ids(20, 27)).await, (true, 7, 0));
+    assert_eq!(took(&mut s, 11, ALL, &ids(30, 31)).await, (false, 1, 0));
     assert_eq!(lined(&s), [(9, 2), (9, 1), (10, 7)]);
-    assert_eq!(judged(&hub, 10), (Status::Ok, true));
-    assert_eq!(judged(&hub, 11), (Status::NoCredit, false));
+    assert!(s.line_out().await.is_ok());
+
+    // One second of B, which has room for 5.
+    let second = Window { t_from: 7, t_to: 8 };
+    let many = |n: u32| {
+        let id = |i: u32| EventId(std::array::from_fn(|b| i.to_be_bytes()[b % 4]));
+        (1 << 20..(1 << 20) + n).map(id).collect::<Vec<_>>()
+    };
+    let room = took(&mut s, 9, second, &many(2_501)).await;
+    assert_eq!((room.0, room.1), (false, 2_501));
+    assert!(room.2 > 0);
+    assert_eq!(
+        took(&mut s, 9, second, &many(2_500)).await,
+        (true, 2_500, 0)
+    );
+    let more = [&many(2_500)[..], &ids(40, 41)].concat();
+    assert_eq!(took(&mut s, 9, second, &more).await, (false, 1, 0));
+}
+
+// Property: the set of the relay counts each id once, over the pieces of a session: an id without a body in the first
+// piece that names it, a known one only in the piece of its `created_at`; the sightings and the need sample hold it once
+// too. An id of the set that is in no list, as both sides have it, counts where the relay named the size of its set.
+// Hostile: a relay that names each of its ids again in every piece. Source of truth: the sets of the two pieces, by hand.
+#[tokio::test]
+async fn ids_of_two_pieces_count_once() {
+    let r = RelayId(1);
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    s.want = Arc::new(|_, ids| Box::pin(async move { u64::try_from(ids.len()).unwrap() }));
+    let mut events = synthetic(4);
+    events.sort_by_key(|e| e.created_at);
+    known(&map, &events);
+    let at = events[2].created_at;
+    let (low, high) = (Window { t_to: at, ..ALL }, Window { t_from: at, ..ALL });
+    assert!(events[..2].iter().all(|e| low.contains(e.created_at)));
+    assert!(events[2..].iter().all(|e| high.contains(e.created_at)));
+    hub.run(SessionId(7), r, Some(Sums::default()));
+    assert!(
+        s.report(open(7, r, Method::Neg, "{}", now_ms()))
+            .await
+            .is_ok()
+    );
+    let known_ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+    let named = [&known_ids[..], &ids(1, 4)].concat();
+    // 10 more in the upper piece that both sides have, 20 in the lower one.
+    for (window, remote) in [(high, 17), (low, 27)] {
+        let (need, took) = piece(7, window, remote, &named);
+        assert!(s.report(need).await.is_ok());
+        assert!(took.await.unwrap().taken);
+    }
+    let (reply, given) = oneshot::channel();
+    let samples = Report::Samples {
+        session: SessionId(7),
+        window: ALL,
+        reply,
+    };
+    assert!(s.report(samples).await.is_ok());
+    let sorted = |mut ids: Vec<EventId>| {
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(sorted(given.await.unwrap().need), sorted(known_ids.clone()));
+    assert!(s.line_out().await.is_ok());
+    assert!(s.report(neg_end(7, r, Status::Ok)).await.is_ok());
+    let mut sighted = Vec::new();
+    while let Ok(item) = chain.try_recv() {
+        if let Item::Announced { id, .. } = item {
+            sighted.push(id.id());
+        }
+    }
+    assert_eq!(sorted(sighted), sorted(known_ids));
+    let counter = prometheus_client::metrics::counter::Counter::default();
+    let end = hub.tally(SessionId(7)).unwrap();
+    // 30 of both sides, 4 known and 3 without a body.
+    assert_eq!(end.end(Status::Ok, ALL, 0, &counter).remote_ids, 37);
 }
 
 // Property: the bodies that come while PostgreSQL is slow share the reads of their announcers, 500 ids to a read, and

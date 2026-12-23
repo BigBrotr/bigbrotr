@@ -29,7 +29,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, Report, Samples, SessionEnd, SessionOpen, Skipped,
+    CheckedId, Fingerprints, Judged, Report, Samples, SessionEnd, SessionOpen, Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_store::Store;
@@ -41,22 +41,25 @@ use bigbrotr_store::writer::{
     Ack, Change, CheckRow, ColdBytes, CursorMove, SampleRow, SessionMethod, SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior};
 
-use super::MAP_HOLD_MS;
 use super::evidence::Evidence;
 use super::flow::Shares;
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
-use super::scheduler::unserved::{Tallies, Tally};
+use super::scheduler::unserved::{Sums, Tallies, Tally};
 use super::scheduler::{fetch, share};
-use super::spot::{Claims, Named, Sampled, Stretch, Verdict};
+use super::spot::{self, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 use crate::config::WantedRows;
+use crate::metrics::{SpotKind, SpotResult};
 
 /// How often the stage tries to move W.
 const WATERMARK_EVERY: Duration = Duration::from_millis(500);
+/// A fallback read starts at most this often, so that copies share its fixed cost, about 10 ms of CPU
+/// (docs/spec/collect.md#dedupe-map, "Fallback read"; start value).
+const READ_EVERY: Duration = Duration::from_secs(1);
 /// W stays this far behind the instant at which no report waits: an actor stamps a frame, admits it on the verify pool
 /// (its turn behind at most one copy of each other socket part, then one parse, one id and one signature check: 90 ms
 /// for 4,000 parts on 4 threads, `bigbrotr_net::verify`, well under this) and sends the copy. So a copy that is not on
@@ -102,10 +105,7 @@ pub(super) type SharedMap = Arc<RwLock<Map>>;
 /// check for the same id.
 pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
     let map = Arc::clone(map);
-    Arc::new(move |id| match map.try_read().ok()?.lookup(id) {
-        Seen::Known { sig8 } => sig8,
-        Seen::New | Seen::Unsure => None,
-    })
+    Arc::new(move |id| map.try_read().ok()?.fingerprint(id))
 }
 
 /// What the stage gives the history runner of a history session that the runner named (`Hub::run`), in the order
@@ -277,15 +277,15 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The runner started `session` of `relay`, a NEG session when `neg`: its reports go to the runner from now on,
-    /// and a NEG session has its Tally.
-    pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: bool) {
+    /// The runner started `session` of `relay`: its reports go to the runner from now on. `neg`: a NEG session, which
+    /// has its Tally, with the sums of the cut sessions right above it.
+    pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: Option<Sums>) {
         let mut s = self.state();
         s.sessions.insert(session);
         s.queued.insert(session);
-        if neg {
+        if let Some(above) = neg {
             s.tallies
-                .start(session, relay, self.account.charge(Lists::Neg));
+                .start(session, relay, above, self.account.charge(Lists::Neg));
         }
     }
 
@@ -306,7 +306,7 @@ impl Hub {
 
     /// The ids that the NIP-77 session `session` may still want, by the memory of history
     /// (docs/spec/flow.md#history-memory).
-    fn for_wanted(&self, session: SessionId) -> u64 {
+    pub(super) fn for_wanted(&self, session: SessionId) -> u64 {
         let own = {
             let s = self.state();
             if s.unloaded.contains(&session) {
@@ -320,19 +320,12 @@ impl Hub {
     /// The window of the NIP-77 session `session` is closed, so the map does not know the ids of its range that the
     /// store holds: the session wants no more of them, and covers nothing.
     pub(super) fn unload(&self, session: SessionId) {
-        let mut s = self.state();
-        s.unloaded.insert(session);
-        s.tallies.cut(session);
+        self.state().unloaded.insert(session);
     }
 
     /// The window of `session` closed before its end (`unload`).
     pub(super) fn unloaded(&self, session: SessionId) -> bool {
         self.state().unloaded.contains(&session)
-    }
-
-    /// The NIP-77 session `session` dropped need ids: it covers nothing.
-    pub(super) fn cut(&self, session: SessionId) -> bool {
-        self.state().tallies.is_cut(session)
     }
 
     /// `session` is the sweep session of a relay: its fetch reports go to the runner.
@@ -429,12 +422,12 @@ impl Hub {
             .collect()
     }
 
-    /// The NEG session `session` wants `ids`, need ids without a body, before their rows exist; `cut`: there was no room
-    /// for all of its list. Returns whether this is its first cut.
-    pub(super) fn wants(&self, session: SessionId, ids: &[EventId], cut: bool) -> bool {
+    /// The NEG session `session` finished a piece, where the set of its relay holds `remote` ids that no other piece
+    /// counted, and wants `ids`, its need ids without a body, before their rows exist.
+    pub(super) fn wants(&self, session: SessionId, remote: u64, ids: &[EventId]) {
         let mut s = self.state();
+        s.tallies.remote(session, remote);
         s.tallies.wanted(session, ids);
-        cut && s.tallies.cut(session)
     }
 
     /// The ids that `session` waits on: wanted, with no third failure and no sighting so far. When the runner reads the
@@ -602,6 +595,14 @@ fn interrupted(mut e: SessionEnd) -> SessionEnd {
     e
 }
 
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// A piece of one second is not cut: it is taken past the room of its session with up to this many ids without a body
+/// (docs/spec/collect.md#nip77, "Pieces"; start value: the densest second of the test corpus holds 2,180 events).
+const SECOND_MOST: u64 = 2_500;
+
 /// The bounds on what the need ids of the NIP-77 sessions add to `wanted` (docs/spec/collect.md#wanted-room).
 #[derive(Clone)]
 pub(super) struct Bounds {
@@ -733,7 +734,10 @@ pub(super) async fn stage(
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         if read.is_none() {
-            read = s.next_read();
+            match s.next_read(!open).await {
+                Ok(next) => read = next,
+                Err(Closed) => return,
+            }
         }
         if statement.is_none() {
             match s.next_statement().await {
@@ -875,11 +879,13 @@ struct Pending {
 /// How the stage reached the verdict of a copy that it writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum By {
-    /// The map, with no read of its own: a known id, or one that an earlier copy entered while this copy waited, also
-    /// in the read of the same batch.
+    /// The map, with no read of its own: a known id, also one that entered while this copy waited, or an id that the map
+    /// lacks in a proven range.
     Map,
     /// The fallback read of its batch found its body.
     Read,
+    /// The fallback read of its batch found no body: it is new, or an earlier copy of the batch entered it.
+    Absent,
     /// A live copy that found the queue full: no read.
     Unchecked,
 }
@@ -889,6 +895,7 @@ impl By {
         match (seen, self) {
             (Seen::Known { .. }, By::Read) => Decided::Read,
             (Seen::Known { .. }, _) => Decided::Map,
+            (_, By::Map) => Decided::Proven,
             _ => Decided::New,
         }
     }
@@ -947,20 +954,14 @@ impl Open {
         }
     }
 
-    /// How long the map holds the id of `copy` of this session (docs/spec/collect.md#dedupe-map): 48 h for `live` and
-    /// for a `req` copy of the live socket, the recovery after a reconnection; a history copy, of a session that the
-    /// runner named, only by its window. With no runner every `req` session is of the live socket. A history copy that
-    /// brings an event of the last 48 h, an id not `known`, holds as one of live: the revisits of these hours run in no
-    /// window, and their checks ask only ids whose kind the map knows. No revisit asks an event dated after its arrival.
-    fn hold(&self, copy: &Admitted, known: bool) -> Hold {
-        let recent = || {
-            let created_ms = i64::try_from(copy.event().created_at.saturating_mul(1_000));
-            let at = copy.recv_ms();
-            created_ms.is_ok_and(|c| (at - MAP_HOLD_MS..=at).contains(&c))
-        };
-        match copy.method() {
+    /// How long the map holds the id of a copy of this session that came by `method` (docs/spec/collect.md#dedupe-map):
+    /// 48 h for `live` and for a `req` copy of the live socket, the recovery after a reconnection; a history copy, of a
+    /// session that the runner named, only by the range that the map has taken. With no runner every `req` session is of
+    /// the live socket.
+    fn hold(&self, method: Method) -> Hold {
+        match method {
             Method::Live => Hold::Arrival,
-            Method::Req if !self.runner || (!known && recent()) => Hold::Arrival,
+            Method::Req if !self.runner => Hold::Arrival,
             Method::Req | Method::Neg | Method::Import => Hold::Window,
         }
     }
@@ -1021,6 +1022,8 @@ struct Stage {
     queue: Vec<Pending>,
     /// Copies of the read in flight.
     asked: Vec<Pending>,
+    /// No read starts before.
+    read_at: Instant,
     /// History copies that found the queue full (docs/spec/collect.md#dedupe-map: history waits).
     waiting: VecDeque<Pending>,
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
@@ -1059,6 +1062,7 @@ impl Stage {
             queue_max: admission.queue_max,
             queue: Vec::new(),
             asked: Vec::new(),
+            read_at: Instant::now(),
             waiting: VecDeque::new(),
             held_bytes: 0,
             sessions: HashMap::new(),
@@ -1079,16 +1083,22 @@ impl Stage {
         match r {
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
             Report::Skipped(k) => self.skipped(k).await,
-            Report::Need { session, ids, .. } => {
-                self.need(session, ids);
-                Ok(())
-            }
-            Report::Piece { session, need, .. } => {
-                if let Some(hub) = &self.hub {
-                    hub.state().tallies.need(session, need);
+            Report::Need {
+                session,
+                window,
+                remote_ids,
+                ids,
+                room: _room,
+                reply,
+            } => {
+                // A dropped reply ends the session `interrupted`: one that the stage does not know.
+                if let Some(took) = self.need(session, window, remote_ids, ids) {
+                    let _ = reply.send(took);
                 }
                 Ok(())
             }
+            // The answer to its `Need` counted it.
+            Report::Piece { .. } => Ok(()),
             Report::Fetched {
                 session,
                 relay,
@@ -1151,14 +1161,18 @@ impl Stage {
                 }
                 Ok(())
             }
-            Report::Samples { session, reply } => {
+            Report::Samples {
+                session,
+                window,
+                reply,
+            } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
                 let hub = self.hub.clone();
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
+                    claims.cut = window.t_from > open.asked.window().t_from;
                     let (sampled, named) = claims.samples();
-                    let window = open.asked.window();
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
@@ -1178,8 +1192,12 @@ impl Stage {
                 }
                 Ok(())
             }
-            Report::Checked { session, ids } => {
-                self.checked(session, &ids);
+            Report::Checked {
+                session,
+                ids,
+                reply,
+            } => {
+                self.checked(session, &ids, reply);
                 Ok(())
             }
             Report::Dial(d) => {
@@ -1297,8 +1315,9 @@ impl Stage {
     }
 
     /// One admitted copy: outside its session's filter it is counted and dropped; a known id goes to the chain at
-    /// once; an id that the map does not know waits for the fallback read. With the queue full a live copy is
-    /// taken as new and a history copy waits. Its hold is chosen now, from its session (`Open::hold`).
+    /// once, and so does a new one of a proven range; any other id that the map lacks waits for the fallback read. With
+    /// the queue full a live copy is taken as new and a history copy waits. Its hold is chosen now, from its session
+    /// (`Open::hold`).
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
         let session = copy.session();
@@ -1330,17 +1349,16 @@ impl Stage {
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
-        let seen = read_map(&self.map).lookup(&copy.event().id);
-        let known = matches!(seen, Seen::Known { .. });
+        let seen = read_map(&self.map).lookup(&copy.event().id, copy.event().created_at);
         let mut p = Pending {
-            hold: open.hold(&copy, known),
+            hold: open.hold(copy.method()),
             copy,
             permit,
             fetched: false,
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        if known {
+        if seen != Seen::Unsure {
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
@@ -1374,76 +1392,104 @@ impl Stage {
         Ok(())
     }
 
-    /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
-    /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
-    /// id becomes a `wanted` row of the session's relay, by the line. The ids that `wanted` has no room for (`Bounds`)
-    /// go, and the session covers nothing (`Tallies::cut`): a later one of its window names them again.
-    fn need(&mut self, session: SessionId, ids: Vec<EventId>) {
+    /// The need list `ids` of `window`, a piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"), whose relay
+    /// has `remote_ids` ids there. The stage takes it whole or not at all: each id whose body is stored or in an open
+    /// epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other id becomes a
+    /// `wanted` row of the session's relay, by the line. With more of those than the session has room for, the piece is
+    /// not taken, and nothing of it stays. `None`: no session of that name.
+    ///
+    /// The set of the relay in the piece counts each id once: not a known id outside the piece of its `created_at`, nor
+    /// one that the session wants already.
+    fn need(
+        &mut self,
+        session: SessionId,
+        window: bigbrotr_core::Window,
+        remote_ids: u64,
+        mut ids: Vec<EventId>,
+    ) -> Option<Took> {
+        let room = self.room(session)?;
         let now = self.clock.now_ms();
-        let held = *self.bounds.neg.borrow() == Neg::Hold;
-        // An actor opens each session before it reports on it.
-        let Some(open) = self.sessions.get_mut(&session) else {
-            return;
-        };
-        let mut wanted = Vec::new();
+        let open = self.sessions.get_mut(&session)?;
+        let named = ids.len();
+        // A relay can name an id twice in one list too.
+        ids.sort_unstable();
+        ids.dedup();
+        if let Some(hub) = &self.hub {
+            let s = hub.state();
+            ids.retain(|id| !s.tallies.names(session, id));
+        }
+        let mut again = count(named - ids.len());
+        let (mut known, mut wanted) = (Vec::new(), Vec::new());
         {
             let map = read_map(&self.map);
             for id in ids {
                 match map.known_id(&id) {
-                    Some(known) => {
-                        // The relay holds the body: a `neg` copy for the seen-on-no-other share.
-                        self.shares.copy(open.relay, &id, Method::Neg, None, now);
-                        if let Some(claims) = open.claims.as_mut() {
-                            claims.need(known);
-                        }
-                    }
+                    Some(k) => known.push(k),
                     None if map.skipped(&id) => {}
                     None => wanted.push(id),
                 }
             }
         }
+        let n = count(wanted.len());
+        let second = window.t_to.saturating_sub(window.t_from) <= 1;
+        if n > room && !(second && room > 0 && n <= SECOND_MOST) {
+            return Some(Took {
+                taken: false,
+                wanted: n,
+                room,
+            });
+        }
+        let outside = known.iter().filter(|k| !window.contains(k.created_at()));
+        let outside = count(outside.count());
+        again = again.saturating_add(outside);
+        for k in &known {
+            // The relay holds the body: a `neg` copy for the seen-on-no-other share.
+            self.shares
+                .copy(open.relay, &k.id(), Method::Neg, None, now);
+        }
+        if let Some(claims) = open.claims.as_mut() {
+            claims.need(known, outside > 0);
+        }
         open.weigh();
+        // The Tally first: a third failure that deletes the new rows finds the ids in it
+        // (docs/spec/collect.md#nip77, "Unserved ids").
+        if let Some(hub) = &self.hub {
+            hub.wants(session, remote_ids.saturating_sub(again), &wanted);
+        }
+        if n > 0 {
+            open.lined += n;
+            self.lined += n;
+            self.line.push_back(Step::Want {
+                session,
+                relay: open.relay,
+                ids: wanted,
+            });
+        }
+        Some(Took {
+            taken: true,
+            wanted: n,
+            room: room.saturating_sub(n),
+        })
+    }
+
+    /// The need ids without a body that `session` may still want: what is left of the part of its relay in `wanted`
+    /// (docs/spec/collect.md#wanted-room), of the line to PostgreSQL and of the memory of history; none while the
+    /// governor holds `wanted`. `None`: the stage does not know the session.
+    fn room(&self, session: SessionId) -> Option<u64> {
+        // An actor opens each session before it reports on it.
+        let open = self.sessions.get(&session)?;
+        if *self.bounds.neg.borrow() == Neg::Hold {
+            return Some(0);
+        }
         let bounds = self.bounds.rows;
         let own = self.board.wanted_rows(open.relay) + open.lined;
         let others = (self.board.wanted_all() + self.lined).saturating_sub(own);
-        let room = if held {
-            0
-        } else {
-            let line = bounds.per_relay.saturating_sub(self.lined);
-            share::cap(bounds, others).saturating_sub(own).min(line)
-        };
-        let room = match &self.hub {
+        let line = bounds.per_relay.saturating_sub(self.lined);
+        let room = share::cap(bounds, others).saturating_sub(own).min(line);
+        Some(match &self.hub {
             Some(hub) => room.min(hub.for_wanted(session)),
             None => room,
-        };
-        let room = usize::try_from(room).unwrap_or(usize::MAX);
-        let cut = wanted.len() > room;
-        wanted.truncate(room);
-        // The Tally first: a third failure that deletes the new rows finds the ids in it
-        // (docs/spec/collect.md#nip77, "Unserved ids").
-        if let Some(hub) = &self.hub
-            && hub.wants(session, &wanted, cut)
-        {
-            tracing::info!(
-                relay = open.relay.0,
-                session = session.0,
-                rows = own,
-                others,
-                held,
-                "no room in wanted: the session covers nothing"
-            );
-        }
-        if wanted.is_empty() {
-            return;
-        }
-        let n = u64::try_from(wanted.len()).unwrap_or(u64::MAX);
-        open.lined += n;
-        self.lined += n;
-        self.line.push_back(Step::Want {
-            session,
-            relay: open.relay,
-            ids: wanted,
-        });
+        })
     }
 
     /// `r` when the stage takes it now; `None` when it waits in the line. The end that the actor of a NIP-77 session
@@ -1571,20 +1617,62 @@ impl Stage {
         self.hub.as_ref()?.take_sampled(session)
     }
 
-    /// The last spot check of `session` is over: `came` of its ids. Their rows wait for the final row of the session.
-    fn checked(&mut self, session: SessionId, came: &[CheckedId]) {
-        let Some(sampled) = self.take_sampled(session) else {
-            return;
-        };
-        self.tested(session);
+    /// What `came` of the ids of the last spot check of `session`. Their rows wait for the final row of the session. A
+    /// NIP-77 session waits on `reply` for the verdict on its need sample: the ids that it asks too, or the end.
+    fn checked(
+        &mut self,
+        session: SessionId,
+        came: &[CheckedId],
+        reply: Option<oneshot::Sender<Judged>>,
+    ) {
+        let sampled = self.take_sampled(session);
+        if sampled.is_some() {
+            self.tested(session);
+        }
         let Some(open) = self.sessions.get_mut(&session) else {
             return;
         };
+        let more = || open.claims.as_mut().and_then(Claims::more);
+        let Some(sampled) = sampled.or_else(more) else {
+            return;
+        };
         open.samples.extend(sampled.rows(open.relay, session, came));
+        let mut results = sampled.results(came);
+        let mut judged = Judged::Passed;
+        if let Some(claims) = open.claims.as_mut() {
+            let failed = results.iter().any(|(_, r)| *r == SpotResult::Failed);
+            match claims.answered_needs(&sampled, came, reply.is_some() && !failed) {
+                spot::Asked::More(ids) => judged = Judged::Ask(ids),
+                spot::Asked::Done {
+                    known,
+                    asked,
+                    failed,
+                    result,
+                } => {
+                    let cut = claims.cut;
+                    let too_many = self.hub.as_ref().is_some_and(|hub| {
+                        let tallies = &mut hub.state().tallies;
+                        tallies.known(session, (known, asked), failed, cut)
+                    });
+                    if too_many {
+                        judged = Judged::Violation;
+                    }
+                    let result = if too_many {
+                        Some(SpotResult::Failed)
+                    } else {
+                        result
+                    };
+                    results.extend(result.map(|r| (SpotKind::Need, r)));
+                }
+            }
+        }
         open.weigh();
-        for (kind, result) in sampled.results(came) {
+        for (kind, result) in results {
             let at_ms = self.clock.now_ms();
             self.board.spot(open.relay, at_ms, kind, result);
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(judged);
         }
     }
 
@@ -1592,6 +1680,7 @@ impl Stage {
     /// before its final row, so in the epoch of that row or an earlier one; then the rows of the bodies that came while
     /// it waited go, after the sightings of those bodies. A session that failed its checks voids its `wanted` rows
     /// first, so a body of one of them gives no sighting, now or until the runner has deleted the rows (`Hub::void`).
+    /// Nor does a body that the relay did not serve to the samples, whose row goes all the same.
     /// The second end of a session of the runner, its final row, finds the verdict taken.
     async fn verdict(&mut self, e: &SessionEnd) -> Result<(), Closed> {
         let Some(open) = self.sessions.get_mut(&e.session) else {
@@ -1611,7 +1700,7 @@ impl Stage {
         let sighted: Vec<KnownId> = ended
             .arrived
             .into_iter()
-            .filter(|k| !void.contains(&(e.relay, k.id())))
+            .filter(|k| !void.contains(&(e.relay, k.id())) && !ended.unserved.contains(&k.id()))
             .collect();
         for id in ended.sightings.into_iter().chain(sighted) {
             let item = Item::Announced {
@@ -1691,21 +1780,51 @@ impl Stage {
         }
     }
 
-    /// The next fallback read: the whole queue, when no read is in flight.
-    fn next_read(&mut self) -> Option<InFlight> {
-        if self.queue.is_empty() || !self.asked.is_empty() {
-            return None;
+    /// The next fallback read, when none is in flight and `READ_EVERY` has passed since the last one: the copies of the
+    /// queue that the map cannot tell by now. One of a window whose first load runs stays: the end of the load tells it.
+    /// `last`: no more copy and no load comes, so every copy goes at once.
+    async fn next_read(&mut self, last: bool) -> Result<Option<InFlight>, Closed> {
+        let now = Instant::now();
+        if self.queue.is_empty() || !self.asked.is_empty() || (now < self.read_at && !last) {
+            return Ok(None);
         }
-        self.asked = std::mem::take(&mut self.queue);
+        self.read_at = now + READ_EVERY;
+        self.look_again().await?;
+        let queue = std::mem::take(&mut self.queue);
+        (self.queue, self.asked) = {
+            let map = read_map(&self.map);
+            let loading = |p: &Pending| !last && map.loading(p.copy.event().created_at);
+            queue.into_iter().partition(loading)
+        };
+        if self.asked.is_empty() {
+            return Ok(None);
+        }
         let keys = self.asked.iter().map(|p| Key::of(p.copy.event())).collect();
-        Some((self.read)(keys))
+        Ok(Some((self.read)(keys)))
+    }
+
+    /// The copies in the queue and those that wait for room take no read when the map tells their id now.
+    async fn look_again(&mut self) -> Result<(), Closed> {
+        for p in std::mem::take(&mut self.queue) {
+            if let Some(p) = self.told_now(p).await? {
+                self.queue.push(p);
+            }
+        }
+        while self.queue.len() < self.queue_max
+            && let Some(p) = self.waiting.pop_front()
+        {
+            if let Some(p) = self.told_now(p).await? {
+                self.queue.push(p);
+            }
+        }
+        self.gauge();
+        self.release().await
     }
 
     /// The answer of the read in flight: a key that `events` holds is a known copy that needed the read; any other
     /// enters the map as new, so of two copies of one id in the batch only the first brings the body and the map answers
-    /// the second. Then the copies in the queue and those that wait for room take no read when the map knows their id
-    /// now: the later copies of a new id are no copies of a known id that needed the engine
-    /// (docs/spec/api.md#res-status, `dedupe_hit_share`).
+    /// the second. Then the others are looked up again: the later copies of a new id are no copies of a known id that
+    /// needed the engine (docs/spec/api.md#res-status, `dedupe_hit_share`).
     async fn answered(&mut self, found: Vec<Found>) -> Result<(), Closed> {
         let found: HashSet<Key> = found.into_iter().map(|f| f.key).collect();
         let now = self.clock.now_ms();
@@ -1717,31 +1836,19 @@ impl Stage {
                 self.send_copy(p, seen, true, By::Read).await?;
             } else {
                 let seen = self.enter(&p);
-                self.send_copy(p, seen, true, By::Map).await?;
+                self.send_copy(p, seen, true, By::Absent).await?;
             }
         }
-        for p in std::mem::take(&mut self.queue) {
-            if let Some(p) = self.known_now(p).await? {
-                self.queue.push(p);
-            }
-        }
-        while self.queue.len() < self.queue_max
-            && let Some(p) = self.waiting.pop_front()
-        {
-            if let Some(p) = self.known_now(p).await? {
-                self.queue.push(p);
-            }
-        }
-        self.gauge();
-        self.release().await
+        self.look_again().await
     }
 
-    /// A copy that waits for a read: when the map knows its id now, it needs no read and goes to the chain; else it
+    /// A copy that waits for a read: when the map tells its id now, it needs no read and goes to the chain; else it
     /// comes back.
-    async fn known_now(&mut self, p: Pending) -> Result<Option<Pending>, Closed> {
-        let Seen::Known { .. } = read_map(&self.map).lookup(&p.copy.event().id) else {
+    async fn told_now(&mut self, p: Pending) -> Result<Option<Pending>, Closed> {
+        let e = p.copy.event();
+        if read_map(&self.map).lookup(&e.id, e.created_at) == Seen::Unsure {
             return Ok(Some(p));
-        };
+        }
         self.done(p.copy.session());
         self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
         self.write(p, By::Map).await?;

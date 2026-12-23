@@ -75,13 +75,13 @@ async fn session_rows(db: &TempDb, relay: RelayId) -> (u64, u64) {
         .unwrap()
 }
 
-/// Waits until history covered `[2023-10-01, the clock)` on `relay`.
+/// Waits until history covered `[2023-10-01, SETTLED)` on `relay`.
 async fn walked(role: &mut Role, db: &TempDb, relay: RelayId) {
     role.until(&format!("{relay:?} walked"), || async {
         let written = written(db).await;
         written
             .get(&relay.0)
-            .is_some_and(|w| holds(w, OCT_1, START_S))
+            .is_some_and(|w| holds(w, OCT_1, SETTLED))
     })
     .await;
 }

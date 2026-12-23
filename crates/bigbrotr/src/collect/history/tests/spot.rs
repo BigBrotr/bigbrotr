@@ -106,25 +106,31 @@ pub(super) fn of_kinds(kinds: &[u16], at: u64) -> Vec<Event> {
         .collect()
 }
 
-// spot::need_sample_not_served_is_violation. Property: a NIP-77 relay that announces ids it does not serve gets no
-// `neg` sighting for them. P (`Hostile::AdvertisePopular`) announces the 10 events of 2023-11, whose bodies the
-// record holds from another relay, and serves none: its need sample, those 10, is asked by id 3 times and never served,
-// so its session ends `violation`, covers nothing, and P has no sighting at all. V (`Hostile::Advertise`) holds and
-// serves the same 10 and also announces 20 made-up ids that no `REQ` gets: its need sample passes, so each of the 10
-// has its `neg` sighting on V, and the 20 made-up ids, fetched 3 times each and never served, have no sighting and end
-// the session `violation` by the 1% rule (20 of 30 need ids). Hostile: both relays announce what they never serve.
-// Oracles: the request log of each replay relay, `sightings` and `sessions FINAL`, read with SQL of this test; the
-// rules of docs/spec/collect.md#spot-checks (the row "NIP-77 need") and #nip77 ("Unserved ids").
+// spot::failed_need_sample_asks_on. Property: a need id with a known body that its announcer does not serve gets no
+// `neg` sighting and counts in `missing`, also when the sample of 20 did not hold it; by the 1% rule they make the
+// session a `violation` or not. The record holds the 25 events of 2023-11 from another relay. P
+// (`Hostile::AdvertisePopular`) announces them and serves none: 10 or more of its sample fail, so it asks no more than
+// the sample, 3 times, and ends `violation` with no sighting at all. W (`Hostile::Withhold`) serves 19 of them: at
+// least one of its 6 others is in the sample, so it asks the 5 ids left over too, finds all 6, ends `ok` with `missing`
+// 6 (fewer than 10) and has a `neg` sighting of each of the 19. V (`Hostile::Advertise`) serves the 25 and also
+// announces 20 made-up ids: its sample passes, so each of the 25 has its `neg` sighting on V, and the 20 made-up ids,
+// fetched 3 times each and never served, have no sighting and end the session `violation` (20 of 45 ids). Hostile: the
+// three announce what they never serve. Oracles: the request log of each replay relay, `sightings` and `sessions
+// FINAL`, read with SQL of this test; the rules of docs/spec/collect.md#spot-checks and #nip77 ("Unserved ids").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn need_sample_not_served_is_violation() {
+async fn failed_need_sample_asks_on() {
     let db = TempDb::new().await;
-    let events = synthetic(10);
+    let events = synthetic(25);
+    let (withheld, served) = events.split_at(6);
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: events.clone(),
         relays: 0,
         rate: Rate::off(),
         hostile: vec![
             Hostile::AdvertisePopular,
+            Hostile::Withhold {
+                ids: withheld.iter().map(|e| e.id).collect(),
+            },
             Hostile::Advertise {
                 ids: 20,
                 serve: false,
@@ -136,20 +142,25 @@ async fn need_sample_not_served_is_violation() {
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let [p, v] = [relays[0].0, relays[1].0];
+    let [p, w, v] = [relays[0].0, relays[1].0, relays[2].0];
     let x = elsewhere(&db).await;
     let held: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, x)).collect();
     sightings_by_writer(&db, &held).await;
     let mut role = Role::start(&db, &relays, NOV_1).await;
     let tapped = Arc::clone(&role.tapped);
-    role.until("the NEG sessions of 2023-11 of P and V closed", || async {
-        !asked_november(&db, p, "neg").await.is_empty()
-            && !asked_november(&db, v, "neg").await.is_empty()
-    })
+    role.until(
+        "the NEG sessions of 2023-11 of the three closed",
+        || async {
+            !asked_november(&db, p, "neg").await.is_empty()
+                && !asked_november(&db, w, "neg").await.is_empty()
+                && !asked_november(&db, v, "neg").await.is_empty()
+        },
+    )
     .await;
     let corpus = ids(&events.iter().collect::<Vec<_>>());
-    role.until("V's neg sighting of each id", || async {
-        sightings_by(&db, v, "neg").await == corpus
+    let kept = ids(&served.iter().collect::<Vec<_>>());
+    role.until("the neg sighting of each id that V and W serve", || async {
+        sightings_by(&db, v, "neg").await == corpus && sightings_by(&db, w, "neg").await == kept
     })
     .await;
     let made_up = made_up(&tapped, &events);
@@ -168,8 +179,13 @@ async fn need_sample_not_served_is_violation() {
     assert_eq!(sighted, 0, "P has no sighting");
     let asked = asked_by_id(&net, 0);
     assert!(asked.len() >= 3, "{asked:?}");
-    for (n, request) in asked[..3].iter().enumerate() {
-        assert_eq!(request, &corpus, "need sample request {n}");
+    assert!(asked[0].len() == 20 && asked[0].is_subset(&corpus));
+    assert!(asked[..3].iter().all(|r| *r == asked[0]), "{asked:?}");
+
+    let (status, _, _, _, missing, _) = asked_november(&db, w, "neg").await.remove(0);
+    assert_eq!((status.as_str(), missing), ("ok", 6));
+    for e in withheld {
+        assert!(!sightings_by(&db, w, "req").await.contains(&e.id));
     }
 
     let (status, t_from, t_to, _, missing, _) = asked_november(&db, v, "neg").await.remove(0);
@@ -1679,7 +1695,7 @@ async fn closed_window_kinds_of_the_record() {
     sightings_by_writer_as(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
         let c = checker(&db, 0).await;
-        c.hub.run(SessionId(7), relay, false);
+        c.hub.run(SessionId(7), relay, None);
         let (known, _) = c.ids(&november(relay, named, full)).await.unwrap();
         let count = c.hub.take_missing(SessionId(7));
         (known, count, end_of_november(&c, relay))
@@ -1710,7 +1726,7 @@ async fn cut_session_claims_no_absence() {
     let held: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, x)).collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
     let c = checker(&db, 0).await;
-    c.hub.run(SessionId(7), r, true);
+    c.hub.run(SessionId(7), r, Some(Sums::default()));
     let of_neg = || {
         let mut check = november(r, HashMap::new(), DEC_1 - 1);
         check.of_neg = Some((spot::Sampled(Vec::new()), oneshot::channel().0));

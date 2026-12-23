@@ -2986,7 +2986,7 @@ async fn end_pause_holder(db: &TempDb) {
 /// (docs/spec/collect.md#dedupe).
 async fn judge(store: &Store, map: &mut Map, e: &Event, relay: RelayId) -> (Admitted, Seen) {
     let a = copy(e, relay, W_MS + 3_000);
-    let seen = match map.lookup(&e.id) {
+    let seen = match map.lookup(&e.id, e.created_at) {
         Seen::Unsure if resolve(store, &[Key::of(e)]).await.unwrap().is_empty() => {
             map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival)
         }

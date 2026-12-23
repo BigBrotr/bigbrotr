@@ -78,6 +78,11 @@ pub enum Hostile {
     },
     /// Has the corpus, the ids every normal relay holds, in its NIP-77 set, and serves none of them.
     AdvertisePopular,
+    /// Has the events of `ids` in its NIP-77 set with the others it holds, and serves none of `ids`: real events, which
+    /// another relay can serve.
+    Withhold {
+        ids: Vec<EventId>,
+    },
     /// Leaves the events of `hidden` out of its NIP-77 set, and with `broad_req` out of the answers of a filter
     /// without `ids` too; a filter with `ids` gets them.
     HideFromSet {
@@ -359,6 +364,9 @@ pub(crate) fn hold(mode: Option<&Hostile>, corpus: &[Event]) -> Holding {
         Some(Hostile::Advertise { ids, serve: true }) => stored.extend(advertised(*ids, true)),
         Some(Hostile::Advertise { ids, serve: false }) => announced = advertised(*ids, false),
         Some(Hostile::AdvertisePopular) => announced = std::mem::take(&mut stored),
+        Some(Hostile::Withhold { ids }) => {
+            announced = stored.extract_if(.., |e| ids.contains(&e.id)).collect();
+        }
         Some(Hostile::DepthLimit { days }) => {
             let newest = corpus.iter().map(|e| e.created_at).max().unwrap_or(0);
             depth_from = newest.saturating_sub(u64::from(*days) * 86_400);

@@ -198,7 +198,7 @@ async fn cursor(db: &TempDb, relay: RelayId) -> Option<i64> {
 async fn refused_size_window_goes_to_req() {
     let db = TempDb::new().await;
     let since = NOV_1 - 7_200;
-    let events: Vec<Event> = synthetic_at(10, START_S - 60)
+    let events: Vec<Event> = synthetic_at(10, START_S - 660)
         .into_iter()
         .chain(synthetic_at(10, NOV_1 - 1_800))
         .collect();
@@ -234,7 +234,7 @@ async fn refused_size_window_goes_to_req() {
     role.stop().await;
     let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
-    assert!(top >= START_S, "{rows:?}");
+    assert!(top >= SETTLED, "{rows:?}");
     // Each later hour asks its last 48 h by NIP-77 again, and is refused, or ended by the stop of the role.
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
@@ -1038,20 +1038,12 @@ async fn fetch_at_credit_0_is_no_credit() {
     };
     let (stage, mut finals) = mpsc::channel(16);
     runner.parts.stage = stage;
-    /// The next report of the actor, with a guard against a hang.
-    async fn next(reports: &mut mpsc::Receiver<Report>) -> Report {
-        tokio::time::timeout(DEADLINE, reports.recv())
-            .await
-            .expect("a report of the actor")
-            .expect("the actor runs")
-    }
-
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session.
     runner.parts.credit.set(64 << 20);
     runner.step().await;
     let mut need = Vec::new();
     let end = loop {
-        match next(&mut reports).await {
+        match next_report(&mut reports).await {
             Report::Need { ids, .. } => need.extend(ids),
             Report::SessionEnd(e) if e.method == Method::Neg => break e,
             _ => {}
@@ -1064,7 +1056,8 @@ async fn fetch_at_credit_0_is_no_credit() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner.parts.hub.wants(end.session, &need, false);
+    let set = u64::try_from(need.len()).unwrap();
+    runner.parts.hub.wants(end.session, set, &need);
     runner.parts.credit.set(0);
     runner.toward(Toward::End(end.clone())).await;
     let fetched = loop {
@@ -1077,7 +1070,7 @@ async fn fetch_at_credit_0_is_no_credit() {
             budget,
             violation,
             ..
-        } = next(&mut reports).await
+        } = next_report(&mut reports).await
         {
             break Toward::Fetched {
                 session,
@@ -1166,12 +1159,29 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
     writer.commit(&epoch).await.unwrap();
 }
 
-/// The next report of an actor of `runner_alone`, with a guard against a hang.
+/// The next report of an actor of `runner_alone`, with a guard against a hang. Each piece of a NIP-77 session is taken,
+/// and its need sample passes.
 pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report {
-    tokio::time::timeout(DEADLINE, reports.recv())
+    let mut report = tokio::time::timeout(DEADLINE, reports.recv())
         .await
         .expect("a report of the actor")
-        .expect("the actor runs")
+        .expect("the actor runs");
+    match &mut report {
+        Report::Need { ids, reply, .. } => {
+            let _ = std::mem::replace(reply, oneshot::channel().0).send(actor::Took {
+                taken: true,
+                wanted: u64::try_from(ids.len()).unwrap(),
+                room: u64::MAX,
+            });
+        }
+        Report::Checked { reply, .. } => {
+            if let Some(reply) = reply.take() {
+                let _ = reply.send(actor::Judged::Passed);
+            }
+        }
+        _ => {}
+    }
+    report
 }
 
 /// The end of the next body request of `relay`, as the stage gives it to the runner, with its reject counts.
@@ -1295,7 +1305,8 @@ async fn fetch_violation_ends_session() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner.parts.hub.wants(end.session, &need, false);
+    let set = u64::try_from(need.len()).unwrap();
+    runner.parts.hub.wants(end.session, set, &need);
     runner.toward(Toward::End(end.clone())).await;
     let (fetched, rejected) = fetched_of(&mut reports, relay).await;
     let Toward::Fetched { violation, .. } = &fetched else {
@@ -1314,6 +1325,79 @@ async fn fetch_violation_ends_session() {
     assert_eq!(violation_wait(&runner, relay), (true, false));
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
+    }
+}
+
+// Property: a body of a kind at `skip` that came before credit 0 cut the answer answers its id: the id is not asked
+// again, and the session ends as with any body that came, not `no_credit` (docs/spec/collect.md#nip77, "Unserved ids").
+// The report has the id as unsent, as the actor does not know whether it is the id of its content; the map does, or
+// not: hostile, another id of the relay came under a skipped kind with a false id, so the map holds nothing of it, and
+// the session ends `no_credit`. Source of truth: the two events, made here; the rule by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skipped_body_before_credit_0() {
+    for forged in [false, true] {
+        let db = TempDb::new().await;
+        let key = &bigbrotr_replay::fixtures::keys()[0];
+        let e =
+            bigbrotr_replay::fixtures::signed(key, OCT_15, Kind(20_001), Vec::new(), String::new());
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: vec![e.clone()],
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![ReplayClass::Nip77(Nip77::default())],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let (mut runner, mut reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
+        let relay = relays[0];
+        write_class(&db, relay, Class::Nip77).await;
+        covered_from(&db, 1, relay, NOV_1).await;
+        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+        runner.parts.credit.set(64 << 20);
+        let (stage, mut finals) = mpsc::channel(16);
+        runner.parts.stage = stage;
+        runner.step().await;
+        let end = loop {
+            match next_report(&mut reports).await {
+                Report::SessionEnd(end) if end.method == Method::Neg => break end,
+                _ => {}
+            }
+        };
+        let now = std::time::SystemTime::now();
+        runner.parts.store.want(relay, now, &[e.id]).await.unwrap();
+        runner.parts.hub.wants(end.session, 1, &[e.id]);
+        runner.toward(Toward::End(end.clone())).await;
+        let (_, _) = fetched_of(&mut reports, relay).await;
+        let mut came = e.clone();
+        if forged {
+            came.content = "another".to_owned();
+        }
+        let held =
+            crate::collect::admit::write_map(&runner.parts.map).skip(&came, crate::date::now_ms());
+        assert_eq!(held, !forged);
+        let cut = Toward::Fetched {
+            session: end.session,
+            relay,
+            missed: Vec::new(),
+            unsent: vec![e.id],
+            refused: false,
+            budget: true,
+            violation: false,
+        };
+        runner.toward(cut).await;
+        let Some(Report::SessionEnd(last)) = finals.recv().await else {
+            panic!("want the final row of the session");
+        };
+        let want = if forged { Status::NoCredit } else { Status::Ok };
+        assert_eq!(
+            (last.session, last.status, last.missing),
+            (end.session, want, 0)
+        );
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
     }
 }
 
@@ -1376,7 +1460,8 @@ async fn hold_keeps_a_violation() {
     let now = std::time::SystemTime::now();
     runner.parts.store.want(relay, now, &wanted).await.unwrap();
     let session = end.session;
-    runner.parts.hub.wants(session, &wanted, false);
+    let set = u64::try_from(wanted.len()).unwrap();
+    runner.parts.hub.wants(session, set, &wanted);
     runner.toward(Toward::End(end)).await;
     assert_eq!(runner.asked.len(), 1, "a body request in flight");
     runner.violated(session, relay);

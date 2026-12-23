@@ -15,7 +15,7 @@ mod sync {
 
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
-    use bigbrotr_net::actor::{LocalSet, Report, SessionEnd};
+    use bigbrotr_net::actor::{self, LocalSet, Report, SessionEnd};
     use bigbrotr_replay::{Class as ReplayClass, Nip77};
     use proptest::collection;
     use proptest::prelude::*;
@@ -62,7 +62,7 @@ mod sync {
         let mut cfg = config(set, 1, Vec::new());
         cfg.classes = vec![ReplayClass::Nip77(Nip77 {
             max_sync,
-            frame_max: 500_000,
+            ..Nip77::default()
         })];
         let net = replay(cfg).await;
         let tap = Tap::play(net.addr(0), play).await;
@@ -138,6 +138,128 @@ mod sync {
         (w.t_from..w.t_to).contains(&at)
     }
 
+    /// What a collect with `room` ids and no body of the `lacks` of `set` does with a session on `w` that asks a first
+    /// piece of `first` seconds: the pieces that it took, each with the ids without a body in it; how many need ids the
+    /// relay named; and the end. It takes a piece of a second past the room, up to 2,500 ids.
+    async fn with_room(
+        run: &mut Run,
+        w: Window,
+        lacks: &BTreeSet<EventId>,
+        (mut room, first): (u64, Option<u64>),
+    ) -> (Vec<(Window, u64)>, usize, SessionEnd) {
+        let local = LocalSet {
+            ids: Vec::new(),
+            room: actor::Room { ids: room, first },
+        };
+        run.actor.history(w, Class::Nip77, SESSION, Some(local));
+        let (mut took, mut named) = (Vec::new(), 0);
+        loop {
+            match run.reports.recv().await.unwrap() {
+                Report::Need {
+                    window, ids, reply, ..
+                } => {
+                    named += ids.len();
+                    let wanted = ids.iter().filter(|id| lacks.contains(id)).count();
+                    let wanted = u64::try_from(wanted).unwrap();
+                    let second = window.t_to - window.t_from == 1 && wanted <= 2_500 && room > 0;
+                    let taken = wanted <= room || second;
+                    if taken {
+                        room = room.saturating_sub(wanted);
+                        took.push((window, wanted));
+                    }
+                    let answer = actor::Took {
+                        taken,
+                        wanted,
+                        room,
+                    };
+                    reply.send(answer).unwrap();
+                }
+                Report::SessionEnd(end) => return (took, named, end),
+                _ => {}
+            }
+        }
+    }
+
+    /// Property: a session finishes the newest part of its window whose ids without a body find room, and ends `ok` with
+    /// it: its pieces lie end to end from the end of the window down, it stops once half of the room is used, and the
+    /// next session, whose first piece is as long as that stretch, goes on right below, down to the bottom. With a
+    /// `COUNT` no piece names more new ids than the room, so each id is named once; with none the first piece names the
+    /// window. With every body here one session takes the whole window whatever the room. Restricted: no room at all asks
+    /// the relay nothing. Hostile: a second with 2,000 ids is taken past a room of 100; one with 3,000 stops the session
+    /// above it, and ends the next one, which starts with it, `refused_size`. Source of truth: `docs/spec/collect.md#nip77`, "Pieces"; the members of each set, counted here.
+    #[tokio::test(start_paused = true)]
+    async fn pieces_follow_the_room() {
+        let w = Window {
+            t_from: T0,
+            t_to: T0 + 10 * DAY,
+        };
+        let set = spread(5_000, w, 60);
+        let all: BTreeSet<EventId> = set.iter().map(|e| e.id).collect();
+        for counts in [true, false] {
+            let play = if counts { Play::pass() } else { no_count() };
+            let (_net, mut run) = nip77(set.clone(), 1_000_000, play).await;
+            let (mut left, mut first, mut named, mut sessions) = (w, None, 0, 0);
+            while !left.is_empty() {
+                let (took, of, end) = with_room(&mut run, left, &all, (500, first)).await;
+                assert_eq!(end.status, Status::Ok);
+                assert_eq!(end.window.t_to, left.t_to);
+                let mut top = left.t_to;
+                for (piece, _) in &took {
+                    assert_eq!(piece.t_to, top);
+                    top = piece.t_from;
+                }
+                assert_eq!(top, end.window.t_from);
+                let wanted: u64 = took.iter().map(|(_, n)| n).sum();
+                assert!(
+                    wanted <= 500 && (wanted >= 250 || end.window == left),
+                    "{took:?}"
+                );
+                first = Some(end.window.t_to - end.window.t_from);
+                left.t_to = end.window.t_from;
+                (named, sessions) = (named + of, sessions + 1);
+            }
+            assert!((10..=20).contains(&sessions), "{sessions} sessions");
+            if counts {
+                assert_eq!(named, 5_000);
+            } else {
+                assert!((10_000..15_000).contains(&named), "{named}");
+            }
+            let (took, named, end) = with_room(&mut run, w, &BTreeSet::new(), (500, None)).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!(named, 5_000);
+            assert!(took.len() <= 6, "{took:?}");
+
+            let (took, named, end) = with_room(&mut run, w, &all, (0, None)).await;
+            assert_eq!((took.len(), named, end.pages), (0, 0, 0));
+            assert_eq!((end.status, end.window.is_empty()), (Status::Ok, true));
+        }
+
+        let at = T0 + 5 * DAY;
+        for (n, status) in [(2_000, Status::Ok), (3_000, Status::RefusedSize)] {
+            let mut set: Vec<Event> = (0..n).map(|i| member(i, at, 61)).collect();
+            set.extend((0..60).map(|i| member(i, at + DAY + i, 62)));
+            let all: BTreeSet<EventId> = set.iter().map(|e| e.id).collect();
+            let (_net, mut run) = nip77(set, 1_000_000, Play::pass()).await;
+            let (mut left, mut wanted, mut sessions) = (w, 0, 0);
+            let end = loop {
+                let (took, _, end) = with_room(&mut run, left, &all, (100, None)).await;
+                wanted += took.iter().map(|(_, n)| n).sum::<u64>();
+                left.t_to = end.window.t_from;
+                sessions += 1;
+                if end.status != Status::Ok || left.is_empty() {
+                    break end;
+                }
+            };
+            assert_eq!(end.status, status, "{n}");
+            if status == Status::Ok {
+                assert_eq!((wanted, sessions), (n + 60, 3));
+            } else {
+                // What lies above the second is covered, and the session that starts with it ends for pages.
+                assert_eq!((wanted, sessions, left.t_to), (60, 3, at + 1));
+            }
+        }
+    }
+
     /// Property: a window of 2,500 members that the relay refuses above 1,000, naming that maximum, is cut by its
     /// `COUNT` into 3 pieces of equal length; each is counted again and reconciled, newest first, and gives one
     /// `Piece` whose `count`, `need` and `have` are the test's own counts in its bounds. Hostile: a relay whose
@@ -181,8 +303,12 @@ mod sync {
         };
         for lie in [0, 7] {
             let (_net, mut run) = nip77(set.clone(), 1_000, max_and_lie(1_000, lie)).await;
-            run.actor
-                .history(w, Class::Nip77, SESSION, Some(LocalSet(local.clone())));
+            run.actor.history(
+                w,
+                Class::Nip77,
+                SESSION,
+                Some(LocalSet::from(local.clone())),
+            );
             let (got, end) = pieces(&mut run).await;
             assert_eq!((end.status, end.window), (Status::Ok, w), "lie {lie}");
             assert_eq!(got, want(lie), "lie {lie}");

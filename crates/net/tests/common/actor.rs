@@ -630,11 +630,33 @@ impl Run {
         &self.asks.lists
     }
 
+    /// The next report. A NIP-77 session goes on as with room for every id: the test takes each of its pieces, and passes
+    /// its need sample.
     pub(crate) async fn next(&mut self) -> Report {
-        tokio::time::timeout(LOST, self.reports.recv())
+        let mut report = self.unjudged().await;
+        if let Report::Checked { reply, .. } = &mut report
+            && let Some(reply) = reply.take()
+        {
+            let _ = reply.send(actor::Judged::Passed);
+        }
+        report
+    }
+
+    /// `next`, with the reply of a `Report::Checked` left to the test.
+    pub(crate) async fn unjudged(&mut self) -> Report {
+        let mut report = tokio::time::timeout(LOST, self.reports.recv())
             .await
             .expect("no report from the actor")
-            .expect("the actor ended")
+            .expect("the actor ended");
+        if let Report::Need { ids, reply, .. } = &mut report {
+            let reply = std::mem::replace(reply, tokio::sync::oneshot::channel().0);
+            let _ = reply.send(actor::Took {
+                taken: true,
+                wanted: u64::try_from(ids.len()).unwrap(),
+                room: u64::MAX,
+            });
+        }
+        report
     }
 
     /// The next report, with the paused clock held: the actor reads each frame at the instant the test wrote it, and no

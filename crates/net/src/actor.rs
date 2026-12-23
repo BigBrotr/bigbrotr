@@ -222,13 +222,18 @@ pub enum Report {
         copy: Admitted,
         permit: Permit,
     },
-    /// NIP-77: the relay has these ids and we did not see them there; NIP-77 sends ids only, so no `created_at`.
-    /// `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which travels with the ids and is
-    /// free when collect has read them.
+    /// NIP-77: the piece `window` of `session` is reconciled. The relay has `ids` and we did not see them there; NIP-77
+    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece. Collect takes the piece
+    /// whole or not at all, and says so on `reply`: the session waits for it, and one dropped unanswered ends it
+    /// `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which travels with the
+    /// ids and is free when collect has read them.
     Need {
         session: SessionId,
+        window: Window,
+        remote_ids: u64,
         ids: Vec<EventId>,
         room: ListPermit,
+        reply: oneshot::Sender<Took>,
     },
     /// NIP-77: we saw these ids there, and the relay no longer has them. `room` as in `Need`.
     Have {
@@ -236,7 +241,7 @@ pub enum Report {
         ids: Vec<(EventId, u64)>,
         room: ListPermit,
     },
-    /// NIP-77: one piece of the window of `session` is reconciled; its `Need` and `Have` came before it. `window` is
+    /// NIP-77: collect took one piece of the window of `session`; its `Need` and `Have` came before it. `window` is
     /// its bounds `[t_from, t_to)` on `created_at`; `count` the relay's `COUNT` of it, `None` when the session asked
     /// none (docs/spec/collect.md#nip77, "Windows"); `need` and `have` the sizes of its two lists.
     Piece {
@@ -246,15 +251,17 @@ pub enum Report {
         need: u64,
         have: u64,
     },
-    /// A copy of a kind at `skip` that no NIP-77 set may hide: not an ephemeral kind, which no relay stores. Its
-    /// signature and its id are not checked: collect holds the id 48 h as skipped only when it is the SHA-256 of the
-    /// content (docs/spec/collect.md#dedupe-map, fill rule 4), so a NIP-77 session does not fetch it again.
+    /// A copy of a kind at `skip` whose id a NIP-77 set can hold: a body that a fetch asked, of any kind, and in every
+    /// other session one of a kind that relays store, so no ephemeral one. Its signature and its id are not checked:
+    /// collect holds the id as skipped only when it is the SHA-256 of the content (docs/spec/collect.md#dedupe-map, fill
+    /// rule 4), so a NIP-77 session does not fetch it again.
     Skipped(Skipped),
     /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
     /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
-    /// refusal, silence, a lost socket), and the ids that came as a kind at `skip`. `unsent`: the ids of a request that
-    /// never went out (a host pause, a failed dial or send, credit 0), that the relay refused
-    /// (docs/spec/collect.md#backoff), or that did not come in an answer that credit 0 cut. `refused`: a refusal or a
+    /// refusal, silence, a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial
+    /// or send, credit 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that
+    /// credit 0 cut. An id that came as a kind at `skip` is in one of the two all the same: only collect knows whether it
+    /// is the id of its content (`Skipped`), so whether it came. `refused`: a refusal or a
     /// host pause stopped the fetch. `budget`: credit 0 stopped it, and the relay failed nothing
     /// (docs/spec/collect.md#scheduler, "Budget"); never with `refused`. An id is in one list at most; an answered id
     /// is in none. `rejected`: the copies of the fetch that it did not keep, but the first copy of a bad body in each
@@ -286,20 +293,24 @@ pub enum Report {
         stretch: Window,
         saturated: Vec<u64>,
     },
-    /// NIP-77, with `Shared::samples`: every piece of `session` is reconciled, its `Need`, `Have` and `Piece` came
+    /// NIP-77, with `Shared::samples`: `session` finished the stretch `window` of its window, the reports of its pieces came
     /// before, and it waits for the ids of its three samples on `reply` (docs/spec/collect.md#spot-checks). It asks
     /// them by id, reports what came of them (`Checked`), then ends with their result. A `reply` dropped unanswered
     /// gives no ids: nothing to test, so the checks pass.
     Samples {
         session: SessionId,
+        window: Window,
         reply: oneshot::Sender<Samples>,
     },
-    /// The spot check of `session` that collect gave the ids of (`Handle::check`, or the reply of `Samples`) is over:
-    /// what came of each id whose request went out, each id once (docs/spec/collect.md#spot-checks). It comes before the
-    /// next `Checkpoint` and before the end of the session; a check that sent no request gives none.
+    /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or
+    /// `Judged::Ask`) and whose request went out, each id once (docs/spec/collect.md#spot-checks). It comes before the
+    /// next `Checkpoint` and before the end of the session; a check that sent no request gives none. `reply`: a NIP-77
+    /// session waits for the verdict of collect on its need sample, and one dropped unanswered ends it `interrupted`;
+    /// `None` for a walk, and for a session that another end stopped in its check.
     Checked {
         session: SessionId,
         ids: Vec<CheckedId>,
+        reply: Option<oneshot::Sender<Judged>>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
@@ -338,17 +349,39 @@ pub struct Skipped {
     pub permit: Permit,
 }
 
+/// What collect did with a piece of a NIP-77 session (`Report::Need`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Took {
+    /// It took every id of the piece; else none, and the piece is not finished.
+    pub taken: bool,
+    /// The ids of the piece whose body is not known.
+    pub wanted: u64,
+    /// What is left of the room of the session (`Room::ids`).
+    pub room: u64,
+}
+
+/// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judged {
+    /// Not more unserved ids than the rule allows.
+    Passed,
+    /// One id of the sample was not served: these known need ids are asked too, and reported in one more `Checked`.
+    Ask(Vec<EventId>),
+    /// The session ends `violation`.
+    Violation,
+}
+
 /// The ids of the three samples of a NIP-77 session that collect gives on the reply of `Report::Samples`
 /// (docs/spec/collect.md#spot-checks): at most 20 each, random, none of a kind of the restricted set. The actor asks
 /// the first 20 of each list, the most that the reservation of the session covers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Samples {
-    /// Need ids whose body is known, asked until 3 answers served none of those left: one never served ends the
-    /// session `violation`.
+    /// Need ids whose body is known, asked until 3 answers served none of those left: collect judges what came of them
+    /// (`Judged`).
     pub need: Vec<EventId>,
     /// Have ids, asked once: one served ends the session `inconsistent`.
     pub have: Vec<EventId>,
-    /// Ids of the window that the archive holds from other relays and that neither list names, asked once: one
+    /// Ids of the stretch that the archive holds from other relays and that neither list names, asked once: one
     /// served ends the session `inconsistent`.
     pub elsewhere: Vec<EventId>,
 }
@@ -522,12 +555,42 @@ fn delivery(text: &[u8]) -> Option<bool> {
 /// The most ids of one sample (docs/spec/collect.md#spot-checks).
 const SAMPLE_MAX: usize = 20;
 
-/// The local set of a NIP-77 session: the ids this installation saw on the relay in the window, with their
-/// `created_at` (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece
-/// of the window is found by its bounds. Collect counts its bytes for the session's life
-/// (docs/spec/flow.md#history-memory).
+/// What a NIP-77 session starts with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LocalSet(pub Vec<(u64, EventId)>);
+pub struct LocalSet {
+    /// The local set: the ids this installation saw on the relay in the window, with their `created_at`
+    /// (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece of the window
+    /// is found by its bounds. Collect counts its bytes for the session's life (docs/spec/flow.md#history-memory).
+    pub ids: Vec<(u64, EventId)>,
+    pub room: Room,
+}
+
+impl From<Vec<(u64, EventId)>> for LocalSet {
+    fn from(ids: Vec<(u64, EventId)>) -> LocalSet {
+        LocalSet {
+            ids,
+            room: Room::default(),
+        }
+    }
+}
+
+/// What sizes the first piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"); the default is no limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    /// The ids without a body that the session may name; the answers to its pieces say what is left (`Took::room`).
+    pub ids: u64,
+    /// The length of the piece in seconds: the stretch of the cut session right above it. `None`: all of the window.
+    pub first: Option<u64>,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room {
+            ids: u64::MAX,
+            first: None,
+        }
+    }
+}
 
 /// The dedupe map lookup that collect gives its actors (docs/spec/collect.md#verification, step 8): the fingerprint of
 /// the signature of a known id that passed the full check; `None` for an id that the map does not know, or knows
@@ -918,7 +981,7 @@ struct Ctx<R> {
     /// (`Kinds::history`).
     history_kinds: Arc<Kinds>,
     /// The policy keeps some kind at `skip` that is not ephemeral: each copy of one goes to collect
-    /// (`Report::Skipped`). With none, no copy at `skip` is parsed again.
+    /// (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
     skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
@@ -980,7 +1043,7 @@ struct Running {
     rejected: BTreeMap<String, u32>,
     /// `Ctx::skips_stored`.
     skips_stored: bool,
-    /// The last copy of a stored kind at `skip` that `admit` read, until the caller takes it (`Ctx::skip`).
+    /// The last copy at `skip` that `admit` read for collect, until the caller takes it (`Ctx::skip`).
     skip: Option<Skipped>,
     /// A body fetch: the id of each body that `admit` rejected and that parses as an event, with the `pages` at its
     /// last copy. A cut answer leaves such an id, so the fetch asks it again and gets the same body: the first copy of
@@ -1030,9 +1093,9 @@ impl Running {
     /// session. A reject is counted here by its reason, but a copy of a kind at `skip`, which the caller counts
     /// (`skipped`): a walk reads the copies of its boundary second twice and counts each once
     /// (docs/spec/collect.md#req-walk, rule 2). A bad body that a fetch asked again is not counted again (`bad`). The
-    /// caller counts an admitted copy in `found` when it keeps it. A copy of a stored kind at `skip` waits in `skip`
-    /// with its permit for the caller to report it (`Ctx::skip`): it is parsed again on the verify pool for it, as
-    /// `Reject::Skipped` holds no kind and no content.
+    /// caller counts an admitted copy in `found` when it keeps it. A copy at `skip` of a stored kind, or of any kind in a
+    /// fetch, waits in `skip` with its permit for the caller to report it (`Ctx::skip`): it is parsed again on the
+    /// verify pool for it, as `Reject::Skipped` holds no kind and no content.
     async fn admit<R>(
         &mut self,
         r: Received,
@@ -1048,11 +1111,12 @@ impl Running {
             .run(move || {
                 let verdict = admit(&r, &policy, max_event_size, &*fingerprints);
                 let event = match verdict {
-                    // An ephemeral copy never: no NIP-77 set lists one, and they come at about 31 M a day.
-                    Err(Reject::Skipped { .. }) if skips => parse(&r.raw)
+                    // A relay can list the ephemeral events of the last minutes in its NIP-77 set, so a fetch asks
+                    // for them. Every other ephemeral copy stays here: they come at about 31 M a day.
+                    Err(Reject::Skipped { .. }) if skips || fetch => parse(&r.raw)
                         .ok()
                         .map(|p| p.event)
-                        .filter(|e| e.kind.class() != Some(KindClass::Ephemeral)),
+                        .filter(|e| fetch || e.kind.class() != Some(KindClass::Ephemeral)),
                     Err(Reject::Skipped { .. }) | Ok(_) => None,
                     Err(_) if fetch => parse(&r.raw).ok().map(|p| p.event),
                     Err(_) => None,
@@ -1233,7 +1297,7 @@ impl<R> Ctx<R> {
         let _ = self.sink.send(r).await;
     }
 
-    /// The copy of a stored kind at `skip` that `Running::admit` read, if any (`Running::skip`), goes to collect. The
+    /// The copy at `skip` that `Running::admit` read for collect, if any (`Running::skip`), goes there. The
     /// caller takes it from the session after each `admit` and passes it only for a copy that goes to collect: a
     /// probe step, which sends nothing to collect, drops it.
     async fn skip(&self, skipped: Option<Skipped>) {

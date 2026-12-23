@@ -274,13 +274,20 @@ impl<'a> Harness<'a> {
         let reconciled = loop {
             match self.flow.next().await {
                 Report::Need {
-                    session: s, ids, ..
-                } if s == session => need.extend(ids),
-                Report::Piece {
                     session: s,
-                    need: n,
+                    remote_ids,
+                    ids,
+                    reply,
                     ..
-                } if s == session => tally.need(n),
+                } if s == session => {
+                    tally.remote(remote_ids);
+                    let _ = reply.send(actor::Took {
+                        taken: true,
+                        wanted: u64::try_from(ids.len()).unwrap(),
+                        room: u64::MAX,
+                    });
+                    need.extend(ids);
+                }
                 Report::SessionEnd(e) if e.session == session => break e,
                 other => self.flow.pass(other).await,
             }
@@ -374,7 +381,12 @@ impl<'a> Harness<'a> {
             tally.sighted(id);
         }
 
-        let end = tally.end(reconciled.status, reconciled.window, &self.unserved_ids);
+        let end = tally.end(
+            reconciled.status,
+            reconciled.window,
+            window.t_from,
+            &self.unserved_ids,
+        );
         let status = end.status;
         self.end(SessionEnd {
             status: end.status,

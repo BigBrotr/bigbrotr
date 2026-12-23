@@ -27,7 +27,7 @@ fn by_step() -> Wiring {
 /// The class of a paged one says that it walks no history: only the sweep asks it.
 #[derive(Default)]
 pub(super) struct Own {
-    nets: Vec<bigbrotr_replay::Handle>,
+    pub(super) nets: Vec<bigbrotr_replay::Handle>,
     pub(super) relays: Vec<(RelayId, RelayUrl)>,
 }
 
@@ -43,7 +43,7 @@ impl Own {
         // The ids that it announces and does not have are made at its start.
         let at_start = matches!(
             hostile,
-            Some(Hostile::Advertise { .. } | Hostile::AdvertisePopular)
+            Some(Hostile::Advertise { .. } | Hostile::AdvertisePopular | Hostile::Withhold { .. })
         );
         let config = Config {
             corpus: corpus.to_vec(),
@@ -84,7 +84,7 @@ pub(super) async fn want(db: &TempDb, relay: RelayId, events: &[Event]) {
 }
 
 /// The ids with a sighting of `relay` by `method`.
-async fn seen(db: &TempDb, relay: RelayId, method: &str) -> BTreeSet<String> {
+pub(super) async fn seen(db: &TempDb, relay: RelayId, method: &str) -> BTreeSet<String> {
     db.clickhouse()
         .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND toString(method) = ?")
         .bind(relay.0)
@@ -557,7 +557,7 @@ async fn a_request_that_waits_ends_no_credit() {
 }
 
 // Property: the rows that a relay with another class has from before the start count against the part of each NIP-77
-// relay: with 4,900 rows of 5,000 taken, a relay that announces 2,000 ids starts no session and `neg` stays; when those
+// relay: with 4,900 rows of 5,000 taken, a relay that announces 1,000 ids starts no session and `neg` stays; when those
 // rows are gone, it starts. Source of truth: the sessions that the actors open, by the step of the plan, and each `neg`
 // of the governor; docs/spec/flow.md#wanted-share (a session starts while the others leave a tenth). Hostile: the
 // other relay serves none of its ids.
@@ -570,7 +570,7 @@ async fn rows_from_before_a_start_count() {
         .await;
     want_made_up(&db, paged, 4_900).await;
     let ids = Hostile::Advertise {
-        ids: 2_000,
+        ids: 1_000,
         serve: false,
     };
     let nip77 = ReplayClass::Nip77(Nip77::default());
@@ -883,23 +883,23 @@ async fn a_session_does_not_wait_for_a_late_relay() {
 }
 
 // Property: relays at their cap of `wanted` do not hold the NIP-77 sessions of a relay that has room: with five relays
-// that announce more ids than they serve, each up to its cap, a sixth starts its session and covers its window, and
+// that announce ids which they do not serve, as many as the cap of each, a sixth starts its session and covers its window, and
 // `neg` is never on hold. With a fifth of the total for each, five relays took all of it. Source of truth: `wanted`,
 // `sessions FINAL` and each `neg` of the governor; docs/spec/flow.md#wanted-share, the caps worked out by hand: 1,000
-// of 5,000 rows for a relay alone, and 327 for the sixth. Hostile: five relays that announce 2,000 ids that nobody has.
+// of 5,000 rows for a relay alone, and 327 for the sixth. Hostile: the five relays announce ids that nobody has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_at_their_cap_leave_room_for_another() {
     const CAPS: [i64; 5] = [1_000, 800, 640, 512, 409];
     let db = TempDb::new().await;
     let mut own = Own::default();
     let nip77 = || ReplayClass::Nip77(Nip77::default());
-    let ids = Hostile::Advertise {
-        ids: 2_000,
-        serve: false,
-    };
     let mut full = Vec::new();
-    for _ in 0..5 {
-        full.push(own.add(&db, &[], nip77(), Some(ids.clone())).await);
+    for cap in CAPS {
+        let ids = Hostile::Advertise {
+            ids: usize::try_from(cap).unwrap(),
+            serve: false,
+        };
+        full.push(own.add(&db, &[], nip77(), Some(ids)).await);
     }
     let events = synthetic(200);
     let sixth = own.add(&db, &events, nip77(), None).await;
