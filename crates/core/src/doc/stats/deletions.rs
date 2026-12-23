@@ -21,8 +21,8 @@ pub struct DeletionsDoc {
     pub targets: Option<Targets>,
     /// Null when `targets` is, with the same word: `current` keeps only its last state.
     pub marked: Option<Marked>,
-    /// Null with `not_collected` when `[collect.kinds]` stores both kinds at `skip`, with no request stored: an empty
-    /// list would read as "none exist".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<Deletions>>,
     pub missing: Missing,
     #[serde(flatten)]

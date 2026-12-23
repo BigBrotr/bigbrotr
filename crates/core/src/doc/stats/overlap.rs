@@ -18,7 +18,9 @@ pub struct OverlapDoc {
     pub groups: ContentGroups,
     /// The months of the filter in which the pair `a`, `b` is outside the stored set; `[]` without `a` and `b`.
     pub not_stored: Vec<NotStored>,
-    pub items: Vec<OverlapPair>,
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
+    pub items: Option<Vec<OverlapPair>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,

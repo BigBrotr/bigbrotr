@@ -19,7 +19,9 @@ pub struct AuthorsDoc {
     /// The keys whose every stored event is a kind 1059 gift wrap, as of the last month end; in no item. Null with
     /// `not_measured` before the first run of that count (docs/spec/statistics.md#author-dist).
     pub gift_wrap_keys: Option<u64>,
-    pub items: Vec<AuthorsPerPeriod>,
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
+    pub items: Option<Vec<AuthorsPerPeriod>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,

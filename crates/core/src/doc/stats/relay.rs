@@ -23,8 +23,11 @@ pub struct StatsRelayDoc {
     /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
     /// months; the other parts follow the filter. Null when this installation saw no event on the relay.
     pub since: Option<String>,
-    pub days: Vec<DayEvents>,
-    pub kinds: Vec<KindMonth>,
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
+    pub days: Option<Vec<DayEvents>>,
+    /// Null as `days`.
+    pub kinds: Option<Vec<KindMonth>>,
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
     pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
     /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.

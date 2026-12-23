@@ -19,8 +19,8 @@ pub struct ReplicationDoc {
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub count_by: CountBy,
-    /// Null with `not_collected` when `[collect.kinds]` stores every kind of the filter at `skip`, with no event of them stored: an empty
-    /// list would read as "none exist".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<Replication>>,
     /// One item per month and kind of the answer.
     pub coverage: Vec<MonthKindCoverage>,

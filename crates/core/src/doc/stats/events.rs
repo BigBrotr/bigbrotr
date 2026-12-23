@@ -15,8 +15,8 @@ pub struct StatsEventsDoc {
     pub meaning: EventsMeaning,
     /// `day` or `month`.
     pub params: PeriodParams,
-    /// Null with `not_collected` when `[collect.kinds]` stores every kind of the filter at `skip`, with no event of them stored: an empty
-    /// list would read as "none exist".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
     pub items: Option<Vec<EventsPerPeriod>>,
     /// One item per month of the answer, kind-less: a month in which many relays refused history has fewer events.
     pub coverage: Vec<MonthCoverage>,
