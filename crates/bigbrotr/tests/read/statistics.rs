@@ -1,0 +1,273 @@
+//! `author`, `coverage` and `stats` of the binary on real engines (docs/spec/cli.md#author-coverage-query, #stats).
+
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+use super::common::terminal;
+use super::pages::{self, Env};
+use super::record::{self, Ev};
+use super::{bigbrotr, config, env, problem, text};
+
+/// 2026-11-28T12:00:00Z.
+const AT: u64 = 1_795_867_200;
+const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
+
+/// Each question with flags that its rows answer.
+const QUESTIONS: [&str; 6] = [
+    "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+    "replication --month 2026-11 --kinds 1",
+    "authors --period month --since 2026-10 --until 2026-11",
+    "deletions --month 2026-11",
+    "overlap --month 2026-11",
+    "relay wss://r001.example --since 2026-10 --until 2026-11",
+];
+
+/// Two relays, three events of one author with their sightings, and the statistics of one closed insert day.
+async fn installed() -> (TempDb, Env, Ev) {
+    let (db, env) = pages::installed(2, record::now_ms()).await;
+    let mut last = None;
+    for (n, kind) in [(1, 1), (2, 1), (3, 7)] {
+        let e = Ev {
+            id: record::hex_of(1, n),
+            pubkey: record::hex_of(2, 1),
+            kind,
+            created_at: AT + n,
+            tags: vec![vec!["t".into(), "attic".into()]],
+            content: "first light".into(),
+        };
+        record::event(&db, &e).await;
+        let seen = i64::try_from(e.created_at).unwrap() * 1000 + 250;
+        record::sighting(&db, &e, 1, seen).await;
+        last = Some(e);
+    }
+    let e = last.unwrap();
+    let day = e.ins();
+    record::closed(&db, day).await;
+    let key = format!("unhex('{}')", e.pubkey);
+    for sql in [
+        format!(
+            "INSERT INTO kind_day SELECT toDate('2026-11-28'), arrayJoin([1, 7]) AS kind, {day}, if(kind = 1, 2, 1), 22, 0"
+        ),
+        format!(
+            "INSERT INTO author_kind SELECT {key}, arrayJoin([1, 7]) AS kind, if(kind = 1, 2, 1), {AT} + 1, {AT} + 3, {day}"
+        ),
+    ] {
+        record::ch(&db, &sql).await;
+    }
+    (db, env, e)
+}
+
+fn args(question: &str) -> Vec<&str> {
+    ["stats"].into_iter().chain(question.split(' ')).collect()
+}
+
+fn cite(question: &str, env: &Env) -> (String, Value) {
+    let shown = pages::printed(&[&args(question)[..], &["--json"]].concat(), env);
+    let doc: Value = serde_json::from_str(&shown).unwrap();
+    (doc["cite"].as_str().unwrap().to_owned(), doc)
+}
+
+// Property: each answer prints its `cite` field unchanged, on a terminal over some lines and in a pipe as the last line
+// of stderr with the rows alone on stdout; the command that it ends with gives the same text again. It starts with the
+// source: the name and the npub, the npub alone, or "unnamed installation" with both keys of `cut.source` null. Source of
+// truth: the field, docs/spec/api.md#cut.
+#[tokio::test]
+async fn cite_line() {
+    let (db, unnamed, _) = installed().await;
+    let file = &unnamed
+        .iter()
+        .find(|(name, _)| *name == "BIGBROTR_CONFIG")
+        .unwrap()
+        .1;
+    let named = format!("{file}.named.toml");
+    let text_of = std::fs::read_to_string(file).unwrap();
+    std::fs::write(
+        &named,
+        format!("[identity]\nname = \"Attic Observatory\"\n{text_of}"),
+    )
+    .unwrap();
+    let with = |extra: &[(&'static str, &str)]| -> Env {
+        let extra = extra
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_owned()));
+        unnamed.iter().cloned().chain(extra).collect()
+    };
+    let of_npub = with(&[("BIGBROTR_IDENTITY_NPUB", NPUB)]);
+    let both = with(&[
+        ("BIGBROTR_IDENTITY_NPUB", NPUB),
+        ("BIGBROTR_CONFIG", &named),
+    ]);
+
+    for question in QUESTIONS {
+        let (cite, doc) = cite(question, &both);
+        assert!(
+            cite.starts_with(&format!("Attic Observatory ({NPUB}) · ")),
+            "{cite}"
+        );
+        assert_eq!(doc["cut"]["source"]["npub"], NPUB, "{question}");
+
+        let piped = bigbrotr(&args(question), &both, "");
+        assert_eq!(
+            piped.status.code(),
+            Some(0),
+            "{question}: {}",
+            text(&piped.stderr)
+        );
+        assert!(
+            !text(&piped.stdout).contains("bigbrotr stats"),
+            "{question}"
+        );
+        let said = text(&piped.stderr);
+        assert_eq!(
+            said.lines().last(),
+            Some(format!("cite\t{cite}").as_str()),
+            "{question}"
+        );
+
+        let on_terminal = |args: &[&str]| {
+            let (code, shown) = terminal::run(args, "", |script| {
+                script.envs(both.iter().map(|(name, value)| (*name, value)));
+            });
+            assert_eq!(code, Some(0), "{args:?}: {shown}");
+            shown.replace('\r', "")
+        };
+        let shown = on_terminal(&args(question));
+        let (_, lines) = shown.split_once("\ncite\n").unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.join(" "), cite, "{shown}");
+        // No value of these questions holds a space.
+        let command = cite.rsplit(" · ").next().unwrap();
+        let again: Vec<&str> = command
+            .strip_prefix("bigbrotr ")
+            .unwrap()
+            .split(' ')
+            .collect();
+        assert_eq!(on_terminal(&again), shown, "{command}");
+    }
+    let (cite_of_npub, _) = cite(QUESTIONS[0], &of_npub);
+    assert!(
+        cite_of_npub.starts_with(&format!("{NPUB} · ")),
+        "{cite_of_npub}"
+    );
+    let (cite_of_none, doc) = cite(QUESTIONS[0], &unnamed);
+    assert!(
+        cite_of_none.starts_with("unnamed installation · "),
+        "{cite_of_none}"
+    );
+    let source = &doc["cut"]["source"];
+    assert!(
+        source["name"].is_null() && source["npub"].is_null(),
+        "{source}"
+    );
+    drop(db);
+}
+
+// Property: the answers hold the rows written: the events of the day by kind, the published events of the author, and
+// nothing of a kind that was not asked for; an author with no event exits 4, a relay that is not in the registry too,
+// and a page after another gives each row once. Source of truth: the three events written here.
+#[tokio::test]
+async fn answers_of_the_rows() {
+    let (_db, env, e) = installed().await;
+    let rows = pages::printed(&args(QUESTIONS[0]), &env);
+    assert_eq!(rows, "2026-11-28\t1\t2\t22\n");
+    let all = args("events --since 2026-11-28 --until 2026-11-28 --limit 1");
+    let walked = pages::printed(&[&all[..], &["--all"]].concat(), &env);
+    assert_eq!(walked, "2026-11-28\t1\t2\t22\n2026-11-28\t7\t1\t22\n");
+    let first = pages::printed(&[&all[..], &["--json"]].concat(), &env);
+    let first: Value = serde_json::from_str(&first).unwrap();
+    let next = [&all[..], &["--cursor", first["next"].as_str().unwrap()]].concat();
+    assert_eq!(pages::printed(&next, &env), "2026-11-28\t7\t1\t22\n");
+
+    let shown = pages::printed(&["author", &e.pubkey], &env);
+    assert!(shown.contains(&format!("\nhex\t{}\n", e.pubkey)), "{shown}");
+    assert!(shown.contains("\nevents\t3 published\t"), "{shown}");
+    assert!(shown.contains("\nkinds\t1: 2\t7: 1\n"), "{shown}");
+    let npub = shown
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("npub\t")
+        .unwrap();
+    assert_eq!(
+        pages::printed(&["author", npub, "-q"], &env),
+        format!("{npub}\n")
+    );
+
+    for by in ["month", "relay"] {
+        let shown = pages::printed(&["coverage", "--by", by, "--json"], &env);
+        let doc: Value = serde_json::from_str(&shown).unwrap();
+        assert_eq!(doc["format"], "bigbrotr.coverage/1", "{by}");
+    }
+    for missing in [
+        &["author", &record::hex_of(2, 9)][..],
+        &["stats", "relay", "wss://nowhere.example.org"],
+        &["coverage", "--relay", "wss://nowhere.example.org"],
+    ] {
+        let out = bigbrotr(&[missing, &["--json"]].concat(), &env, "");
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "{missing:?}: {}",
+            text(&out.stdout)
+        );
+        assert_eq!(problem(&out), "/docs/problems#not-found", "{missing:?}");
+    }
+}
+
+// Property: the name of the install folder is in no document of a read command: an installation with no name says so.
+// Source of truth: docs/spec/api.md#cut ("The cut names its source") and docs/spec/config.md#identity.
+#[tokio::test]
+async fn install_folder_name_stays() {
+    const FOLDER: &str = "folder-of-the-attic";
+    let (_db, mut env, e) = installed().await;
+    env.push(("BIGBROTR_INSTANCE", FOLDER.to_owned()));
+    let mut commands: Vec<Vec<&str>> = QUESTIONS.iter().map(|question| args(question)).collect();
+    commands.extend([
+        vec!["author", &e.pubkey],
+        vec!["coverage"],
+        vec!["coverage", "--by", "month"],
+        vec!["query", "--kinds", "1"],
+        vec!["query", "--kinds", "1", "--count"],
+        vec!["event", &e.id],
+        vec!["relay", "list"],
+        vec!["relay", "show", "wss://r001.example"],
+    ]);
+    for command in commands {
+        let shown = pages::printed(&[&command[..], &["--json"]].concat(), &env);
+        assert!(shown.contains("\"format\""), "{command:?}: {shown}");
+        assert!(!shown.contains(FOLDER), "{command:?}: {shown}");
+    }
+}
+
+// Property: a filter that no locator answers exits 2 with a problem that names the fields to add, before any statement on
+// the record. Source of truth: docs/spec/cli.md#author-coverage-query, and the log of the engine for the user of the
+// command, which has the statements of a filter with a path.
+#[tokio::test]
+async fn query_too_broad_exit() {
+    let db = record::database().await;
+    let file = config(&db, "broad", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let reader = db.reader().await;
+    let reads = async || -> u64 {
+        record::ch(&db, "SYSTEM FLUSH LOGS query_log").await;
+        db.clickhouse()
+            .query_raw(&format!(
+                "SELECT count() FROM system.query_log WHERE user = '{reader}' \
+                 AND arrayExists(t -> endsWith(t, '.events') OR endsWith(t, '.by_time'), tables)"
+            ))
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    let out = bigbrotr(&["query", r#"{"search":"attic"}"#, "--json"], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(problem(&out), "/docs/problems#query-too-broad");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let fix = doc["fix"].to_string();
+    for field in ["authors", "kinds", "since"] {
+        assert!(fix.contains(field), "{field}: {fix}");
+    }
+    assert_eq!(reads().await, 0);
+    assert_eq!(pages::printed(&["query", "--kinds", "1"], &env), "");
+    assert!(reads().await > 0);
+}

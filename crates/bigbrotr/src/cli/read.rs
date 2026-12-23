@@ -2,7 +2,7 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{CountBy as Counted, GroupBy, Question};
+use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Question};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
@@ -39,8 +39,8 @@ pub(crate) struct CoverageArgs {
     #[arg(long, value_enum)]
     pub(crate) method: Option<Method>,
     /// Statuses of a window, comma-separated
-    #[arg(long, value_delimiter = ',', value_parser = status())]
-    pub(crate) status: Vec<Status>,
+    #[arg(long, value_parser = status())]
+    pub(crate) status: Option<Status>,
     #[command(flatten)]
     pub(crate) range: Range,
     #[command(flatten)]
@@ -57,6 +57,15 @@ pub(crate) enum By {
 pub(crate) enum Method {
     Req,
     Neg,
+}
+
+impl From<Method> for bigbrotr_core::Method {
+    fn from(method: Method) -> bigbrotr_core::Method {
+        match method {
+            Method::Req => bigbrotr_core::Method::Req,
+            Method::Neg => bigbrotr_core::Method::Neg,
+        }
+    }
 }
 
 /// The words of `core::session::Status`.
@@ -357,6 +366,25 @@ pub(crate) enum Period {
     Day,
     Week,
     Month,
+}
+
+impl From<EventsPeriod> for doc::Period {
+    fn from(period: EventsPeriod) -> doc::Period {
+        match period {
+            EventsPeriod::Day => doc::Period::Day,
+            EventsPeriod::Month => doc::Period::Month,
+        }
+    }
+}
+
+impl From<Period> for doc::Period {
+    fn from(period: Period) -> doc::Period {
+        match period {
+            Period::Day => doc::Period::Day,
+            Period::Week => doc::Period::Week,
+            Period::Month => doc::Period::Month,
+        }
+    }
 }
 
 /// What `stats replication` counts per event.

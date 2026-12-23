@@ -1,45 +1,118 @@
 //! The read commands of the query core: `author`, `coverage`, `query` and `stats`
-//! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine;
-//! this build answers `query` alone.
+//! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought, Source,
 };
-use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_core::time::DayOrMonth;
-use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_core::nip19::{Input, decode, encode};
+use bigbrotr_core::time::{Date, DayOrMonth};
+use bigbrotr_query::stats::{
+    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, RelayAsk, ReplicationAsk, When,
+};
+use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, Query, ReadError};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::page::Page;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
-use crate::cli::{Class, Failure, Global, Out, relay_url};
+use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
 use crate::login::User;
 use crate::render;
 
-pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
-    author_reference(&args.author)?;
-    Err(Failure::unbuilt("author"))
-}
+/// The items of a page with no `--limit`, as in the API.
+const PAGE: u16 = 100;
 
-pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
-    range_in_order(&args.range)?;
-    args.relay.as_deref().map(relay_url).transpose()?;
-    Err(Failure::unbuilt("coverage"))
-}
-
-/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
-/// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
-pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
-    let filter = match asked(args, now_ms()) {
-        Ok(filter) => filter,
+/// `author`: `bigbrotr.author/1`.
+pub(crate) fn author(args: &AuthorArgs, global: &Global, out: &Out) -> u8 {
+    let key = match author_reference(&args.author) {
+        Ok(key) => key,
         Err(failure) => return failure.print(out),
     };
+    let npub = encode(&Input::Author(key));
+    on_core("author", global, out, async |core| {
+        let doc = core.author(&key, Budget::OPERATOR).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        Ok(out.document(&doc, |style| render::author::author(&doc, &npub, style)))
+    })
+}
+
+/// `coverage`: the pages of `bigbrotr.coverage/1`.
+pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
+    let (by, filter) = match covered(args) {
+        Ok(asked) => asked,
+        Err(failure) => return failure.print(out),
+    };
+    on_core("coverage", global, out, async |core| {
+        out.pages(
+            &args.page,
+            async |after| {
+                let limit = args.page.limit.unwrap_or(PAGE);
+                core.coverage(by, &filter, limit, after, Budget::OPERATOR)
+                    .await
+                    .map_err(|e| Failure::read(&e))
+            },
+            |doc| doc.page.next.as_ref(),
+            render::coverage::coverage,
+        )
+        .await
+    })
+}
+
+fn covered(args: &CoverageArgs) -> Result<(By, CoverageFilter), Failure> {
+    range_in_order(&args.range)?;
+    let relay = args.relay.as_deref().map(relay_url).transpose()?;
+    let (since, until) = ends(&args.range);
+    let second = |ms: i64| u64::try_from(ms / 1_000).unwrap_or(0);
+    let filter = CoverageFilter {
+        relay,
+        network: args
+            .network
+            .iter()
+            .map(|n| crate::relay::network(*n))
+            .collect(),
+        state: args
+            .state
+            .iter()
+            .map(|s| crate::relay::relay_state(*s))
+            .collect(),
+        method: args.method.map(Into::into),
+        status: args.status,
+        since: since.map(|day| second(day.first().start_ms())),
+        // the last second of the day
+        until: until.map(|day| second(day.last().start_ms()) + 86_399),
+    };
+    let by = match args.by {
+        cli::read::By::Relay => By::Relay,
+        cli::read::By::Month => By::Month,
+    };
+    Ok((by, filter))
+}
+
+/// The ends of a range, `--month` as both.
+fn ends(range: &Range) -> (Option<DayOrMonth>, Option<DayOrMonth>) {
+    match range.month {
+        Some(month) => (
+            Some(DayOrMonth::Month(month)),
+            Some(DayOrMonth::Month(month)),
+        ),
+        None => (range.since, range.until),
+    }
+}
+
+/// Runs `ask` on the query core, as `reader` when the URL names no user.
+fn on_core(
+    command: &str,
+    global: &Global,
+    out: &Out,
+    ask: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
     // The file says which kinds the record holds: an empty answer about the others would read as "none exist".
-    let (config, _) = match crate::checked_file(global, out, "query does not run") {
+    let without = format!("{command} does not run");
+    let (config, _) = match crate::checked_file(global, out, &without) {
         Ok(file) => file,
         Err(code) => return code,
     };
@@ -49,7 +122,19 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     };
     let answered = runtime.block_on(async {
         let core = open(&ch, &pg, &config).await;
-        let core = core.map_err(|e| Failure::read(&e))?;
+        ask(core.map_err(|e| Failure::read(&e))?).await
+    });
+    answered.unwrap_or_else(|failure| failure.print(out))
+}
+
+/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
+/// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
+pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
+    let filter = match asked(args, now_ms()) {
+        Ok(filter) => filter,
+        Err(failure) => return failure.print(out),
+    };
+    on_core("query", global, out, async |core| {
         if args.count {
             let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
             let doc = doc.await;
@@ -73,8 +158,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             |page, style, listing| render::query::events(page, filter.limit, style, listing),
         )
         .await
-    });
-    answered.unwrap_or_else(|failure| failure.print(out))
+    })
 }
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
@@ -121,25 +205,213 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
     Ok(filter)
 }
 
-pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
+/// `stats <question>`: the pages of the document of the question, or its one document.
+pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
+    let ask = match question(cmd) {
+        Ok(ask) => ask,
+        Err(failure) => return failure.print(out),
+    };
+    let budget = Budget::OPERATOR;
+    on_core("stats", global, out, async |core| match &ask {
+        Ask::Events(ask, page) => {
+            answer(out, page, async |after| {
+                stats::events(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Replication(ask, page) => {
+            answer(out, page, async |after| {
+                stats::replication(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Authors(ask, page) => {
+            answer(out, page, async |after| {
+                stats::authors(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Deletions(ask, page) => {
+            answer(out, page, async |after| {
+                stats::deletions(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Overlap(ask, page) => {
+            answer(out, page, async |after| {
+                stats::overlap(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::Relay(ask) => {
+            let doc = stats::relay(&core, ask, budget).await;
+            let doc = doc.map_err(|e| Failure::read(&e))?;
+            under(out, &doc, &mut Vec::new());
+            Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
+        }
+    })
+}
+
+/// A question as the query core takes it.
+enum Ask<'a> {
+    Events(EventsAsk, &'a Page),
+    Replication(ReplicationAsk, &'a Page),
+    Authors(AuthorsAsk, &'a Page),
+    Deletions(DeletionsAsk, &'a Page),
+    Overlap(OverlapAsk, &'a Page),
+    Relay(RelayAsk),
+}
+
+/// The pages of an answer. A pipe has its rows alone, so what stands under them goes to stderr, each line once.
+async fn answer<D: render::stats::Paged>(
+    out: &Out,
+    page: &Page,
+    read: impl AsyncFn(Paging<'_>) -> Result<D, ReadError>,
+) -> Result<u8, Failure> {
+    let limit = page.limit.unwrap_or(PAGE);
+    let mut said = Vec::new();
+    out.pages(
+        page,
+        async |after| {
+            let doc = read(Paging { limit, after }).await;
+            let doc = doc.map_err(|e| Failure::read(&e))?;
+            under(out, &doc, &mut said);
+            Ok(doc)
+        },
+        |doc| doc.next(),
+        render::stats::answer,
+    )
+    .await
+}
+
+/// In a pipe, the lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
+fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
+    let style = out.style();
+    if out.json() || style.tty || style.quiet {
+        return;
+    }
+    for line in render::stats::notes(doc, style) {
+        if !said.contains(&line) {
+            out.line(&line);
+            said.push(line);
+        }
+    }
+}
+
+/// The question of `cmd`, or the refusal of what no retry can change.
+fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let (question, asked) = cmd.asked();
     let command = format!("stats {}", question.word());
     range_in_order(&asked.range)?;
     kept_per_insert_day(question, asked, &command)?;
-    let relays = match cmd {
-        StatsCmd::Relay { url, .. } => [Some(url), None, None],
+    let (since, until) = ends(&asked.range);
+    let range = stats::Range {
+        since: since.map(|end| when(end, "since")).transpose()?,
+        until: until.map(|end| when(end, "until")).transpose()?,
+    };
+    let as_of = asked
+        .as_of
+        .map(|day| day_number(day, "as_of"))
+        .transpose()?;
+    let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
+    Ok(match cmd {
+        StatsCmd::Events {
+            kinds,
+            period,
+            page,
+            ..
+        } => {
+            let kinds = kinds.kinds.clone();
+            let period = period.map(Into::into);
+            Ask::Events(
+                EventsAsk {
+                    range,
+                    kinds,
+                    period,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Replication {
+            kinds,
+            count_by,
+            page,
+            ..
+        } => {
+            let kinds = kinds.kinds.clone();
+            let count_by = (*count_by).into();
+            Ask::Replication(
+                ReplicationAsk {
+                    range,
+                    kinds,
+                    count_by,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Authors { period, page, .. } => {
+            let period = period.map(Into::into);
+            Ask::Authors(
+                AuthorsAsk {
+                    range,
+                    period,
+                    as_of,
+                },
+                page,
+            )
+        }
+        StatsCmd::Deletions { page, .. } => Ask::Deletions(DeletionsAsk { range, as_of }, page),
         StatsCmd::Overlap {
             relay,
             relay_a,
             relay_b,
+            group_containment,
+            group_min_shared,
+            page,
             ..
-        } => [relay.as_ref(), relay_a.as_ref(), relay_b.as_ref()],
-        _ => [None; 3],
-    };
-    for url in relays.into_iter().flatten() {
-        relay_url(url)?;
+        } => {
+            let start = OverlapAsk::default();
+            let ask = OverlapAsk {
+                range,
+                relay: url(relay)?,
+                pair: url(relay_a)?.zip(url(relay_b)?),
+                group_containment: group_containment.unwrap_or(start.group_containment),
+                group_min_shared: group_min_shared.unwrap_or(start.group_min_shared),
+                as_of,
+            };
+            Ask::Overlap(ask, page)
+        }
+        StatsCmd::Relay { url, .. } => {
+            let url = relay_url(url)?;
+            Ask::Relay(RelayAsk { url, range, as_of })
+        }
+        StatsCmd::Delay { .. } => return Err(Failure::unbuilt(&command)),
+    })
+}
+
+fn when(end: DayOrMonth, field: &str) -> Result<When, Failure> {
+    match end {
+        DayOrMonth::Day(day) => day_number(day, field).map(When::Day),
+        DayOrMonth::Month(month) => {
+            let text = month.to_string();
+            let digits = text.get(..7).unwrap_or_default().replace('-', "");
+            Ok(When::Month(digits.parse().unwrap_or(0)))
+        }
     }
-    Err(Failure::unbuilt(&command))
+}
+
+/// The days since 1970-01-01 of a day that the statistics can hold.
+fn day_number(day: Date, field: &str) -> Result<u16, Failure> {
+    u16::try_from(day.days()).map_err(|_| {
+        invalid_filter(
+            (field, "not a day from 1970-01-01 to 2149-06-06".into()),
+            format!("{day} is out of the range of the statistics"),
+            "a day of the statistics is from 1970-01-01 to 2149-06-06".into(),
+            "give a day in this range".into(),
+        )
+    })
 }
 
 /// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question

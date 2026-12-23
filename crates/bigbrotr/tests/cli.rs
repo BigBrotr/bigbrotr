@@ -1181,7 +1181,7 @@ fn v04_tree() {
         "coverage --by month --since 2026-11 --until 2026-12-31 --limit 500 --cursor abc",
         "coverage --by relay --relay wss://Relay.Example.com/ --month 2026-11",
         "coverage --since 9999-06-01 --until 9999-12-31",
-        "coverage --network clearnet,tor --state active,blocked --method neg --status ok,refused_auth",
+        "coverage --network clearnet,tor --state active,blocked --method neg --status refused_auth",
         "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
          --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats events --month 2026-11 --period month",
@@ -1239,6 +1239,7 @@ fn v04_tree() {
         "author x",
         "coverage --by day",
         "coverage --status lost",
+        "coverage --status ok,refused_auth",
         "coverage --month 2026-11 --since 2026-11",
         "coverage --since 30d",
         "coverage --since=",

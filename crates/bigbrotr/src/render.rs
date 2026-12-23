@@ -41,6 +41,8 @@ mod examples;
 mod golden_texts;
 #[cfg(test)]
 mod modes;
+#[cfg(test)]
+mod read_texts;
 
 pub(crate) use config::config_check;
 use form::{size, thousands};

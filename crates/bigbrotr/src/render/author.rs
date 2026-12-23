@@ -19,6 +19,9 @@ const FOUND: usize = 5;
 
 /// The npub first: it is what a person copies, and all that `-q` prints.
 pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
+    if style.quiet {
+        return format!("{npub}\n");
+    }
     let mut screen = Screen::new(style, LABEL);
     let mut row = |label: &str, groups: &[Vec<String>]| {
         if groups.iter().any(|facts| !facts.is_empty()) {
@@ -99,12 +102,15 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
     }
     row("rank", &rank(doc, style));
     if let Some(c) = &doc.follows_change {
-        let changed = [format!("{} gained", n(c.gained)), format!("{} lost", n(c.lost))];
+        let changed = [
+            format!("{} gained", n(c.gained)),
+            format!("{} lost", n(c.lost)),
+        ];
         row("followers", &[changed.to_vec()]);
     }
-    for (label, facts) in missing(&doc.missing) {
-        row(&label, &[facts]);
-    }
+    let words = missing(&doc.missing).into_iter();
+    let words: Vec<Vec<String>> = words.map(|(_, facts)| facts).collect();
+    row("missing", &words);
     let to = or_dash(doc.complete_to.as_deref(), inert_line);
     row("complete", &[vec![format!("to insert day {to}")]]);
     if style.tty {
@@ -152,7 +158,10 @@ fn profile(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
     lines.extend(text("about").map(|about| vec![format!("\"{about}\"")]));
     let versions = counted(style, p.versions.get(), "version", "versions");
     let kept = (p.level != Stored::Full).then(|| format!("stored {}", word(&p.level)));
-    let mut row = vec![format!("kind 0 of {}", day(secs_ms(p.created_at))), versions];
+    let mut row = vec![
+        format!("kind 0 of {}", day(secs_ms(p.created_at))),
+        versions,
+    ];
     row.extend(kept);
     lines.push(row);
     lines

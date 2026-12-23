@@ -1,0 +1,415 @@
+//! The texts of the read commands of v0.4 on the documents of docs/spec/api.md, with the examples of docs/spec/cli.md
+//! read at test time.
+
+use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::{
+    AuthorDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, OverlapDoc, ReplicationDoc,
+    StatsEventsDoc, StatsRelayDoc,
+};
+use bigbrotr_core::nip19::{Input, encode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::examples::{golden, output};
+use super::form::Listing;
+use super::screen::{WIDTH, width};
+use super::stats::Paged;
+use super::{author, coverage, query, stats};
+use crate::cli::Style;
+
+const TTY: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+    width: WIDTH,
+};
+const PIPE: Style = Style { tty: false, ..TTY };
+
+fn of_author(doc: &AuthorDoc, style: &Style) -> String {
+    let key = hex::decode(&doc.pubkey).unwrap().try_into().unwrap();
+    author::author(doc, &encode(&Input::Author(PubKey(key))), style)
+}
+
+fn of_events(doc: &EventsDoc, style: &Style) -> String {
+    query::events(doc, 100, style, &mut Listing::default())
+}
+
+fn of_coverage(doc: &CoverageDoc, style: &Style) -> String {
+    coverage::coverage(doc, style, &mut Listing::default())
+}
+
+fn page<D: Paged>(doc: &D, style: &Style) -> String {
+    stats::answer(doc, style, &mut Listing::default())
+}
+
+/// The example document of `name` with `change` made to it.
+fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut Value)) -> D {
+    let mut doc = serde_json::to_value(golden::<D>(name)).unwrap();
+    change(&mut doc);
+    serde_json::from_value(doc).unwrap()
+}
+
+fn events_page() -> EventsDoc {
+    let author = "52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1";
+    let item = |at: u64, kind: u16, level: &str, content: &str| {
+        json!({ "event": { "id": "7c0f3e91".repeat(8), "pubkey": author, "created_at": at, "kind": kind, "tags": [],
+                           "content": content, "sig": "00".repeat(64) },
+                "level": level,
+                "marks": { "deletion_requested": false, "expired": false, "vanish_requested": false, "replaced": false } })
+    };
+    serde_json::from_value(json!({
+        "format": "bigbrotr.events/1",
+        "items": [
+            item(1_810_285_101, 1, "full", "first light from the relay in the attic. bigbrotr on an old laptop"),
+            item(1_810_278_729, 7, "full", "+"),
+            item(1_810_234_964, 30_078, "full", "app data"),
+        ],
+        "skipped_kinds": [], "missing": {}, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "plan": "by_author", "as_of_ms": 1_810_285_200_000_i64,
+    }))
+    .unwrap()
+}
+
+// Property: each text is a function of its document: the one written as JSON and read back prints the same, on a terminal
+// and in a pipe, and is not empty. Source of truth: docs/spec/cli.md#rules.
+#[test]
+fn text_renders_from_document() {
+    fn same<D: Serialize + DeserializeOwned>(name: &str, doc: &D, text: fn(&D, &Style) -> String) {
+        let saved: D = serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap();
+        for style in [&TTY, &PIPE] {
+            assert_eq!(text(doc, style), text(&saved, style), "{name}");
+            assert!(!text(doc, style).is_empty(), "{name}");
+        }
+    }
+    same("author", &golden("author"), of_author);
+    same("coverage --by month", &golden("coverage"), of_coverage);
+    same("coverage --by relay", &by_relay(), of_coverage);
+    same("query", &events_page(), of_events);
+    same(
+        "stats events",
+        &golden::<StatsEventsDoc>("stats.events"),
+        page,
+    );
+    same(
+        "stats replication",
+        &golden::<ReplicationDoc>("stats.replication"),
+        page,
+    );
+    same(
+        "stats authors",
+        &golden::<AuthorsDoc>("stats.authors"),
+        page,
+    );
+    same(
+        "stats deletions",
+        &golden::<DeletionsDoc>("stats.deletions"),
+        page,
+    );
+    same(
+        "stats overlap",
+        &golden::<OverlapDoc>("stats.overlap"),
+        page,
+    );
+    same("stats relay", &golden("stats.relay"), stats::relay);
+}
+
+fn by_relay() -> CoverageDoc {
+    changed("coverage", |doc| {
+        let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
+        doc["items"] = json!([
+            { "relay": "wss://relay.nostr.bg", "method": "req", "covered_share": 0.846_581, "refused": 0,
+              "windows": [window(1_704_067_200, 1_796_083_200, "ok"), window(1_688_169_600, 1_704_067_200, "interrupted")] },
+            { "relay": format!("wss://{}.example", "a".repeat(200)), "method": "neg", "covered_share": null, "refused": 3,
+              "windows": [] },
+        ]);
+    })
+}
+
+// Property: the documents of api.md render to the examples of cli.md, line by line and space by space. Source of truth:
+// the examples, read from docs/spec/cli.md at test time.
+#[test]
+fn v04_texts_of_cli_md() {
+    let read = "author-coverage-query";
+    let doc: AuthorDoc = golden("author");
+    let npub = of_author(&doc, &PIPE);
+    let npub = npub.lines().next().unwrap().strip_prefix("npub\t").unwrap();
+    let show = |anchor: &str, command: &str, text: String| {
+        let example = output("cli.md", anchor, &format!("$ ./bigbrotr {command}"));
+        assert_eq!(text, example, "{command}\n{text}");
+    };
+    show(read, &format!("author {npub}"), of_author(&doc, &TTY));
+    show(
+        read,
+        "query --authors 52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1 --limit 3",
+        of_events(&events_page(), &TTY),
+    );
+    show(
+        read,
+        "coverage --by month --month 2026-11",
+        of_coverage(&golden("coverage"), &TTY),
+    );
+    show(
+        "stats",
+        "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+        page(&golden::<StatsEventsDoc>("stats.events"), &TTY),
+    );
+    show(
+        "stats",
+        "stats replication --month 2026-11 --kinds 1",
+        page(&golden::<ReplicationDoc>("stats.replication"), &TTY),
+    );
+}
+
+/// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
+fn fits(name: &str, text: &str) {
+    let text = text.split("\ncite\n").next().unwrap();
+    for line in text.lines().filter(|line| !line.starts_with("next: ")) {
+        assert!(width(line) <= WIDTH, "{name}: {line}");
+    }
+}
+
+// Property: no line of the five texts, and of the other answers, is wider than 80 columns, with a relay URL of 200
+// characters, an author with 30 write relays and counts of 13 digits. Source of truth: docs/spec/cli.md#first-screen,
+// rule 1.
+#[test]
+fn first_screen_fits() {
+    let far = format!("wss://{}.example.org/", "a".repeat(181));
+    assert_eq!(far.len(), 200);
+    let large = 9_999_999_999_999_u64;
+    let doc: AuthorDoc = changed("author", |doc| {
+        let relay = doc["relay_list"][0].clone();
+        let relays = (0..30).map(|i| {
+            let mut relay = relay.clone();
+            relay["relay"] = if i == 0 {
+                far.clone()
+            } else {
+                format!("wss://r{i}.example.org")
+            }
+            .into();
+            relay
+        });
+        doc["relay_list"] = relays.collect();
+        doc["found_on"][1]["relay"] = far.clone().into();
+        doc["found_on"][1]["events"] = large.into();
+        doc["profile"]["content"] =
+            json!({ "name": "n ".repeat(80), "about": "words ".repeat(90), "nip05": far })
+                .to_string()
+                .into();
+        doc["events"]["total"] = large.into();
+        doc["marked"] = json!({ "deletion_requested": large, "vanish_requested": large, "expired": large, "replaced": large });
+    });
+    let text = of_author(&doc, &TTY);
+    fits("author", &text);
+    let first = text
+        .lines()
+        .position(|line| line.starts_with("writes to  "))
+        .unwrap();
+    let relays = text
+        .lines()
+        .skip(first)
+        .take_while(|line| !line.starts_with("found on"));
+    assert_eq!(
+        relays.filter(|line| line.contains("wss://r")).count(),
+        29,
+        "{text}"
+    );
+
+    let mut doc = events_page();
+    doc.items.as_mut().unwrap()[0].event.content = Some(format!("{far} ").repeat(3));
+    fits("query", &of_events(&doc, &TTY));
+    let month = |doc: &mut Value| {
+        let item = &mut doc["items"][0];
+        for field in [
+            "relays_covered",
+            "partial",
+            "refused",
+            "paused",
+            "not_asked",
+        ] {
+            item[field] = 99_999.into();
+        }
+        (item["relays_collected"], item["low_coverage"]) = (499_995.into(), true.into());
+        item["events"] = 99_990_000_000_u64.into();
+    };
+    fits(
+        "coverage --by month",
+        &of_coverage(&changed("coverage", month), &TTY),
+    );
+    fits("coverage --by relay", &of_coverage(&by_relay(), &TTY));
+    let doc: StatsEventsDoc = changed("stats.events", |doc| {
+        (doc["items"][0]["events"], doc["items"][0]["content_bytes"]) =
+            (large.into(), large.into());
+        doc["coverage"][0]["low_coverage"] = true.into();
+    });
+    fits("stats events", &page(&doc, &TTY));
+    let doc: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["coverage"][0]["low_coverage"] = true.into();
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    fits("stats replication", &page(&doc, &TTY));
+    let doc: OverlapDoc = changed("stats.overlap", |doc| {
+        (doc["items"][0]["relay_a"], doc["items"][0]["shared"]) =
+            (far.clone().into(), large.into());
+        doc["groups"]["months"][0]["joined"] = json!(vec![[far.clone(), far.clone()]; 9]);
+        doc["not_stored"] = json!([{ "month": "2026-10", "recipe": 13 }]);
+    });
+    fits("stats overlap", &page(&doc, &TTY));
+    let doc: StatsRelayDoc = changed("stats.relay", |doc| doc["relay"] = far.clone().into());
+    let text = stats::relay(&doc, &TTY);
+    // the relay itself is the object of the text: it stands whole on the first line
+    fits("stats relay", text.split_once('\n').unwrap().1);
+    fits(
+        "stats authors",
+        &page(&golden::<AuthorsDoc>("stats.authors"), &TTY),
+    );
+    fits(
+        "stats deletions",
+        &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
+    );
+}
+
+// Property: the lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
+// relay longer than a line included; in a pipe it is one line, for stderr. Source of truth: the field.
+#[test]
+fn cite_is_whole() {
+    let long = format!("wss://{}.example.org", "a".repeat(200));
+    let named = "An observatory with a name of many words that is longer than a line of the terminal (npub1x)";
+    for cite in [
+        golden::<StatsEventsDoc>("stats.events").citation.cite,
+        format!("{named} · bigbrotr 0.4.0 · bigbrotr stats relay {long} --as-of 2026-12-09"),
+        "one".to_owned(),
+    ] {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| doc["cite"] = cite.clone().into());
+        let text = page(&doc, &TTY);
+        let (_, lines) = text.split_once("\ncite\n").unwrap();
+        assert_eq!(
+            lines.lines().collect::<Vec<&str>>().join(" "),
+            cite,
+            "{text}"
+        );
+        let over = lines.lines().filter(|line| width(line) > WIDTH);
+        assert!(over.clone().all(|line| line == long), "{text}");
+        assert!(!page(&doc, &PIPE).contains("cite"));
+        assert_eq!(
+            stats::notes(&doc, &PIPE).last(),
+            Some(&format!("cite\t{cite}"))
+        );
+    }
+}
+
+// Property: a pipe has the rows alone, bare and tab-separated, a page after another too; what stands under them on a
+// terminal comes once, after the last page. Source of truth: docs/spec/cli.md#output.
+#[test]
+fn rows_of_a_pipe() {
+    let doc: StatsEventsDoc = golden("stats.events");
+    let rows = "2026-11-28\t1\t502118\t141204410\n2026-11-29\t1\t488904\t130512004\n2026-11-30\t1\t471330\t127903311\n";
+    assert_eq!(page(&doc, &PIPE), rows);
+    let mut listing = Listing::default();
+    (listing.all, listing.more) = (true, true);
+    let first = stats::answer(&doc, &TTY, &mut listing);
+    listing.more = false;
+    let last = stats::answer(&doc, &TTY, &mut listing);
+    assert!(
+        first.contains("DAY") && !first.contains("coverage"),
+        "{first}"
+    );
+    assert!(
+        !last.contains("DAY") && last.matches("coverage ").count() == 1,
+        "{last}"
+    );
+    let relay = stats::relay(&golden("stats.relay"), &PIPE);
+    assert!(
+        relay.starts_with("events\t2026-11-30\t1302118\nkinds\t2026-11\t1\t9104331\n"),
+        "{relay}"
+    );
+    let parts: Vec<&str> = stats_parts(&relay);
+    assert_eq!(
+        parts,
+        [
+            "events",
+            "kinds",
+            "seen on no other",
+            "arrival delay",
+            "removals",
+            "overlap"
+        ]
+    );
+}
+
+fn stats_parts(text: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = text
+        .lines()
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    parts.dedup();
+    parts
+}
+
+// Property: what has no number has its word and never a zero: a part that is missing, a month with provenance off, an
+// answer with no row, a table that is being rebuilt. Source of truth: docs/spec/web.md#states.
+#[test]
+fn words_of_what_is_missing() {
+    let doc: DeletionsDoc = changed("stats.deletions", |doc| {
+        (doc["targets"], doc["marked"], doc["items"]) = (Value::Null, Value::Null, json!([]));
+        doc["missing"] =
+            json!({ "targets": "not_kept_per_insert_day", "marked": "not_kept_per_insert_day" });
+        doc["rebuilding"] =
+            json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
+    });
+    let text = page(&doc, &TTY);
+    for line in [
+        "\n—  no rows\n",
+        "\nmissing    marked, targets: not kept per insert day\n",
+        "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let doc: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["not_recorded"] = json!(["2026-08", "2026-09"]);
+    });
+    let text = page(&doc, &TTY);
+    assert!(
+        text.contains("\nmissing    2026-08, 2026-09: not recorded\n"),
+        "{text}"
+    );
+    let doc: AuthorDoc = changed("author", |doc| {
+        (doc["marked"], doc["months"], doc["found_on"]) = (Value::Null, Value::Null, Value::Null);
+        doc["missing"] =
+            json!({ "marked": "over_budget", "found_on": "not_recorded", "months": "over_budget" });
+    });
+    let text = of_author(&doc, &TTY);
+    assert!(text.contains("\nevents     1,840 published\n"), "{text}");
+    let missing = "missing    found on: not recorded
+           marked, months: over the budget of the request
+";
+    assert!(text.contains(missing), "{text}");
+    let quiet = Style { quiet: true, ..TTY };
+    assert!(of_author(&doc, &quiet).starts_with("npub1"));
+}
+
+// Property: a profile is stranger text: no byte of it moves the cursor or hides a character, and a content that is no
+// object of NIP-01 is left out. Source of truth: docs/spec/security.md#output.
+#[test]
+fn profile_is_inert() {
+    let hostile = "\u{1b}[2J\u{202e}mara\n\tfake line";
+    let doc: AuthorDoc = changed("author", |doc| {
+        doc["profile"]["content"] = json!({ "name": hostile, "about": hostile })
+            .to_string()
+            .into();
+    });
+    for style in [&TTY, &PIPE] {
+        let text = of_author(&doc, style);
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+        assert!(
+            !text.lines().any(|line| line.starts_with("\tfake")),
+            "{text}"
+        );
+    }
+    let doc: AuthorDoc = changed("author", |doc| doc["profile"]["content"] = "[1, 2".into());
+    let text = of_author(&doc, &TTY);
+    assert!(
+        text.contains("\nprofile    kind 0 of 2026-11-18 · 4 versions\n"),
+        "{text}"
+    );
+}

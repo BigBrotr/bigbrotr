@@ -5,7 +5,10 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
 
-use super::form::{Columns, DASH, Listing, count, day, or_dash, percent, ratio, rounded, secs_ms, word};
+use super::form::{
+    Columns, DASH, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded, secs_ms,
+    word,
+};
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
@@ -30,7 +33,14 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             let rows: Vec<Vec<String>> = items.iter().map(|m| month(m, style)).collect();
             let columns = Columns {
                 header: &[
-                    "MONTH", "COLLECTED", "COVERED", "PARTIAL", "REFUSED", "PAUSED", "NOT ASKED", "EVENTS",
+                    "MONTH",
+                    "RELAYS",
+                    "COVERED",
+                    "PARTIAL",
+                    "REFUSED",
+                    "PAUSED",
+                    "NOT ASKED",
+                    "EVENTS",
                 ],
                 right: &[1, 2, 3, 4, 5, 6, 7],
                 from: &[],
@@ -90,7 +100,7 @@ fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
     let mut row = vec![
         inert_line(&m.month),
         n(m.relays_collected),
-        format!("{} {}", n(m.relays_covered), or_dash(share, percent)),
+        format!("{} {}", n(m.relays_covered), or_dash(share, percent_whole)),
         n(m.partial),
         n(m.refused),
         n(m.paused),

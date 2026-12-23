@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, Complete, CountBy, DeletionsDoc, KeptMonth, Missing, MissingWord,
-    MonthCoverage, NotStored, OverlapDoc, OverlapPair, Removals, Replication, ReplicationDoc,
+    AuthorsDoc, Complete, CountBy, DeletionsDoc, KeptMonth, Missing, MissingWord, MonthCoverage,
+    NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc,
     SeenOnNoOther, StatsEventsDoc, StatsRelayDoc,
 };
 use serde::Serialize;
@@ -19,7 +19,7 @@ use super::screen::{Screen, WIDTH, width, words};
 use crate::cli::Style;
 
 /// The column of the facts under the rows, after the labels.
-const LABEL: usize = 15;
+const LABEL: usize = 11;
 /// The groups of relays that a terminal names for a month.
 const GROUPS: usize = 3;
 
@@ -85,9 +85,7 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
     }
     let mut screen = Screen::new(style, LABEL);
     screen.gap();
-    for (label, facts) in &listing.under {
-        screen.row(label, std::slice::from_ref(facts));
-    }
+    rest(&mut screen, &listing.under);
     s.push_str(&screen.end());
     s.push_str("cite\n");
     for line in cite(doc.frame().cite) {
@@ -95,6 +93,14 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
     }
     listing.next(&mut s, style, doc.next());
     s
+}
+
+/// The facts, those with one label under it.
+fn rest(screen: &mut Screen<'_>, under: &[Fact]) {
+    for of_label in under.chunk_by(|a, b| a.0 == b.0) {
+        let groups: Vec<Vec<String>> = of_label.iter().map(|(_, facts)| facts.clone()).collect();
+        screen.row(&of_label[0].0, &groups);
+    }
 }
 
 /// What stands under the rows of a page: what it counts beside them, what is missing and why, and how far it is
@@ -147,7 +153,12 @@ pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     // The longest words are longer than the column of the labels.
     facts
         .into_iter()
-        .map(|(label, parts)| ("missing".into(), vec![format!("{}: {label}", parts.join(", "))]))
+        .map(|(label, parts)| {
+            (
+                "missing".into(),
+                vec![format!("{}: {label}", parts.join(", "))],
+            )
+        })
         .collect()
 }
 
@@ -223,12 +234,30 @@ fn months(coverage: &[MonthCoverage]) -> Vec<Fact> {
 /// The months of a count of sightings with provenance off: they have no number, and never 0.
 fn not_recorded(months: &[String]) -> Option<Fact> {
     let months: Vec<String> = months.iter().map(|m| inert_line(m)).collect();
-    some("not recorded", months)
+    let state = state(MissingWord::NotRecorded);
+    (!months.is_empty()).then(|| {
+        (
+            "missing".into(),
+            vec![format!("{}: {state}", months.join(", "))],
+        )
+    })
 }
 
 fn not_stored(months: &[NotStored]) -> Option<Fact> {
-    let month = |m: &NotStored| format!("{}: SQL recipe {}", inert_line(&m.month), m.recipe);
-    some("not in the set", months.iter().map(month).collect())
+    let month = |m: &NotStored| {
+        let month = inert_line(&m.month);
+        format!("{month}: not in the stored set (SQL recipe {})", m.recipe)
+    };
+    some("missing", months.iter().map(month).collect())
+}
+
+/// The header of the first days of the periods.
+fn from(period: Period) -> &'static str {
+    match period {
+        Period::Day => "DAY",
+        Period::Week => "WEEK FROM",
+        Period::Month => "MONTH FROM",
+    }
 }
 
 const PLAIN: Columns<'static> = Columns {
@@ -267,9 +296,8 @@ impl Paged for StatsEventsDoc {
                 ]
             })
             .collect();
-        let period = word(&self.params.period).to_uppercase();
         let columns = Columns {
-            header: &[&period, "KIND", "EVENTS", "CONTENT"],
+            header: &[from(self.params.period), "KIND", "EVENTS", "CONTENT"],
             right: &[1, 2, 3],
             ..PLAIN
         };
@@ -320,7 +348,11 @@ impl Paged for ReplicationDoc {
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
         let item = |i: &Replication| {
             let one = if style.tty {
-                format!("{} ({})", thousands(i.one_relay), percent_whole(i.one_relay_share))
+                format!(
+                    "{} ({})",
+                    thousands(i.one_relay),
+                    percent_whole(i.one_relay_share)
+                )
             } else {
                 format!("{}\t{}", i.one_relay, i.one_relay_share)
             };
@@ -378,9 +410,8 @@ impl Paged for AuthorsDoc {
         let rows: Vec<Vec<String>> = items
             .map(|i| vec![inert_line(&i.start), count(style, i.authors)])
             .collect();
-        let period = format!("{} FROM", word(&self.params.period).to_uppercase());
         let columns = Columns {
-            header: &[&period, "AUTHORS"],
+            header: &[from(self.params.period), "AUTHORS"],
             right: &[1],
             ..PLAIN
         };
@@ -409,9 +440,9 @@ impl Answer for DeletionsDoc {
         }
         if let Some(m) = &self.marked {
             facts.push((
-                "current events".into(),
+                "marked".into(),
                 vec![
-                    format!("{} marked by id", n(m.deletion_requested_by_id)),
+                    format!("{} current events by id", n(m.deletion_requested_by_id)),
                     format!("{} by coordinate", n(m.deletion_requested_by_coordinate)),
                     format!("{} by a vanish request", n(m.vanish_requested)),
                 ],
@@ -509,7 +540,8 @@ impl Paged for OverlapDoc {
 
 /// A pair contained only one way: a small relay whose events are on a large one is no copy of it.
 fn contained(i: &OverlapPair, params: &bigbrotr_core::doc::OverlapParams) -> Option<String> {
-    let is_in = |share: f64| i.shared >= params.group_min_shared && share >= params.group_containment;
+    let is_in =
+        |share: f64| i.shared >= params.group_min_shared && share >= params.group_containment;
     match (is_in(i.a_in_b), is_in(i.b_in_a)) {
         (true, false) => Some("the events of A are also on B".into()),
         (false, true) => Some("the events of B are also on A".into()),
@@ -556,29 +588,54 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     part("events", &["DAY", "EVENTS"], &[1], rows.collect());
     let kinds = doc.kinds.iter().flatten();
     let rows = kinds.map(|k| vec![inert_line(&k.month), k.kind.to_string(), n(k.events)]);
-    part("kinds", &["MONTH", "KIND", "EVENTS"], &[1, 2], rows.collect());
+    part(
+        "kinds",
+        &["MONTH", "KIND", "EVENTS"],
+        &[1, 2],
+        rows.collect(),
+    );
     let alone = doc.seen_on_no_other.iter().flatten();
     part(
         "seen on no other",
-        &["MONTH", "EVENTS", "SHARE", "DECLARED", "NOT DECLARED", "NOT KNOWN"],
+        &[
+            "MONTH",
+            "EVENTS",
+            "SHARE",
+            "DECLARED",
+            "NOT DECLARED",
+            "NOT KNOWN",
+        ],
         &[1, 2, 3, 4, 5],
         alone.map(|a| no_other(a, style)).collect(),
     );
     let delay = doc.arrival_delay.iter().flatten();
     let rows = delay.map(|d| {
-        let (from, to) = if style.tty {
-            (span(d.from_ms), span(d.to_ms))
-        } else {
-            (d.from_ms.to_string(), d.to_ms.to_string())
+        let delay = |ms: u64| match ms {
+            _ if !style.tty => ms.to_string(),
+            0..1_000 => format!("{ms} ms"),
+            _ => span(ms),
         };
-        vec![inert_line(&d.month), from, to, n(d.events)]
+        vec![
+            inert_line(&d.month),
+            delay(d.from_ms),
+            delay(d.to_ms),
+            n(d.events),
+        ]
     });
     let header = ["MONTH", "FROM", "TO", "EVENTS"];
     part("arrival delay", &header, &[1, 2, 3], rows.collect());
     let removals = doc.removals.iter().flatten();
     part(
         "removals",
-        &["MONTH", "RETENTION", "SUPERSEDED", "DELETED", "EXPIRED", "UNEXPLAINED", "BACK"],
+        &[
+            "MONTH",
+            "RETENTION",
+            "SUPERSEDED",
+            "DELETED",
+            "EXPIRED",
+            "UNEXPLAINED",
+            "BACK",
+        ],
         &[1, 2, 3, 4, 5, 6],
         removals.map(|r| removed(r, style)).collect(),
     );
@@ -600,9 +657,7 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     }
     let mut screen = Screen::new(style, LABEL);
     screen.gap();
-    for (label, facts) in under(doc, style) {
-        screen.row(&label, &[facts]);
-    }
+    rest(&mut screen, &under(doc, style));
     s.push_str(&screen.end());
     s.push_str("cite\n");
     for line in cite(doc.frame().cite) {
@@ -655,15 +710,19 @@ fn removed(r: &Removals, style: &Style) -> Vec<String> {
         n(r.unexplained),
         n(r.back),
     ];
-    let of = r.unexplained_share;
     if style.tty {
-        let of = of.map_or("not audited".to_owned(), |share| {
-            let share = percent(share);
-            format!("unexplained {share} of {} audited", thousands(r.audited))
+        // The share of a good relay is a zero with a decimal, so the text has its two numbers.
+        row.push(match r.audited {
+            0 => state(MissingWord::NotAudited).to_owned(),
+            audited => format!(
+                "unexplained: {} of {} audited",
+                n(r.unexplained),
+                n(audited)
+            ),
         });
-        row.push(of);
     } else {
-        row.extend([r.audited.to_string(), or_dash(of, |share| share.to_string())]);
+        let share = or_dash(r.unexplained_share, |share| share.to_string());
+        row.extend([r.audited.to_string(), share]);
     }
     row
 }
@@ -703,9 +762,5 @@ fn share(style: &Style, share: f64) -> String {
 }
 
 fn size(style: &Style, n: u64) -> String {
-    if style.tty {
-        bytes(n)
-    } else {
-        n.to_string()
-    }
+    if style.tty { bytes(n) } else { n.to_string() }
 }

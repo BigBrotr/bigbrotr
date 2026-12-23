@@ -1,7 +1,8 @@
 -- How many events of the author {P}, up to the insert day {T}, carry each mark now (docs/spec/api.md#res-author), by the
 -- rules of docs/spec/data.md#current-state. The gift wraps of a key with other kinds are out ({W} = 0), as in its counts.
--- Every read is by a key of the author: its events, its versions in `current`, and in `deletion` the targets that its
--- own kind 5 events name, since the key of that table begins with the target.
+-- Every read is by a key of the author. Its own kind 5 events give the targets and the times that `deletion` has of them
+-- (crates/jobs/sql/deletion.sql): the key of that table begins with the target, so a read of it for an author with some
+-- thousand requests is a read of the whole table.
 WITH
   kinds AS (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P} AND (kind != 1059 OR {W})),
   ev AS (
@@ -12,11 +13,10 @@ WITH
     WHERE e.kind IN (SELECT kind FROM kinds) AND e.pubkey = {P} AND e.ins <= {T}
     GROUP BY created_at, id),
   requests AS (
-    SELECT toString(tk) AS what, target, max(del_ca) AS at FROM bigbrotr.deletion
-    WHERE author = {P} AND scope = '' AND (tk, target) IN (
-      SELECT CAST(t[1], 'Enum8(\'e\' = 1, \'a\' = 2, \'v\' = 3)'), if(t[1] = 'e', unhex(t[2]), t[2])
-      FROM (SELECT arrayJoin(tags) AS t FROM bigbrotr.events WHERE kind = 5 AND pubkey = {P})
-      WHERE t[1] = 'a' OR t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'))
+    SELECT t[1] AS what, if(what = 'e', unhex(t[2]), t[2]) AS target, max(created_at) AS at
+    FROM (SELECT created_at, arrayJoin(tags) AS t FROM bigbrotr.events
+          WHERE kind IN (SELECT kind FROM kinds WHERE kind = 5) AND pubkey = {P} AND ins <= {T})
+    WHERE length(t) >= 2 AND (t[1] = 'a' OR t[1] = 'e' AND match(t[2], '^[0-9a-f]{64}$'))
     GROUP BY what, target),
   assumeNotNull((SELECT max(del_ca) FROM bigbrotr.deletion
                  WHERE tk = 'v' AND target = {P} AND author = {P} AND scope = '')) AS vanished,

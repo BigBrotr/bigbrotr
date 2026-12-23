@@ -25,6 +25,8 @@ mod relay_check;
 mod relay_list;
 #[path = "read/restore.rs"]
 mod restore;
+#[path = "read/statistics.rs"]
+mod statistics;
 #[path = "read/upgrade.rs"]
 mod upgrade;
 
@@ -443,6 +445,41 @@ async fn terminal_output_is_inert() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc = inert_json(&out);
     assert_eq!(doc["refused"]["answer"]["server"], HIDDEN, "{doc}");
+
+    // The profile and the content through the read core, as text and as JSON.
+    let profile = Ev {
+        id: record::hex_of(1, 2),
+        kind: 0,
+        content: serde_json::json!({ "name": hostile, "about": hostile }).to_string(),
+        ..e.clone()
+    };
+    record::event(&db, &profile).await;
+    let key = format!("unhex('{}')", e.pubkey);
+    let (at, day) = (e.created_at, e.ins());
+    for sql in [
+        format!("INSERT INTO author_kind SELECT {key}, arrayJoin([0, 1]), 1, {at}, {at}, {day}"),
+        format!(
+            "INSERT INTO current SELECT 0, {key}, '', ({at}, bitNot(unhex('{}'))), 1",
+            profile.id
+        ),
+    ] {
+        record::ch(&db, &sql).await;
+    }
+    record::closed(&db, day).await;
+    for args in [
+        &["author", &e.pubkey][..],
+        &["query", "--authors", &e.pubkey],
+    ] {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let shown = text(&out.stdout);
+        let is_raw = |c: char| c.is_control() && c != '\n' && c != '\t' || HIDDEN.contains(c);
+        assert!(!shown.chars().any(is_raw), "{shown:?}");
+        assert!(shown.contains("\\u{202e}"), "{shown}");
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(inert_json(&out).to_string().contains("onerror"), "{args:?}");
+    }
 
     let wrong = format!("--x{HIDDEN}");
     let out = bigbrotr(&["--json", "event", &e.id, &wrong], &env, "");

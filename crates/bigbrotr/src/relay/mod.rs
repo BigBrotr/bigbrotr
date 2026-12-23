@@ -149,7 +149,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
     }
 }
 
-fn relay_state(s: State) -> RelayState {
+pub(crate) fn relay_state(s: State) -> RelayState {
     match s {
         State::Active => RelayState::Active,
         State::Dormant => RelayState::Dormant,
@@ -177,7 +177,7 @@ fn socket(s: Socket) -> relay_status::Socket {
     }
 }
 
-fn network(n: Network) -> d::Network {
+pub(crate) fn network(n: Network) -> d::Network {
     match n {
         Network::Clearnet => d::Network::Clearnet,
         Network::Tor => d::Network::Tor,
