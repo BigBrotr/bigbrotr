@@ -20,7 +20,10 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         .class
         .as_deref()
         .map_or_else(|| "not probed".to_owned(), inert);
-    s.name(&inert(&doc.url), &[format!("relay {}", doc.relay), class]);
+    s.name(
+        &inert(&doc.url),
+        &[format!("relay {}", doc.relay_id), class],
+    );
     let mark = match doc.socket.as_str() {
         "connected" | "revisit" => Mark::Full,
         "backoff" | "refused" => Mark::Ring,
@@ -59,7 +62,7 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     );
     if mark == Mark::Ring {
         // The number: a URL can hold what a shell reads as more than text.
-        s.fix(TEXT, &[format!("bigbrotr relay show {}", doc.relay)]);
+        s.fix(TEXT, &[format!("bigbrotr relay show {}", doc.relay_id)]);
     }
     row(
         &mut s,

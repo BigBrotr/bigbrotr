@@ -23,6 +23,7 @@ impl Error {
             | Error::Newer { .. }
             | Error::NoBackupTarget
             | Error::BackupRefused { .. }
+            | Error::RestoreRefused { .. }
             | Error::PruneRefused { .. }
             | Error::MigrateRefused { .. }
             | Error::SqlRefused { .. } => 2,
@@ -149,6 +150,9 @@ impl Error {
             }
             Error::BackupRefused { fix, .. } => {
                 (ProblemType::BackupRefused, "the backup was refused", fix)
+            }
+            Error::RestoreRefused { fix, .. } => {
+                (ProblemType::RestoreRefused, "the restore was refused", fix)
             }
             Error::BackupFailed { fix, .. } => {
                 (ProblemType::BackupFailed, "the backup did not end", fix)
@@ -760,6 +764,16 @@ mod errors {
                 },
                 ("backup-refused", 400, 2),
                 "the backup was refused",
+                own,
+                &["do this"],
+            ),
+            (
+                Error::RestoreRefused {
+                    reason: text(),
+                    fix: fix(),
+                },
+                ("restore-refused", 400, 2),
+                "the restore was refused",
                 own,
                 &["do this"],
             ),

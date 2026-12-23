@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
 use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
-use crate::calendar::{BEFORE_2020, FROM_2040, partition_name};
+use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
@@ -63,6 +63,17 @@ pub enum History {
     LiveOnly,
     /// History asks from this second on, Unix seconds UTC: the first second of the day of `since`.
     From(u64),
+}
+
+impl History {
+    /// The value as the file writes it: a day or `none`. `None` for `all`, which refuses every month.
+    fn text(self) -> Option<String> {
+        match self {
+            History::All => None,
+            History::LiveOnly => Some("none".to_owned()),
+            History::From(s) => Some(date(s / 86_400)),
+        }
+    }
 }
 
 /// The level of `--to`: one poorer than `full` (docs/spec/data.md#levels).
@@ -365,6 +376,9 @@ pub struct PruneDoc {
     pub what: String,
     /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
     pub before: Option<String>,
+    /// `since` of the file, which lets history ask for none of the months of `--before` again: its day, `YYYY-MM-DD`, or
+    /// `none`. `null` for a form that does not read it.
+    pub since: Option<String>,
     /// Each kind of `--kinds`, in the order typed; empty for the other forms.
     pub kinds: Vec<KindDoc>,
     /// The level of `--to`: `lean` or `meta`.
@@ -994,6 +1008,7 @@ impl Action {
             ok: true,
             what: String::new(),
             before: None,
+            since: None,
             kinds: Vec::new(),
             to: None,
             import: plans.iter().find_map(|p| p.import.clone()),
@@ -1011,12 +1026,18 @@ impl Action {
             free_bytes,
         };
         doc.what = match self {
-            Action::Before { month, .. } => {
+            Action::Before { month, since } => {
                 doc.before = Some(month.to_string());
+                doc.since = since.text();
                 "months"
             }
-            Action::Provenance { month, .. } => {
+            Action::Provenance {
+                month,
+                since,
+                sightings,
+            } => {
                 doc.before = Some(month.to_string());
+                doc.since = since.text().filter(|_| *sightings != Some(false));
                 "provenance"
             }
             Action::Kinds {
@@ -2081,8 +2102,8 @@ impl PruneDoc {
             return s;
         }
         match self.what.as_str() {
-            "months" => self.plan_months(&mut s),
-            "provenance" => self.plan_provenance(&mut s),
+            "months" => self.plan_months(&mut s, marks),
+            "provenance" => self.plan_provenance(&mut s, marks),
             "import" => self.plan_import(&mut s),
             _ => self.plan_rewrite(&mut s, marks),
         }
@@ -2166,7 +2187,18 @@ impl PruneDoc {
         }
     }
 
-    fn plan_months(&self, s: &mut String) {
+    /// That `since` of the file asks history for none of the months again.
+    fn since_checked(&self, s: &mut String, marks: Marks) {
+        if let Some(since) = &self.since {
+            let _ = writeln!(
+                s,
+                "check    bigbrotr.toml: since = \"{since}\" {}",
+                marks.ok
+            );
+        }
+    }
+
+    fn plan_months(&self, s: &mut String, marks: Marks) {
         if self.months.is_empty() {
             let _ = writeln!(
                 s,
@@ -2175,6 +2207,7 @@ impl PruneDoc {
                 gigabytes(self.bytes),
                 self.before.as_deref().unwrap_or_default(),
             );
+            self.since_checked(s, marks);
             return;
         }
         let n = self.months.len();
@@ -2186,9 +2219,10 @@ impl PruneDoc {
             gigabytes(self.bytes)
         );
         s.push_str(KEPT_COUNTS);
+        self.since_checked(s, marks);
     }
 
-    fn plan_provenance(&self, s: &mut String) {
+    fn plan_provenance(&self, s: &mut String, marks: Marks) {
         let n = self.months.len();
         let _ = writeln!(
             s,
@@ -2198,6 +2232,7 @@ impl PruneDoc {
             gigabytes(self.bytes)
         );
         s.push_str(KEPT_COUNTS);
+        self.since_checked(s, marks);
     }
 
     fn plan_import(&self, s: &mut String) {

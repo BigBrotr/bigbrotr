@@ -134,6 +134,7 @@ impl From<Error> for Ended {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
+    crate::host::collect_starts();
     let seeds = Seeds::load();
     let Start {
         mut config,
@@ -209,6 +210,9 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     // The last line of a role that ends with an error, for the reader of the log: the problem below is for a terminal.
     if let Err(why) = &ended {
         tracing::error!(reason = %why, "collect ends with no clean stop");
+    }
+    if ended.is_ok() {
+        crate::host::collect_stopped();
     }
     match ended {
         Ok(Stopped::Term) => 0,

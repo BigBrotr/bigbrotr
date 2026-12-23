@@ -81,6 +81,7 @@ problem_types! {
     Interrupted = "interrupted", 499;
     NoBackupTarget = "no-backup-target", 400;
     BackupRefused = "backup-refused", 400;
+    RestoreRefused = "restore-refused", 400;
     ExportRefused = "export-refused", 400;
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;

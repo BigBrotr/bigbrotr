@@ -19,6 +19,7 @@ use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::docs;
+use super::status::relays::beyond;
 use crate::cli::Style;
 
 /// The column of the text of `relay show`, after the labels.
@@ -452,10 +453,11 @@ fn live(style: &Style, doc: &RelayDoc) -> [Vec<String>; 2] {
         (Some(id), None) => format!("session {} open", count(style, id)),
         _ => "no live session".to_owned(),
     };
-    [
-        vec![format!("socket {}", inert_line(&l.socket)), sockets],
-        vec![session],
-    ]
+    let mut socket = format!("socket {}", inert_line(&l.socket));
+    if l.socket == "revisit" {
+        socket.push_str(&format!(" ({})", beyond(l.revisit_reason.as_deref())));
+    }
+    [vec![socket, sockets], vec![session]]
 }
 
 /// The values of the lines of `census::refusal`, as every other line of this view has them.

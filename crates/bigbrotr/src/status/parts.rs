@@ -65,6 +65,9 @@ pub(crate) struct HistoryDoc {
     /// The oldest and the newest month with an open window; null while none is open.
     pub(crate) open_from: Option<String>,
     pub(crate) open_to: Option<String>,
+    /// The memory of collect and its limit; null without its part of the row.
+    pub(crate) memory_bytes: Option<u64>,
+    pub(crate) memory_limit_bytes: Option<u64>,
     pub(crate) credit_bytes: u64,
     /// The most that the credit can be; 0 for a governor with no history pool.
     pub(crate) credit_cap_bytes: u64,
@@ -110,6 +113,8 @@ pub(crate) enum Input {
     Disk,
     /// The total cold quota (docs/spec/flow.md#cold-quota).
     Cold,
+    /// The memory of history (docs/spec/flow.md#history-memory, "The hold").
+    Memory,
     /// The quota of the day of `transfer_per_month` (docs/spec/flow.md#transfer).
     Transfer,
 }
@@ -283,6 +288,7 @@ impl View {
             (Input::Wanted, g.wanted > g.wanted_max),
             (Input::Disk, g.guard != "none"),
             (Input::Cold, self.inputs().is_some_and(|i| i.cold_full())),
+            (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (
                 Input::Transfer,
                 transfer.is_some_and(|t| t.today_bytes >= t.quota_bytes),
@@ -297,6 +303,8 @@ impl View {
             since: c.map(|c| c.history.since.clone()),
             open_from: c.and_then(|c| c.history.open_from.clone()),
             open_to: c.and_then(|c| c.history.open_to.clone()),
+            memory_bytes: c.map(|c| c.memory.used_bytes),
+            memory_limit_bytes: c.map(|c| c.memory.limit_bytes),
             credit_bytes: g.credit,
             credit_cap_bytes: g.cap,
             credit_zero_since_ms: g.credit_zero_since_ms,

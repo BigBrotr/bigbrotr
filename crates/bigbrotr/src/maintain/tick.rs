@@ -24,7 +24,7 @@ use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, MIGRATION, PENDING, SETUP, STALE_MS, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, MIGRATION, PENDING, SETUP, STALE_MS, WAITS, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -59,6 +59,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) disk_day: Option<i64>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
+    /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
+    pub(crate) waits: bool,
     /// The tick that took `lock`, Unix ms.
     pub(crate) locked_ms: i64,
     /// The longest wait for the lock in one tick (`LOCK_WAIT`), and for the cancel of a job before the lock goes.
@@ -199,6 +201,7 @@ impl Maintain<'_> {
     /// once no bulk statement of maintain runs. It takes the lock again only once the row is gone
     /// (docs/spec/deploy.md#upgrade).
     async fn schema(&mut self, now_ms: i64) {
+        self.waits = false;
         if self.jobs.gives_way() {
             return;
         }
@@ -236,10 +239,13 @@ impl Maintain<'_> {
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "the schema lock was not taken; the next tick takes it")
             }
-            Err(_) => tracing::warn!(
-                waited = ?self.lock_wait,
-                "PostgreSQL did not give the schema lock in time: no alert rule is evaluated; the next tick takes it"
-            ),
+            Err(_) => {
+                self.waits = true;
+                tracing::warn!(
+                    waited = ?self.lock_wait,
+                    "PostgreSQL did not give the schema lock in time: no alert rule is evaluated; the next tick takes it"
+                );
+            }
         }
     }
 
@@ -429,6 +435,7 @@ impl Maintain<'_> {
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
+        fields.insert(WAITS.into(), serde_json::json!(self.waits));
         fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));
         let row = RoleStatus {
             role: Role::Maintain,

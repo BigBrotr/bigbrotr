@@ -186,7 +186,7 @@ const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
 /// `pg_advisory_lock` key of `migrate`, "bbmigrat": two `migrate` of one installation never interleave, and a role
 /// takes an announcement as live only while a `migrate` holds this key (`SchemaLock::announced`). An advisory lock
 /// belongs to one database, so test databases never wait for each other.
-const LOCK: i64 = 0x6262_6d69_6772_6174;
+pub(crate) const LOCK: i64 = 0x6262_6d69_6772_6174;
 
 /// How a run reads its backup target.
 pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;

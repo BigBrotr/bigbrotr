@@ -109,6 +109,8 @@ pub struct Leaving {
     /// The tables that this one is made from and whose numbers it counts: with no month in its rows, what they hold now;
     /// else those that still hold every one of `months`, so nothing goes for good.
     pub made_from: Vec<&'static str>,
+    /// `depends_on` of this table.
+    pub depends_on: Option<&'static str>,
 }
 
 impl Report {
@@ -216,6 +218,14 @@ impl Table {
             Table::Whole(_) => false,
         }
     }
+
+    /// `Step::depends_on`, with the removed months `gone`.
+    fn depends_on(self, gone: &[u32]) -> Option<&'static str> {
+        match self {
+            Table::Day(step) if !gone.is_empty() => step.depends_on(),
+            _ => None,
+        }
+    }
 }
 
 fn find(name: &str) -> Result<Table, Error> {
@@ -239,6 +249,7 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     let mut leaving = Leaving {
         months,
         rows,
+        depends_on: table.depends_on(&gone),
         ..Leaving::default()
     };
     if !leaving.months.is_empty() {
@@ -274,6 +285,13 @@ pub async fn uncounted(job: Job<'_>, name: &str) -> Result<Vec<u32>, Error> {
         lost.retain(|month| !held.contains(month));
     }
     Ok(lost)
+}
+
+/// What a row of the table `name` needs of the months that a prune removed, though its own month is in the record: every
+/// rebuild counts such rows otherwise, or not at all. `None`: nothing, or no month was removed.
+pub async fn depends_on(job: Job<'_>, name: &str) -> Result<Option<&'static str>, Error> {
+    let table = find(name)?;
+    Ok(table.depends_on(&table.gone(job).await?))
 }
 
 /// The tables that lose a month when `table` loses it: they are made from it, or from one of them, and keep no removed

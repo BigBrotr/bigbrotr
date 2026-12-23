@@ -67,6 +67,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        waits: false,
         silent_ms: None,
         evaluated_ms: None,
         jobs: Jobs::new(
@@ -234,6 +235,49 @@ async fn alert_metrics() {
     assert!(post > 0);
     assert_eq!(rules(), []);
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
+}
+
+// maintain::tick_names_the_lock_it_waits_for. Property: while a session holds the schema lock alone and no `migrate` is
+// announced, the tick ends after its wait, writes its heartbeat and evaluates no rule, and `status` is not `ok`: it
+// names the wait and the log of PostgreSQL. Once the session lets go, the next tick takes the lock and evaluates, and
+// `status` is `ok`. Source of truth: docs/spec/flow.md#who-watches; the lock ("bbschema") that this test holds.
+#[tokio::test]
+async fn tick_names_the_lock_it_waits_for() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let held = |f: &str| format!("SELECT pg_advisory_{f}(x'6262736368656d61'::bigint)");
+    db.postgres().batch_execute(&held("lock")).await.unwrap();
+    for (now, wait, value) in [
+        (
+            NOW,
+            Duration::from_millis(100),
+            Some("maintain waits for the schema lock, which PostgreSQL has not given"),
+        ),
+        (NOW + 10_000, m.lock_wait, None),
+    ] {
+        row::upsert(db.postgres(), &collect(now, now))
+            .await
+            .unwrap();
+        m.lock_wait = wait;
+        m.tick(at(now)).await;
+        assert_eq!(
+            (m.lock.is_none(), m.waits),
+            (value.is_some(), value.is_some())
+        );
+        let rows = crate::status::read(&mut reader, at(now)).await.unwrap();
+        let verdict = crate::status::build(&rows, &derived(), now)
+            .unwrap()
+            .doc
+            .verdict;
+        assert_eq!(verdict.value.as_deref(), value);
+        assert_eq!(
+            verdict.state == VerdictState::Ok,
+            value.is_none(),
+            "{verdict:?}"
+        );
+        db.postgres().batch_execute(&held("unlock")).await.unwrap();
+    }
 }
 
 // maintain::tick_writes_its_row (part of #625). Property: on the engines of compose.yaml, each tick of injected time

@@ -2185,6 +2185,57 @@ async fn prune_reads_since_of_the_file() {
     assert_eq!(pruned(&db).await, ((0, 1), vec![("done".to_owned(), 3)]));
 }
 
+/// Property: on a terminal `prune --before 2025-01` prints its plan once, with the `check` line of `since`, and no word
+/// of a dry run, then asks for the month. Another month and the end of input exit 2, change nothing, and give the whole
+/// command that goes on; no text calls the answer a `--confirm`. The month drops what the plan names, and the end
+/// prints only the result. Source of truth: the example of docs/spec/cli.md#prune, the rows by SQL.
+#[tokio::test]
+async fn prune_dialog_of_the_months() {
+    let db = TempDb::new().await;
+    two_months(&db).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let file = since_file("prune-dialog", "2025-01-01");
+    let args = ["-c", file.as_str(), "prune", "--before", "2025-01"];
+    let whole = "bigbrotr prune --before 2025-01 --confirm=2025-01";
+    for (answer, code, says) in [
+        (
+            "2024-12\n",
+            2,
+            "the confirmation of prune does not name the object",
+        ),
+        (
+            "",
+            2,
+            "the input ended before an answer; nothing was changed",
+        ),
+        ("2025-01\n", 0, "dropped 1 month"),
+    ] {
+        let (got, text) = common::terminal::run(&args, answer, |script| only(script, &env));
+        assert_eq!(got, Some(code), "{text}");
+        assert!(text.contains(says), "{text}");
+        assert_eq!(
+            text.matches("plan     drop 1 month 2024-12").count(),
+            1,
+            "{text}"
+        );
+        let check = "check    bigbrotr.toml: since = \"2025-01-01\" ";
+        assert_eq!(text.matches(check).count(), 1, "{text}");
+        assert!(text.contains("Type the month to confirm: "), "{text}");
+        assert!(
+            !text.contains("dry run") && !text.contains("--confirm=2024-12"),
+            "{text}"
+        );
+        assert_eq!(text.contains(whole), code == 2, "{text}");
+        let (rows, log) = pruned(&db).await;
+        let (want, runs) = if code == 0 { ((0, 1), 1) } else { ((1, 1), 0) };
+        assert_eq!((rows, log.len()), (want, runs), "{text}");
+    }
+}
+
 /// One event of `kind` at `full` and its sighting at the first second of 2024-12, beside the rows of `two_months`.
 async fn one_of(db: &TempDb, kind: u16) {
     let id = format!("{kind:064x}");
@@ -2710,7 +2761,8 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
 
 /// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with
 /// a file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
-/// `running`, `at` and `since` are of this start and `fields` are those of the last run; the next start that fails
+/// `running`, `at` and `since` are of this start and `fields` are those of the last run but what it answered and
+/// evaluated, so no reader takes this start for a role that is ready; the next start that fails
 /// leaves the row as it is, so it grows old. A role that never ran gets no row; a PostgreSQL that does not answer, or
 /// has no URL, changes no answer. Source of truth: docs/spec/data.md#postgresql (`role_status`), the rows written and
 /// read here with SQL.
@@ -2757,8 +2809,10 @@ async fn a_start_that_fails_grows_old() {
             db.postgres()
                 .execute(
                     "INSERT INTO role_status (role, at, state, since, fields) VALUES \
-                     ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', '{\"last\": 7}') \
-                     ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since",
+                     ($1, now() - interval '2 hours', 'stopped', now() - interval '3 hours', \
+                      '{\"last\": 7, \"answered_ms\": 1, \"evaluated_ms\": 1}') \
+                     ON CONFLICT (role) DO UPDATE SET at = excluded.at, state = 'stopped', since = excluded.since, \
+                       fields = excluded.fields",
                     &[&role],
                 )
                 .await

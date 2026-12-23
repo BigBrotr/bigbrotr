@@ -7,7 +7,7 @@ mod collect;
 mod disk;
 mod history;
 mod relay;
-mod relays;
+pub(super) mod relays;
 
 pub(crate) use backup::backup as backup_part;
 pub(crate) use collect::collect;
@@ -30,6 +30,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use crate::cli::Style;
 use crate::config::size;
+use crate::status::MIGRATE_LOG;
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -200,11 +201,13 @@ pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }
 
-/// The line of a role that never gave a tick, and the command that starts it.
-pub(super) fn no_state(s: &mut Screen<'_>, role: &str) {
+/// The line of a role that never gave a tick, and the command that starts it, when a start mends it (`starts`).
+pub(super) fn no_state(s: &mut Screen<'_>, role: &str, starts: bool) {
     let why = format!("{role} has not given a first tick yet");
     s.state(role, Mark::Dotted, "no state", &[vec![why]]);
-    s.fix(LABEL, &start(role));
+    if starts {
+        s.fix(LABEL, &start(role));
+    }
 }
 
 /// `last tick 31 s ago`.
@@ -214,38 +217,40 @@ pub(super) fn last_tick(age_s: u64) -> String {
 
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
+    // A role that waits for `migrate` waits again after a start.
+    let starts = !doc.verdict.fix.iter().any(|f| f == MIGRATE_LOG);
     match &r.collect {
-        None => no_state(s, "collect"),
+        None => no_state(s, "collect", starts),
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
             if let Some(by) = c.held_by.as_deref().filter(|_| c.state == RoleState::Late) {
                 facts.insert(0, vec![format!("held by the {}", inert_line(by))]);
             }
-            role(s, "collect", c.state, c.heartbeat_age_s, &facts);
+            role(s, "collect", (c.state, starts), c.heartbeat_age_s, &facts);
         }
     }
     match &r.census {
-        None => no_state(s, "census"),
+        None => no_state(s, "census", starts),
         Some(c) => {
             let facts = census_facts(style, doc, c);
-            role(s, "census", c.state, c.heartbeat_age_s, &facts);
+            role(s, "census", (c.state, starts), c.heartbeat_age_s, &facts);
         }
     }
     match &r.maintain {
-        None => no_state(s, "maintain"),
+        None => no_state(s, "maintain", starts),
         Some(m) => {
             let facts = maintain_facts(doc, m);
-            role(s, "maintain", m.state, m.heartbeat_age_s, &facts);
+            role(s, "maintain", (m.state, starts), m.heartbeat_age_s, &facts);
         }
     }
 }
 
 /// The line of a role: its state, then its numbers. One that does not tick says that they are its last; one that does
-/// not run has the command that starts it under them.
+/// not run has the command that starts it under them, when a start mends it (`starts`).
 fn role(
     s: &mut Screen<'_>,
     label: &str,
-    state: RoleState,
+    (state, starts): (RoleState, bool),
     tick_age_s: u64,
     numbers: &[Vec<String>],
 ) {
@@ -255,7 +260,7 @@ fn role(
         groups.insert(0, vec![last]);
     }
     s.state(label, state_mark(state), &word(&state), &groups);
-    if !runs(state) {
+    if starts && !runs(state) {
         s.fix(LABEL, &start(label));
     }
 }

@@ -37,16 +37,10 @@ format_word!(RelaysFormat, "bigbrotr.status.relays/1");
 pub(crate) struct Revisit {
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
-    pub(crate) relay: i32,
-    pub(crate) reason: RevisitReason,
-}
-
-/// Why a relay has no live socket (docs/spec/collect.md#relays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RevisitReason {
-    /// Beyond the live budget, or beyond the live sockets of one address: the rows do not tell which.
-    LiveBudgetOrAddressCap,
+    /// Its number in the registry.
+    pub(crate) relay_id: i32,
+    /// `live_budget` or `address_cap` (docs/spec/collect.md#relays, rule 3); null in a row that does not say it.
+    pub(crate) reason: Option<String>,
 }
 
 /// One paused host (docs/spec/collect.md#backoff).
@@ -78,7 +72,8 @@ pub(crate) enum PauseState {
 #[schemars(transform = every_key_required)]
 pub(crate) struct Backoff {
     pub(crate) url: String,
-    pub(crate) relay: i32,
+    /// Its number in the registry.
+    pub(crate) relay_id: i32,
     /// The failed attempts in a row.
     pub(crate) attempts: i32,
     pub(crate) next_attempt_ms: Option<i64>,
@@ -103,13 +98,13 @@ pub(crate) fn document(
     let mut backoff: Vec<Backoff> = of(Socket::Backoff)
         .map(|l| Backoff {
             url: l.url.clone(),
-            relay: l.row.tick.relay,
+            relay_id: l.row.tick.relay,
             attempts: l.row.tick.attempts,
             next_attempt_ms: l.row.tick.next_attempt.map(unix_ms),
             reason: l.row.tick.last_error.clone(),
         })
         .collect();
-    backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay));
+    backoff.sort_by_key(|b| (b.next_attempt_ms, b.relay_id));
     RelaysDoc {
         format: RelaysFormat::V1,
         ok: true,
@@ -119,8 +114,8 @@ pub(crate) fn document(
         revisit: of(Socket::Revisit)
             .map(|l| Revisit {
                 url: l.url.clone(),
-                relay: l.row.tick.relay,
-                reason: RevisitReason::LiveBudgetOrAddressCap,
+                relay_id: l.row.tick.relay,
+                reason: l.row.tick.revisit_reason.map(|r| r.as_str().to_owned()),
             })
             .collect(),
         paused: paused_hosts(&paused, &pauses, now_ms),

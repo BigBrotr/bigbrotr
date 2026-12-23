@@ -132,6 +132,9 @@ pub enum Error {
     /// `backup run` refused before it wrote anything: credentials that cannot be read, or a `file://` target on the
     /// file system of the data (docs/spec/deploy.md#backup). `fix` is the way on.
     BackupRefused { reason: String, fix: String },
+    /// `restore` refused before it wrote a row: no confirmation or a wrong one, engines that are not empty, a backup of
+    /// other schema files, a file that it cannot write (docs/spec/cli.md#backup). `fix` is the way on.
+    RestoreRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
     /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
@@ -235,7 +238,9 @@ impl fmt::Display for Error {
             Error::NoBackupTarget => f.write_str(
                 "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty",
             ),
-            Error::BackupRefused { reason, .. } => write!(f, "{reason}; nothing was written"),
+            Error::BackupRefused { reason, .. } | Error::RestoreRefused { reason, .. } => {
+                write!(f, "{reason}; nothing was written")
+            }
             Error::BackupFailed { detail, .. } => f.write_str(detail),
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
@@ -304,6 +309,7 @@ impl std::error::Error for Error {
             | Error::Behind { .. }
             | Error::NoBackupTarget
             | Error::BackupRefused { .. }
+            | Error::RestoreRefused { .. }
             | Error::BackupFailed { .. }
             | Error::BackupNotFound { .. }
             | Error::PruneRefused { .. }

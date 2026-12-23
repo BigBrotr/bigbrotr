@@ -6,7 +6,7 @@ use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{LABEL, last_tick, no_state, relays as relay_count, runs, start, state_mark};
 use crate::cli::Style;
-use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
+use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
 
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
@@ -14,7 +14,7 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     match doc.collect {
-        None => no_state(&mut s, "collect"),
+        None => no_state(&mut s, "collect", true),
         Some(state) if !runs(state) => {
             let tick = last_tick(doc.heartbeat_age_s.unwrap_or(0));
             let last = vec![format!("{tick}, its last sockets:")];
@@ -98,11 +98,18 @@ fn group(
     }
 }
 
+/// Why a relay has no live socket, from the word of its row.
+pub(crate) fn beyond(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("live_budget") => "beyond the live budget",
+        Some("address_cap") => "beyond the per-address cap",
+        _ => "beyond the live budget or the per-address cap",
+    }
+}
+
 fn revisit(r: &Revisit) -> Item {
-    let reason = match r.reason {
-        RevisitReason::LiveBudgetOrAddressCap => "beyond the live budget or the per-address cap",
-    };
-    (inert(&r.url), vec![reason.to_owned()])
+    let reason = beyond(r.reason.as_deref()).to_owned();
+    (inert(&r.url), vec![reason])
 }
 
 fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {

@@ -271,6 +271,80 @@ async fn killed_run_is_named_once() {
     assert!(log.lines().last().unwrap().contains("SIGINT"), "{log}");
 }
 
+/// `status --json` on `db`: the state of collect, and the state and the reason of the verdict.
+fn judged(db: &TempDb, urls: &[String]) -> (String, String, Option<String>) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["status", "--json"])
+        .envs(super::common::role::env(db, urls))
+        .output()
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+    (
+        text(&doc["roles"]["collect"]["state"]).unwrap_or_else(|| panic!("{doc}")),
+        text(&doc["verdict"]["state"]).unwrap(),
+        text(&doc["verdict"]["reason"]),
+    )
+}
+
+// start::clean_stop_is_no_fault. Property: after a SIGTERM `status` reads collect as `stopped` with no `RoleDown`,
+// however old its last tick is; a start after it that fails (a file that `config check` refuses) ends the word, and
+// once that start is more than 30 s old collect is `stale` and `RoleDown` holds. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`); the times are moved back with SQL, never waited for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clean_stop_is_no_fault() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let urls = urls(&net);
+    let c = live_only(&db, &urls);
+    wait_until("the first tick of collect", &c, || async {
+        let part = "SELECT count(*) FROM governor WHERE stages ? 'collect'";
+        db.postgres()
+            .query_one(part, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 1
+    })
+    .await;
+    assert_eq!(judged(&db, &urls).0, "running");
+    // No other role of this installation runs, by its operator, so collect alone can be down.
+    let others = "INSERT INTO role_status (role, at, state, since, fields) \
+                  SELECT role, now(), 'stopped', now(), '{}' FROM unnest(ARRAY['census', 'maintain']) AS role";
+    db.postgres().batch_execute(others).await.unwrap();
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    let older = async || {
+        for key in ["at_ms", "started_ms"] {
+            let sql = format!(
+                "UPDATE governor SET stages = jsonb_set(stages, '{{collect,{key}}}', \
+                   to_jsonb((stages #>> '{{collect,{key}}}')::bigint - 3600000)) WHERE stages->'collect' ? '{key}'"
+            );
+            db.postgres().batch_execute(&sql).await.unwrap();
+        }
+    };
+    older().await;
+    let (state, _, reason) = judged(&db, &urls);
+    assert_eq!((state.as_str(), reason), ("stopped", None));
+
+    let broken = std::env::temp_dir().join(format!("bigbrotr-stop-{}.toml", std::process::id()));
+    std::fs::write(&broken, "[collect]\nno_such_key = 1\n").unwrap();
+    let mut env = super::common::role::env(&db, &urls);
+    env.push(("BIGBROTR_CONFIG", broken.display().to_string()));
+    let (status, log) = exited(Collect::spawn(&env, &[], Stdio::null())).await;
+    std::fs::remove_file(&broken).unwrap();
+    assert_eq!(status.code(), Some(2), "{log}");
+    assert_eq!(
+        judged(&db, &urls).0,
+        "running",
+        "the start has 30 s for its first tick"
+    );
+    older().await;
+    let stale = ["stale", "fail", "RoleDown"].map(str::to_owned);
+    let (state, verdict, reason) = judged(&db, &urls);
+    assert_eq!([state, verdict, reason.unwrap()], stale);
+}
+
 // Property: after an unclean stop, a cursor that its sessions do not prove moves back to what they prove: a history
 // cursor up to the nearest `t_from` of a closed `req` or `neg` window of its relay above it, or to no position; a live
 // cursor down to W. A row that claims more than it proves moves nothing: an `open` row, a `live` row with a

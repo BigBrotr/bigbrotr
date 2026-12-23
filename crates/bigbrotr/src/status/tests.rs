@@ -367,7 +367,7 @@ fn history_part_names_what_holds() {
         .collect();
     assert_eq!(marked, ["parts max", "merges"], "{out}");
     let checked = out.lines().filter(|l| l.ends_with("\tok")).count();
-    assert_eq!(checked, 4, "{out}");
+    assert_eq!(checked, 5, "{out}");
     assert!(
         out.ends_with(
             "\n->\tmerges are behind the inserts.\n\
@@ -393,6 +393,20 @@ fn history_part_names_what_holds() {
         "{out}"
     );
     assert_eq!(v.doc.roles.collect.unwrap().bottleneck, "writer");
+
+    // The hold of docs/spec/flow.md#history-memory: 7/8 of the limit starts it, 3/4 is where it can end.
+    let mut held = part(NOW);
+    held["memory"] = json!({ "used_bytes": 7_100_000_000u64, "limit_bytes": 8_000_000_000u64 });
+    held["history"]["memory_hold"] = json!(true);
+    let v = build(&rows(governor(NOW, Some(held))), &d, NOW).unwrap();
+    let out = text::history(&v.history_part(), &PIPE);
+    let row = "memory\t7.10 GB\thistory waits at 7.00 GB\twarning:\n";
+    assert!(out.contains(row), "{out}");
+    assert!(
+        out.contains("->\tthe memory of history is full") && out.contains("less than 6.00 GB"),
+        "{out}"
+    );
+    assert!(!out.contains("nothing holds the credit"), "{out}");
 
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d, NOW).unwrap();
     let out = text::history(&calm.history_part(), &TTY);
@@ -1843,6 +1857,121 @@ fn a_late_role_is_not_down() {
             session.is_none(),
             "{case}: {text}"
         );
+    }
+}
+
+// status::a_stopped_collect. Property: a collect that its operator stopped reads `stopped` whatever its age, with no
+// `RoleDown`, and the verdict is not `ok`: it says that no relay is read and names the start. A start after it ends the
+// word, and one that gives no tick for more than 30 s is `stale` and down as any other. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`: "never a role whose row says `stopped`") and #status; the ages by hand.
+#[test]
+fn a_stopped_collect() {
+    const HOUR_MS: i64 = 3_600_000;
+    let of = |stopped: bool, started_ms: Option<i64>| {
+        let mut part = part(NOW - HOUR_MS);
+        if stopped {
+            part["stopped"] = json!(true);
+        }
+        if let Some(ms) = started_ms {
+            part["started_ms"] = json!(ms);
+        }
+        let mut rows = rows(governor(NOW - HOUR_MS, Some(part)));
+        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        build(&rows, &derived(), NOW).unwrap().doc
+    };
+    let up = "docker compose up -d collect";
+    for (stopped, started_ms, state, verdict, reason, value) in [
+        (
+            true,
+            None,
+            RoleState::Stopped,
+            VerdictState::Warn,
+            None,
+            Some("collect is stopped: no relay is read"),
+        ),
+        (
+            false,
+            Some(NOW - 30_000),
+            RoleState::Running,
+            VerdictState::Ok,
+            None,
+            None,
+        ),
+        (
+            false,
+            Some(NOW - 31_000),
+            RoleState::Stale,
+            VerdictState::Fail,
+            Some("RoleDown"),
+            Some("collect status row 31 s old"),
+        ),
+    ] {
+        let doc = of(stopped, started_ms);
+        let v = &doc.verdict;
+        assert_eq!(doc.roles.collect.as_ref().unwrap().state, state);
+        assert_eq!(
+            (v.state, v.reason.as_deref(), v.value.as_deref()),
+            (verdict, reason, value)
+        );
+        let starts = usize::from(verdict != VerdictState::Ok);
+        assert_eq!(v.fix.iter().filter(|f| *f == up).count(), starts);
+        // Under the verdict and under the line of the role.
+        let text = text::status(&doc, &PIPE);
+        assert_eq!(text.matches(up).count(), 2 * starts, "{text}");
+    }
+}
+
+// status::a_migrate_that_hangs. Property: while a `migrate` lives and collect is down or never started, the first
+// screen gives the log of `migrate` as the one fix, and no start of a role; without it the start of collect. Source of
+// truth: docs/spec/deploy.md#upgrade (the roles wait for `migrate`), docs/spec/cli.md#rules (a fix that can be done).
+#[test]
+fn a_migrate_that_hangs() {
+    for migrates in [true, false] {
+        let mut rows = rows(governor(NOW - 60_000, Some(part(NOW - 60_000))));
+        if migrates {
+            rows.sessions
+                .insert("migrate".to_owned(), Some(at(NOW - 50_000)));
+        }
+        let doc = build(&rows, &derived(), NOW).unwrap().doc;
+        let (v, text) = (&doc.verdict, text::status(&doc, &PIPE));
+        assert_eq!(
+            (v.state, v.reason.as_deref()),
+            (VerdictState::Fail, Some("RoleDown"))
+        );
+        let said = v.value.as_deref().unwrap();
+        assert_eq!(said.ends_with(": the roles wait for migrate"), migrates);
+        let fix = if migrates {
+            MIGRATE_LOG
+        } else {
+            "docker compose up -d collect"
+        };
+        assert_eq!(v.fix, [fix]);
+        assert_eq!(text.contains("docker compose up -d"), !migrates, "{text}");
+    }
+}
+
+// status::maintain_waits_for_the_lock. Property: a maintain that ticks and gets no schema lock evaluates nothing, and
+// the verdict says for what it waits, with the log of PostgreSQL; the same row without the wait says for how long
+// nothing was checked. Source of truth: docs/spec/flow.md#who-watches; the row written here.
+#[test]
+fn maintain_waits_for_the_lock() {
+    for waits in [true, false] {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        let maintain = rows.roles.iter_mut().find(|r| r.role == Role::Maintain);
+        let fields = &mut maintain.unwrap().fields;
+        fields.insert(EVALUATED.into(), json!(NOW - 120_000));
+        fields.insert(WAITS.into(), json!(waits));
+        let v = build(&rows, &derived(), NOW).unwrap().doc.verdict;
+        let (value, log) = if waits {
+            let value = "maintain waits for the schema lock, which PostgreSQL has not given";
+            (value, "docker compose logs postgres --tail 50")
+        } else {
+            let value = "maintain has checked nothing for 2 min";
+            (value, "docker compose logs maintain --tail 50")
+        };
+        assert_eq!((v.state, v.reason), (VerdictState::Unknown, None));
+        assert_eq!(v.value.as_deref(), Some(value));
+        assert_eq!(v.fix, [log]);
     }
 }
 

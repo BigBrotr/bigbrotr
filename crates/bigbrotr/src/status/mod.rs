@@ -27,14 +27,13 @@ use bigbrotr_census::status::Outward;
 use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
     CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
-    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
-    SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Memory, MemoryUse, ProblemType, RelayState, RoleState, Roles, SchemaVersions, Seen, SetupGap,
+    SetupId, SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
-use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
@@ -47,6 +46,7 @@ use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
+use bigbrotr_store::{Error, interrupt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +151,11 @@ pub(crate) const MIGRATION: &str = "migration";
 /// rule, in the same `fields`.
 pub(crate) const EVALUATED: &str = "evaluated_ms";
 pub(crate) const PENDING: &str = "pending";
+/// The fix while the roles wait for a `migrate` that lives.
+pub(crate) const MIGRATE_LOG: &str = "docker compose logs migrate";
+
+/// Whether maintain waits for the schema lock with no `migrate` announced, so it evaluates nothing, in the same `fields`.
+pub(crate) const WAITS: &str = "waits_for_lock";
 /// The `alert_state` row of the last heartbeat request.
 pub(crate) const HEARTBEAT: &str = "heartbeat";
 
@@ -301,15 +306,24 @@ fn judged_now(maintain: &RoleStatus, now_ms: i64) -> bool {
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
 /// row or by what collect counted of the starts of maintain (`maintain_down`); a critical rule that maintain left
 /// firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule that fires
-/// then means nothing; the other rules.
+/// then means nothing; the other rules. `migrates`: a `migrate` lives.
 fn verdict(
     lives: &[RoleRow],
     maintain_down: Option<String>,
     maintain: Option<&RoleStatus>,
-    rows: &[Alert],
+    (rows, migrates): (&[Alert], bool),
     now_ms: i64,
 ) -> Verdict {
     if let Some(value) = alerts::roles_down(lives).or(maintain_down) {
+        // The roles wait for a `migrate` that lives, and a start of one waits too.
+        if migrates {
+            return Verdict {
+                state: VerdictState::Fail,
+                reason: Some(alerts::ROLE_DOWN.to_owned()),
+                value: Some(format!("{value}: the roles wait for migrate")),
+                fix: vec![MIGRATE_LOG.to_owned()],
+            };
+        }
         // Nothing is archived until collect starts, so its start comes before its log. One whose process lives and
         // hangs is no role that a start mends.
         let gone = |r: &RoleRow| r.role == "collect" && !r.alive && r.life() == Life::Down;
@@ -338,7 +352,20 @@ fn verdict(
         };
     }
     let (value, fix) = match maintain {
+        // The operator stopped it, so no rule fires, but `ok` would say that relays are read.
+        Some(r) if judged_now(r, now_ms) && lives.iter().any(collect_stopped) => {
+            return Verdict {
+                state: VerdictState::Warn,
+                reason: None,
+                value: Some("collect is stopped: no relay is read".to_owned()),
+                fix: text::start("collect").to_vec(),
+            };
+        }
         Some(r) if judged_now(r, now_ms) => return rules,
+        Some(r) if field(r, WAITS) == Some(true) => (
+            "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
+            "docker compose logs postgres --tail 50".to_owned(),
+        ),
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
                 Some(at) => {
@@ -360,6 +387,10 @@ fn verdict(
         value: Some(value),
         fix: vec![fix],
     }
+}
+
+fn collect_stopped(role: &RoleRow) -> bool {
+    role.role == "collect" && role.stopped
 }
 
 /// The last delivery to an alert target that is `on`, from the rows of its requests: the newest request when it was
@@ -552,7 +583,9 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
     let role = collect.as_ref().map(|c| {
         // A collect that ended at the guard leaves `closed` in its row.
-        let own = if g.live == Live::Closed {
+        let own = if c.stopped {
+            RoleState::Stopped
+        } else if g.live == Live::Closed {
             RoleState::Paused
         } else {
             RoleState::Running
@@ -610,7 +643,9 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.
     let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);
     let (firing, warnings) = firing(&rows.alerts);
-    let verdict = verdict(&lives, maintain_down, maintain_row, &rows.alerts, now_ms);
+    let migrates = rows.sessions.contains_key("migrate");
+    let fired = (rows.alerts.as_slice(), migrates);
+    let verdict = verdict(&lives, maintain_down, maintain_row, fired, now_ms);
     let cycle = rows.backup.cycle;
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
@@ -806,7 +841,7 @@ pub(crate) struct RelayDoc {
     pub(crate) ok: bool,
     /// The canonical URL (URL rules v1).
     pub(crate) url: String,
-    pub(crate) relay: i32,
+    pub(crate) relay_id: i32,
     /// The last write of the row, Unix ms.
     pub(crate) at_ms: i64,
     /// The socket state: `probe`, `connected`, `backoff`, `refused` or `revisit`.
@@ -905,7 +940,7 @@ impl RelayDoc {
             format: RelayFormat::V1,
             ok: true,
             url: url.to_owned(),
-            relay: t.relay,
+            relay_id: t.relay,
             at_ms: unix_ms(r.at),
             socket: t.socket.as_str().to_owned(),
             class: t.class.map(|c| c.as_str().to_owned()),
@@ -941,6 +976,8 @@ pub(crate) enum Failed {
     NoRelay(String),
     /// A relay of the registry with no `relay_status` row: collect has not written it yet.
     NoRelayRow(String),
+    /// A relay that collect never reads: its URL, why, and the command that says more or changes it.
+    NotRead(String, &'static str, String),
 }
 
 /// The view of the database of `postgres_url` at `now_ms`.
@@ -976,9 +1013,43 @@ async fn relay(
             let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
             Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
         }
-        RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
-        RelayLookup::NoRow => Err(Failed::NoRelayRow(url.as_str().to_owned())),
+        RelayLookup::NoRelay => {
+            let waits = c.waits_for_validation(url).await.map_err(Failed::Store)?;
+            Err(if waits {
+                let why = "the census has not found a relay there yet, and collect asks it after that check";
+                not_read(url, why, "relay check")
+            } else {
+                Failed::NoRelay(url.as_str().to_owned())
+            })
+        }
+        RelayLookup::NoRow => {
+            let row = c.url_host(url, instant(now_ms)).await;
+            let row = row.map_err(Failed::Store)?.map(|(row, _)| row);
+            Err(match row.filter(|r| r.of(url).is_some()).map(|r| r.state) {
+                Some(RelayState::Blocked) => {
+                    not_read(url, "it is blocked by hand", "relay unblock")
+                }
+                Some(RelayState::Alias) => not_read(
+                    url,
+                    "it is another name of a relay that collect reads",
+                    "relay show",
+                ),
+                Some(RelayState::Dormant) => not_read(
+                    url,
+                    "it is dormant: the census checks it, and collect asks it when it answers again",
+                    "relay show",
+                ),
+                Some(RelayState::Active) | None => Failed::NoRelayRow(url.as_str().to_owned()),
+            })
+        }
     }
+}
+
+/// `why` collect does not read the relay of `url`, and `bigbrotr <command> <url>` as the way forward.
+fn not_read(url: &RelayUrl, why: &'static str, command: &str) -> Failed {
+    let url = url.as_str();
+    let fix = format!("bigbrotr {command} {}", bigbrotr_core::shell_word(url));
+    Failed::NotRead(url.to_owned(), why, fix)
 }
 
 /// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
@@ -1179,22 +1250,28 @@ pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let mut printed = false;
-    loop {
-        match runtime.block_on(source.read(&pg)) {
-            Ok(reading) => match reading.print(out, args.watch) {
-                Ok(0) if args.watch => printed = true,
-                Ok(code) | Err(code) => return code,
-            },
-            Err(failed) => {
-                let code = failed.print(out);
-                if !printed {
-                    return code;
+    let screens = async {
+        let mut printed = false;
+        loop {
+            match source.read(&pg).await {
+                Ok(reading) => match reading.print(out, args.watch) {
+                    Ok(0) if args.watch => printed = true,
+                    Ok(code) | Err(code) => return code,
+                },
+                Err(failed) => {
+                    let code = failed.print(out);
+                    if !printed {
+                        return code;
+                    }
                 }
             }
+            tokio::time::sleep(WATCH).await;
         }
-        std::thread::sleep(WATCH);
-    }
+    };
+    let ended = runtime.block_on(interrupt::until(interrupt::ctrl_c(), screens));
+    // A name that the system resolver still looks up does not hold the end.
+    runtime.shutdown_background();
+    ended.unwrap_or(130)
 }
 
 impl Failed {
@@ -1231,6 +1308,13 @@ impl Failed {
                     crate::render::inert(url)
                 ),
                 vec!["bigbrotr relay list".into()],
+            )
+            .print(out),
+            Failed::NotRead(url, why, fix) => Failure::unavailable(
+                ProblemType::NoStatus,
+                "collect does not read this relay".into(),
+                format!("{}: {why}", crate::render::inert(url)),
+                vec![fix.clone()],
             )
             .print(out),
             Failed::NoRelayRow(url) => Failure::unavailable(

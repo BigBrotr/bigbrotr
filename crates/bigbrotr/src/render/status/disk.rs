@@ -35,7 +35,7 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     }
     s.row("disk", &free);
     match &doc.collect {
-        None => no_state(&mut s, "collect"),
+        None => no_state(&mut s, "collect", true),
         Some(c) if !runs(c.state) => {
             let tick = vec![last_tick(c.heartbeat_age_s)];
             s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);

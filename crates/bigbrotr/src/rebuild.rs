@@ -83,6 +83,9 @@ pub(crate) struct Dropped {
     /// The tables that this one is made from and whose numbers it counts: with no month in its rows, what they hold now;
     /// else those that still count every one of `months`, so that nothing goes for good.
     pub(crate) made_from: Vec<String>,
+    /// What a row of a month that stays needs of the removed ones, for a table that has such rows: they can go or change
+    /// too. Else `null`.
+    pub(crate) depends_on: Option<String>,
 }
 
 /// One month of a rebuild.
@@ -337,6 +340,13 @@ impl Run<'_> {
                     sentence(&text, style)
                 });
             }
+            let needs = self
+                .runtime
+                .block_on(statistics::depends_on(job, name))
+                .map_err(|e| self.failed(&e))?;
+            if let Some(needs) = needs {
+                self.out.step(|style| sentence(&others(needs), style));
+            }
         }
         let progress = Mutex::new(Progress::default());
         let tell = |said: Said| self.said(said, &progress);
@@ -560,6 +570,13 @@ fn stopped(table: Table, progress: &Progress, drops: bool) -> String {
     format!("rebuild {name} stopped {at}: {left}")
 }
 
+/// What a rebuild can do to the rows of the months that stay, which need `what` (`Dropped::depends_on`).
+fn others(what: &str) -> String {
+    format!(
+        "rows of other months can go or change too: a row needs {what}, which can be in a removed month"
+    )
+}
+
 fn dropped(leaving: &Leaving) -> Dropped {
     let names = |tables: &[&str]| tables.iter().map(|&name| name.to_owned()).collect();
     Dropped {
@@ -568,6 +585,7 @@ fn dropped(leaving: &Leaving) -> Dropped {
         tables: names(&leaving.tables),
         not_counted: labels(leaving.uncounted.clone()),
         made_from: names(&leaving.made_from),
+        depends_on: leaving.depends_on.map(str::to_owned),
     }
 }
 
@@ -712,7 +730,9 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
         } else {
             format!("no removed month in {table}: nothing to drop")
         };
-        return sentence(&text, style);
+        let more = drop.depends_on.as_deref().map(others);
+        let more = more.map_or_else(String::new, |text| sentence(&text, style));
+        return sentence(&text, style) + &more;
     }
     let with = match drop.tables.as_slice() {
         [] => None,
@@ -730,11 +750,12 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
         let from = list(&drop.made_from);
         format!("these months are still in {from}: a later run of {table} counts them again")
     };
+    let others = drop.depends_on.as_deref().map(others);
     let mut s = String::new();
     if !style.tty {
         let (months, rows) = (drop.months.join(","), drop.rows);
         let _ = writeln!(s, "plan\tdrop\t{table}\t{months}\t{rows}");
-        for text in with.iter().chain([&last]) {
+        for text in with.iter().chain([&last]).chain(&others) {
             let _ = writeln!(s, "{text}");
         }
         return s;
@@ -747,7 +768,12 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
         if drop.rows == 1 { "" } else { "s" },
         runs(&drop.months)
     );
-    let texts = [Some(what.as_str()), with.as_deref(), Some(last.as_str())];
+    let texts = [
+        Some(what.as_str()),
+        with.as_deref(),
+        Some(last.as_str()),
+        others.as_deref(),
+    ];
     let lines = texts.into_iter().flatten().flat_map(|text| words(text, 71));
     for (i, line) in lines.enumerate() {
         let _ = writeln!(s, "{:<9}{line}", if i == 0 { "plan" } else { "" });

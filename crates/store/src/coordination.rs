@@ -24,6 +24,7 @@ use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::census_reads::{Word, get};
 use crate::pg::rows::batch::{self, Batch};
+use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch;
@@ -283,9 +284,37 @@ impl Coordination {
 
     /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
     /// row `running` and changes nothing.
-    pub async fn start_role(&self, role: Role, at: SystemTime) -> Result<(), Error> {
+    pub async fn start_role(&self, role: Role, at: SystemTime, past: &[&str]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = role_status::start(&c, role, at).await;
+            let written = role_status::start(&c, role, at, past).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// Whether `url` is no relay of the registry yet and waits for the validation of the census.
+    pub async fn waits_for_validation(&self, url: &RelayUrl) -> Result<bool, Error> {
+        self.run(Again::Always, |c| async move {
+            let waits = candidate::waits(&c, url.as_str()).await;
+            (c, waits)
+        })
+        .await
+    }
+
+    /// The clean stop of collect, in its part of the `governor` row (`governor::stop_collect`).
+    pub async fn stop_collect(&self) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = governor::stop_collect(&c).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// The start of collect at `at_ms`, in a part that says `stopped` (`governor::start_collect`). The same call again
+    /// finds no such part and changes nothing.
+    pub async fn start_collect(&self, at_ms: i64) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = governor::start_collect(&c, at_ms).await;
             (c, written)
         })
         .await

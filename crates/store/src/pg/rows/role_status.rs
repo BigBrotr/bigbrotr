@@ -12,7 +12,7 @@ use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;
-use crate::migrations::SCHEMA;
+use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
 use crate::pg::lock::holders_sql;
 use crate::{Error, pg_error};
@@ -81,13 +81,19 @@ pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error>
     Ok(())
 }
 
-/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run,
-/// so the row of a start that fails grows old and `RoleDown` judges it. Any other row stays as it is: of starts that
-/// fail one after the other, only the first writes, and the row keeps its age.
-pub async fn start(c: &impl GenericClient, role: Role, at: SystemTime) -> Result<(), Error> {
+/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run but
+/// `past`, which say what that run did, so the row of a start that fails grows old and `RoleDown` judges it. Any other
+/// row stays as it is: of starts that fail one after the other, only the first writes, and the row keeps its age.
+pub async fn start(
+    c: &impl GenericClient,
+    role: Role,
+    at: SystemTime,
+    past: &[&str],
+) -> Result<(), Error> {
     c.execute(
-        "UPDATE role_status SET at = $2, state = 'running', since = $2 WHERE role = $1 AND state = 'stopped'",
-        &[&role.as_str(), &at],
+        "UPDATE role_status SET at = $2, state = 'running', since = $2, fields = fields - $3::text[] \
+         WHERE role = $1 AND state = 'stopped'",
+        &[&role.as_str(), &at, &past],
     )
     .await
     .map_err(pg_error("write the start of a role into its status row"))?;
@@ -131,17 +137,21 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
 
 /// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
 /// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
-/// reader may not see it.
+/// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end.
 pub type Sessions = BTreeMap<String, Option<SystemTime>>;
 
 pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
     let at = "read the sessions of the roles";
     let holders = holders_sql(&SCHEMA.to_string());
+    let migrate = holders_sql(&LOCK.to_string());
     c.query(
         &format!(
             "SELECT substr(a.application_name, 10), max(a.backend_start) FROM pg_stat_activity a \
              WHERE a.application_name LIKE 'bigbrotr %' AND EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
-             GROUP BY 1"
+             GROUP BY 1 \
+             UNION ALL \
+             SELECT 'migrate', max(a.backend_start) FROM pg_stat_activity a \
+             WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0"
         ),
         &[],
     )

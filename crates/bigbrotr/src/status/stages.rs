@@ -20,6 +20,12 @@ pub(crate) struct Collect {
     pub(crate) at_ms: i64,
     /// The start of this collect, Unix ms.
     pub(crate) since_ms: i64,
+    /// Its operator stopped it: written after the last tick (`governor::stop_collect`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stopped: bool,
+    /// The start after such a stop, Unix ms, until the first tick of that run (`governor::start_collect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) started_ms: Option<i64>,
     #[serde(default)]
     pub(crate) maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
@@ -85,6 +91,10 @@ pub(crate) struct History {
     /// The oldest and the newest month `YYYY-MM` with an open window; null when no window is open.
     pub(crate) open_from: Option<String>,
     pub(crate) open_to: Option<String>,
+    /// The memory of history is full: no session of history runs until its windows are closed and the memory of collect
+    /// is below 3/4 of its limit (docs/spec/flow.md#history-memory, "The hold").
+    #[serde(default)]
+    pub(crate) memory_hold: bool,
 }
 
 /// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the

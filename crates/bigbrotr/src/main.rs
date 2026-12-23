@@ -681,6 +681,10 @@ mod tests {
                 reason: text(),
                 fix: text(),
             },
+            Error::RestoreRefused {
+                reason: text(),
+                fix: text(),
+            },
             Error::BackupFailed {
                 detail: text(),
                 fix: text(),

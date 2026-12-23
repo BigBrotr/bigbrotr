@@ -428,6 +428,7 @@ fn plural(n: usize, word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use bigbrotr_store::ops::OpsReport;
     use bigbrotr_store::ops::doctor::{
         Data, DiskFree, DoctorDoc, DoctorFormat, EngineState, Engines, Finding, Invariants,
         PruneInProgress, SchemaState, Schemas, Severity, Summary,
@@ -435,7 +436,7 @@ mod tests {
     use bigbrotr_store::ops::prune::{PruneDoc, PruneFormat};
     use bigbrotr_store::ops::scrub::{ScrubDoc, ScrubFormat};
 
-    use super::{doctor, prune, scrub};
+    use super::{doctor, ops, scrub};
     use crate::cli::Style;
 
     const TERMINAL: Style = Style {
@@ -728,6 +729,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             ok: true,
             what: "months".into(),
             before: Some("2025-01".into()),
+            since: Some("2025-01-01".into()),
             kinds: Vec::new(),
             to: None,
             import: None,
@@ -744,7 +746,10 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             rebuilds: Vec::new(),
             free_bytes: Some(412_000_000_000),
         };
-        let terminal = prune(&doc, &TERMINAL);
+        let doc = OpsReport::Prune(Box::new(doc));
+        let terminal = ops(&doc, &TERMINAL);
+        let check = "check    bigbrotr.toml: since = \"2025-01-01\" ✓\n";
+        assert!(terminal.contains(check), "{terminal}");
         let last = terminal.lines().last().unwrap();
         assert!(last.starts_with("✓ dropped 2 months"), "{terminal}");
         assert!(
@@ -753,7 +758,7 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
             ),
             "{terminal}"
         );
-        let pipe = prune(&doc, &PIPE);
+        let pipe = ops(&doc, &PIPE);
         assert!(
             pipe.lines().last().unwrap().starts_with("ok dropped"),
             "{pipe}"

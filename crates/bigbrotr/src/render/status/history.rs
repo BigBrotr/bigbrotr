@@ -135,6 +135,15 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             doc.cold_bytes.map(bytes),
             format!("history waits at {}", bytes(doc.cold_quota_bytes)),
         ),
+        (
+            Input::Memory,
+            "memory",
+            doc.memory_bytes.map(bytes),
+            doc.memory_limit_bytes.map_or_else(
+                || "history waits when its part is full".to_owned(),
+                |limit| format!("history waits at {}", bytes(limit / 8 * 7)),
+            ),
+        ),
     ];
     all.extend(doc.transfer.map(|t| {
         (
@@ -241,6 +250,19 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
             &[format!(
                 "History goes on below {}; more memory gives a larger quota.",
                 bytes(doc.cold_quota_bytes / 4 * 3)
+            )],
+            &to("bigbrotr config check"),
+        );
+    }
+    if held(Input::Memory) {
+        let below = doc.memory_limit_bytes.map_or_else(
+            || "3/4 of the limit of collect".to_owned(),
+            |limit| bytes(limit / 4 * 3),
+        );
+        say(
+            "the memory of history is full: its sessions have ended.",
+            &[format!(
+                "History goes on when its windows are closed and collect uses less than {below}; more memory gives it more."
             )],
             &to("bigbrotr config check"),
         );

@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, Refusal, RevisitReason, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -288,6 +288,7 @@ async fn relays_and_backup_parts() {
             attempts: if backoff { 4 } else { 0 },
             next_attempt: backoff.then(|| now + Duration::from_secs(3_600)),
             last_error: backoff.then(|| "time\u{1b}[31mout\u{202e}".to_owned()),
+            revisit_reason: (url == "wss://small.example.net").then_some(RevisitReason::AddressCap),
             ..Tick::new(id)
         }
     };
@@ -363,11 +364,8 @@ async fn relays_and_backup_parts() {
     let revisit: Vec<&Value> = doc["revisit"].as_array().unwrap().iter().collect();
     let urls: Vec<&Value> = revisit.iter().map(|r| &r["url"]).collect();
     assert_eq!(urls, ["wss://small.example.net", "wss://over.example.net"]);
-    assert!(
-        revisit
-            .iter()
-            .all(|r| r["reason"] == "live_budget_or_address_cap")
-    );
+    let reasons: Vec<&Value> = revisit.iter().map(|r| &r["reason"]).collect();
+    assert_eq!(reasons, [&json!("address_cap"), &Value::Null]);
     assert_eq!(doc["paused"].as_array().unwrap().len(), 1);
     assert_eq!(
         doc["paused"][0]["relays"],
@@ -384,7 +382,7 @@ async fn relays_and_backup_parts() {
     assert_eq!(doc["backoff"][0]["attempts"], 4);
     let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
     for line in [
-        "revisit\twss://small.example.net\tbeyond the live budget or the per-address cap\n",
+        "revisit\twss://small.example.net\tbeyond the per-address cap\n",
         "paused\tpaused.example.net\tpaused (rate limit)\t429\tends in ",
         "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
@@ -671,6 +669,50 @@ async fn problems_when_rows_cannot_answer() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
+    // Collect never writes the row of a relay that it does not read, so no start of collect mends that.
+    for (path, change, says, fix) in [
+        (
+            "b",
+            "state = 'blocked'",
+            "it is blocked by hand",
+            "relay unblock",
+        ),
+        (
+            "c",
+            "state = 'alias', alias_of = (SELECT min(id) FROM relay)",
+            "it is another name of a relay",
+            "relay show",
+        ),
+        ("d", "state = 'dormant'", "it is dormant", "relay show"),
+        (
+            "e",
+            "",
+            "the census has not found a relay there yet",
+            "relay check",
+        ),
+    ] {
+        let url = format!("wss://added.example.org/{path}");
+        if change.is_empty() {
+            let waits = "INSERT INTO candidate \
+                           (url, network, discovered_at, discovered_source, last_mentioned_at, status) \
+                         VALUES ($1, 'clearnet', now(), 'event', now(), 'waiting')";
+            db.postgres().execute(waits, &[&url]).await.unwrap();
+        } else {
+            let relay = canonical(&url).unwrap();
+            let id = db.store().relay_id(&relay, "operator").await.unwrap().0;
+            let sql = format!("UPDATE relay SET {change} WHERE id = {id}");
+            db.postgres().batch_execute(&sql).await.unwrap();
+        }
+        let (code, kind, doc) = problem(&["status", "relay", &url], &env);
+        assert_eq!(
+            (code, kind.as_str()),
+            (Some(1), "/docs/problems#no-status"),
+            "{doc}"
+        );
+        assert_eq!(doc["title"], "collect does not read this relay");
+        assert_eq!(doc["fix"], json!([format!("bigbrotr {fix} {url}")]));
+        assert!(doc["detail"].as_str().unwrap().contains(says), "{doc}");
+    }
     let (code, kind, _) = problem(&["status", "relay", "https://x\u{202e}.org"], &env);
     assert_eq!((code, kind.as_str()), (Some(2), "/docs/problems#relay-url"));
 
@@ -766,8 +808,8 @@ async fn slow_is_not_down() {
 }
 
 // Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
-// starts it stands under the verdict and under its line; the mark of a clean stop changes nothing, because it stays
-// while each start after that stop fails (a wrong file, another schema). Source of truth: docs/spec/flow.md#status ("older
+// starts it stands under the verdict and under its line; the mark of the start repair (`collect_stop`) changes nothing,
+// because it stays while each start after a clean stop fails (a wrong file, another schema). Source of truth: docs/spec/flow.md#status ("older
 // than 3 ticks (30 s) is stale") and docs/spec/code.md#errors ("the alert fires", for a fatal error at start).
 #[tokio::test]
 async fn a_collect_that_does_not_come_back() {
@@ -827,6 +869,133 @@ async fn watch_goes_on() {
     while format() != disk {}
     watch.kill().unwrap();
     watch.wait().unwrap();
+}
+
+/// `status disk --watch` with `more` on `db`, with collect at its tick.
+fn watched(more: &[&str], db: &TempDb) -> Command {
+    let args = [&["status", "disk", "--watch"], more].concat();
+    command(
+        &example(),
+        &args,
+        &[("BIGBROTR_POSTGRES_URL", &db.postgres_url())],
+    )
+}
+
+/// Locks the table that every reading of `watched` reads, and waits until a reading waits for it.
+async fn hold_a_reading(db: &TempDb) {
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE governor IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
+                 WHERE c.relname = 'governor' AND NOT l.granted \
+                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+    let first = Instant::now();
+    while !db
+        .postgres()
+        .query_one(waits, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(first.elapsed() < DEADLINE, "no reading waits for the lock");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Every environment variable that `command` sets.
+fn set_as(script: &mut Command, command: &Command) {
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => script.env(name, value),
+            None => script.env_remove(name),
+        };
+    }
+}
+
+// status::watch_ends_on_ctrl_c. Property: Ctrl-C ends `status --watch` with exit 130, in the wait between two readings
+// and in the middle of a reading that PostgreSQL holds, with stdout a pipe (SIGINT) and on a pseudo-terminal (the key).
+// Source of truth: docs/spec/cli.md#status ("until Ctrl-C (exit 130)") and #exit-codes; the lock that this test holds.
+#[tokio::test]
+async fn watch_ends_on_ctrl_c() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    for reads in [false, true] {
+        let mut watch = watched(&["--json"], &db)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+        let doc: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        assert_eq!(doc["format"], "bigbrotr.status.disk/1", "{doc}");
+        if reads {
+            hold_a_reading(&db).await;
+        }
+        let pid = watch.id().to_string();
+        let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        assert!(sent.success());
+        assert_eq!(
+            watch.wait().unwrap().code(),
+            Some(130),
+            "in a reading: {reads}"
+        );
+        db.postgres().batch_execute("ROLLBACK").await.unwrap();
+
+        let of = watched(&[], &db);
+        let args: Vec<&str> = of.get_args().map(|a| a.to_str().unwrap()).collect();
+        let mut open = common::terminal::Open::new(&args, |script| set_as(script, &of));
+        open.until("\n");
+        if reads {
+            hold_a_reading(&db).await;
+        }
+        let (code, shown) = open.typed("\x03");
+        assert_eq!(code, Some(130), "in a reading: {reads}: {shown}");
+        db.postgres().batch_execute("ROLLBACK").await.unwrap();
+    }
+}
+
+// status::watch_second_frame. Property: on a terminal each reading takes the place of the one before: the bytes between
+// two frames go to the first cell and erase the whole display, so the second frame is the screen, and it is what one
+// `status disk` prints then, also when it has fewer lines than the first. Source of truth: ECMA-48 (CUP `ESC [ H`, ED
+// `ESC [ 2 J`), and the output of the command with no `--watch`.
+#[tokio::test]
+async fn watch_second_frame() {
+    const CLEAR: &str = "\u{1b}[H\u{1b}[2J";
+    let db = TempDb::postgres_only().await;
+    // An hour ahead, so no frame says how old the row is.
+    let at = SystemTime::now() + Duration::from_secs(3_600);
+    rows(&db, at, ms(at)).await;
+    let calm = row::read(db.postgres()).await.unwrap().unwrap();
+    let full = Governor {
+        guard: Guard::Collection,
+        disk_free: 1,
+        ..calm.clone()
+    };
+    row::upsert(db.postgres(), &full).await.unwrap();
+    let of = watched(&[], &db);
+    let args: Vec<&str> = of.get_args().map(|a| a.to_str().unwrap()).collect();
+    let mut open = common::terminal::Open::new(&args, |script| set_as(script, &of));
+    assert_eq!(open.until(CLEAR), CLEAR);
+    let first = open.until(CLEAR);
+    row::upsert(db.postgres(), &calm).await.unwrap();
+    let second = loop {
+        let frame = open.until(CLEAR);
+        if frame != first {
+            break frame;
+        }
+    };
+    assert_eq!(open.typed("\x03").0, Some(130));
+    assert!(
+        second.lines().count() < first.lines().count(),
+        "{first}{second}"
+    );
+    let frame = second.strip_suffix(CLEAR).unwrap();
+    let once: Vec<&str> = args.iter().copied().filter(|a| *a != "--watch").collect();
+    let mut alone = common::terminal::Open::new(&once, |script| set_as(script, &of));
+    assert_eq!(alone.until(frame), frame);
+    assert_eq!(alone.typed("").0, Some(0));
 }
 
 /// A PostgreSQL address that refuses each connection: a command that reads before its check ends with exit 1.

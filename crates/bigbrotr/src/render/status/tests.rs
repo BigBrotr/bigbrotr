@@ -169,7 +169,7 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
 /// `status relay` of docs/spec/flow.md#status.
 pub(in crate::render) fn one_relay() -> RelayDoc {
     serde_json::from_value(json!({
-        "format": "bigbrotr.status.relay/1", "ok": true, "url": "wss://relay.example.org", "relay": 912,
+        "format": "bigbrotr.status.relay/1", "ok": true, "url": "wss://relay.example.org", "relay_id": 912,
         "at_ms": NOW - 5_000, "socket": "connected", "class": "paged", "attempts": 0, "next_attempt_ms": null,
         "last_error": null, "live_rate": 412.0, "bucket": 1840.0, "read_pause_ms": 41_000,
         "credit_bytes": 2_100_000, "served_today_bytes": 3_400_000_000_u64, "cold_bytes": 6_200_000,
@@ -189,12 +189,12 @@ pub(in crate::render) fn one_relay() -> RelayDoc {
 /// `status relays` of docs/spec/cli.md#status.
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
-    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
         "collect": "running", "heartbeat_age_s": 4,
         "revisit": [
-            { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
+            { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" }
         ],
         "paused": [
             {
@@ -504,7 +504,7 @@ fn first_screen_fits() {
     let mut far = one_relay();
     far.url = format!("wss://relay.example.org/{}", "a".repeat(176));
     far.socket = "backoff".to_owned();
-    (far.attempts, far.relay, far.wanted) = (i32::MAX, i32::MAX, Some(i32::MAX));
+    (far.attempts, far.relay_id, far.wanted) = (i32::MAX, i32::MAX, Some(i32::MAX));
     far.last_error = Some("a cause of many words ".repeat(12));
     far.invalid =
         Some(json!({ "id": LARGEST, "signature": LARGEST, "filter": LARGEST, "size": LARGEST }));
@@ -855,6 +855,7 @@ fn each_hold_has_its_fix() {
         (Input::Wanted, "bigbrotr status collect"),
         (Input::Disk, "bigbrotr status disk"),
         (Input::Cold, "bigbrotr config check"),
+        (Input::Memory, "bigbrotr config check"),
         (
             Input::Transfer,
             "bigbrotr config env && docker compose up -d",

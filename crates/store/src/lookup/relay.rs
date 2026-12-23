@@ -623,6 +623,7 @@ impl Sessions {
         let open = self.live > 0;
         Live {
             socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
+            revisit_reason: r.revisit_reason.map(|r| r.as_str().to_owned()),
             sockets: Sockets {
                 live: u8::try_from(self.live).unwrap_or(u8::MAX),
                 history: u8::try_from(self.history).unwrap_or(u8::MAX),

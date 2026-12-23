@@ -152,7 +152,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   wanted         integer,
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
-  seen_on_no_other real                  -- share of the bodies that live made new and that no other relay gave, last 24 h
+  seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
+  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap'))  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
 );
 
 CREATE TABLE endpoint (                  -- one row per (host, scheme, port, parent path): the scope of step 1 of the path test (the pair test writes no row)

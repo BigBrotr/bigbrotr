@@ -88,6 +88,16 @@ impl Step {
         matches!(self.fill, Fill::Samples(_))
     }
 
+    /// What a row of one month needs of events that can lie in another month of the record: once a prune has removed that
+    /// month, a rebuild counts the row otherwise, or not at all (docs/spec/statistics.md#relay-lag, #delay-first).
+    pub(in crate::stats) fn depends_on(&self) -> Option<&'static str> {
+        match self.table {
+            "relay_lag" => Some("the relay list of its author"),
+            "delay_first" => Some("the other events of its burst"),
+            _ => None,
+        }
+    }
+
     /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
     /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts).
     pub(in crate::stats) fn part(&self) -> Option<&'static str> {

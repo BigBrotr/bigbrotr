@@ -197,6 +197,7 @@ fn plan_of<'a>(
 ) -> Restore<'a> {
     Restore {
         id,
+        from: None,
         confirm: Some(id),
         secrets: &secrets.0,
         users,
@@ -341,7 +342,7 @@ async fn backup_of_other_schema_files_is_refused() {
     let (proofs_before, a_before) = (proofs().await, objects(&a).await);
     let refused = |e: &Error| {
         e.exit_code() == 2
-            && matches!(e, Error::BackupRefused { reason, fix }
+            && matches!(e, Error::RestoreRefused { reason, fix }
                 if reason.contains("other schema files")
                     && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
                     && fix.contains("no other build can"))
@@ -670,7 +671,7 @@ async fn refuses_non_empty() {
     t.eq(rows, 1);
     let named = "INSERT INTO job (name, args, state) VALUES ('backup', '{\"by\": \"backup run\", \"id\": \"x\"}', 'failed')";
     b.postgres().execute(named, &[]).await.unwrap();
-    let e = restore::plan(b.store(), &target, &backup.id)
+    let e = restore::plan(b.store(), &target, &backup.id, None)
         .await
         .unwrap_err();
     assert!(
@@ -679,7 +680,9 @@ async fn refuses_non_empty() {
     );
     let sql = "DELETE FROM job WHERE args ->> 'id' = 'x'";
     b.postgres().execute(sql, &[]).await.unwrap();
-    let planned = restore::plan(b.store(), &target, &backup.id).await.unwrap();
+    let planned = restore::plan(b.store(), &target, &backup.id, None)
+        .await
+        .unwrap();
     t.eq(planned.id.clone(), backup.id.clone());
     for sql in [
         "CREATE TABLE kinds_next AS kinds",
@@ -1092,7 +1095,7 @@ async fn unwritable_config_stops_before_the_engines() {
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
         assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
-        let (Error::BackupRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+        let (Error::RestoreRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
             panic!("{toml:?}: {e}")
         };
         assert!(fix.contains(says), "{toml:?}: {fix}");
@@ -1107,7 +1110,7 @@ async fn unwritable_config_stops_before_the_engines() {
     mode(0o644);
     let e = restore::run(b.store(), &target, &r).await.unwrap_err();
     t.eq(e.exit_code(), 2);
-    let Error::BackupRefused { reason, fix } = &e else {
+    let Error::RestoreRefused { reason, fix } = &e else {
         panic!("{e}")
     };
     t.ok(reason.contains(file.to_str().unwrap()), reason);
@@ -1252,7 +1255,7 @@ pub(crate) async fn command(
         Ok(doc @ (Report::Migrate(_) | Report::Sql(_))) => panic!("{args:?}: {doc:?}"),
         Err(e) => {
             let fix = match &e {
-                Error::BackupRefused { fix, .. }
+                Error::RestoreRefused { fix, .. }
                 | Error::BackupFailed { fix, .. }
                 | Error::Interrupted { fix, .. }
                 | Error::BackupNotFound { fix, .. } => fix.clone(),
@@ -1725,7 +1728,9 @@ async fn dry_run_writes_nothing() {
     // The collection of the binary is one of the shared engine, so a target with a name of its own shows a write.
     let name = format!("bb_backup_{}", b.name());
     let own = super::backup::target(&a).await.in_collection(&name);
-    restore::plan(b.store(), &own, &backup.id).await.unwrap();
+    restore::plan(b.store(), &own, &backup.id, None)
+        .await
+        .unwrap();
     assert_eq!(collections(&b, &name).await, Vec::<String>::new());
     assert_eq!(tables(&b).await, (0, 0));
 
@@ -1799,13 +1804,13 @@ async fn stopped_restore_is_named() {
     let stopped = format!("a restore of {} stopped here", backup.id);
     for e in [
         restore::run(b.store(), &target, &r).await.unwrap_err(),
-        restore::plan(b.store(), &target, &backup.id)
+        restore::plan(b.store(), &target, &backup.id, None)
             .await
             .unwrap_err(),
     ] {
         assert_eq!(e.exit_code(), 2, "{e}");
         assert!(e.to_string().starts_with(&stopped), "{e}");
-        let Error::BackupRefused { fix, .. } = e else {
+        let Error::RestoreRefused { fix, .. } = e else {
             panic!("{e}")
         };
         for step in [
@@ -1846,7 +1851,7 @@ async fn stopped_restore_is_named() {
         .execute("SELECT pg_advisory_lock(hashtext('backup')::bigint)", &[])
         .await
         .unwrap();
-    let e = restore::plan(b.store(), &target, &backup.id)
+    let e = restore::plan(b.store(), &target, &backup.id, None)
         .await
         .unwrap_err();
     assert!(e.to_string().contains("runs here now"), "{e}");

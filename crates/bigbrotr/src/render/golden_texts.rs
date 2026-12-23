@@ -997,6 +997,7 @@ fn drop_plan_of_cli_md() {
         tables: Vec::new(),
         not_counted: Vec::new(),
         made_from: Vec::new(),
+        depends_on: None,
     };
     let gone = ["2024-11", "2024-12"];
     let two = drop(&gone, 184_201);
@@ -1126,6 +1127,7 @@ fn prune_kinds_of_cli_md() {
         ok: true,
         what: "level".to_owned(),
         before: None,
+        since: None,
         kinds: vec![
             of(4, 12_804_117, 9_800_000_000, &months, 7),
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
@@ -1181,6 +1183,7 @@ fn prune_import_of_cli_md() {
         ok: true,
         what: "import".to_owned(),
         before: None,
+        since: None,
         kinds: Vec::new(),
         to: None,
         import: Some(ImportDoc {

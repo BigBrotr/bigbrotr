@@ -10,7 +10,7 @@ use crate::host::cause;
 use crate::render::form::thousands;
 
 /// The key in `fields` of the status row: the end of the last tick that both engines answered, Unix ms.
-pub(super) const ANSWERED: &str = "answered_ms";
+pub(crate) const ANSWERED: &str = "answered_ms";
 /// The oldest end of such a tick that is still ready, as an age in ms.
 const READY_MS: i64 = 30_000;
 

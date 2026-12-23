@@ -716,11 +716,16 @@ pub(crate) fn roles(rows: &Rows, collect: Option<&Collect>, now_ms: i64) -> Vec<
     let mut roles: Vec<RoleRow> = collect
         .map(|c| RoleRow {
             role: COLLECT,
-            age_ms: last_sign(&rows.sessions, COLLECT, c.at_ms, now_ms),
+            age_ms: last_sign(
+                &rows.sessions,
+                COLLECT,
+                c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)),
+                now_ms,
+            ),
             alive: rows.sessions.contains_key(COLLECT),
             no_row: false,
             held_by: held.then_some(CHAIN),
-            stopped: false,
+            stopped: c.stopped,
             since_ms: c.since_ms,
             restarts: 0,
             restarts_known: now_ms - c.since_ms > RESTARTS_MS,
