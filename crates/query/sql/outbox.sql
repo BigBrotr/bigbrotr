@@ -1,8 +1,8 @@
 -- The outbox check of the author {P} at the end of the insert day {T} (docs/spec/api.md#res-author): one row for each
 -- relay of the current relay_list, with the events of the last 90 days that pass each test and the ones before it. An
 -- event that is expected and not seen is one that bb.presence calls absent: the prunes and the sessions are read by its
--- rules. The events, the lists, the sessions and the checks are those up to {T}; the prunes, the horizons and the
--- sightings are read as they are now, as each can only take away a miss.
+-- rules. The events, the lists, the sessions and the checks are those up to {T}; the prunes, the starts of collect, the
+-- horizons and the sightings are read as they are now, as each can only take away a miss.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)

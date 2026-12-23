@@ -363,10 +363,10 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
 }
 
 // Property: the outbox check counts for each declared relay only the events that the relay was expected to hold, and
-// says why it expects none; a prune of the sightings of a month takes its events out of `expected`, with the same answer
-// before and after the job cuts the month out of the covered windows; a relay that holds 90 % of the events and whose
-// events seldom come from authors who declare it is not listed. Source of truth: the counts by hand from the rows of
-// `outbox_record`, by the six tests and the order of the reasons of docs/spec/api.md#res-author.
+// says why it expects none; a prune of the sightings of a month takes its events out of `expected`, from its first row
+// on; a relay that holds 90 % of the events and whose events seldom come from authors who declare it is not listed.
+// Source of truth: the counts by hand from the rows of `outbox_record`, by the six tests and the order of the reasons of
+// docs/spec/api.md#res-author.
 #[tokio::test]
 async fn outbox_share_direct() {
     let db = outbox_record().await;

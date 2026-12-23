@@ -38,8 +38,8 @@ pub struct AuthorDoc {
     /// The relays where the author's events are found (`author_relay`), the most events first; null without provenance
     /// `all`, for a gift-wrap key and before the first closed insert day.
     pub found_on: Option<Vec<FoundOn>>,
-    /// The author's events per `created_at` month (`by_author`); null when they do not fit the budget of the request,
-    /// and while the locator is incomplete.
+    /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
+    /// the request; null too while the locator is incomplete.
     pub months: Option<Vec<MonthEvents>>,
     /// The rank in the newest converged run; null with a `rank_state`, and before v0.10.
     pub rank: Option<AuthorRank>,
@@ -51,18 +51,15 @@ pub struct AuthorDoc {
     pub counts: Option<AuthorCounts>,
     /// Null before v0.10, and when no kind 3 is stored with its tags.
     pub follows_change: Option<FollowsChange>,
-    /// The last insert day, `YYYY-MM-DD`, that is whole in each statistics table of the document; null before the first
-    /// one.
+    /// The last insert day, `YYYY-MM-DD`, that is whole in each statistics table of the document: the cut of its counts
+    /// and of the outbox check; null before the first one.
     pub complete_to: Option<String>,
     pub missing: Missing,
     pub as_of_ms: i64,
 }
 
 impl AuthorDoc {
-    /// The items of `found_on` that a page or a text lists: each but a relay that the author does not declare, that
-    /// holds 90% or more of the events of the author, and whose events come from authors who declare it in less than
-    /// half of the cases (start values). Such a relay is an aggregator, or an inbox that the clients of other people
-    /// write to, so it says nothing of the author (docs/spec/api.md#res-author).
+    /// The items of `found_on` that a page or a text lists: no aggregator (docs/spec/api.md#res-author).
     pub fn listed(&self) -> impl Iterator<Item = &FoundOn> {
         let total = self.events.map_or(0, |e| e.total);
         self.found_on.iter().flatten().filter(move |f| {
@@ -221,9 +218,9 @@ pub enum OutboxReason {
     /// Such events exist, and provenance was off on or after the insert day of each, so no relay of a copy was written
     /// then; the counts are 0.
     NotRecorded,
-    /// Recorded events exist, and a prune or `keep` removed the month of each; the counts are 0.
+    /// Recorded events exist, and a prune or `keep` removed each or its month; the counts are 0.
     Removed,
-    /// Events that are not removed exist, and none is in a covered window of the relay; the counts are 0.
+    /// Events that are not removed exist, and no session of the relay proves one of them; the counts are 0.
     NotCovered,
     /// Covered events exist, and all are below a retention horizon of the relay; the counts are 0.
     BelowRetention,
@@ -235,9 +232,9 @@ pub enum OutboxReason {
 pub struct DeclaredRelayFields {
     pub relay: String,
     pub marker: Marker,
-    /// The events of `expected` with a sighting on the relay before the cut.
+    /// The events of `expected` with a sighting on the relay, at the time of the request.
     pub seen: Option<u64>,
-    /// The author's events of the last 90 days that the relay was expected to hold.
+    /// The author's events of the 90 days before the cut that the relay was expected to hold.
     pub expected: Option<u64>,
     /// `seen / expected`; null with a `reason`.
     pub share: Option<f64>,

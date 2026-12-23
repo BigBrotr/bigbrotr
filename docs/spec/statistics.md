@@ -3007,7 +3007,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-39 | Counts per kind and relay | `relay_kind_month` (15 ms) | v0.4 |
 | q-40 | Authors per relay; relays of an author | `author_relay`, authors only (4–5 ms; 0.14 s, measured with the kind 1059 pairs) | v0.4 |
 | q-41 | Summary of a relay | `relay_day` + `relay_span` + `relay_kind_month` (2–5 ms); authors from `author_relay` | v0.4 |
-| q-42 | Outbox check: an author's events on the relays it declared | direct per author: `by_author`, `write_relay_span`, `coverage_span`, `retention`, the `sightings` key; undeclared holders from `author_relay` with `relay_declared` (not measured) | v0.4 |
+| q-42 | Outbox check: an author's events on the relays it declared | direct per author: the `events` key, `write_relay_span`, `sessions`, `retention`, the `sightings` key; undeclared holders from `author_relay` with `relay_declared` (not measured) | v0.4 |
 | q-43 | List of relays with state, NIP-11, RTT | `bb.relay`, `relay_latest` | v0.5 |
 | q-44 | Health history of R | `relay_health_day`, `checks` | v0.5 |
 | q-45 | NIP-11 history, conformance | `checks` (nip11) + `docs` | v0.5 |
