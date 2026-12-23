@@ -173,20 +173,48 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     Some((low, high))
 }
 
-/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`.
+/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`. The text of the engine can quote the
+/// bytes of an id, and of a text that is not UTF-8 the client keeps the code alone, with no full stop after it.
 fn over_memory(error: &Error) -> bool {
     matches!(
         error,
         Error::Store(bigbrotr_store::Error::ClickHouse {
             source: clickhouse::error::Error::BadResponse(text),
             ..
-        }) if text.starts_with("Code: 241.")
+        }) if text.split('.').next() == Some("Code: 241")
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::between;
+    use clickhouse::error::Error as Engine;
+
+    use super::{between, over_memory};
+    use crate::Error;
+
+    // Property: a refusal of memory is known by its code, with the text of the engine and without it, and no other code
+    // is one. Source of truth: the two forms that the client gave for one statement on ClickHouse 26.8.73.10.
+    #[test]
+    fn over_memory_by_its_code() {
+        let refused = |text: &str| {
+            over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
+                at: "a test".to_owned(),
+                source: Engine::BadResponse(text.to_owned()),
+            }))
+        };
+        assert!(refused(
+            "Code: 241. DB::Exception: Query memory limit exceeded: would use 38.15 MiB"
+        ));
+        assert!(refused("Code: 241"));
+        for other in [
+            "Code: 24",
+            "Code: 2410",
+            "Code: 60. DB::Exception: Code: 241.",
+            "",
+        ] {
+            assert!(!refused(other), "{other}");
+        }
+    }
 
     // Property: no id lies between the two parts of a second, and the lowest and the highest id are in different parts,
     // so each cut makes both smaller; one id cannot be cut. Source of truth: the ids written here.
