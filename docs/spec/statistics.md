@@ -311,6 +311,7 @@ When a table is rebuilt:
 |---|---|
 | a migration adds or changes the table | that table |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `holder_month`, `author_relay`, `relay_declared`, `relay_list_stats`, `delay_first` (its bursts and its sessions of another relay), `relay_lag`, `relay_first`, `restricted_served`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `gone_month`, `relay_census_day`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`; and `seen_day` (its `events_on_relays`) and the `seen_on_relays` rows of `author_dist` |
+| a `refetch` of kind 5 or 62 that ended ([A level raise](#level-raise), rule 5) | `deletion` |
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
@@ -369,7 +370,8 @@ The rule:
 2. The mark waits while a `refetch` of kind K runs, and until it ends. With no refetch running, it waits one day.
 3. `maintain` then runs the rebuild of the table ([#rebuild](#rebuild)) and sets the mark to `done`. The rebuild covers the whole table: `deletion` holds several kinds per part, and a rebuild is cheaper than a delete mutation (`deletion` about 20 s on the test corpus in one pass, estimate; the sliced form is not measured). From v0.5, with `[collect] marked` below `"full"`, the rebuild of `deletion` lowers the events that it marks for the first time, before it puts its table in place ([data.md#marked-level](data.md#marked-level)).
 4. A richer row of kind K written after that rebuild (an import, a later `refetch`) adds 1 to `late` of the mark, in the PostgreSQL transaction of its `batch` row. `maintain` runs the rebuild again when `late > 0` and the last rebuild of the table is at least 7 days old, then sets `late = 0`.
-5. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
+5. The end of a `refetch` of kind 5 or 62 makes the rebuild of `deletion` due at the next check, with or without a mark: `deletion` is due while its last rebuild started before that end. So the marks of the events that a request at `meta` names are known again soon, also for a kind that an import or a prune left at `meta` and no `config_log` row raised ([data.md#import-meta-kinds](data.md#import-meta-kinds)).
+6. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
 `config check` prints, for each raise, the tables that will be rebuilt and the estimated time of each ([config.md#config-check](config.md#config-check)). The estimate is the rebuild time measured on the test corpus times the ratio of stored events to the 167,425,709 events of the test corpus, marked "estimate". A table whose rebuild time is not measured has the words "time not measured" in place of the estimate.
 
