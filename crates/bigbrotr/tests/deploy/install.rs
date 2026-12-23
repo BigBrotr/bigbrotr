@@ -851,6 +851,7 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         })
         .collect();
     std::fs::write(image.join("compose.yaml"), compose.join("\n") + "\n").unwrap();
+    // No link: the build folder can be on another file system.
     std::fs::copy(env!("CARGO_BIN_EXE_bigbrotr"), image.join("bigbrotr")).unwrap();
     std::fs::write(
         image.join("Dockerfile"),

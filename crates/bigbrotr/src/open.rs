@@ -18,6 +18,7 @@ use crate::deploy::env;
 const VARIABLE: &str = "BIGBROTR_TOKENS_FILE";
 /// The name of the file in the folder of the secrets.
 pub(crate) const FILE: &str = "serve_tokens";
+
 /// `bigbrotr.open/1`: the login link of one token. It holds the secret of the token.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct OpenDoc {

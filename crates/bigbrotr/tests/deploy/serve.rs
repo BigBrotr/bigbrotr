@@ -63,7 +63,10 @@ fn serve_starts(release: &Release) {
     assert_eq!(curl(&["-H", &bearer, &at("/metrics")]).0, "404");
     let metrics = "exec 3<>/dev/tcp/127.0.0.1/9466 && printf 'GET /metrics HTTP/1.0\\r\\n\\r\\n' >&3 && cat <&3";
     let metrics = release.beside("serve", metrics);
-    assert!(metrics.contains("bigbrotr_build_info"), "{metrics}");
+    assert!(
+        metrics.contains(" 200 OK") && metrics.contains("\nbb_"),
+        "{metrics}"
+    );
 }
 
 /// Property: the four steps of docs/spec/deploy.md#public, with the internal CA of Caddy in place of a public
@@ -72,7 +75,7 @@ fn serve_starts(release: &Release) {
 /// serve does not warn of a missing proxy. Sources of truth: `docker inspect`, the answers over HTTPS.
 fn public_behind_proxy(release: &Release) {
     let lines = format!("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN={NAME}\n");
-    release.write_env(&["COMPOSE_PROFILES"], &lines);
+    release.write_env(&["COMPOSE_PROFILES", "BIGBROTR_DOMAIN"], &lines);
     set_access(release, "public");
     release.bigbrotr(&["config", "env"]);
     fs::write(release.dir.join("local/caddy/tls.caddy"), "tls internal\n").unwrap();

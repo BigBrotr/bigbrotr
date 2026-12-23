@@ -38,9 +38,23 @@ impl Folder {
         let folder = Folder { dir, db };
         folder.write("bigbrotr.toml", TOML);
         folder.env(NOTHING);
-        folder.write("secrets/ch_admin", "a password\n");
-        let admin = folder.dir.join("secrets/ch_admin");
-        fs::set_permissions(admin, Permissions::from_mode(0o600)).unwrap();
+        for name in [
+            "ch_admin",
+            "ch_collect",
+            "ch_census",
+            "ch_reader",
+            "pg_bigbrotr",
+            "serve_tokens",
+        ] {
+            let line = match name {
+                "serve_tokens" => "ops bbt_0b5ec4e7 unlimited ops\n",
+                _ => "a password\n",
+            };
+            let name = format!("secrets/{name}");
+            folder.write(&name, line);
+            let private = Permissions::from_mode(0o600);
+            fs::set_permissions(folder.dir.join(name), private).unwrap();
+        }
         folder.config_env();
         folder
     }
@@ -282,10 +296,10 @@ async fn apply_line_is_the_one_way() {
     f.config_env();
     let text = shown();
     let file = text.lines().find(|l| l.starts_with("file "));
-    assert!(file.unwrap().ends_with(" · not applied: collect"), "{text}");
+    assert!(file.unwrap().ends_with(" · not applied: collect, serve"), "{text}");
     let apply = format!(
-        "\napply       {WAY}\n            it restarts collect: live sockets close for a few seconds, and the\n            \
-         gap is fetched again as req\n"
+        "\napply       {WAY}\n            it restarts collect and serve: live sockets close for a few\n            \
+         seconds, and the gap is fetched again as req\n"
     );
     assert!(text.contains(&apply), "{text}");
 }

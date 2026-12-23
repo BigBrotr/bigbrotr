@@ -976,7 +976,7 @@ A test without a public name puts `tls internal` in `local/caddy/tls.caddy`: Cad
 
 **The container of Caddy.** It runs as `BIGBROTR_UID`, which owns `${BIGBROTR_DATA}/caddy`, with a read-only root and a small tmpfs for the copy of its configuration. As root with `cap_drop: [ALL]` it cannot open that folder, whose mode is 0700 (measured on `caddy:2.10`: it exits at its start). `NET_BIND_SERVICE` is a capability of the file of its binary: without it in the container the binary does not start (`operation not permitted`, measured). The `edge` network has the IPv6 of the `default` one ([The network](#network)): without it a visitor over IPv6 is refused where Docker runs with no userland proxy (measured), and else arrives with the gateway address, so that all of them share the quota of one address. Caddy reaches serve over IPv4 (`tcp4/`), because serve trusts the declared IPv4 subnet.
 
-Tests: `serve::public_behind_proxy` (the image of the build behind Caddy with its internal CA), `config_env::proxy_needs_domain`, `config_env::proxy_files`.
+Tests: `serve::serve_starts` (serve healthy on `127.0.0.1` alone, its metrics on 9466), `serve::public_behind_proxy` (the image of the build behind Caddy with its internal CA), `config_env::proxy_needs_domain`, `config_env::proxy_files`.
 
 serve trusts `X-Forwarded-For` only by the one rule of [security.md#public-mode](security.md#public-mode) (the declared `edge` subnet without its gateway address, plus `trusted_proxies`), so per-address quotas see the real visitor. The address only keys those quotas; access never depends on it. The operator keeps using `127.0.0.1:7070` (the port is `BIGBROTR_HTTP_PORT` of `.env`) or the public name with the token.
 

@@ -138,7 +138,8 @@ fn key_secrets_by_role(release: &Release) {
         ("collect", &["identity_key"][..], &[identity][..]),
         ("census", &["identity_key", "probe_key"], &[identity, probe]),
         ("maintain", &[], &[]),
-        ("serve", &[], &[]),
+        // The MAC key of its cookies, at the path that is the default.
+        ("serve", &["serve_cookie_key"], &[]),
         ("migrate", &[], &[]),
         ("tor", &[], &[]),
     ] {
