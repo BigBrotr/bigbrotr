@@ -1,7 +1,7 @@
-//! The room of a rewrite (docs/spec/flow.md#disk, "Freeing space under the guards"). A prune by kind, author or id, or
-//! of an import, deletes rows with a lightweight delete or writes poorer copies; it frees space only when maintain compacts the
-//! partition, and needs room for one partition until then. So it runs under the history guard, never under the
-//! collection guard, one partition at a time, smallest first, and only while free space minus the partition stays
+//! The room of a rewrite (docs/spec/flow.md#disk, "Freeing space under the guards"). A prune by kind,
+//! author, id or import deletes rows with a lightweight delete or writes poorer copies; it frees space only when maintain
+//! compacts the partition, and needs room for one partition until then. So it runs under the history guard, never under
+//! the collection guard, one partition at a time, smallest first, and only while free space minus the partition stays
 //! above the engine refusal. A drop runs under every guard and reads none of this.
 //!
 //! The refusal is the one that maintain writes into the record tables from `disk_free_min` of the file

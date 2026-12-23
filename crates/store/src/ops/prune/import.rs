@@ -45,7 +45,7 @@ pub struct ImportDoc {
 /// The error of `--import` while a process writes the run `run`: it would write more rows after the prune.
 pub(super) fn runs_now(run: NonZeroU16) -> Error {
     Error::CollectNotStopped {
-        detail: format!("import {run} runs now, in another process; nothing was changed"),
+        detail: format!("import {run} runs now, in another process"),
         fix: format!("stop import {run} with Ctrl-C, then run the prune again"),
     }
 }

@@ -249,8 +249,8 @@ async fn stopped_rebuild_is_not_absent() {
     }
 }
 
-// Property: with the rebuild of each other locator stopped behind its first month, a page by arrival, with any field, a page
-// by address and one of the kinds of an author give all their events. The count of a filter by arrival is `503
+// Property: with the rebuild of each other locator stopped behind its first month, a page by arrival, with any field, a
+// page by address and one of the kinds of an author give all their events. The count of a filter by arrival is `503
 // index-incomplete` of the locator that it walks. Source of truth: a direct query over `events`, and
 // docs/spec/api.md#counts (a count takes the path by `created_at`).
 #[tokio::test]
@@ -323,10 +323,10 @@ async fn looks(db: &TempDb) -> i64 {
 
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
-// looks twice, a request that finds every asked id once, and one that reads no locator never. A
-// view in place of the table `derived` plays the rebuild: it counts the looks, and the state or the time that a rebuild
-// writes changes from one look to the next. Source of truth: docs/spec/statistics.md#rebuild (the state is written
-// before the table is emptied, and after its last row), the count of PostgreSQL.
+// looks twice, a request that finds every asked id once, and one that reads no locator never. A view in place of the
+// table `derived` plays the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from
+// one look to the next. Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is
+// emptied, and after its last row), the count of PostgreSQL.
 #[tokio::test]
 async fn rebuild_during_a_request() {
     let db = record().await;

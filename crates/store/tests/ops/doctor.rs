@@ -858,9 +858,10 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
 // day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
 // open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
-// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest first, from the first insert day of the record, and a checked day is not given
-// again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on
-// chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
+// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest
+// first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
+// docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on chosen insert days, the mark read
+// with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
 async fn day_closure() {
     let db = TempDb::new().await;

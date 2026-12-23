@@ -691,7 +691,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         ),
         Error::PruneIndexIncomplete { fix, .. } => (
             ProblemType::IndexIncomplete,
-            "the prune cannot find the event now: the index is incomplete".into(),
+            "the prune cannot find its events now: the index is incomplete".into(),
             fix.as_str(),
         ),
         Error::CollectNotStopped { fix, .. } => (

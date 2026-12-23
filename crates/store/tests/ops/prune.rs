@@ -1994,8 +1994,9 @@ async fn waits_for_an_import() {
 // Property (fault injection): an import that does not stop makes the prune give up at its bound, exit 1, with an error
 // that names the run and what still runs of it: its job lock, or with that lock free an insert with an id of the run
 // that outlived its process. No `prune_log` row is written, no partition goes and `prune_pause` is free. Once the insert
-// has ended the prune runs with the same bound, though the job row is still `running`. Source of truth: docs/spec/collect.md#prune-pause (step 3),
-// docs/spec/data.md#writer-stopped (the import id, built here from the token read by SQL), `prune_log`, `system.parts`.
+// has ended the prune runs with the same bound, though the job row is still `running`. Source of truth:
+// docs/spec/collect.md#prune-pause (step 3), docs/spec/data.md#writer-stopped (the import id, built here from the token
+// read by SQL), `prune_log`, `system.parts`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gives_up_on_a_stuck_import() {
     use super::doctor::{import_id, insert_of_a_dead_client, kill, token};
