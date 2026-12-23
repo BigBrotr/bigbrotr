@@ -49,6 +49,8 @@ mod limit {
     const HUGE: usize = 600_000;
     /// The first bytes of a dropped message, which its first mark counts in the session it ends.
     const HEAD: u64 = 128;
+    /// The bytes of `["EOSE","live"]` (`Conn::subscribe`), which starts the first live session and counts in it.
+    const EOSE: u64 = 15;
 
     fn max() -> usize {
         limits().message_max
@@ -176,8 +178,8 @@ mod limit {
 
     /// A message one byte under the limit and one at it are read whole: their events, above `max_event_size`, are
     /// `too_large` rejects of the live session. One byte over is dropped: the session ends with the gap, and the next
-    /// one gets the event after it, on the same socket. The first session counts the three messages, the two whole
-    /// and the first 128 B of the dropped one; the next one the rest of its bytes and the event.
+    /// one gets the event after it, on the same socket. The first session counts the `EOSE`, the two whole messages and
+    /// the first 128 B of the dropped one; the next one the rest of its bytes and the event.
     #[tokio::test(start_paused = true)]
     async fn edges_of_the_limit() {
         let lines = Lines::start();
@@ -202,7 +204,7 @@ mod limit {
         assert_eq!(end.found, 0);
         assert_eq!(
             (end.messages, end.bytes),
-            (3, len(max() - 1 + max()) + HEAD)
+            (1 + 3, EOSE + len(max() - 1 + max()) + HEAD)
         );
         assert_eq!(
             copy_of(&run.next().await),
@@ -246,7 +248,7 @@ mod limit {
         conn.send(&frame(true, 0, c)).await;
 
         let (end, next) = resumed(&mut run, &open, "eose").await;
-        assert_eq!((end.messages, end.bytes), (1, len(2 * third)));
+        assert_eq!((end.messages, end.bytes), (1 + 1, EOSE + len(2 * third)));
         assert_eq!(
             copy_of(&run.next().await),
             (events[1].id, Method::Live, next.session.0)
@@ -579,7 +581,10 @@ mod limit {
             gap_ends.windows(3).all(|w| w[2] - w[0] >= HOUR_MS),
             "{gap_ends:?}"
         );
-        assert_eq!((messages, counted), (len(2 * events.len()), len(bytes)));
+        assert_eq!(
+            (messages, counted),
+            (1 + len(2 * events.len()), EOSE + len(bytes))
+        );
         warned.pop();
         assert_eq!(lines.take(), warned);
     }
@@ -752,7 +757,7 @@ mod limit {
             let (stalled, end) = if sent >= 128 {
                 want.push(interrupted(open.session.0, "message_limit"));
                 let (end, next) = resumed(&mut run, &open, "eose").await;
-                assert_eq!((end.messages, end.bytes), (1, HEAD));
+                assert_eq!((end.messages, end.bytes), (1 + 1, EOSE + HEAD));
                 let end =
                     ended_by_keepalive(&mut run, &next, r#"{"limit":0,"start":"resume"}"#).await;
                 assert_eq!((end.messages, end.bytes), (0, len(sent) - HEAD));
@@ -760,7 +765,7 @@ mod limit {
             } else {
                 let end =
                     ended_by_keepalive(&mut run, &open, r#"{"limit":0,"start":"eose"}"#).await;
-                assert_eq!((end.messages, end.bytes), (0, len(sent)));
+                assert_eq!((end.messages, end.bytes), (1, EOSE + len(sent)));
                 (open, end)
             };
             assert_eq!(end.session, stalled.session);
@@ -787,10 +792,13 @@ mod limit {
             conn.send(&header(true, 1, len(HUGE))).await;
             conn.send(&huge[..sent]).await;
             drop(conn);
-            let (cut, bytes) = if sent >= 128 {
-                (resumed(&mut run, &open, "eose").await.1, len(sent) - HEAD)
+            let (cut, read) = if sent >= 128 {
+                (
+                    resumed(&mut run, &open, "eose").await.1,
+                    (0, len(sent) - HEAD),
+                )
             } else {
-                (open, len(sent))
+                (open, (1, EOSE + len(sent)))
             };
             let (before, end) = run.until_end().await;
             assert!(before.is_empty(), "{before:?}");
@@ -799,7 +807,7 @@ mod limit {
                 (cut.session, Status::Interrupted)
             );
             assert!(!end.filter.contains("gap"), "{sent} B sent: {}", end.filter);
-            assert_eq!((end.messages, end.bytes), (0, bytes));
+            assert_eq!((end.messages, end.bytes), read);
             let mut again = raw.accept().await;
             again.subscribe().await;
             assert_eq!(run.metrics.connections_opened.get(), 2);
@@ -859,8 +867,8 @@ mod limit {
         notice.extend_from_slice(br#""]"#);
         conn.send(&frame(true, 1, &notice)).await;
         let end = ended_with_gap(&mut run, &open, "eose").await;
-        assert_eq!(end.messages, 1);
-        assert!((HEAD..=len(notice.len())).contains(&end.bytes));
+        assert_eq!(end.messages, 1 + 1);
+        assert!((HEAD..=len(notice.len())).contains(&(end.bytes - EOSE)));
         let mut again = raw.accept().await;
         again.subscribe().await;
         assert_eq!(run.metrics.connections_opened.get(), 2);
@@ -1008,8 +1016,8 @@ mod limit {
             (end.session, end.status, end.ended_ms),
             (open.session, Status::Interrupted, stalled_ms)
         );
-        // The two messages before the wait; the waiting one is not read.
-        assert_eq!(end.messages, 2);
+        // The `EOSE` and the two messages before the wait; the waiting one is not read.
+        assert_eq!(end.messages, 3);
         let freed_ms = run.clock.unix_ms();
         assert!(freed_ms - stalled_ms > 10_000);
         drop(held);
@@ -1067,7 +1075,8 @@ mod limit {
         let _again = raw.accept().await;
         drop(run);
 
-        // A stop while the message waits: the session ends at the instant the reads stopped, not at the stop.
+        // A stop while the message waits: the session ends at the instant the reads stopped, not at the stop, and
+        // counts the `EOSE` only.
         let (_raw, run, mut conn, pool, open) = small_pool().await;
         let held = pool.try_take(PoolKind::Message, 1).unwrap();
         conn.send(&frame(
@@ -1081,7 +1090,7 @@ mod limit {
         let last = stopped(run).await;
         assert_eq!(
             (last.session, last.ended_ms, last.messages),
-            (open.session, stalled_ms, 0)
+            (open.session, stalled_ms, 1)
         );
         drop(held);
         assert_eq!(pool.in_use(PoolKind::Message), 0);
