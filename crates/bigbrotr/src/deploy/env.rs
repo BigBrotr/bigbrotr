@@ -13,9 +13,10 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_store::migrations::secret::read_secret;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
+use rustix::fs::{AtFlags, CWD, StatxFlags};
 use sha2::{Digest, Sha256};
 
-use super::dotenv::DotEnv;
+use super::dotenv::{Broken, DotEnv};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
@@ -30,6 +31,15 @@ const OVERRIDE: &str = "compose.override.yaml";
 const FILES: &str = "COMPOSE_FILE";
 const LIMIT: &str = "BIGBROTR_MEM_";
 const GENERATED: &str = "BIGBROTR_GENERATED";
+
+/// The place of the install folder in the `cli` service.
+const WORK: &str = "/work";
+/// `config env` in a container of its own. It needs no Compose, which reads no file without the limits of the block.
+const WITHOUT_COMPOSE: &str = concat!(
+    "docker run --rm --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work ghcr.io/bigbrotr/bigbrotr:",
+    env!("CARGO_PKG_VERSION"),
+    " -c bigbrotr.toml config env"
+);
 
 /// The memory below which ClickHouse gets the overlay of docs/spec/deploy.md#sizing.
 const SMALL: u64 = 16 * GB;
@@ -221,15 +231,42 @@ fn nearest(path: &Path) -> Option<&Path> {
         .find(|p| p.exists())
 }
 
-/// Whether `path` is a path of the host here. In a container only a mount is: a folder of the container itself, or of
-/// its `/tmp`, goes with it, so what `path` holds there says nothing about the host.
+/// Whether `path` is the folder of the host with that name here. In a container that is a path inside the install folder,
+/// or one with a mount of its own: the container's own folders go with it, and what is below the mounts of the install
+/// folder and of the backup target has another name on the host.
 fn seen(path: &Path) -> bool {
-    if path.is_relative() || !Path::new("/.dockerenv").exists() {
+    if !Path::new("/.dockerenv").exists() {
         return true;
     }
-    let device = |path: &Path| fs::metadata(path).ok().map(|m| m.dev());
-    let of = nearest(path).and_then(device);
-    of != device(Path::new("/")) && of != device(Path::new("/tmp"))
+    let Some(path) = followed(path) else {
+        return false;
+    };
+    if path.is_relative() {
+        return !path.components().any(|c| c == Component::ParentDir);
+    }
+    let mount = |path: &Path| {
+        let stat = rustix::fs::statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID);
+        stat.ok().map(|s| s.stx_mnt_id)
+    };
+    let of = nearest(&path).and_then(mount);
+    ["/", "/tmp", ".", FILE_MOUNT]
+        .iter()
+        .all(|other| of != mount(Path::new(other)))
+}
+
+/// `path` with its links replaced by what they name: a link of the host can name a folder that this container has not.
+/// `None`: more links than Linux follows.
+fn followed(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        let link = |at: &Path| Some((at.to_owned(), fs::read_link(at).ok()?));
+        let Some((at, target)) = path.ancestors().find_map(link) else {
+            return Some(path);
+        };
+        let below = path.strip_prefix(&at).ok()?;
+        path = at.parent()?.join(target).join(below);
+    }
+    None
 }
 
 /// One read of each input of the working folder.
@@ -241,11 +278,25 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
             Err(io::Error::other("it is no regular file"))
         }
     }) {
-        Ok(text) => DotEnv::parse(text).map_err(|why| {
-            Refusal::new(
-                format!(".env cannot be read: {why}"),
-                "correct that line of .env, then run bigbrotr config env",
-            )
+        Ok(text) => DotEnv::parse(text).map_err(|broken| {
+            let (why, fix) = match broken {
+                Broken::Line(why) => (
+                    why,
+                    vec!["correct that line of .env, then run bigbrotr config env".into()],
+                ),
+                Broken::Marks(why) => (
+                    why,
+                    vec![
+                        "delete what is left of the block from .env, with its marks, and keep your own lines"
+                            .into(),
+                        WITHOUT_COMPOSE.into(),
+                    ],
+                ),
+            };
+            Refusal {
+                what: format!(".env cannot be read: {why}"),
+                fix,
+            }
         })?,
         Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(ENV).is_ok() => {
             return Err(Refusal::new(
@@ -253,7 +304,9 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
                 "put the file itself at .env",
             ));
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(no_line("BIGBROTR_DATA")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(no_line(&DotEnv::default(), "BIGBROTR_DATA"));
+        }
         Err(e) => {
             return Err(Refusal::new(
                 format!(".env cannot be read: {e}"),
@@ -292,12 +345,29 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-/// The refusal of a `.env` with no usable line for `key`: the three lines that every installation has.
-fn no_line(key: &str) -> Refusal {
-    let lines = "printf 'BIGBROTR_DATA=./data\\nBIGBROTR_UID=%s\\nBIGBROTR_GID=%s\\n' \"$(id -u)\" \"$(id -g)\" >> .env";
+/// The refusal of a `.env` with no line for `key`, one of the three that every installation has. Its command adds each of
+/// the three that is not there and no other: a second line of a key takes the place of the first.
+fn no_line(env: &DotEnv, key: &str) -> Refusal {
+    let (mut lines, mut values) = (String::new(), String::new());
+    if env.is_open() {
+        lines.push_str("\\n");
+    }
+    for (key, value, command) in [
+        ("BIGBROTR_DATA", "./data", ""),
+        ("BIGBROTR_UID", "%s", " \"$(id -u)\""),
+        ("BIGBROTR_GID", "%s", " \"$(id -g)\""),
+    ] {
+        if env.get(key) == Ok("") {
+            let _ = write!(lines, "{key}={value}\\n");
+            values.push_str(command);
+        }
+    }
     Refusal {
         what: format!(".env sets no {key}"),
-        fix: vec![lines.into(), "bigbrotr config env".into()],
+        fix: vec![
+            format!("printf '{lines}'{values} >> .env"),
+            "bigbrotr config env".into(),
+        ],
     }
 }
 
@@ -316,7 +386,7 @@ impl Machine {
             })
         };
         let id = |key: &str| match value(key)? {
-            "" => Err(no_line(key)),
+            "" => Err(no_line(env, key)),
             text => text.parse::<u32>().map_err(|_| {
                 Refusal::new(
                     format!("{key} of .env is not a number"),
@@ -325,7 +395,7 @@ impl Machine {
             }),
         };
         let data = match value("BIGBROTR_DATA")? {
-            "" => return Err(no_line("BIGBROTR_DATA")),
+            "" => return Err(no_line(env, "BIGBROTR_DATA")),
             text => text.trim_end_matches('/'),
         };
         // The release compose.yaml writes `<BIGBROTR_DATA>/clickhouse:/var/lib/clickhouse`: a path with a `:` breaks
@@ -543,22 +613,25 @@ struct Service {
 
 /// `deploy/compose.yaml`: what depends on the installation and is no memory limit (docs/spec/deploy.md#compose-yaml).
 fn compose_yaml(input: &Input, machine: &Machine, env_hash: &str) -> String {
-    let mount = |source: &str, target: &str, create: bool| {
+    // Docker makes a source that is missing, as root: with the backup disk away the archive starts and collects, the
+    // backup alone fails on the folder of root, and BackupLate says so.
+    let mount = |source: &str, target: &str| {
         format!(
-            "{{type: bind, source: {}, target: {}, bind: {{create_host_path: {create}}}}}",
+            "{{type: bind, source: {}, target: {}, bind: {{create_host_path: true}}}}",
             quoted(source),
             quoted(target)
         )
     };
-    let [mut clickhouse, mut maintain, mut cli] = [(); 3].map(|()| Service::default());
+    let [mut clickhouse, mut migrate, mut maintain, mut cli] = [(); 4].map(|()| Service::default());
     if let Some(folder) = machine.backups() {
-        for service in [&mut clickhouse, &mut maintain] {
-            service.volumes.push(mount(folder, FILE_MOUNT, false));
+        for service in [&mut clickhouse, &mut migrate, &mut maintain, &mut cli] {
+            service.volumes.push(mount(folder, FILE_MOUNT));
         }
-        cli.volumes.push(mount(folder, FILE_MOUNT, true));
     }
     if matches!(machine.backup, Some(Address::S3 { .. })) {
-        maintain.secrets.push("backup_credentials");
+        for service in [&mut migrate, &mut maintain] {
+            service.secrets.push("backup_credentials");
+        }
     }
     for (on, secret, variable) in [
         (input.notify, "notify_url", NOTIFY_FILE),
@@ -572,12 +645,17 @@ fn compose_yaml(input: &Input, machine: &Machine, env_hash: &str) -> String {
         }
     }
     // A folder outside the install folder is mounted into the cli at its own path, where config env and config check
-    // look for it. A missing one must not stop the cli, the one that says so.
+    // look for it. Not one below a mount that the cli has: Docker would make the place of the mount in that folder.
     let mut outside: Vec<&str> = machine.backups().into_iter().collect();
     outside.extend(Some(machine.data.as_str()).filter(|d| d.starts_with('/')));
+    outside.retain(|path| {
+        ![WORK, FILE_MOUNT]
+            .iter()
+            .any(|m| Path::new(path).starts_with(m))
+    });
     outside.dedup();
     cli.volumes
-        .extend(outside.into_iter().map(|path| mount(path, path, true)));
+        .extend(outside.into_iter().map(|path| mount(path, path)));
 
     let mut text = format!(
         "# {COMPOSE} · generated by bigbrotr config env {} · bigbrotr.toml {} · .env {env_hash} · do not edit\n",
@@ -587,6 +665,7 @@ fn compose_yaml(input: &Input, machine: &Machine, env_hash: &str) -> String {
     let mut services = String::new();
     for (name, service) in [
         ("clickhouse", &clickhouse),
+        ("migrate", &migrate),
         ("maintain", &maintain),
         ("cli", &cli),
     ] {

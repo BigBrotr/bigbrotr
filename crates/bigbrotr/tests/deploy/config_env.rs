@@ -193,8 +193,8 @@ fn names(doc: &Value, key: &str) -> Vec<String> {
 
 // Property: `memory = "11GB"`, a `file://` target and both alert files give these files, with the limits of the shares
 // in bytes; `docker compose config` reads them beside the release compose.yaml, and each service has its limit,
-// maintain the two alert files with their variables, and clickhouse, maintain and the cli the backup folder. The hash of
-// the password is in one file, which only its owner reads, and no file or output holds a secret. Sources of truth: the
+// maintain the two alert files with their variables, and each service that reads or writes a backup the backup folder,
+// migrate too, which looks for the backup before an upgrade. The hash of the password is in one file, which only its owner reads, and no file or output holds a secret. Sources of truth: the
 // texts here, written from docs/spec/deploy.md#compose, #compose-yaml, #sizing and #monitoring and
 // docs/spec/security.md#secrets; the hashes, computed here; Compose's own reading of the folder.
 #[test]
@@ -245,7 +245,10 @@ fn config_env_golden() {
 services:
   clickhouse:
     volumes:
-      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: false}}}}
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  migrate:
+    volumes:
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   maintain:
     environment:
       BIGBROTR_NOTIFY_URL_FILE: /run/secrets/notify_url
@@ -254,7 +257,7 @@ services:
       - notify_url
       - heartbeat_url
     volumes:
-      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: false}}}}
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
   cli:
     volumes:
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
@@ -324,7 +327,7 @@ secrets:
             .map(|v| (text(&v["source"]), text(&v["target"])))
             .collect()
     };
-    for service in ["clickhouse", "maintain", "cli"] {
+    for service in ["clickhouse", "migrate", "maintain", "cli"] {
         let mount = (backups.to_owned(), "/backups".to_owned());
         assert!(
             mounts(service).contains(&mount),
@@ -568,6 +571,59 @@ fn config_env_refuses_before_it_writes() {
     assert_eq!(install.tree(), before);
 }
 
+// Property: the command that a `.env` without one of the three facts of the machine gets adds each fact that is not
+// there and no other, on a line of its own also when the last line of the file has no end: the folder of the operator
+// stays the data folder, and the next run ends well. Sources of truth: the command, run by a shell, and the bytes of
+// `.env` before it.
+#[test]
+fn a_missing_fact_is_added_alone() {
+    let install = Install::new();
+    let (uid, gid) = (
+        format!("BIGBROTR_UID={}\n", install.uid()),
+        format!("BIGBROTR_GID={}\n", install.gid()),
+    );
+    let mine = "BIGBROTR_DATA=./mine";
+    for (own, added, data) in [
+        (format!("{mine}\n{gid}"), uid.clone(), "./mine"),
+        (
+            format!("{mine}\n{}", uid.trim_end()),
+            format!("\n{gid}"),
+            "./mine",
+        ),
+        (
+            format!("{mine} # my disk"),
+            format!("\n{uid}{gid}"),
+            "./mine",
+        ),
+        (
+            format!("{uid}{gid}"),
+            "BIGBROTR_DATA=./data\n".into(),
+            "./data",
+        ),
+        (
+            String::new(),
+            format!("BIGBROTR_DATA=./data\n{uid}{gid}"),
+            "./data",
+        ),
+    ] {
+        install.write(".env", &own);
+        let (code, text) = install.run(&["config", "env", "--json"]);
+        assert_eq!(code, 2, "{own:?}: {text}");
+        let doc: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        let steps = names(&doc, "fix");
+        assert_eq!(steps[1..], ["bigbrotr config env"], "{own:?}");
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &steps[0]]).current_dir(&install.dir);
+        assert!(shell.status().unwrap().success(), "{}", steps[0]);
+        assert_eq!(install.read(".env"), format!("{own}{added}"));
+        install.config_env();
+        assert!(install.path(data).join("clickhouse").is_dir(), "{own:?}");
+        if install.path("data").exists() {
+            assert_eq!(data, "./data", "{own:?}");
+        }
+    }
+}
+
 // Property: what config env may not write ends the run with exit 1 and names it: a `.env` that its owner made read-only
 // stays as it is, with nothing else written; a folder of deploy/ with no right to write leaves deploy/compose.yaml and
 // `.env` as they were, and config check says stale until a run ends. Source of truth: docs/spec/deploy.md#one-run and
@@ -799,8 +855,14 @@ fn a_removed_part_leaves_nothing() {
     install.secret("backup_credentials", "id secret");
     install.config_env();
     let stack = install.compose();
-    let given = stack["services"]["maintain"]["secrets"].to_string();
-    assert!(given.contains("backup_credentials"), "{given}");
+    let given = |service: &str| {
+        let secrets = stack["services"][service]["secrets"].as_array().unwrap();
+        secrets.iter().any(|s| s["source"] == "backup_credentials")
+    };
+    assert_eq!(
+        ["migrate", "maintain", "collect"].map(given),
+        [true, true, false]
+    );
     assert!(
         !install
             .read("deploy/clickhouse/config.d/storage.xml")

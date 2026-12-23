@@ -9,8 +9,17 @@ const BEGIN: &str = "# >>> bigbrotr config env";
 const END: &str = "# <<< bigbrotr config env";
 const BEGIN_LINE: &str = "# >>> bigbrotr config env · generated · do not edit between these lines";
 
+/// Why a text is not a `.env` that `config env` can take. It names lines, never their text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Broken {
+    /// A line that Compose does not read.
+    Line(String),
+    /// Marks that do not enclose one block.
+    Marks(String),
+}
+
 /// A `.env` as text, with the place of its block.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct DotEnv {
     text: String,
     /// The bytes of the block, its two marks and their line ends included; `None`: no block yet.
@@ -38,16 +47,20 @@ enum Value {
 }
 
 impl DotEnv {
-    /// `Err`: the text is not a `.env` that Compose reads, or its marks do not enclose one block. It names lines, never
-    /// their text.
-    pub(super) fn parse(text: String) -> Result<DotEnv, String> {
-        let block = block(&text)?;
-        let lines = assignments(&text)?
+    pub(super) fn parse(text: String) -> Result<DotEnv, Broken> {
+        let block = block(&text).map_err(Broken::Marks)?;
+        let lines = assignments(&text)
+            .map_err(Broken::Line)?
             .into_iter()
             .filter(|(at, _)| !block.as_ref().is_some_and(|b| b.contains(at)))
             .map(|(_, line)| line)
             .collect();
         Ok(DotEnv { text, block, lines })
+    }
+
+    /// Whether the last line has no line end, so that a line added to the file would become a part of it.
+    pub(super) fn is_open(&self) -> bool {
+        !self.text.is_empty() && !self.text.ends_with('\n')
     }
 
     /// The operator's lines, one line end each: what the hash of `.env` is taken from.
@@ -104,10 +117,8 @@ impl DotEnv {
                 text.replace_range(old.clone(), &block);
                 text
             }
-            None if self.text.is_empty() || self.text.ends_with('\n') => {
-                format!("{}{block}", self.text)
-            }
-            None => format!("{}{end}{block}", self.text),
+            None if self.is_open() => format!("{}{end}{block}", self.text),
+            None => format!("{}{block}", self.text),
         }
     }
 }
@@ -300,7 +311,9 @@ mod tests {
             ),
             (format!("{BEGIN}\n{END}\n{END}\n"), "line 3 ends"),
         ] {
-            let why = DotEnv::parse(text.clone()).unwrap_err();
+            let Err(Broken::Marks(why)) = DotEnv::parse(text.clone()) else {
+                panic!("{text:?} is taken");
+            };
             assert!(why.contains(line), "{text:?}: {why}");
         }
     }
@@ -335,7 +348,9 @@ mod tests {
             assert_eq!(parsed(text).get("K"), Ok("$HOME"), "{text:?}");
         }
         for text in ["X=1\nK=\"a\n", "X=1\nA B=1\n", "X=1\n%=1\n", "X=1\n=1\n"] {
-            let why = DotEnv::parse(text.to_owned()).unwrap_err();
+            let Err(Broken::Line(why)) = DotEnv::parse(text.to_owned()) else {
+                panic!("{text:?} is taken");
+            };
             assert!(why.starts_with("line 2 "), "{text:?}: {why}");
         }
     }

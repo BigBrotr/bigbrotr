@@ -1,23 +1,40 @@
 //! The release Compose with the files that `config env` generates, on real containers (docs/spec/deploy.md#compose-yaml,
 //! #data-folder, #backup, docs/spec/security.md#secrets): ClickHouse as the owner of the folder, with the generated
-//! `config.d` and `users.d`, and `config env` in the `cli` service, which sees the install folder and what is mounted.
+//! `config.d` and `users.d`, each role that reads a backup with its target, there and away, and `config env` in the
+//! `cli` service, which sees the install folder and what is mounted.
 //! The release compose.yaml is the block of docs/spec/deploy.md#compose-yaml until the file exists (#564); the images
 //! are those of the development stack.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
+use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
 
 use super::cli::spec_compose;
 use super::config_env::Install;
-use super::{root, until};
+use super::{read, root, until};
 
 const PASSWORD: &str = "the first password";
+
+/// The image that runs the binary of this build, and where that binary and its seed list are in it: only a release binary
+/// has the list inside.
+const BASE: &str = "postgres:18";
+const BIN: &str = "/usr/local/bin/bigbrotr";
+const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
+
+/// The two mounts, each as the short form that Compose and `docker run -v` read.
+fn mounts() -> [String; 2] {
+    let seeds = root().join("config/tracer-seeds.txt");
+    [
+        format!("{}:{BIN}:ro", env!("CARGO_BIN_EXE_bigbrotr")),
+        format!("{}:{SEEDS}:ro", seeds.display()),
+    ]
+}
 
 /// An install folder whose Compose project is its own, taken down with its networks at the end, also of a failed test.
 struct Stack {
@@ -29,31 +46,31 @@ impl Stack {
     fn new() -> Stack {
         let install = Install::new();
         install.write("compose.yaml", &spec_compose());
-        // The images of this host; the seed list, which only a release binary has inside; no address of the host.
-        let bin = "/usr/local/bin/bigbrotr";
+        // The images of this host, and no address of the host.
+        let mounts = mounts();
         install.write(
             "compose.override.yaml",
             &format!(
                 "services:
   clickhouse: {{image: \"clickhouse/clickhouse-server:26.8\", ports: !override []}}
+  migrate: {{image: \"{BASE}\"}}
+  maintain: {{image: \"{BASE}\"}}
   cli:
-    image: postgres:18
-    entrypoint: [{bin}]
-    environment: {{BIGBROTR_SEEDS: /etc/bigbrotr/seeds.txt}}
-    volumes:
-      - {:?}
-      - {:?}
+    image: \"{BASE}\"
+    entrypoint: [{BIN}]
+    environment: {{BIGBROTR_SEEDS: {SEEDS}}}
+    volumes: {mounts:?}
 networks:
   default: !override {{}}
-",
-                format!("{}:{bin}:ro", env!("CARGO_BIN_EXE_bigbrotr")),
-                format!(
-                    "{}:/etc/bigbrotr/seeds.txt:ro",
-                    root().join("config/tracer-seeds.txt").display()
-                ),
+"
             ),
         );
         install.secret("ch_admin", PASSWORD);
+        // The other files that Compose mounts into migrate and maintain.
+        for user in USERS {
+            install.secret(&format!("ch_{user}"), PASSWORD);
+        }
+        install.secret("pg_bigbrotr", PASSWORD);
         let stack = Stack {
             install,
             project: fresh_name(),
@@ -113,6 +130,25 @@ networks:
             ],
         };
         let out = self.compose(&[place, &client].concat());
+        if out.status.success() {
+            Ok(String::from_utf8(out.stdout).unwrap())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    /// What `program` prints in a new container of `service`; `Err` holds the error.
+    fn run_in(&self, service: &str, program: &str, args: &[&str]) -> Result<String, String> {
+        let run = [
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "--entrypoint",
+            program,
+            service,
+        ];
+        let out = self.compose(&[&run[..], args].concat());
         if out.status.success() {
             Ok(String::from_utf8(out.stdout).unwrap())
         } else {
@@ -228,7 +264,64 @@ fn a_new_password_needs_no_restart(stack: &Stack) {
     assert_eq!(started(), container);
 }
 
-// Property: the three cases above, on one ClickHouse of the release Compose with the generated files, on new folders.
+// Property: `migrate`, which looks for the backup before an upgrade, reads in its own container what a backup wrote at a
+// file:// target, and the key of an s3:// target. Source of truth: the folder on the host and the file in secrets/.
+fn migrate_reaches_the_target(stack: &Stack, backups: &Path) {
+    let read = |file: &str| stack.run_in("migrate", "cat", &[file]);
+    let manifest = fs::read_to_string(backups.join("one/.backup")).unwrap();
+    assert_eq!(read("/backups/one/.backup"), Ok(manifest));
+
+    let env = fs::read_to_string(stack.install.dir.join(".env")).unwrap();
+    stack.install.secret("backup_credentials", "id key");
+    stack.set_env("BIGBROTR_BACKUP_URL=s3://bucket/x\n");
+    stack.install.config_env();
+    assert_eq!(
+        read("/run/secrets/backup_credentials"),
+        Ok("id key\n".into())
+    );
+    stack.install.write(".env", &env);
+    stack.install.config_env();
+}
+
+// Property: with the folder of a file:// target away, as with a disk that is not mounted, ClickHouse starts again with
+// its data and the two roles that have the folder start too; only the BACKUP fails. So the archive goes on, and
+// maintain is there to send BackupLate. Sources of truth: Docker, which starts the containers or not, the answers of
+// ClickHouse, and the row "Backup late" of docs/spec/deploy.md#troubleshooting, whose restart brings the backup back.
+fn a_target_that_is_away_stops_no_role(stack: &Stack, backups: &Path) {
+    let away = backups.with_file_name("away");
+    fs::rename(backups, &away).unwrap();
+    for args in [
+        &["stop", "clickhouse"][..],
+        &["up", "-d", "--wait", "clickhouse"],
+    ] {
+        let out = stack.compose(args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {error}");
+    }
+    assert_eq!(stack.admin("SELECT x FROM bigbrotr.relay_canon"), "41\n");
+    let backup = "BACKUP TABLE bigbrotr.relay_canon TO Disk('backups', 'two')";
+    let error = stack
+        .ask(From::Inside, "admin", PASSWORD, backup)
+        .unwrap_err();
+    assert!(error.contains("Permission denied"), "{error}");
+    for role in ["migrate", "maintain"] {
+        assert_eq!(stack.run_in(role, "true", &[]), Ok(String::new()), "{role}");
+    }
+    fs::remove_dir(backups).expect("Docker made the missing folder, and nothing is in it");
+    fs::rename(&away, backups).unwrap();
+    // The folder is back: the server sees it after its container has started again.
+    let out = stack.compose(&["restart", "clickhouse"]);
+    assert!(out.status.success(), "{out:?}");
+    until("ClickHouse answers after the restart", || {
+        stack
+            .ask(From::Inside, "admin", PASSWORD, "SELECT 1")
+            .is_ok()
+    });
+    stack.admin(&format!("{backup} FORMAT Null"));
+    assert!(backups.join("two/.backup").is_file());
+}
+
+// Property: the five cases above, on one ClickHouse of the release Compose with the generated files, on new folders.
 #[test]
 fn clickhouse_runs_on_the_generated_files() {
     let stack = Stack::new();
@@ -250,6 +343,12 @@ fn clickhouse_runs_on_the_generated_files() {
     });
     cases.run("the_users_are_the_generated_ones", || {
         the_users_are_the_generated_ones(&stack);
+    });
+    cases.run("migrate_reaches_the_target", || {
+        migrate_reaches_the_target(&stack, &backups);
+    });
+    cases.run("a_target_that_is_away_stops_no_role", || {
+        a_target_that_is_away_stops_no_role(&stack, &backups);
     });
     cases.run("a_new_password_needs_no_restart", || {
         a_new_password_needs_no_restart(&stack);
@@ -323,6 +422,18 @@ fn config_env_runs_in_the_cli() {
     assert_eq!(doc["files"]["not_mounted"].to_string(), "[]");
     assert!(doc["files"]["free_bytes"].as_u64().unwrap() > 0);
 
+    // The command for the host left out: Docker makes the folder that it mounts, as root.
+    let data = dir.with_file_name("data by docker");
+    stack.set_env(&format!("BIGBROTR_DATA='{}'\n", data.display()));
+    assert_eq!(stack.cli(&["config", "env"]).0, 0);
+    let (code, doc) = stack.cli(&["config", "env"]);
+    assert_eq!((code, fs::metadata(&data).unwrap().uid()), (1, 0), "{doc}");
+    let fix = doc["fix"][0].as_str().unwrap();
+    assert!(
+        fix.starts_with(&format!("sudo install -d -m 700 -o {uid} ")),
+        "{fix}"
+    );
+
     let backups = dir.with_file_name("made by docker");
     let url = format!("BIGBROTR_BACKUP_URL='file://{}'\n", backups.display());
     stack.set_env(&url);
@@ -342,4 +453,162 @@ fn config_env_runs_in_the_cli() {
     assert_eq!(error["rule"], "bind-folder", "{doc}");
     let fix = format!("sudo chown -R {uid}:");
     assert!(error["message"].as_str().unwrap().contains(&fix), "{error}");
+}
+
+// Property: a folder of the host that the `cli` has not under its name is said to be not mounted, by config env with the
+// command for the host and by config check, and never taken for a folder that is there: `./data` as a link that leaves
+// the install folder, and a folder at or below `/work` and `/backups`, where the container has the install folder and the
+// backup target. Nothing is made for it in those two, and the next command finds the install folder. A link to a folder
+// inside is followed. Source of truth: the folders on the host.
+#[test]
+fn the_cli_names_a_folder_that_it_has_not() {
+    let stack = Stack::new();
+    let dir = &stack.install.dir;
+    let of =
+        |data: &str| serde_json::json!([format!("{data}/clickhouse"), format!("{data}/postgres")]);
+    let entries = |at: &Path| {
+        let mut names: Vec<_> = fs::read_dir(at)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    // Both commands name the two folders of `data`; the second one runs with what the first one wrote.
+    let named = |data: &str| {
+        let before = entries(dir);
+        let (code, env) = stack.cli(&["config", "env"]);
+        assert_eq!(code, 0, "{env}");
+        assert_eq!(
+            (&env["not_mounted"], &env["folders"]),
+            (&of(data), &serde_json::json!([]))
+        );
+        let (code, check) = stack.cli(&["config", "check"]);
+        assert_eq!(code, 0, "{check}");
+        assert_eq!(check["files"]["not_mounted"], of(data), "{check}");
+        assert_eq!(check["files"]["generated_current"], true, "{check}");
+        assert_eq!(entries(dir), before);
+        env["then"][0].as_str().unwrap().to_owned()
+    };
+
+    let disk = dir.with_file_name("disk");
+    let data = dir.join("data");
+    fs::create_dir(&disk).unwrap();
+    fs::remove_dir_all(&data).unwrap();
+    for target in [disk.as_path(), Path::new("../disk")] {
+        symlink(target, &data).unwrap();
+        let make = named("./data");
+        // The command as printed, without sudo: this user makes folders of its own.
+        let make = make.strip_prefix("sudo ").unwrap();
+        let mut shell = Command::new("sh");
+        let made = shell.args(["-c", make]).current_dir(dir).status().unwrap();
+        assert!(
+            made.success() && entries(&disk) == ["clickhouse", "postgres"],
+            "{make}"
+        );
+        let doc = stack.install.config_env();
+        assert_eq!(
+            doc["folders"].to_string(),
+            "[]",
+            "the host sees them: {doc}"
+        );
+        fs::remove_file(&data).unwrap();
+        fs::remove_dir_all(&disk).unwrap();
+        fs::create_dir(&disk).unwrap();
+    }
+    fs::create_dir(dir.join("inside")).unwrap();
+    symlink("inside", &data).unwrap();
+    let (code, doc) = stack.cli(&["config", "env"]);
+    assert_eq!((code, &doc["folders"]), (0, &of("./data")), "{doc}");
+    assert_eq!(entries(&dir.join("inside")), ["clickhouse", "postgres"]);
+
+    // The folders below are mounted into no container of this test, so Docker makes none of them on this host.
+    let backups = dir.with_file_name("backups");
+    fs::create_dir(&backups).unwrap();
+    let target = format!("BIGBROTR_BACKUP_URL='file://{}'\n", backups.display());
+    stack.set_env(&target);
+    stack.install.config_env();
+    let name = fresh_name();
+    for data in [
+        "/work",
+        &format!("/work/{name}"),
+        &format!("/backups/{name}"),
+    ] {
+        stack.set_env(&format!("BIGBROTR_DATA={data}\n{target}"));
+        named(data);
+        assert!(entries(&backups).is_empty(), "{data}");
+    }
+    for folder in [format!("/work/{name}"), format!("/backups/{name}")] {
+        stack.set_env("");
+        stack.install.config_env();
+        stack.set_env(&format!("BIGBROTR_BACKUP_URL=file://{folder}\n"));
+        let (code, doc) = stack.cli(&["config", "env"]);
+        assert_eq!(
+            (code, &doc["not_mounted"]),
+            (0, &serde_json::json!([folder])),
+            "{doc}"
+        );
+        let out = stack.compose(&["--profile", "cli", "config", "--format", "json"]);
+        let config: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let volumes = config["services"]["cli"]["volumes"].as_array().unwrap();
+        let from: Vec<_> = volumes
+            .iter()
+            .filter(|v| v["source"] == folder.as_str())
+            .collect();
+        assert!(
+            from.len() == 1 && from[0]["target"] == "/backups",
+            "{from:?}"
+        );
+    }
+}
+
+// Property: a block that lost a mark or its lines comes back whole: Compose starts nothing in such a folder, not the cli
+// either, and the command of the refusal, which needs no Compose, writes the same `.env` again. The row of
+// docs/spec/deploy.md#troubleshooting has the same command. Sources of truth: `.env` before the damage, the refusal of
+// Compose, the text of the specification.
+#[test]
+fn a_lost_block_comes_back() {
+    let stack = Stack::new();
+    let dir = &stack.install.dir;
+    let env = || fs::read_to_string(dir.join(".env")).unwrap();
+    let whole = env();
+    let (own, _) = whole.split_at(whole.find("# >>> bigbrotr").unwrap());
+    stack
+        .install
+        .write(".env", &whole.replace("# <<< bigbrotr config env\n", ""));
+    let (code, doc) = stack.cli(&["config", "env"]);
+    let title = doc["title"].as_str().unwrap();
+    assert!(
+        code == 2 && title.contains("has no line that ends it"),
+        "{doc}"
+    );
+    let command = doc["fix"][1].as_str().unwrap();
+
+    stack.install.write(".env", own);
+    let refused = stack.compose(&["run", "--rm", "-T", "cli", "config", "env"]);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("required variable BIGBROTR_MEM_"), "{error}");
+    assert_eq!(env(), own);
+
+    // The command as printed, with the binary of this build in place of the release image.
+    let image = |version: &str| format!(" ghcr.io/bigbrotr/bigbrotr:{version} ");
+    let release = image(env!("CARGO_PKG_VERSION"));
+    let [binary, seeds] = mounts();
+    let here =
+        format!(" -v '{binary}' -v '{seeds}' -e BIGBROTR_SEEDS={SEEDS} --entrypoint {BIN} {BASE} ");
+    assert_eq!(command.matches(&release).count(), 1, "{command}");
+    let mut shell = Command::new("sh");
+    shell.args(["-c", &command.replace(&release, &here)]);
+    let out = shell.current_dir(dir).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(env(), whole);
+    let in_the_text = format!("`{}`", command.replace(&release, &image("0.5.0")));
+    assert!(
+        read("docs/spec/deploy.md").contains(&in_the_text),
+        "{in_the_text}"
+    );
 }

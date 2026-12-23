@@ -200,7 +200,8 @@ fn restore_sets_each_user_from_its_file() {
     for user in USERS {
         secret(&dir, &format!("ch_{user}"), &format!("{}\n", password()));
     }
-    let credentials = secret(&dir, "backup_credentials", &format!("{KEY} {SECRET}\n"));
+    // The S3 key, which the `cli` of the specification reads from the install folder, as each password.
+    secret(&dir, "backup_credentials", &format!("{KEY} {SECRET}\n"));
     // The file that backup run copies into the backup and restore writes back as bigbrotr.toml.restored.
     let toml = read("config/tracer.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
@@ -233,11 +234,6 @@ fn restore_sets_each_user_from_its_file() {
     cli["volumes"].as_array_mut().unwrap().push(json!({
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
     }));
-    // The S3 key, a Compose secret as deploy/compose.yaml gives it for an s3:// target (config env, #559).
-    match cli.get_mut("secrets").and_then(Value::as_array_mut) {
-        Some(list) => list.push(json!("backup_credentials")),
-        None => cli["secrets"] = json!(["backup_credentials"]),
-    }
     // The data of each engine on a tmpfs, so a new container is an empty engine; the S3 server on the Compose network,
     // so it keeps its data and its address while the engines are made again. Nothing is published. The ClickHouse tmpfs
     // has a size of its own: by default a tmpfs is half the RAM of the host (8 GB on a hosted runner of 16 GB), and
@@ -249,10 +245,7 @@ fn restore_sets_each_user_from_its_file() {
   postgres: {{ports: !override [], volumes: !override [], tmpfs: [/var/lib/postgresql]}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
-secrets:
-  backup_credentials: {{file: {}}}
-",
-        credentials.display()
+"
     ));
     std::fs::write(
         dir.join("bigbrotr"),
