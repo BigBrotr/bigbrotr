@@ -38,7 +38,8 @@ mod chain {
         CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, Transition,
     };
 
-    /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
+    /// The steps of the chain, by the table each one inserts into, in order, without `transitions` and `retention`,
+    /// which `retry_is_idempotent` refuses; `batch` is the transaction.
     const CHAIN_STEPS: [&str; 13] = [
         "hosts",
         "relays",
@@ -55,7 +56,7 @@ mod chain {
         "batch",
     ];
 
-    /// The tables of the chain in ClickHouse.
+    /// The tables of the chain in ClickHouse, without `transitions` and `retention`, as in `CHAIN_STEPS`.
     const CHAIN_TABLES: [&str; 12] = [
         "hosts",
         "relays",

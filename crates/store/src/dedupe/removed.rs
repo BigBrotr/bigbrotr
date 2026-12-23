@@ -33,7 +33,7 @@ impl<I> Default for RelayIds<I> {
 /// The read of the ids of one relay: `RelayIds`, and what decides the list of the next id.
 pub(super) struct Reader<I> {
     ids: RelayIds<I>,
-    /// The horizons in the range of the read, each cut to it: a range below them all has one.
+    /// The horizons that meet the range of the read, each cut to it, so all those that cover the whole range are one.
     horizons: Vec<Horizon>,
     /// The last `gone` and the last `back` of each id that has one, in milliseconds; 0 for none.
     marks: HashMap<[u8; 32], (i64, i64)>,
