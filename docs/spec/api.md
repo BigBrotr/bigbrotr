@@ -811,7 +811,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
                "phases_ms": { "dns": 18, "tcp": 61, "tls": 72, "upgrade": 54 }, "tcp_v4": "ok", "tcp_v6": null },
     "read":  { "at_ms": 1796825112000, "status": "ok", "ms": 243, "events": 1 },
     "write": null,
-    "nip11": { "at_ms": 1796824803000, "status": "ok", "software": "strfry", "version": "1.0.4",
+    "nip11": { "at_ms": 1796824803000, "status": "ok", "software": "git+https://github.com/hoytech/strfry.git", "version": "1.0.4",
                "declared_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77],
                "limitation": { "max_limit": 500, "max_message_length": 131072, "auth_required": false,
                                "payment_required": false, "restricted_writes": false },

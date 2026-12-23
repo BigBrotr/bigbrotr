@@ -25,7 +25,7 @@ mod socks {
         CONNECTIONS_PER_RELAY, Kind, LIVE_SOCKETS, OPENS_PER_SECOND, Table, TokioClock,
     };
     use bigbrotr_net::dial::{DialError, Dialed, Dns, Failed, Guard, Outcomes, Resolve, dial};
-    use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, HttpUrl, NIP11, fetch};
+    use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, HttpUrl, NIP11};
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::publish::{Answer, publish};
     use bigbrotr_net::socks::{BadProxy, Proxy};
@@ -175,8 +175,8 @@ mod socks {
                 None => assert!(matches!(ack.first, Answer::Ok { .. }), "{ack:?}"),
                 Some(failure) => assert_eq!(ack.first, Answer::Failed(failure)),
             }
-            let nip11 = HttpUrl::nip11(&onion());
-            let got = fetch(&nip11, NIP11, DOCUMENT_MAX, &guard, &names, &table).await;
+            let nip11 = Fetch::new(HttpUrl::nip11(&onion()), NIP11, DOCUMENT_MAX);
+            let got = nip11.step(&guard, &names, &table).await;
             // The replay relay has no document: it answered the GET with a status.
             let fetched = got.unwrap_err();
             match want {

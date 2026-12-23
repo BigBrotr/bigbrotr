@@ -40,7 +40,7 @@ use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::writer::{
-    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, Round, RoundRow,
+    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Round, RoundRow,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -138,6 +138,13 @@ impl OpenRound<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Puts `docs`, the documents that the `nip11` checks of the round name, into its epoch.
+    pub fn docs(&mut self, docs: Vec<DocRow>) {
+        for doc in docs {
+            self.epoch.push_doc(doc);
+        }
     }
 
     /// The relays whose `open` check the epoch took, each once (docs/spec/data.md#census-tables, `subjects`).

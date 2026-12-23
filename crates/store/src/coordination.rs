@@ -18,9 +18,11 @@ use std::future::Future;
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
+use crate::census_reads::{Word, get};
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
@@ -50,6 +52,19 @@ pub struct Snapshot {
     pub marked_days: Vec<Mark>,
     /// The `role_status` row of each role but collect that ever ran, in role order.
     pub roles: Vec<RoleStatus>,
+}
+
+/// The relay row that counts the dials to a URL: that of the relay with the URL when the registry has it, else that of
+/// the lowest relay id of its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UrlRow {
+    relay: i32,
+    host: i32,
+    /// The canonical URL of the relay of the row: the URL that was asked for, or that of another relay of its host.
+    pub url: String,
+    pub state: RelayState,
+    /// The new connections that the row counts in the UTC hour of the read.
+    pub conns_hour: i32,
 }
 
 /// The answer for one relay URL. "Not found" and "cannot answer" are different exits (docs/spec/cli.md#exit-codes).
@@ -266,21 +281,21 @@ impl Coordination {
         .await
     }
 
-    /// The host of `url` and its counts and pause at `at`, for a URL that has no relay row yet (a candidate, or
-    /// `relay add`): its host is the host of the URL when that host has a relay. `None` when it has none: nothing
-    /// counts its connections yet (docs/spec/collect.md#limits).
+    /// The relay row that counts the dials to `url` (`count_url`), and the counts and the pause of its host at `at`: what
+    /// a dial to a URL must obey, whether a relay has it or not (a candidate, `relay add`, a redirect). `None` when the
+    /// host has no relay: nothing counts its connections yet (docs/spec/collect.md#limits).
     pub async fn url_host(
         &self,
         url: &RelayUrl,
         at: SystemTime,
-    ) -> Result<Option<(u32, HostStatus)>, Error> {
+    ) -> Result<Option<(UrlRow, HostStatus)>, Error> {
         self.run(Again::Always, |c| async move {
             let read = async {
-                let Some((host, _)) = url_relays(&c, url).await? else {
+                let Some(row) = url_row(&c, url, at).await? else {
                     return Ok(None);
                 };
-                let status = relay_status::read_host(&c, host, at).await?;
-                Ok(Some((u32::try_from(host).unwrap_or(0), status)))
+                let status = relay_status::read_host(&c, row.host, at).await?;
+                Ok(Some((row, status)))
             }
             .await;
             (c, read)
@@ -296,10 +311,10 @@ impl Coordination {
     pub async fn count_url(&self, url: &RelayUrl, at: SystemTime) -> Result<bool, Error> {
         self.run(Again::Unless, |c| async move {
             let counted = async {
-                let Some((_, lowest)) = url_relays(&c, url).await? else {
+                let Some(row) = url_row(&c, url, at).await? else {
                     return Ok(false);
                 };
-                relay_status::count_connection(&c, lowest, at).await?;
+                relay_status::count_connection(&c, row.relay, at).await?;
                 Ok(true)
             }
             .await;
@@ -320,10 +335,10 @@ impl Coordination {
     ) -> Result<u64, Error> {
         self.run(Again::Always, |c| async move {
             let written = async {
-                let Some((host, _)) = url_relays(&c, url).await? else {
+                let Some(row) = url_row(&c, url, at).await? else {
                     return Ok(0);
                 };
-                relay_status::pause_host(&c, host, at, until, wait_s).await
+                relay_status::pause_host(&c, row.host, at, until, wait_s).await
             }
             .await;
             (c, written)
@@ -379,19 +394,30 @@ async fn pause(
     relay_status::pause_host(c, host, at, until, wait_s).await
 }
 
-/// The host row of the host of `url` and the relay row that counts `url`: its own when the registry has it, else the
-/// lowest id of the host's relays; `None` when the host has no relay.
-async fn url_relays(c: &Client, url: &RelayUrl) -> Result<Option<(i32, i32)>, Error> {
-    // `host.name` is unique: at most one row.
+/// The relay row that counts the dials to `url` at `at`; `None` when its host has no relay.
+async fn url_row(c: &Client, url: &RelayUrl, at: SystemTime) -> Result<Option<UrlRow>, Error> {
+    let step = "read the relay row of a URL";
+    // `host.name` and `relay.url` are unique: the relay with the URL comes first, then the lowest id.
     let row = c
         .query_opt(
-            "SELECT h.id, coalesce(min(r.id) FILTER (WHERE r.url = $2), min(r.id)) \
-             FROM host h JOIN relay r ON r.host = h.id WHERE h.name = $1 GROUP BY h.id",
-            &[&url.host(), &url.as_str()],
+            "SELECT r.id, r.host, r.url, r.state, \
+               CASE WHEN s.hour_start = date_trunc('hour', $3::timestamptz, 'UTC') THEN s.conns_hour ELSE 0 END \
+             FROM host h JOIN relay r ON r.host = h.id LEFT JOIN relay_status s ON s.relay = r.id \
+             WHERE h.name = $1 ORDER BY r.url = $2 DESC, r.id LIMIT 1",
+            &[&url.host(), &url.as_str(), &at],
         )
         .await
-        .map_err(pg_error("read the host of a URL"))?;
-    Ok(row.map(|r| (r.get(0), r.get(1))))
+        .map_err(pg_error(step))?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(UrlRow {
+        relay: get(&row, 0, step)?,
+        host: get(&row, 1, step)?,
+        url: get(&row, 2, step)?,
+        state: get::<Word<RelayState>>(&row, 3, step)?.0,
+        conns_hour: get(&row, 4, step)?,
+    }))
 }
 
 /// Ends a read-only transaction. It wrote nothing, so `COMMIT` only frees its snapshot.
