@@ -202,7 +202,7 @@ impl Table {
     /// The months that a prune action removed whole from what the table counts.
     async fn gone(self, job: Job<'_>) -> Result<Vec<u32>, Error> {
         match self {
-            Table::Day(step) if step.of_samples() => samples_gone(job).await,
+            Table::Day(step) if step.of_samples() => Ok(samples_gone(job).await?.0),
             _ => months_of(job, self.removals()).await,
         }
     }
@@ -291,6 +291,9 @@ fn losing_with(table: Table) -> Result<Vec<&'static str>, Error> {
 
 /// The months of `gone` that rows of `table` count, and how many rows do.
 async fn counted(job: Job<'_>, table: Table, gone: &[u32]) -> Result<(Vec<u32>, u64), Error> {
+    if matches!(table, Table::Day(step) if step.of_samples()) {
+        return samples_gone(job).await;
+    }
     let Some((month, counts)) = table.of_months().filter(|_| !gone.is_empty()) else {
         return Ok((Vec::new(), 0));
     };
@@ -321,10 +324,15 @@ async fn months_of(job: Job<'_>, what: &[&str]) -> Result<Vec<u32>, Error> {
     Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
 }
 
-/// The `asked_at` months that a prune action removed from `samples`, as far as `id_checks` still counts them.
-async fn samples_gone(job: Job<'_>) -> Result<Vec<u32>, Error> {
+/// The `asked_at` months that a prune action removed from `samples`, as far as `id_checks` still counts them, and how many
+/// rows do. What came again is none of these rows, because `samples` has it.
+async fn samples_gone(job: Job<'_>) -> Result<(Vec<u32>, u64), Error> {
     const FILE: &str = "removed_samples";
-    run::read(job, sql::load(FILE)?, &[], FILE).await
+    let lost: Vec<(u32, u64)> = run::read(job, sql::load(FILE)?, &[], FILE).await?;
+    Ok((
+        lost.iter().map(|l| l.0).collect(),
+        lost.iter().map(|l| l.1).sum(),
+    ))
 }
 
 fn lock_of(table: &str) -> String {
@@ -706,7 +714,7 @@ impl Rebuild<'_> {
     async fn gone(&self, steps: &[&Step]) -> Result<Gone, Error> {
         let mut samples = Vec::new();
         if counts_samples(steps) {
-            samples = samples_gone(self.job).await?;
+            (samples, _) = samples_gone(self.job).await?;
         }
         Ok(Gone {
             events: months_of(self.job, FROM_EVENTS).await?,

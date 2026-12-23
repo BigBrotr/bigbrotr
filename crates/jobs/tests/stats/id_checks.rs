@@ -180,8 +180,8 @@ async fn id_checks_equals_direct() {
 // remove and wrote no row of `prune_log`, and a sample of the month that comes after it is added; the relay map that such
 // rows were built with stays named. An address that a decision makes an alias counts for its canonical relay from the
 // next trigger on, in the kept months by the view. A rebuild with `--drop-removed` takes the rows of these months out but
-// for what came again, and its plan names them; after it nothing is left to take out. Source of truth: the rows before
-// the removal and docs/spec/statistics.md#rebuild, step 5.
+// for what came again, and its plan names the months and as many rows as then leave the table; after it nothing is left
+// to take out. Source of truth: the rows before and after each run and docs/spec/statistics.md#rebuild, step 5.
 #[tokio::test]
 async fn id_checks_keep_removed_months() {
     let rig = rig().await;
@@ -196,6 +196,10 @@ async fn id_checks_keep_removed_months() {
         &rig,
         &[
             november(1, [20, 5, 1], D),
+            Asked {
+                at: (T - 60 * DAY) * 1_000,
+                ..asked_in(2, 5, "known", [0, 1, 0])
+            },
             asked_in(2, 2, "announced", [1, 0, 0]),
             asked_in(1, 3, "announced", [4, 0, 0]),
         ],
@@ -209,13 +213,14 @@ async fn id_checks_keep_removed_months() {
     let left = "SELECT (SELECT count() FROM samples), (SELECT count() FROM prune_log)";
     assert_eq!(rig.read(left).await, ["5 0"]);
     write(&rig, &[november(4, [0, 2, 0], D + 1)]).await;
+    let october = format!("2 202610 known {D} 0 1 0");
     let kept = format!("2 202611 announced {D} 20 5 1");
     let again = format!("2 202611 announced {} 0 2 0", D + 1);
     let december = [
         format!("1 202612 announced {D} 4 0 0"),
         format!("2 202612 announced {D} 1 0 0"),
     ];
-    let expected = [&december[0][..], &kept, &again, &december[1]];
+    let expected = [&december[0][..], &october, &kept, &again, &december[1]];
     for _ in 0..2 {
         rebuilt(&rig, &["id_checks"], Removed::Keep, D + 1).await;
         assert_eq!(rig.read(ROWS).await, expected);
@@ -234,25 +239,29 @@ async fn id_checks_keep_removed_months() {
     let report = trigger(&rig, D + 1).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let merged = format!("1 202612 announced {D} 5 0 0");
-    assert_eq!(rig.read(ROWS).await, [&merged[..], &kept, &again]);
+    assert_eq!(rig.read(ROWS).await, [&merged[..], &october, &kept, &again]);
     assert_eq!(rig.read(map).await, [format!("{version} 0")]);
     let of_a = [
+        "wss://a.example 2026-10-01 0 0 0 \\N 0 1 0 0",
         "wss://a.example 2026-11-01 20 7 1 0.25925925925925924 0 0 0 \\N",
         "wss://a.example 2026-12-01 5 0 0 0 0 0 0 \\N",
     ];
     assert_eq!(rig.read(RATES).await, of_a);
 
     let plan = rebuild::leaving(rig.job(), "id_checks").await.unwrap();
-    let november = Leaving {
-        months: vec![202_611],
+    let removed = Leaving {
+        months: vec![202_610, 202_611],
         rows: 2,
         ..Leaving::default()
     };
-    assert_eq!(plan, november);
+    assert_eq!(plan, removed);
+    let before = rig.read(ROWS).await.len();
     let report = rebuilt(&rig, &["id_checks"], Removed::Drop(&plan.months), D + 1).await;
-    assert_eq!(report.ended[0].not_counted, [202_611]);
+    assert_eq!(report.ended[0].not_counted, plan.months);
     let again = format!("1 202611 announced {} 0 2 0", D + 1);
-    assert_eq!(rig.read(ROWS).await, [&again[..], &merged]);
+    let left = rig.read(ROWS).await;
+    assert_eq!(left, [&again[..], &merged]);
+    assert_eq!(plan.rows, u64::try_from(before - left.len()).unwrap());
     let plan = rebuild::leaving(rig.job(), "id_checks").await.unwrap();
     assert_eq!(plan, Leaving::default());
 }
