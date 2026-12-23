@@ -57,6 +57,13 @@ pub(crate) struct Sent {
     pub(crate) query: String,
 }
 
+impl Sent {
+    /// It ended well, or the engine refused it its memory: one of the two codes of docs/spec/statistics.md#slice-cut.
+    pub(crate) fn whole_or_cut(&self) -> bool {
+        matches!(self.code, 0 | 241 | 734)
+    }
+}
+
 /// The statements of the kind `kind`, in the order in which they ended, once `n` of them are in the log.
 pub(crate) async fn sent(rig: &Rig, kind: &str, n: usize) -> Vec<Sent> {
     let sql = format!(
@@ -165,10 +172,7 @@ async fn slice_over_the_limit_is_cut() {
     assert_eq!(first.code, 241);
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
-    assert!(
-        rest.iter().all(|s| s.code == 0 || s.code == 241),
-        "{rest:?}"
-    );
+    assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
     assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 6_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
