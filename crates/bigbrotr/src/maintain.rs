@@ -10,12 +10,12 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
-use bigbrotr_store::pg::rows::role_status::State;
+use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, Store};
 
 use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
-use crate::cli::{Failure, Global, Out, Role};
+use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::collect::{Signals, Stopped};
 use crate::config;
 use jobs::Jobs;
@@ -65,7 +65,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    crate::metrics::serving(Role::Maintain, out, |handles| {
+    crate::metrics::serving(Served::Maintain, out, |handles| {
         let instance = instance(&config, env("BIGBROTR_INSTANCE"));
         let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
             Ok(c) => c,
@@ -149,8 +149,10 @@ async fn run(
         answered_ms: None,
         jobs: Jobs::new(&jobs::TABLE, own, pg.to_owned(), checked, facts),
     };
-    // The row of a run before this one says nothing of it: with its last tick, this one would be ready before its first.
-    m.status(SystemTime::now(), State::Running).await;
+    // With the last tick of a run before it, this one would be ready before its first.
+    m.coordination
+        .forget_role_field(Role::Maintain, health::ANSWERED)
+        .await?;
     start(&store).await?;
     let mut signals = Signals::new().map_err(Ended::Signals)?;
     tracing::info!("maintain starts");
