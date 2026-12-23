@@ -2416,18 +2416,18 @@ async fn import_cut_in_a_block() {
         let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
         let importing = another_store(&db).await;
         let writer = import(&db, &importing, TWO).await;
-        // The acknowledgement of the block waits on a lock of this test.
+        // The acknowledgement of the block waits on a lock of this test. The cut comes then: each insert of the block has
+        // ended, so none is on its way to the server once the writer has stopped.
         let holder = super::doctor::pg_session(&db).await;
         let hold = "BEGIN; LOCK TABLE batch IN SHARE MODE";
         holder.batch_execute(hold).await.unwrap();
         let cut = Box::pin(writer.block(bodies_alone(&own, relays[0]), |_| Checkpoint::new()));
-        let landed = within("the bodies land", async {
-            while checksums(&db).await.len() < before.len() + 6 {}
-        });
+        let written = within("the block is written", super::doctor::waiting(&db));
         tokio::select! {
             r = cut => panic!("the block ended: {r:?}"),
-            () = landed => {}
+            () = written => {}
         }
+        assert_eq!(checksums(&db).await.len(), before.len() + 6);
         holder.batch_execute("ROLLBACK").await.unwrap();
         stopped(&db, TWO, writer, importing).await;
 
@@ -2695,9 +2695,10 @@ async fn kept_by_prune(db: &TempDb) -> Option<u64> {
 // Property (restricted): `doctor` finds a lost sighting of collect after a `prune --import` as before it. Provenance was
 // `off` on the day after D alone. Import 2 brought three events on D, which stay with no sighting, or on the third day
 // after D, and then none stays. `doctor` gives the number that stayed and exits 0. Then an event of collect of D loses its
-// sightings: `doctor` counts 1 and exits 3, on the open days, with `--full` and from the stored check of D. A later prune
-// that takes an event which stayed takes it from the number too. Source of truth: docs/spec/data.md#prune-kept,
-// the sightings deleted here.
+// sightings: `doctor` counts 1 and exits 3, on the open days, with `--full` and from the stored check of D. An event which
+// stayed is not in the number while it has a sighting of import 3, and is in it again when import 3 goes. A later prune
+// that takes such an event takes it from the number too. Source of truth: docs/spec/data.md#prune-kept, the sightings
+// deleted and imported here.
 #[tokio::test]
 async fn a_lost_sighting_after_an_import_went() {
     use super::doctor::{check_closed, doctor_on};
@@ -2737,6 +2738,11 @@ async fn a_lost_sighting_after_an_import_went() {
             }
         }
         if kept.is_some() {
+            let three = NonZeroU16::new(3).unwrap();
+            imported(&db, three, import_block(&own[2..], relays[1])).await;
+            assert_eq!(kept_by_prune(&db).await, Some(2));
+            confirmed(db.store(), Action::Import(three)).await;
+            assert_eq!(kept_by_prune(&db).await, kept);
             confirmed(db.store(), Action::Id(own[0].id)).await;
             assert_eq!(kept_by_prune(&db).await, Some(2));
             prune_m(db.store()).await.unwrap();

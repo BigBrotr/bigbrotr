@@ -213,7 +213,7 @@ async fn finds_seeded_faults() {
 }
 
 /// Returns when a backend of this database other than the test's own waits on a lock.
-async fn waiting(db: &TempDb) {
+pub(crate) async fn waiting(db: &TempDb) {
     waiting_n(db, 1).await;
 }
 

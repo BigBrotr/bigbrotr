@@ -1,10 +1,10 @@
 //! `prune_kept`: the events that `prune --import` kept with no sighting, though their insert day and their month say that
 //! they have one (docs/spec/data.md#prune-kept). `events_without_sighting` of `doctor` leaves out these bodies and no
-//! other, `doctor` gives their number, and `restore` removes none of them.
+//! other, `doctor` gives the number of those that still have none, and `restore` removes none of them.
 
 use super::import::IN_ORDER;
 use super::{Lock, window};
-use crate::ops::{PER_PARTITION, sighted};
+use crate::ops::sighted;
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
@@ -16,16 +16,35 @@ pub(in crate::ops) fn unnamed(rows: &str) -> String {
     )
 }
 
-/// The number of events that the prunes kept.
+/// The number of events that the prunes kept and that have no sighting now: another source can have brought one since.
+/// One partition at a time, so that the read holds the keys of one.
 pub(in crate::ops) async fn count(store: &Store) -> Result<u64, Error> {
+    let at = "count the events that a prune kept";
+    let mut n = 0;
+    for p in partitions(store, at).await? {
+        let window = window(p);
+        n += store
+            .clickhouse()
+            .query(&format!(
+                "SELECT count() FROM prune_kept FINAL WHERE {window} AND (created_at, id) NOT IN ( \
+                   SELECT created_at, id FROM sightings WHERE {window} \
+                   AND (created_at, id) IN (SELECT created_at, id FROM prune_kept WHERE {window}))"
+            ))
+            .fetch_one::<u64>()
+            .await
+            .map_err(ch_error(at))?;
+    }
+    Ok(n)
+}
+
+/// The partitions that hold rows.
+async fn partitions(store: &Store, at: &'static str) -> Result<Vec<u32>, Error> {
     store
         .clickhouse()
-        .query(&format!(
-            "SELECT count() FROM prune_kept FINAL {PER_PARTITION}"
-        ))
-        .fetch_one()
+        .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
+        .fetch_all()
         .await
-        .map_err(ch_error("count the events that a prune kept"))
+        .map_err(ch_error(at))
 }
 
 /// Names the events of the partition `p` whose key the query `keys` finds. An event of a day or a month with no sighting
@@ -50,11 +69,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, p: u32, keys: &str) -> Res
 pub(super) async fn tidy(store: &Store, lock: &Lock, months: &[u32]) -> Result<(), Error> {
     let at = "delete the rows of the events that a prune kept";
     let ch = store.clickhouse();
-    let held: Vec<u32> = ch
-        .query("SELECT DISTINCT toUInt32(_partition_id) FROM prune_kept")
-        .fetch_all()
-        .await
-        .map_err(ch_error(at))?;
+    let held = partitions(store, at).await?;
     for p in held.into_iter().filter(|p| months.contains(p)) {
         let window = window(p);
         let gone = format!(

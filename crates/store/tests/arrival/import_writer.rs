@@ -1056,10 +1056,15 @@ async fn cut_block_marks_its_days() {
             2
         );
         if tick_before {
-            // The lock goes with the session of the run, and an insert can still end in the server.
-            while !db.store().import_stopped(RUN).await.unwrap() {}
+            // Nothing is released while the session of the run or an insert of the block is still there. The block ends
+            // at its first refusal, so another insert can reach the server later: maintain asks again at each tick.
             let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-            let freed = db.store().free_stopped_writers(now).await.unwrap();
+            let freed = loop {
+                let freed = db.store().free_stopped_writers(now).await.unwrap();
+                if !freed.is_empty() {
+                    break freed;
+                }
+            };
             assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
         }
         let run = import(&db, &role).await;
