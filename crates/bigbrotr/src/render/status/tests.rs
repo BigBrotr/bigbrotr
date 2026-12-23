@@ -1,6 +1,5 @@
-//! The screens of `bigbrotr status` against the examples of the specification, line by line and space by space, and the
-//! four rules of docs/spec/cli.md#first-screen over documents at the edges: no state, a stop, one relay, the largest
-//! counts, a long URL.
+//! The reference screens of `bigbrotr status`, at the ordinary state, at a failure and at the largest counts, and what
+//! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
@@ -11,9 +10,9 @@ use bigbrotr_store::pg::rows::governor::Guard;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
-use super::super::examples::{cli_status, golden, output};
+use super::super::examples::{cli_status, golden};
 use super::super::mark::Mark;
-use super::super::screen::{WIDTH, width};
+use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
@@ -23,25 +22,12 @@ use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, derived, governor, part, rows};
 use crate::status::{RelayDoc, build};
 
-pub(in crate::render) const TTY: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
-pub(in crate::render) const PIPE: Style = Style {
-    tty: false,
-    color: false,
-    quiet: false,
-    width: 80,
-};
-
 /// The document of the first example of docs/spec/cli.md#status.
 fn first_screen() -> StatusDoc {
     serde_json::from_value(cli_status()).unwrap()
 }
 
-/// The first hours of docs/spec/cli.md#status: 2 min after the first epoch, with nothing set up.
+/// The first hours: 2 min after the first epoch, with nothing set up.
 fn first_start() -> StatusDoc {
     let mut doc = cli_status();
     let now = 1_801_563_240_000_i64;
@@ -80,7 +66,7 @@ fn first_start() -> StatusDoc {
     serde_json::from_value(doc).unwrap()
 }
 
-/// The paused collect of docs/spec/cli.md#errors: the document of docs/spec/api.md#res-status with its heartbeat set up
+/// A collect paused at its guard: the document of docs/spec/api.md#res-status with its heartbeat set up
 /// and no `transfer_per_month`.
 fn paused() -> StatusDoc {
     let mut doc: StatusDoc = golden("status");
@@ -96,7 +82,7 @@ fn paused() -> StatusDoc {
     doc
 }
 
-/// `status collect` of docs/spec/flow.md#status.
+/// A working `status collect`.
 pub(in crate::render) fn stages() -> CollectDoc {
     let mut p = part(NOW - 3_000);
     p["since_ms"] = json!(NOW - 529_260_000);
@@ -124,7 +110,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
     doc
 }
 
-/// `status history` of docs/spec/cli.md#status: merges behind the inserts for 41 min.
+/// `status history` with merges behind the inserts for 41 min.
 pub(in crate::render) fn slow_history() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
     (g.p, g.m, g.l) = (Some(412.0), Some(0.94), Some(0.36));
@@ -140,7 +126,7 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
     doc
 }
 
-/// `status disk` of docs/spec/cli.md#errors: 41 GB free, at the collection guard.
+/// 41 GB free, at the collection guard.
 pub(in crate::render) fn full_disk() -> DiskDoc {
     let mut g = governor(NOW, Some(part(NOW)));
     (g.disk_free, g.guard) = (41_000_000_000, Guard::Collection);
@@ -166,7 +152,6 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
     doc
 }
 
-/// `status relay` of docs/spec/flow.md#status.
 pub(in crate::render) fn one_relay() -> RelayDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relay/1", "ok": true, "url": "wss://relay.example.org", "relay": 912,
@@ -186,7 +171,6 @@ pub(in crate::render) fn one_relay() -> RelayDoc {
     .unwrap()
 }
 
-/// `status relays` of docs/spec/cli.md#status.
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
@@ -215,7 +199,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     .unwrap()
 }
 
-/// `status backup` of docs/spec/cli.md#status: the last backup failed.
+/// The last backup failed.
 pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
     serde_json::from_value(json!({
@@ -235,39 +219,99 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
     .unwrap()
 }
 
-/// `text`, or the whole of both when they differ, since a diff of one line hides the look.
-fn assert_screen(text: &str, want: &str) {
-    assert!(text == want, "\n--- got\n{text}--- want\n{want}");
-}
-
-/// Every screen of `status` in `style`, by its command.
-fn screens(style: &Style) -> Vec<(&'static str, String)> {
-    vec![
-        ("status", status(&first_screen(), style)),
-        ("status, first start", status(&first_start(), style)),
-        ("status, paused", status(&paused(), style)),
-        ("status collect", collect(&stages(), style)),
-        ("status history", history(&slow_history(), style)),
-        ("status disk", disk(&full_disk(), style)),
-        ("status relay", relay(&one_relay(), style)),
-        ("status relays", relays_part(&out_of_live(), style)),
-        ("status backup", backup_part(&failed_backup(), style)),
-        ("status census", census::status(&census_doc(), style)),
-    ]
+/// The reference screens of `status`.
+pub(in crate::render) fn references() -> Vec<Reference> {
+    let relay_command = "bigbrotr status relay wss://relay.example.org";
+    let far_command = format!("{relay_command}/{}", "a".repeat(176));
+    let first = |name, doc: &StatusDoc| Reference::new(name, "bigbrotr status", doc, status);
+    let mut all = vec![
+        first("status/status", &first_screen()),
+        first("status/first-start", &first_start()),
+        first("status/paused", &paused()),
+        first("status/largest", &largest_first_screen()),
+    ];
+    for (name, doc) in [
+        ("status/collect", stages()),
+        ("status/collect-largest", largest_stages()),
+    ] {
+        all.push(Reference::new(
+            name,
+            "bigbrotr status collect",
+            &doc,
+            collect,
+        ));
+    }
+    for (name, doc) in [
+        ("status/history", slow_history()),
+        ("status/history-largest", largest_history()),
+    ] {
+        all.push(Reference::new(
+            name,
+            "bigbrotr status history",
+            &doc,
+            history,
+        ));
+    }
+    for (name, doc) in [
+        ("status/disk", full_disk()),
+        ("status/disk-largest", largest_disk()),
+    ] {
+        all.push(Reference::new(name, "bigbrotr status disk", &doc, disk));
+    }
+    all.push(Reference::new(
+        "status/relay",
+        relay_command,
+        &one_relay(),
+        relay,
+    ));
+    all.push(Reference::new(
+        "status/relay-largest",
+        far_command,
+        &largest_relay(),
+        relay,
+    ));
+    for (name, doc) in [
+        ("status/relays", out_of_live()),
+        ("status/relays-largest", largest_relays()),
+    ] {
+        all.push(Reference::new(
+            name,
+            "bigbrotr status relays",
+            &doc,
+            relays_part,
+        ));
+    }
+    for (name, doc) in [
+        ("status/backup", failed_backup()),
+        ("status/backup-largest", largest_backup()),
+    ] {
+        all.push(Reference::new(
+            name,
+            "bigbrotr status backup",
+            &doc,
+            backup_part,
+        ));
+    }
+    for (name, doc) in [
+        ("status/census", census_doc()),
+        ("status/census-largest", largest_census()),
+    ] {
+        all.push(Reference::new(
+            name,
+            "bigbrotr status census",
+            &doc,
+            census::status,
+        ));
+    }
+    all
 }
 
 // render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
-// has its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. A history with
-// no known end has no days. Source of truth: the first-start example of docs/spec/cli.md#status, and its rule in words.
+// has its own form: the verdict says it, `seen` its start, and `try` three commands; after them neither. Source of
+// truth: the rule in words of docs/spec/cli.md#status.
 #[test]
 fn status_first_start() {
     let doc = first_start();
-    let want = output("cli.md", "first-start", "$ bigbrotr status");
-    assert_screen(&status(&doc, &TTY), &want);
-    assert!(
-        want.contains("\nhistory   0 of 1,812 relays done\n"),
-        "{want}"
-    );
 
     let mut later = doc.clone();
     let hour = 3_600_000;
@@ -291,22 +335,6 @@ fn status_first_start() {
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
 }
 
-// Property: at the collection guard the screen says what is stopped, why, that nothing is lost, and gives each alert
-// its command. Source of truth: the first example of docs/spec/cli.md#errors.
-#[test]
-fn status_at_the_collection_guard() {
-    let want = output("cli.md", "errors", "$ bigbrotr status");
-    assert_screen(&status(&paused(), &TTY), &want);
-}
-
-// render::status_collect_of_flow_md. Property: the stage document renders to its example; the row `chain` is the one
-// whose first cell is the seal of an epoch. Source of truth: docs/spec/flow.md#status.
-#[test]
-fn status_collect_of_flow_md() {
-    let want = output("flow.md", "status", "$ bigbrotr status collect");
-    assert_screen(&collect(&stages(), &TTY), &want);
-}
-
 // render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators
 // on a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth:
 // docs/spec/flow.md#status (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
@@ -322,64 +350,6 @@ fn dedupe_map_line() {
     let pipe = of(&PIPE);
     assert!(pipe.ends_with("\tmap 6120334 ids"), "{pipe}");
     assert!(!pipe.contains('\n'), "{pipe}");
-}
-
-// render::part_screens_of_the_spec. Property: each part renders to its example in at most 80 columns. Source of truth:
-// docs/spec/cli.md#status and #errors, docs/spec/flow.md#status, docs/spec/census.md#reading.
-#[test]
-fn part_screens_of_the_spec() {
-    for (text, file, anchor, command) in [
-        (
-            history(&slow_history(), &TTY),
-            "cli.md",
-            "status",
-            "$ bigbrotr status history",
-        ),
-        (
-            relays_part(&out_of_live(), &TTY),
-            "cli.md",
-            "status",
-            "$ bigbrotr status relays",
-        ),
-        (
-            backup_part(&failed_backup(), &TTY),
-            "cli.md",
-            "status",
-            "$ bigbrotr status backup",
-        ),
-        (
-            disk(&full_disk(), &TTY),
-            "cli.md",
-            "errors",
-            "$ bigbrotr status disk",
-        ),
-        (
-            relay(&one_relay(), &TTY),
-            "flow.md",
-            "status",
-            "$ bigbrotr status relay wss://relay.example.org",
-        ),
-        (
-            census::status(&census_doc(), &TTY),
-            "census.md",
-            "reading",
-            "$ bigbrotr status census",
-        ),
-    ] {
-        assert_screen(&text, &output(file, anchor, command));
-        assert_fits(command, &text);
-    }
-}
-
-/// The line of a cursor is one word to copy, so it is never broken (docs/spec/cli.md#first-screen, rule 4).
-fn cursor(line: &&str) -> bool {
-    line.starts_with("next: --cursor ")
-}
-
-fn assert_fits(name: &str, text: &str) {
-    for line in text.lines().filter(|l| !cursor(l)) {
-        assert!(width(line) <= WIDTH, "{name}: {}: {line}", width(line));
-    }
 }
 
 /// The largest count of 13 digits: more than a record of every event of Nostr has.
@@ -498,13 +468,32 @@ fn largest_census() -> CensusStatusDoc {
     doc
 }
 
-// render::first_screen_fits. Property: no line of a screen of `status` is wider than 80 columns, in its characters and
-// in its ASCII form, at the largest values of a document: five alerts, a cap of `"999TB"`, a derived cell of four tables,
-// counts of 13 digits, a URL of 200 characters; nor of `relay` and `event`, with an event of 40 tags; and in a pipe that
-// URL is whole. Source of truth:
-// docs/spec/cli.md#first-screen, rule 1, the columns counted here by hand as the characters of the ASCII text.
-#[test]
-fn first_screen_fits() {
+fn largest_history() -> HistoryDoc {
+    let mut held = slow_history();
+    (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
+    held.held_by = vec![Input::Transfer];
+    // Live alone uses the rest of the month: the longest sentence.
+    held.transfer = Some(DayTransfer {
+        today_bytes: LARGEST,
+        quota_bytes: 0,
+        month_bytes: LARGEST,
+        cap_bytes: 999_000_000_000_000,
+        next_quota_ms: Some(NOW),
+    });
+    held
+}
+
+/// The oldest reading there is, with a collect that does not run.
+fn largest_disk() -> DiskDoc {
+    let mut doc = full_disk();
+    doc.months.as_mut().unwrap().count = LARGEST;
+    doc.governor_tick_ms = 0;
+    let c = doc.collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Stale, LARGEST);
+    doc
+}
+
+fn largest_relay() -> RelayDoc {
     let mut far = one_relay();
     far.url = format!("wss://relay.example.org/{}", "a".repeat(176));
     far.socket = "backoff".to_owned();
@@ -517,80 +506,33 @@ fn first_screen_fits() {
     (h.host_connections_hour, h.refusals_today) = (i64::MAX, i64::MAX);
     h.paused_until_ms = Some(NOW);
     far.depth_limit = Some(NOW / 1_000);
-    let mut unread = out_of_live();
-    unread.revisit[0].url.clone_from(&far.url);
-    let paused = &mut unread.paused[0];
+    far
+}
+
+fn largest_relays() -> RelaysDoc {
+    let (mut doc, far) = (out_of_live(), largest_relay());
+    doc.revisit[0].url.clone_from(&far.url);
+    let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);
     paused.reasons = vec!["rate-limited".to_owned(); 8];
-    let backoff = &mut unread.backoff[0];
-    backoff.url.clone_from(&far.url);
-    (backoff.reason, backoff.attempts) = (far.last_error.clone(), i32::MAX);
-    let mut unproven = failed_backup();
-    unproven.failures = LARGEST;
-    unproven.last_failure_ms = Some(NOW);
-    unproven.failed = vec![FailedProof {
+    let backoff = &mut doc.backoff[0];
+    backoff.url = far.url;
+    (backoff.reason, backoff.attempts) = (far.last_error, i32::MAX);
+    doc
+}
+
+fn largest_backup() -> BackupDoc {
+    let mut doc = failed_backup();
+    doc.failures = LARGEST;
+    doc.last_failure_ms = Some(NOW);
+    doc.failed = vec![FailedProof {
         table: "events".to_owned(),
         partition: "p".repeat(200),
         backup: "2027-05-12T0140Z".to_owned(),
         at_ms: NOW,
-        detail: far.last_error.clone(),
+        detail: largest_relay().last_error,
     }];
-    let mut months = full_disk();
-    let m = months.months.as_mut().unwrap();
-    m.count = LARGEST;
-    // The oldest reading there is, with a collect that does not run.
-    months.governor_tick_ms = 0;
-    let c = months.collect.as_mut().unwrap();
-    (c.state, c.heartbeat_age_s) = (RoleState::Stale, LARGEST);
-    let mut held = slow_history();
-    (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
-    held.held_by = vec![Input::Transfer];
-    // Live alone uses the rest of the month: the longest sentence.
-    held.transfer = Some(DayTransfer {
-        today_bytes: LARGEST,
-        quota_bytes: 0,
-        month_bytes: LARGEST,
-        cap_bytes: 999_000_000_000_000,
-        next_quota_ms: Some(NOW),
-    });
-    let all = |style: &Style| {
-        let mut all = screens(style);
-        all.extend([
-            ("status, largest", status(&largest_first_screen(), style)),
-            ("status collect, largest", collect(&largest_stages(), style)),
-            ("status history, largest", history(&held, style)),
-            ("status disk, largest", disk(&months, style)),
-            ("status relay, largest", relay(&far, style)),
-            ("status relays, largest", relays_part(&unread, style)),
-            ("status backup, largest", backup_part(&unproven, style)),
-            (
-                "status census, largest",
-                census::status(&largest_census(), style),
-            ),
-        ]);
-        all.extend(super::super::golden_texts::largest_reads(style));
-        all
-    };
-    let color = Style { color: true, ..TTY };
-    for (name, text) in all(&TTY).into_iter().chain(all(&color)) {
-        assert_fits(name, &text);
-    }
-    for (name, text) in all(&TTY) {
-        for line in super::super::ascii(&text).lines().filter(|l| !cursor(l)) {
-            assert!(line.is_ascii(), "{name}: {line}");
-            assert!(line.len() <= 80, "{name}: {line}");
-        }
-    }
-    let largest = status(&largest_first_screen(), &TTY);
-    assert!(
-        largest.contains("\ntraffic   998.9 of 999TB this month"),
-        "{largest}"
-    );
-    let pipe = relay(&far, &PIPE);
-    assert!(
-        pipe.starts_with(&format!("{}\trelay 2147483647\t", far.url)),
-        "{pipe}"
-    );
+    doc
 }
 
 // render::long_groups_are_cut. Property: on a terminal a group of `status relays` shows its first 10 relays, the count of
@@ -618,11 +560,11 @@ fn long_groups_are_cut() {
 
 // render::stage_cells_never_touch. Property: in each line of the table two cells have a space between them, at the
 // normal counts and at the largest: the character before the first of each column is a space. Source of truth: the
-// columns of the header line of the example of docs/spec/flow.md#status.
+// columns of the header line.
 #[test]
 fn stage_cells_never_touch() {
-    let example = output("flow.md", "status", "$ bigbrotr status collect");
-    let header = example.lines().find(|l| l.starts_with("STAGE")).unwrap();
+    let normal = collect(&stages(), &TTY);
+    let header = normal.lines().find(|l| l.starts_with("STAGE")).unwrap();
     let columns = ["IN FLIGHT", "OLDEST", "RATE", "USE"].map(|c| header.find(c).unwrap());
     for doc in [stages(), largest_stages()] {
         let text = collect(&doc, &TTY);
@@ -652,10 +594,11 @@ fn stage_cells_never_touch() {
 // dedupe map answered; no `copies`, `cps` or `in RAM`. Source of truth: docs/spec/README.md#vocabulary.
 #[test]
 fn status_texts_say_received() {
-    for style in [TTY, PIPE] {
-        for (name, text) in screens(&style) {
+    for screen in references() {
+        for style in [TTY, PIPE] {
+            let text = screen.text(&style);
             for old in ["copies", "cps", "in RAM"] {
-                assert!(!text.contains(old), "{name}: {old} in {text}");
+                assert!(!text.contains(old), "{}: {old} in {text}", screen.name);
             }
         }
     }

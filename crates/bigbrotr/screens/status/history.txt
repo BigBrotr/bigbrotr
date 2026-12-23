@@ -1,0 +1,15 @@
+$ bigbrotr status history
+history   1,211 of 1,812 relays done
+          since all · open windows 2026-11 → 2027-05
+governor  credit 0 % for 41 min
+  parts max   412 in sightings/202705 (halves above 300, zero above 600) !
+  merges      94 % of the pool (halves above 90 %) !
+  chain       0.72 s of 2 s, 36 % (halves above 50 %) ✓
+  delayed     0 inserts in the last tick (halves above 0) ✓
+  wanted      38,104 (no new NIP-77 session above 2,308,752) ✓
+  disk        3.1 TB free (history stops below 52 GB) ✓
+  cold rows   41 MB (history waits at 512 MB) ✓
+→ merges are behind the inserts.
+  Credit comes back when parts < 150 and merges < 70 %.
+  Usual cause: an HDD under ClickHouse, or memory below the computed need.
+  fix: bigbrotr config check

@@ -1,0 +1,19 @@
+$ bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --relays
+RELAY                     PRESENCE     AS OF (UTC)
+wss://relay.snort.social  ○ absent     2026-12-02 15:10
+  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
+wss://atlas.nostr.land    ○ absent     2026-12-03 13:00
+  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
+wss://bitcoiner.social    ◌ unknown    —
+  not asked
+wss://nos.lol             ● served     —
+  imported (import 3) 2026-11-28 17:05:02.118, req auth 2026-11-28 17:05:02.118
+  by wss://www.nos.lol
+wss://relay.nostr.bg      ◐ announced  —
+  neg 2026-11-28 17:05:02.118
+wss://relay.example.org   ○ absent     2026-12-05 14:20
+  served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of
+  session 81711502 (retention)
+wss://relay.example.net   ○ absent     2026-12-05 14:20
+  below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)
+next: --cursor eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9

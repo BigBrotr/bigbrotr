@@ -1,0 +1,48 @@
+$ bigbrotr status collect
+collect   ● running   up 6 d 3 h · last tick 3 s ago
+STAGE     IN FLIGHT         OLDEST  RATE              USE
+sockets   4,294,967,295     —       10000000.0 MB/s   read pauses 1000000000 s
+          live                                        in 10 min
+                                                      4,294,967,295 relays out
+                                                      of live
+          4,294,967,295     —       10000000.0 MB/s   ██████████ 16666667 %
+          requests                                    of 60MB/s
+hosts     4,294,967,295     —       —                 4,294,967,295 of
+          paused                                      4,294,967,295 hosts
+                                                      refused in 24 h
+                                                      4,294,967,295 hold a due
+                                                      request
+                                                      at most 20 connections/s
+permits   live 10.00 TB     —       —                 ██████████ 6578947 %
+                                                      of 152 MB
+          history 10.00 TB  —       —                 ██████████ 999999999999900
+                                                      %
+                                                      of 0.0 MB
+admission 10.00 TB          115740  9,999,999,999,999 new 2.1 %
+                            d 17 h  events received/s verify busy 20 %
+dedupe    fallback          115740  —                 ██████████ 8589935 %
+          4,294,967,295     d 17 h                    of 50,000
+                                                      map 9,999,999,999,999 ids
+writer    hot 4,294,967,295 1.2 s   —                 cold 10.00 TB
+          months                                      ██████████ 1953125 %
+                                                      of 512 MB
+chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
+engine    parts 87          —       —                 slow above 300 parts,
+                                                      history stops above 600
+                                                      merges 31 %
+                                                      delayed inserts 0
+wanted    9,999,999,999,999 115740  9,999,999,999,999 ██████████ 100 %
+          ids               d 17 h  ids/s             of 9,999,999,999,999
+derived   id_index, tags,   1.4 s   —                 marked days
+          by_time,                                    9,999,999,999,999
+          by_author
+
+governor  credit 100 % · parts 87 · merges 31 % · wanted 9,999,999,999,999
+chain     0.31 s of the 2 s epoch (16 %)
+lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
+dedupe    answered by the dedupe map 99.6 %
+          repeated bodies 0.02 %
+memory    collect 2.1 of 2.48 GB
+          clickhouse — of 5.49 GB
+          postgres — of 0.27 GB
+bottleneck now: history bandwidth (60MB/s).

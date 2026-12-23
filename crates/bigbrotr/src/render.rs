@@ -37,6 +37,8 @@ mod examples;
 mod golden_texts;
 #[cfg(test)]
 mod modes;
+#[cfg(test)]
+mod screens;
 
 pub(crate) use config::config_check;
 use form::{size, thousands};

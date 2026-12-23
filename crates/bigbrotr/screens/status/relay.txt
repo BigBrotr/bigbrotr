@@ -1,0 +1,17 @@
+$ bigbrotr status relay wss://relay.example.org
+wss://relay.example.org · relay 912 · paged
+  socket    ● connected
+  live      412 events/s · bucket 1,840 · read pauses today 41 s
+  history   2.1 MB of credit in flight · 3.40 GB served today
+  host      requests today 8,204 (at most 20 a minute) · refusals today 0
+            no pause
+            new connections this hour 3 of 12 (host 7 of 60)
+  checks    spot checks today 6 passed · 0 failed
+            broad filters served · no depth limit
+  cold      6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
+  wanted    0 ids
+  invalid   none today
+  silence   0 requests closed after 30 s today
+  no other  0.4 % of the bodies that live made new in the last 24 h
+            came from no other relay
+  written   2027-05-12 08:53:58 UTC

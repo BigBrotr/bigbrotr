@@ -1,0 +1,4 @@
+$ bigbrotr migrate --confirm=0014_tags_codec
+rewrite 0014_tags_codec queued · maintain rewrites it under the governor
+  progress: bigbrotr status
+✓ nothing to apply · schema clickhouse 0014 · postgres 0009

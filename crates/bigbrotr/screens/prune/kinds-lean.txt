@@ -1,0 +1,14 @@
+$ bigbrotr prune --kinds 4,1059 --to lean
+plan     kind 4 full → lean · 12,804,117 rows in 61 partitions
+         kind 1059 full → lean · 3,120,904 rows in 24 partitions
+         content goes; id, author, time, tags and signature stay
+frees    about 12.3 GB (estimate), as maintain compacts
+         61 partitions (2021-11 → 2027-05),
+         one at a time at its daily heavy hour, above the history guard
+         statistics keep these rows until the next rebuild
+check    bigbrotr.toml stores kind 4 as lean ✓
+check    bigbrotr.toml stores kind 1059 as lean ✓
+Type the kinds to confirm: 4,1059
+✓ rewrote 12,804,117 rows of kind 4 to lean
+✓ rewrote 3,120,904 rows of kind 1059 to lean
+queued 61 partitions for compaction · progress: bigbrotr status

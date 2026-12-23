@@ -1,0 +1,19 @@
+$ bigbrotr status relays
+revisit   1 relay without a live socket, read once a day
+  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+          beyond the live budget or the per-address cap
+paused    2 hosts that refused
+  hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh…
+          paused (rate limit) · rate-limited · rate-limited · rate-limited
+          rate-limited · rate-limited · rate-limited · rate-limited
+          rate-limited · ends in 12 min · 1 relay
+  filter.example.org · refuses this installation · 403 · ends in 21 h 30 min
+          since 2027-05-02 00:00 UTC · 2 relays
+backoff   2 relays after a failed connection
+  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+          a cause of many words a cause of many words a cause of many words a
+          cause of many words a cause of many words a cause of many words a
+          cause of many words a cause of many words a cause of many words a…
+          2,147,483,647 attempts failed · next attempt in 3 min
+  wss://gone.example.org · dns · 19 attempts failed · next attempt in 55 min
+more      bigbrotr status relay <relay> · bigbrotr relay show <relay>

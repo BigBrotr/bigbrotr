@@ -1,0 +1,5 @@
+$ bigbrotr relay show wss://relay.primal.net --checks --type open --since 30d --limit 2
+TIME (UTC)        TYPE  ROUND  STATUS  MS  REASON
+2026-12-09 10:40  open  1748   ok      71
+2026-12-09 09:40  open  1746   fail    —   timeout: no TCP connect in 10 s
+next: --cursor eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0

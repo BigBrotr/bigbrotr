@@ -1,0 +1,27 @@
+$ bigbrotr status
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
+          fix: bigbrotr status disk
+bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
+collect   ○ paused    live subscriptions closed
+                      the live gap is fetched again when collection resumes
+census    ● running   last check 4 min ago
+                      up 1,640 · flaky 44 · down 125 · refuse 3
+maintain  ● idle      next: backup in 12 min · verify in 42 min
+seen      about 857 M events · 8.30 billion sightings
+          on 1,702 relays · today 401,220 events new · yesterday 1.1 M
+history   stopped at the history guard !
+disk      412 GB used · 41 GB free of 466 GB ✗
+          history stops below 52 GB · live below 41 GB · inserts below 31 GB
+backup    s3 · last ok 31 h ago !
+          verified 41 of 112 partitions
+alerts    CollectionPaused · critical · since 09:12 UTC
+            fix: bigbrotr status disk
+          DiskLow · warn · since 2027-07-06 11:20 UTC
+            fix: bigbrotr status disk
+          HistoryCreditZero · warn · since 2027-07-08 07:58 UTC
+            fix: bigbrotr status history
+          BackupLate · warn · since 04:40 UTC
+            fix: bigbrotr backup run
+notify    on · last alert sent 09:12 UTC · heartbeat stopped at 09:12 UTC
+more      bigbrotr status collect|history|relays|census|disk|backup
+Nothing was deleted. No acknowledged epoch was lost.

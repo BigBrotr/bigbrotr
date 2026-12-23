@@ -18,7 +18,7 @@ use bigbrotr_store::lookup::{
 use bigbrotr_store::pg::rows::own_events::Counts;
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::canary::{Pool, Pools};
@@ -352,13 +352,13 @@ pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
 }
 
 /// The value of `format`: no other string reads as this document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CensusStatusFormat {
     #[serde(rename = "bigbrotr.status.census/1")]
     V1,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CensusStatusDoc {
     // The first two keys of a command document: serde writes the fields in order.
     pub format: CensusStatusFormat,
@@ -393,7 +393,7 @@ pub struct CensusStatusDoc {
 }
 
 /// One `rounds` row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RoundItem {
     /// Counted from 1 in the installation, never reset (docs/spec/census.md#check-result).
     pub number: u32,
@@ -403,7 +403,7 @@ pub struct RoundItem {
     pub status: RoundStatus,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoundStatus {
     Ok,
@@ -411,7 +411,7 @@ pub enum RoundStatus {
 }
 
 /// The registry totals. A relay is a URL; an alias is counted apart from the relays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Registry {
     /// The relays that are not aliases: `active`, `dormant` and `blocked`.
     pub relays: u64,
@@ -423,7 +423,7 @@ pub struct Registry {
 }
 
 /// The relays of one state and health.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StateHealth {
     pub state: RelayState,
     pub health: Health,
@@ -431,7 +431,7 @@ pub struct StateHealth {
 }
 
 /// What the `active` lines print beside the counts by health.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Active {
     /// The distinct addresses that the latest `open` of each relay connected to, outside the CDN ranges.
     pub addresses: u64,
@@ -446,7 +446,7 @@ pub struct Active {
 }
 
 /// What the `dormant` lines print beside the counts by health.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Dormant {
     pub addresses: u64,
     pub addresses_cdn: u64,
@@ -514,7 +514,7 @@ pub struct Publish {
 }
 
 /// The `checks` line.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Checks {
     /// Rows of `checks`, of the census and of collect.
     pub rows: u64,

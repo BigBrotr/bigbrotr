@@ -180,7 +180,7 @@ fn at_start(s: &mut String, pending: &[Planned]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bigbrotr_store::MigrateDoc;
     use bigbrotr_store::migrations::{
         Applied, BackupCheck, BackupResult, Kind, MigrateFormat, Planned, Rewrite, SchemaAfter,
@@ -188,20 +188,7 @@ mod tests {
 
     use super::migrate;
     use crate::cli::Style;
-    use crate::render::examples::output;
-
-    const TERMINAL: Style = Style {
-        tty: true,
-        color: false,
-        quiet: false,
-        width: 80,
-    };
-    const PIPE: Style = Style {
-        tty: false,
-        color: false,
-        quiet: false,
-        width: 80,
-    };
+    use crate::render::screens::{PIPE, Reference, TTY as TERMINAL};
 
     fn quiet(style: Style) -> Style {
         Style {
@@ -225,7 +212,7 @@ mod tests {
         }
     }
 
-    /// The heavy migration of the example of docs/spec/cli.md#migrate: 88 partitions, 310 GB on disk, the largest
+    /// A heavy migration: 88 partitions, 310 GB on disk, the largest
     /// 4.29 GB, 2.3 TB free, an estimate of 3,100 s (310 GB at 100 MB/s). It needs 22.67 GB: the history guard at the
     /// floor of `disk_free_min`, 5/3 × 10 GB, and 1.4 × the largest partition.
     fn heavy() -> Planned {
@@ -265,7 +252,7 @@ mod tests {
         }
     }
 
-    /// The `--dry-run` of the example: two pending ClickHouse migrations, one online and one heavy, one pending
+    /// A `--dry-run`: two pending ClickHouse migrations, one online and one heavy, one pending
     /// PostgreSQL migration, and the backup `pre-0.5.0` found.
     fn example_plan() -> MigrateDoc {
         doc(
@@ -279,36 +266,44 @@ mod tests {
         )
     }
 
-    // Property: the documents of `migrate --dry-run` and of `migrate --confirm` in the example of
-    // docs/spec/cli.md#migrate render to the text of that example, line by line, but the `config` line of `--dry-run`.
-    // Source of truth: the example, read from the spec at test time.
-    #[test]
-    fn examples_of_cli_md() {
-        let plan = migrate(&example_plan(), &TERMINAL);
-        // `bigbrotr.migrate/1` has no `config` field yet: plan PR #2182, the migrate --dry-run config line, builds it,
-        // and its issue takes this filter out.
-        let want: String = output("cli.md", "migrate", "$ ./bigbrotr migrate --dry-run")
-            .lines()
-            .filter(|l| !l.starts_with("config  "))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        assert_eq!(plan, want);
-        for line in plan.lines() {
-            assert!(line.chars().count() <= 80, "{line}");
-        }
+    pub(in crate::render) fn references() -> Vec<Reference> {
         let mut confirmed = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
         confirmed.rewrites = vec![Rewrite {
             name: "0014_tags_codec".to_owned(),
             state: "queued".to_owned(),
         }];
-        assert_eq!(
-            migrate(&confirmed, &TERMINAL),
-            output(
-                "cli.md",
-                "migrate",
-                "$ ./bigbrotr migrate --confirm=0014_tags_codec"
-            )
-        );
+        let nothing = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
+        let mut refused = example_plan();
+        refused.backup = check(BackupResult::Missing, None);
+        let dry_run = "bigbrotr migrate --dry-run";
+        let confirm = "bigbrotr migrate --confirm=0014_tags_codec";
+        [
+            ("migrate/dry-run", dry_run, example_plan()),
+            ("migrate/dry-run-no-backup", dry_run, refused),
+            ("migrate/confirm", confirm, confirmed),
+            ("migrate/nothing", "bigbrotr migrate", nothing),
+            ("migrate/applied", "bigbrotr migrate", applied()),
+        ]
+        .map(|(name, typed, doc)| Reference::new(name, typed, &doc, migrate))
+        .into()
+    }
+
+    /// Migrations applied, with a rewrite in each of its states.
+    fn applied() -> MigrateDoc {
+        let found = check(BackupResult::Found, Some("2027-05-18T0911Z"));
+        let mut run = doc(Vec::new(), found, (14, 9));
+        run.applied = vec![Applied {
+            engine: "clickhouse".to_owned(),
+            version: 14,
+            name: "tags_codec".to_owned(),
+        }];
+        run.rewrites = ["waiting", "running", "done", "failed"]
+            .map(|state| Rewrite {
+                name: "0014_tags_codec".to_owned(),
+                state: state.to_owned(),
+            })
+            .to_vec();
+        run
     }
 
     // Property: a `--dry-run` with two pending migrations and no backup at the target names each migration and says the
@@ -378,25 +373,8 @@ mod tests {
             "ok nothing to apply · schema clickhouse 0014 · postgres 0009\n"
         );
 
-        let mut run = doc(
-            Vec::new(),
-            check(
-                BackupResult::Found,
-                Some("2027-05-18T0911Z\u{202e}\u{1b}[2J"),
-            ),
-            (14, 9),
-        );
-        run.applied = vec![Applied {
-            engine: "clickhouse".to_owned(),
-            version: 14,
-            name: "tags_codec".to_owned(),
-        }];
-        run.rewrites = ["waiting", "running", "done", "failed"]
-            .map(|state| Rewrite {
-                name: "0014_tags_codec".to_owned(),
-                state: state.to_owned(),
-            })
-            .to_vec();
+        let mut run = applied();
+        run.backup.id = Some("2027-05-18T0911Z\u{202e}\u{1b}[2J".to_owned());
         let terminal = migrate(&run, &TERMINAL);
         assert_eq!(
             terminal,
