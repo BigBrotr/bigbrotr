@@ -64,6 +64,17 @@ pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, E
     .transpose()
 }
 
+/// The names of the rows, in order.
+pub(crate) async fn names(c: &impl GenericClient) -> Result<Vec<String>, Error> {
+    let at = "read the names of the derived tables";
+    c.query("SELECT tbl FROM derived ORDER BY tbl", &[])
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| super::get(r, 0, at))
+        .collect()
+}
+
 /// Writes `d` as the row of its table: a new row, or every column of the row that has it.
 pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
     c.execute(

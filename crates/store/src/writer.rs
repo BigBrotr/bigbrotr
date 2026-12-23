@@ -36,10 +36,11 @@ pub use census::{
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
-pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
+pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
 pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
+pub(crate) use stopped::Runs;
 pub use transitions::{Retention, Transition};
 use transitions::{RetentionRecord, TransitionRecord};
 
@@ -1086,7 +1087,7 @@ impl Writer {
         epoch.number = timed(
             &self.metrics,
             "open_epoch",
-            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms),
+            open_epoch::take(pg, BodyWriter::Collect, epoch.sealed_ms, &[]),
         )
         .await
         .inspect_err(|_| connection.reset())?;

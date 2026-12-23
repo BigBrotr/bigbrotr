@@ -1,8 +1,8 @@
 //! `bigbrotr prune` from the binary (docs/spec/cli.md#prune): the facts of the file of `-c` that the refusals of
 //! docs/spec/config.md#prune read go to the store with the form: `since` of `[collect]` resolved today, whether
 //! `provenance = "all"`, and the level at which `[collect.kinds]` stores each kind of `--kinds`. On a terminal without
-//! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the kinds, the npub
-//! or the id), and the end prints only the result; in a script `--confirm=<name>` is the answer.
+//! `--confirm` the plan of a dry run comes first, then the object of the form is asked (the month, the import number, the
+//! kinds, the npub or the id), and the end prints only the result; in a script `--confirm=<name>` is the answer.
 
 use std::io::IsTerminal;
 
@@ -131,11 +131,11 @@ mod tests {
     }
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
-    // month of `--before` and of `--provenance`, the kinds of `--kinds` as typed, also beside `--before`, the npub of
-    // an author given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm:
-    // 2025-01", "Type the kinds to confirm: 4"; name: the month, the import number, the kinds as typed, the npub or the
-    // id), #rules (a way forward is a whole command) and the key pair of the NIP-19 text (hex 3bf0c63f… is
-    // npub180cvv07t…).
+    // month of `--before` and of `--provenance`, the number of `--import`, the kinds of `--kinds` as typed, also beside
+    // `--before`, the npub of an author given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type
+    // the month to confirm: 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the
+    // month, the import number, the kinds as typed, the npub or the id), #rules (a way forward is a whole command) and
+    // the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -147,6 +147,7 @@ mod tests {
                 "month",
                 "2025-01",
             ),
+            (vec!["--import", "2"], "import number", "2"),
             (vec!["--kinds", "4", "--to", "lean"], "kinds", "4"),
             (
                 vec!["--kinds", "1059,4,30000-30001", "--before", "2025-01"],

@@ -670,7 +670,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Import { .. } => (
             ProblemType::ImportStopped,
             "the import writes nothing more".into(),
-            "run the same import again; it goes on after its last block",
+            "run the same import again: it writes only missing rows",
         ),
         Error::EpochInFlight { .. } => (
             ProblemType::EpochInFlight,
@@ -755,10 +755,10 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the prune cannot find the event now: the index is incomplete".into(),
             fix.as_str(),
         ),
-        Error::CollectNotStopped { .. } => (
+        Error::CollectNotStopped { fix, .. } => (
             ProblemType::CollectNotStopped,
-            "collect did not stop for the prune".into(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
+            "a writer of the record did not stop for the prune".into(),
+            fix.as_str(),
         ),
         Error::SchemaHeld { .. } => (
             ProblemType::SchemaLocked,
@@ -991,7 +991,10 @@ mod tests {
                 detail: text(),
                 fix: text(),
             },
-            Error::CollectNotStopped { detail: text() },
+            Error::CollectNotStopped {
+                detail: text(),
+                fix: text(),
+            },
             Error::ChainHeld {
                 table: "events",
                 form: "chain",

@@ -53,7 +53,8 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
-  writer   text NOT NULL                 -- collect | import:<id>
+  writer   text NOT NULL,                -- collect | import:<id>
+  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'

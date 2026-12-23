@@ -65,7 +65,7 @@ async fn numbers_rise_across_writers() {
     let (collect, import) = (session(&db).await, session(&db).await);
     let run = of_run(7);
     assert_eq!(
-        open_epoch::take(&collect, BodyWriter::Collect, 1_000)
+        open_epoch::take(&collect, BodyWriter::Collect, 1_000, &[])
             .await
             .unwrap(),
         1_000
@@ -92,7 +92,7 @@ async fn numbers_rise_across_writers() {
         } else {
             &import
         };
-        let number = open_epoch::take(client, writer, sealed).await.unwrap();
+        let number = open_epoch::take(client, writer, sealed, &[]).await.unwrap();
         assert_eq!(number, want, "{writer} at {sealed}");
         let number = i64::try_from(number).unwrap();
         assert!(number > before, "{number} after {before}");
@@ -112,7 +112,7 @@ async fn numbers_rise_across_writers() {
         ))
         .await
         .unwrap();
-    let waiting = tokio::spawn(async move { open_epoch::take(&import, run, 6_000).await });
+    let waiting = tokio::spawn(async move { open_epoch::take(&import, run, 6_000, &[]).await });
     let not_granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     while pg_count(&db, not_granted).await == 0 {
@@ -124,12 +124,12 @@ async fn numbers_rise_across_writers() {
     let before = open_rows(&db).await;
     db.refuse_insert_postgres("open_epoch").await;
     let client = session(&db).await;
-    let refused = open_epoch::take(&client, BodyWriter::Collect, 20_000).await;
+    let refused = open_epoch::take(&client, BodyWriter::Collect, 20_000, &[]).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(open_rows(&db).await, before);
     db.allow_insert_postgres("open_epoch").await;
     assert_eq!(
-        open_epoch::take(&session(&db).await, BodyWriter::Collect, 20_000)
+        open_epoch::take(&session(&db).await, BodyWriter::Collect, 20_000, &[])
             .await
             .unwrap(),
         20_000
@@ -143,7 +143,7 @@ async fn first_number_of_an_empty_database() {
     for (sealed, want) in [(1_796_812_938_212, 1_796_812_938_212), (0, 1), (-5, 1)] {
         let db = TempDb::new().await;
         assert_eq!(
-            open_epoch::take(db.postgres(), BodyWriter::Collect, sealed)
+            open_epoch::take(db.postgres(), BodyWriter::Collect, sealed, &[])
                 .await
                 .unwrap(),
             want
