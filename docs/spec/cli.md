@@ -63,7 +63,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `init [--yes] [--force] [--secrets] [--backup <url>] [answer flags]` | four questions, then write `compose.yaml`, `bigbrotr.toml`, `.env`, `secrets/`, `deploy/`, the data folder, `bigbrotr` and `README` ([init](#init)) | v0.3 |
 | `config check [FILE] [--kinds <list>] [--strict]` | validate the file and print each value, its origin and its effects ([config.md#config-check](config.md#config-check)) | v0.1 |
 | `config env` | write `deploy/` and the marked block of `.env` from `bigbrotr.toml`, your lines of `.env` and the secret files present; create the bind folders. After it, `docker compose up -d` restarts exactly the roles whose keys changed ([config.md#reload](config.md#reload)) | v0.3 |
-| `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check the next release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
+| `upgrade [<version> \| --from <dir>] [--dry-run] [--confirm=<version>]` | with no argument, print this release, the next one and the newest; with one, fetch and check that release's `compose.yaml`, or read a candidate build's from a folder, and take the pre-upgrade backup ([upgrade](#upgrade)) | v0.3 |
 | `key show` · `key new identity\|probe\|nip85` · `key import identity <file>` | the installation's keys ([key](#key)); before v0.5 `key show` prints "used from v0.5" | v0.3; `key new probe` v0.5; `key new nip85` v0.10 |
 | `open [--token <name>]` | print the login link of the web interface, for the `ops` token or the named one | v0.6 |
 | `token new <name> [--ops] [--rows-per-minute N]` · `token list` · `token remove <name>` | make, list and remove the tokens of the web interface and the API ([Roles and short commands](#short-commands)) | v0.6 |
@@ -274,7 +274,7 @@ Release: v0.1
 | new value of an open enum (`"health": "unknown"`) | `/1` stays |
 | key renamed or removed; type changed; meaning changed | from v1.0 the next major version; before v1.0 `/1` stays, changed by a plan pull request |
 
-`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.10.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
+`doctor/1` is settled at v0.1 because the acceptance tests read it, so its schema is the first committed one. A document is settled from the stage whose held-out exit script reads it, every document at the tag `0.1.0`, and all are frozen at v1.0, each with its committed schema ([api.md#documents](api.md#documents)).
 
 Release: v0.1; the column heads from the schema titles v0.6
 
@@ -581,7 +581,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
 | alerts | each firing alert with its severity and the instant it started, and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs, or since when they fail with the HTTP status (`last alert failed since 2027-05-11 09:52 UTC ✗ HTTP 503`); `off` is a setup gap, never a warning; no line before maintain has run |
 | more | the parts |
 
 The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `seen      nothing yet`) or its first epoch is younger than 24 hours.
@@ -662,7 +662,8 @@ $ ./bigbrotr status --json
 { "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810112043000,
   "verdict": { "state": "warn", "reason": "BackupLate", "fix": ["bigbrotr backup run"] },
   "setup": [ { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "docker compose up -d"] } ],
+               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+                       "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": 14, "postgres": 9 },
   "roles": {
@@ -1208,46 +1209,56 @@ Release: v0.4
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (the same tree: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, samples, checks, relays) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
 $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · all authors · all relays
+plan      filter kinds 1, 6, 7 · all relays
           created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
-          tables events, sightings, sessions, relays · format parquet
+          format parquet
           cut rows inserted up to insert day 2027-06-20
-          size about 10 M events, 68 M sightings, 3 GB
-          (from part statistics, estimate)
+          412,330 rows entered after it and are in no folder:
+          export --after this manifest once 2027-06-21 is closed
+          size at most 100 relays
+                       5,016 sessions
+                       1,912 samples
+                       24,410 checks
+                       10,411,520 events
+                       68,214,784 sightings
+          about 3.0 GB (from the indexes, estimate)
 stop      safe: the manifest is written last, so a folder with no
           manifest is not complete; run the command again
-disk      ./exports has 391 GB free ✓
-events    ████████████████  10,088,104 rows                          1 min 04 s
-sightings ████████████████  67,590,297 rows                          1 min 49 s
-sessions  ████████████████  4,212 rows                               1 s
-relays    ████████████████  100 rows                                 0 s
-manifest  ✓ MANIFEST.json · SHA-256 of 31 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  config hash 5e1d07c2 recorded: a kind at skip is absent by choice,
-  not by the network
+relays    100 rows · 1 file
+sessions  4,212 rows · 1 file
+samples   1,740 rows · 1 file
+checks    24,410 rows · 1 file
+events    10,088,104 rows · 48 files
+sightings 67,590,297 rows · 101 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 153 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
-      --out ./exports/notes-2027-06
+      --out <DIR> --kinds 1,6,7 --month 2027-05
 ```
 
 ```
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
-filter    every kind · created_at 2026-11-14 → now · sightings on wss://nos.lol
-events    ████████████████  3,412,077 written                        31 s
-          1,208,334 left out (lean, meta, encrypted)
-✓ ./exports/nos-lol · 0.7 GB
-  events/month=…/part-0000.jsonl.zst
-  sightings/month=…/part-0000.jsonl.zst · MANIFEST.json
-! left out: rows without content. JSONL holds only events that verify.
-  Parquet keeps them, with the level column.
+...
+events    3,412,077 rows · 18 files
+sightings 4,620,411 rows · 9 files
+left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
+          verify; Parquet keeps them, with their level
+✓ ./exports/nos-lol · 1.1 GB · 31 files
+next time:
+  bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
+      --out <DIR> --relay wss://nos.lol --format jsonl
 ```
 
-`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. `--out` is a folder inside the install folder, or on another disk, by the rule of [import](#import). `--dry-run` stops after the plan. Time is never predicted before the start. Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
+`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
+
+An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export: exit 2, with the first day and from when it can be exported. A folder that is not empty or cannot be made is exit 2 too. A relay that the registry does not hold is exit 4, and the text does not repeat the URL, which can hold a secret. An export that stops after its start (a full disk, an engine that is down) is exit 1: the folder has no `MANIFEST.json`; delete it and run again.
+
+Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
 
 Release: v0.4
 
@@ -1604,36 +1615,36 @@ Release: v0.3 (`key show`, `key new identity`, `key import identity`; `key show`
 <a id="upgrade"></a>
 ## upgrade
 
-`bigbrotr upgrade <version>` moves the install folder to the next release; the whole procedure and the rules behind it are in [deploy.md#upgrade](deploy.md#upgrade). It runs in the running (old) binary, and the steps after it run in the new one. Before v1.0 an installation is for trying the stage: the next stage may need the data dropped and built again, and `migrate` says so and refuses to guess. The upgrade promise starts at v1.0.
+`bigbrotr upgrade <version>` moves the install folder to a newer release ([which one](deploy.md#which-release)); the whole procedure and the rules behind it are in [deploy.md#upgrade](deploy.md#upgrade). It runs in the running (old) binary, and the steps after it run in the new one. Before v1.0 an installation is for trying the stage: the next stage may need the data dropped and built again, and `migrate` says so and refuses to guess. The upgrade promise starts at v1.0.
 
 ```
-$ ./bigbrotr upgrade 0.5.0
-release   0.4.0 → 0.5.0 · the next release ✓
+$ ./bigbrotr upgrade 1.5.0
+release   1.4.0 → 1.5.0 · the next release ✓
 fetch     compose.yaml, SHA256SUMS · checksum ✓
-          from github.com/BigBrotr/bigbrotr/releases/v0.5.0
-images    bigbrotr 0.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11)
+          from github.com/BigBrotr/bigbrotr/releases/v1.5.0
+images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11)
           postgres 18.1 · each pinned by digest
-backup    pre-0.5.0 → s3 · 2027-05-18T0911Z · 0.7 GB written · 31 s ✓
-compose   kept compose.yaml.0.4.0 · wrote compose.yaml (0.5.0)
+backup    pre-1.5.0 → s3 · 2027-05-18T0911Z · 0.7 GB written · 31 s ✓
+compose   kept compose.yaml.1.4.0 · wrote compose.yaml (1.5.0)
 next:
-  bigbrotr config env         (now runs 0.5.0: deploy/, the .env block,
+  bigbrotr config env         (now runs 1.5.0: deploy/, the .env block,
                                missing secrets, the key check)
   bigbrotr migrate --dry-run  (optional: what the migrations do)
   docker compose up -d
   bigbrotr doctor
-roll back: compose.yaml.0.4.0 and the backup pre-0.5.0
-  https://bigbrotr.com/docs/0.5/restore#rollback
-$ ./bigbrotr upgrade 0.6.0
-error: this installation runs 0.4.0. Upgrades go from one release
-to the next: bigbrotr upgrade 0.5.0 first.
+roll back: compose.yaml.1.4.0 and the backup pre-1.5.0
+  https://bigbrotr.com/docs/1.5/restore#rollback
+$ ./bigbrotr upgrade 1.6.0
+error: this installation runs 1.4.0. Upgrades go from one release
+to the next: bigbrotr upgrade 1.5.0 first.
 Nothing was changed.
 $ echo $?
 2
 ```
 
-**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the next-release check, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
+**A candidate build.** `upgrade --from <dir>` takes a build that is not a release: `<dir>` holds its `compose.yaml` and `SHA256SUMS`, the same two files that a release attaches. Each push run of hosted CI makes them for its image `dev-<sha>`, with that image pinned by digest ([code.md#ci](code.md#ci)); a test makes them for a local build. `upgrade` checks `compose.yaml` against `SHA256SUMS`, reads the version from the first line of `compose.yaml` (a suffix such as `0.4.0-next` counts as that release), and then does what it does for a release: the check of the release, the `pre-<version>` backup with the version without its suffix (`pre-0.4.0` for `0.4.0-next`), `compose.yaml.<old version>`. It downloads nothing, so no pre-release on GitHub is needed. The output says `candidate build, not a release` on the `release` line. Why a folder and not an image reference: `upgrade` runs in the `cli` container, which has no Docker socket, and the new `compose.yaml` (the engine pins, the services, the secrets) comes with the build, not with its image.
 
-`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 0.4.0 · the next release is 0.5.0 (2027-04-28) · newest 0.6.0` and `to upgrade: bigbrotr upgrade 0.5.0`, so the operator need not know the number; it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=0.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
+`bigbrotr upgrade` with no argument changes nothing: it reads the release list and prints `this installation runs 1.4.0 · the next release is 1.5.0 (2027-04-28) · newest 1.6.0` and `to upgrade: bigbrotr upgrade 1.5.0`, so the operator need not know the number (the release that it names is the newest one that this installation can take); it is the upgrade check of [product.md#outbound](product.md#outbound), on request only. `--dry-run` with a version does the release check, the fetch and the checksum, prints the backup and the files it would write, and writes nothing. Without a backup target, `upgrade` says that a rollback is then impossible and asks for the version (`--confirm=1.5.0` in a script). A checksum that does not match exits 3 and writes nothing. `--json` prints `bigbrotr.upgrade/1`.
 
 Release: v0.3 (the command with no argument, with `<version>` and with `--from <dir>`, `--dry-run`, with a fast proof); v1.0 (the upgrade promise)
 
@@ -1670,7 +1681,7 @@ Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, 
 <a id="migrate"></a>
 ## migrate
 
-Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; an upgrade goes to the next release only, so one release is the whole difference ([upgrade](#upgrade)). When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
+Migrations go forward only and are numbered in both engines. Each binary knows the last migration it expects and the fingerprint of each one. `migrate` announces the migration, takes the schema lock in exclusive mode once the old roles have released it, and applies what is pending ([deploy.md#upgrade](deploy.md#upgrade)). With nothing pending it exits 0 at once, announces nothing and takes no schema lock, so a plain `docker compose up -d` never pauses collect; its user step, from v0.4 the write of the table `kinds` and the mark of a database where collect never ran, and from v0.10 the `done` row of a heavy migration with nothing to rewrite still run ([deploy.md#upgrade](deploy.md#upgrade)). It waits at most 300 s (start value) for the old roles; when they still hold the lock (maintain cancels a long backup or verify step late), it deletes its announcement, exits 1 and names the roles and the statement, and the old roles go on writing; `docker compose up -d` a few minutes later tries again. Online migrations and the schema part of a heavy one run at once; the rewrite of a heavy one waits for `--confirm=<migration>`, which is consent to its disk and time cost, and then runs in the background under the governor while the roles keep running; after a rewrite that failed, the same `--confirm` queues it again. `--dry-run` prints what is pending, its type, rows, disk needed and an estimate, and applies nothing. Its line `config` says what the release of this binary changes in your file: `new keys` are the keys and tables that this release added and the file does not write, `removed keys` the keys of the file that this binary does not read, each with its new form; `removed keys` is complete after any upgrade, `new keys` is about this one release: an upgrade before 1.0.0 can pass over releases ([which one](deploy.md#which-release)), and the notes of each release that it passed over name the keys it added. When a backup target is set, `migrate` refuses without the `pre-<version>` backup, except on a database without record rows or one that `restore` made and nothing was written since ([deploy.md#upgrade](deploy.md#upgrade)); `--no-backup` goes on without it.
 
 ```
 $ ./bigbrotr migrate --dry-run

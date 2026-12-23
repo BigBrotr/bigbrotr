@@ -1,0 +1,151 @@
+{
+  "format": "bigbrotr.export/1",
+  "created_ms": 1796904000000,
+  "software": {
+    "version": "0.4.0",
+    "commit": "3f9c2ab",
+    "clickhouse": "26.8.59.11"
+  },
+  "source": null,
+  "coverage": null,
+  "schema": 1,
+  "access_mode": "private",
+  "licence": null,
+  "cite": null,
+  "cut": {
+    "as_of": "2026-12-09",
+    "canon": 1,
+    "imports": [
+      7
+    ],
+    "after": null,
+    "base_sha256": null
+  },
+  "filter": {
+    "kinds": null,
+    "since": 1793491200,
+    "until": 1796083199,
+    "relay": null
+  },
+  "collect": [
+    {
+      "from_ms": 1788480000000,
+      "to_ms": 1796774400000,
+      "config_hash": "a1a1a1a1a1a1",
+      "provenance": "all",
+      "levels": {
+        "default": "full"
+      }
+    },
+    {
+      "from_ms": 1796774400000,
+      "to_ms": null,
+      "config_hash": "b2b2b2b2b2b2",
+      "provenance": "all",
+      "levels": {
+        "1984": "meta",
+        "7": "lean",
+        "default": "full"
+      }
+    }
+  ],
+  "left_out": {
+    "secret_paths": 0
+  },
+  "tables": {
+    "checks": {
+      "rows": 4,
+      "files": 1,
+      "columns": null
+    },
+    "events": {
+      "rows": 12,
+      "files": 1,
+      "columns": null
+    },
+    "relays": {
+      "rows": 4,
+      "files": 1,
+      "columns": null
+    },
+    "samples": {
+      "rows": 1,
+      "files": 1,
+      "columns": null
+    },
+    "sessions": {
+      "rows": 2,
+      "files": 1,
+      "columns": null
+    },
+    "sightings": {
+      "rows": 26,
+      "files": 1,
+      "columns": null
+    }
+  },
+  "files": [
+    {
+      "path": "SCHEMA.md",
+      "bytes": 8583,
+      "rows": null,
+      "created_at": null,
+      "sha256": "55eba2af9d45804ed7197ae37ba5d749b9674859931d7bab9e9e2a3f1a6d5115"
+    },
+    {
+      "path": "checks/part-0000.parquet",
+      "bytes": 15547,
+      "rows": 4,
+      "created_at": null,
+      "sha256": "5299b149a8471e91c30568029b09ed0ff666c1277298831fc1c74572abf5d0f7"
+    },
+    {
+      "path": "events/month=2026-11/part-0000.jsonl.zst",
+      "bytes": 1806,
+      "rows": 12,
+      "created_at": [
+        1793500000,
+        1793500031
+      ],
+      "sha256": "cf8443d6ec4a58d937380887fb88b1148261023484cba016cbcfa94d9ebd3efc"
+    },
+    {
+      "path": "relays/part-0000.parquet",
+      "bytes": 5322,
+      "rows": 4,
+      "created_at": null,
+      "sha256": "70dede8a48d2c6f8bf12a3c19992d169ae36069191305d49f288cc81b537caaf"
+    },
+    {
+      "path": "samples/part-0000.parquet",
+      "bytes": 4197,
+      "rows": 1,
+      "created_at": null,
+      "sha256": "fb7f337184ce964b284dad8cc4de796e887e3f6370069f123f0ed34e1387dfd4"
+    },
+    {
+      "path": "sessions/part-0000.parquet",
+      "bytes": 9839,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "1c115e9b90bc55da504fa96de6a7538fd1a9641991aaae26e8db7daf05d4fe9c"
+    },
+    {
+      "path": "sightings/month=2026-11/part-0000.jsonl.zst",
+      "bytes": 882,
+      "rows": 26,
+      "created_at": [
+        1793500000,
+        1793500041
+      ],
+      "sha256": "455809c338ff27b7d6d75b708f9b4c2d0a0b394ac6410e69dd913c2fe919486f"
+    },
+    {
+      "path": "views.sql",
+      "bytes": 3646,
+      "rows": null,
+      "created_at": null,
+      "sha256": "e7493a05ba2b7773ded5284fd28f5670ef7dd511bac5ae38c0fb52de17cc4d5c"
+    }
+  ]
+}

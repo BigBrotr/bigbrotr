@@ -78,6 +78,7 @@ async fn content(rig: &Rig) -> Vec<String> {
         let whole = [
             "follows",
             "relay_list",
+            "relay_list_stats",
             "write_relay_span",
             "relay_declared",
         ]
@@ -153,6 +154,8 @@ async fn steps_in_order() {
         ("active_authors", "author_day.attach"),
         ("follows", "current.attach"),
         ("relay_list", "current.attach"),
+        ("relay_list_stats", "relay_list.exchange"),
+        ("relay_list_stats", "author_day.attach"),
         ("write_relay_span", "current.attach"),
         ("relay_declared", "relay_list.exchange"),
         ("relay_declared", "author_relay.attach"),
@@ -407,8 +410,8 @@ pub(crate) fn bounds(query: &str) -> (u64, u64) {
     (a[0], b[0])
 }
 
-// Property: a step that fails leaves `failed` and its `done_ins` on its table only; the step that reads that table waits
-// at its own checkpoint, and every other table reaches L, two days on. The next run, with the cause gone, brings both to
+// Property: a step that fails leaves `failed` and its `done_ins` on its table only; the steps that read that table wait
+// at their own checkpoint, and every other table reaches L, two days on. The next run, with the cause gone, brings them to
 // L. The cause: a constraint of `author_day`, which `<table>_next` takes over, that no row passes. Source of truth: the
 // checkpoints, and the direct count of the authors.
 #[tokio::test]
@@ -428,14 +431,15 @@ async fn failure_isolated() {
     let waits = [
         ("author_day", D - 1, "failed"),
         ("active_authors", D - 1, "ok"),
+        ("relay_list_stats", D - 1, "ok"),
     ];
     assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
     assert_eq!(rig.read("SELECT count() FROM author_day").await, ["0"]);
 
     rig.ch("ALTER TABLE author_day DROP CONSTRAINT held").await;
     let report = rig.run(D + 1).await;
-    let both = vec!["author_day", "active_authors"];
-    assert_eq!(steps(&report), [(D, both.clone()), (D + 1, both)]);
+    let left = vec!["author_day", "active_authors", "relay_list_stats"];
+    assert_eq!(steps(&report), [(D, left.clone()), (D + 1, left)]);
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
     let authors =
         "SELECT count() FROM (SELECT DISTINCT toDate(toDateTime(created_at)), pubkey FROM events)";
@@ -457,6 +461,7 @@ async fn sum_table_fails_before_and_after_its_mark() {
             ("current", D - 1, state),
             ("follows", D - 1, "ok"),
             ("relay_list", D - 1, "ok"),
+            ("relay_list_stats", D - 1, "ok"),
             ("write_relay_span", D - 1, "ok"),
             ("relay_declared", D - 1, "ok"),
         ]
@@ -555,6 +560,7 @@ async fn locks_keep_a_second_run_out() {
         &[
             ("author_day", D - 1, "ok"),
             ("active_authors", D - 1, "ok"),
+            ("relay_list_stats", D - 1, "ok"),
             ("deletion", D - 1, "rebuilding"),
             ("relay_declared", D - 1, "ok"),
         ],
@@ -570,6 +576,7 @@ async fn locks_keep_a_second_run_out() {
         "author_day",
         "active_authors",
         "deletion",
+        "relay_list_stats",
         "author_relay",
         "relay_declared",
     ];

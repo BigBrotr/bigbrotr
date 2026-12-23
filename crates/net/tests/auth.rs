@@ -582,8 +582,9 @@ mod auth {
     }
 
     /// The pause limit ended the live session, and the next one waits for the 60 s restart when the recovery is refused:
-    /// the copies before the `OK` came to everyone and those after it to the key, so they carry two ids, and only the
-    /// second one opens, with `access = auth`.
+    /// the copies before the `OK` came to everyone and those after it to the key, so they carry two ids. The first gets
+    /// an anonymous row that covers nothing and counts its copy and the `OK`; the second one opens, with
+    /// `access = auth`.
     #[tokio::test(start_paused = true)]
     async fn waiting_live_session_gets_a_new_id_at_the_ok() {
         let events = synthetic(2);
@@ -605,15 +606,27 @@ mod auth {
         say(&mut conn, &ok(&auth, true, "")).await;
         say_event(&mut conn, "live", &events[1]).await;
         let mut ids = Vec::new();
+        let mut waited = Vec::new();
         let opened = loop {
             match run.next().await {
                 Report::Copy { copy, .. } => ids.push((copy.event().id, copy.session())),
+                Report::SessionOpen(open) if open.access == Access::Anon => waited.push(open),
+                Report::SessionEnd(end) if end.access == Access::Anon => {
+                    ended(&end, &waited[0], Status::Ok);
+                    assert_eq!((end.found, end.messages), (1, 2));
+                    assert_eq!(end.started_ms, end.ended_ms);
+                }
                 Report::SessionOpen(open) if open.method == Method::Live => break open,
                 Report::SessionOpen(open) => is(&open, Method::Req, Access::Auth),
-                Report::SessionEnd(end) => assert_eq!(end.access, Access::Auth),
+                Report::SessionEnd(_) => {}
                 other => panic!("{other:?}"),
             }
         };
+        let [waited] = waited.as_slice() else {
+            panic!("want one row of the session that waited: {waited:?}");
+        };
+        is(waited, Method::Live, Access::Anon);
+        assert_eq!(ids[0].1, waited.session);
         is(&opened, Method::Live, Access::Auth);
         assert_eq!(ids.len(), 2);
         assert_eq!((ids[0].0, ids[1].0), (events[0].id, events[1].id));

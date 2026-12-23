@@ -210,6 +210,12 @@ impl Filter {
                 "limit",
                 format!("not a number from 0 to {MAX_LIMIT}"),
             ));
+        } else if self.limit == 0 && self.order == Order::Arrival {
+            // its empty page would read as the end of the data (docs/spec/api.md#arrival)
+            errors.push(ProblemField::new(
+                "limit",
+                "a page by arrival has at least 1 event".to_owned(),
+            ));
         }
         if errors.is_empty() {
             Ok(())

@@ -71,7 +71,7 @@ impl Admin {
             self.ch(&format!("GRANT SELECT ON {database}.* TO reader"))
                 .await;
         }
-        for role in ["collect", "census", "reader"] {
+        for role in ["collect", "census", "reader", "reader_public"] {
             self.ch(&format!("CREATE USER {name}_{role} HOST NONE"))
                 .await;
             self.ch(&format!("GRANT SELECT ON {name}.* TO {name}_{role}"))
@@ -210,7 +210,7 @@ async fn left_pairs_go() {
         .unwrap();
     let connection = tokio::spawn(connection);
     let (whole, whole_new) = (a.holds(&at_work).await, a.holds(&new).await);
-    assert_eq!((whole.len(), whole_new.len()), (13, 13), "{whole:?}");
+    assert_eq!((whole.len(), whole_new.len()), (15, 15), "{whole:?}");
 
     let all = [&*left, &gone, &at_work, &new];
     let before = b.read(&[&left, &gone]).await;
