@@ -776,6 +776,73 @@ async fn ids_of_a_session_that_compares_wait() {
     role.stop().await;
 }
 
+// Property: the ids that a NIP-77 session waits for at a holder in a session go to another holder as soon as that one is
+// free, before the plan gives it its next session. Both holders are in a walk of 2023-12 when the relay of the session
+// serves none of its 10 ids; the walk of the second ends, and the second is asked for them while the first still walks.
+// Source of truth: docs/spec/collect.md#slow-request ("It goes out when a holder that was not asked is free again") and
+// the requests that the relays count. Hostile: the relay announces ids that it does not serve. Race: the ids wait for
+// the first holder when the second comes back; its next walk would bring the bodies with no request by id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_ids_go_to_the_holder_that_is_back() {
+    let named = synthetic(10);
+    let newest = synthetic_at(1, DEC_1 + 86_400);
+    let corpus = [&named[..], &newest[..]].concat();
+    let db = TempDb::new().await;
+    let mut own = Own::default();
+    let first = own.add(&db, &corpus, ReplayClass::Paged, None).await;
+    let second = own.add(&db, &corpus, ReplayClass::Paged, None).await;
+    for holder in [first, second] {
+        asks::write_class(&db, holder, Class::Paged).await;
+    }
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let relay = own
+        .add(&db, &named, nip77, Some(Hostile::AdvertisePopular))
+        .await;
+    let wiring = Wiring {
+        hold_from: [first, second]
+            .map(|r| (r, Trigger::Copy(newest[0].id)))
+            .to_vec(),
+        // No revisit comes due: the end of another session of the relay gives its ids a holder again too.
+        step_s: 1,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
+    role.hold_neg_end.send_replace(true);
+    let tapped = Arc::clone(&role.tapped);
+    role.until(
+        "both walks and the end of the reconciliation held",
+        || async {
+            let walks = {
+                let tapped = tapped.lock().unwrap();
+                let held = |r| tapped.held_from.iter().any(|(of, _)| *of == r);
+                held(first) && held(second) && tapped.held.len() == 1
+            };
+            walks && wanted_rows(&db, relay).await == 10
+        },
+    )
+    .await;
+    for holder in [first, second] {
+        want(&db, holder, &named).await;
+    }
+    role.release(relay);
+    role.until("the relay was asked for its own ids", || async {
+        !own.asked(2).is_empty()
+    })
+    .await;
+    role.steps_on().await;
+    assert!(own.asked(0).is_empty() && own.asked(1).is_empty());
+    role.release(second);
+    role.until("no row of the second holder", || async {
+        wanted_rows(&db, second).await == 0
+    })
+    .await;
+    let ids: BTreeSet<EventId> = named.iter().map(|e| e.id).collect();
+    assert_eq!(own.asked(1), [ids]);
+    assert!(own.asked(0).is_empty());
+    role.release(first);
+    role.stop().await;
+}
+
 // Property: the last ids of a NIP-77 session that wait for a request to another relay do not hold the session: once
 // that request is late its own relay is asked, and the session ends `ok` while the request is still open. On staging
 // four sessions waited an hour so, with all but a few of up to 227,000 bodies there (issue #2555). Source of truth:
