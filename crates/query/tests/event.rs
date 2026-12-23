@@ -436,6 +436,14 @@ async fn kinds_with_no_tags() {
             ]),
             [false, false, true],
         ),
+        (
+            pruned(&[(
+                "level",
+                r#"{"marked":true,"to":"meta","day":20808}"#,
+                "done",
+            )]),
+            [false, true, true],
+        ),
     ] {
         run(&db, &sql).await;
         let doc = get(&q, 1).await;

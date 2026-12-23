@@ -33,27 +33,22 @@ pub(crate) struct Periods(Vec<Option<KindPolicy>>);
 impl Periods {
     /// The rows `levels` of `Periods`, each text once, in the form of `config_log.levels`. The kinds at `meta` of an
     /// import are in its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune
-    /// left are in the last `prune_log` row that names them, and a prune that lowered a kind to `meta` names it. A list
-    /// that is not known gives an empty text, which has no level.
+    /// left are in the last `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any
+    /// kind but those of a request. A list that is not known gives an empty text, which has no level.
     pub(crate) fn sql() -> String {
-        let read: Vec<String> = CITING
-            .iter()
-            .chain(&[DELETION, VANISH])
-            .map(u16::to_string)
-            .collect();
+        let citing = citing();
         format!(
             "SELECT DISTINCT levels FROM (\
                SELECT levels FROM bigbrotr.config_log \
                UNION ALL SELECT if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
                  k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) \
-               FROM (SELECT arrayFilter(k -> k IS NULL OR k IN ({read}), kinds) AS meta FROM (\
+               FROM (SELECT arrayFilter(k -> k IS NULL OR k IN ({citing}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
                  SELECT meta_kinds AS kinds FROM bigbrotr.imports FINAL \
                  UNION ALL SELECT {left} FROM (SELECT arg FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
-                 UNION ALL SELECT {lowered} FROM bigbrotr.prune_log FINAL \
+                 UNION ALL SELECT if(JSONHas(arg, 'marked'), [{citing}], {lowered}) FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
                WHERE notEmpty(meta))",
-            read = read.join(", "),
             left = kinds_of("meta"),
             lowered = kinds_of("kinds"),
         )
@@ -69,6 +64,11 @@ impl Periods {
         let is_meta = |p: &KindPolicy| p.level(Kind(kind)) == Level::Meta;
         self.0.iter().any(|p| p.as_ref().is_none_or(is_meta))
     }
+}
+
+/// `CITING` as the values of a list in SQL.
+fn citing() -> String {
+    CITING.map(|kind| kind.to_string()).join(", ")
 }
 
 /// The kinds under `key` of the `arg` of a `prune_log` row; `[NULL]` where it does not name them.
@@ -121,7 +121,7 @@ impl Query {
                 Ok(periods)
             })
             .await?;
-        let references = match self.citing(&periods) {
+        let references = match self.can_count(&periods) {
             Err(word) => Err(word),
             Ok(()) => self.references(&doc.event.id, rest).await?,
         };
@@ -139,7 +139,7 @@ impl Query {
     }
 
     /// The word of `references` where the record can hold an event of a kind that it counts with no tags.
-    fn citing(&self, periods: &Periods) -> Result<(), MissingWord> {
+    fn can_count(&self, periods: &Periods) -> Result<(), MissingWord> {
         let unknown = CITING.iter().find(|kind| !self.has_tags(**kind, periods));
         unknown.map_or(Ok(()), |kind| Err(self.not_known(*kind)))
     }
@@ -347,12 +347,11 @@ impl Query {
             let look = self.coordination.lock().await.look(Locator::Tags).await;
             look.map_err(LookupError::Store)
         };
-        let kinds: Vec<String> = CITING.iter().map(u16::to_string).collect();
         // the key of `tags` less the value: an event with two such tags, or with rows not merged yet, counts once
         let sql = format!(
             "SELECT kind, uniqExact(created_at, pk4, id4) FROM bigbrotr.tags \
              WHERE name = 'e' AND value = '{id}' AND kind IN ({}) GROUP BY kind",
-            kinds.join(", ")
+            citing()
         );
         let count = async {
             let before = look().await?;
@@ -362,7 +361,7 @@ impl Query {
             }
             // An import, or a collect that starts, names a kind at `meta` before its first row: what the count has seen
             // of a writer beside it is whole only if no kind has a name by now.
-            if let Err(word) = self.citing(&self.periods(rest).await?) {
+            if let Err(word) = self.can_count(&self.periods(rest).await?) {
                 return Ok(Err(word));
             }
             let of = |kinds: &[u16]| {
@@ -399,8 +398,9 @@ mod tests {
 
     // Property: `references` is `over_budget` with a budget of one row and with no time left, and the direct count
     // where all of the rows fit. The lookup before it reads more than one row of any event, and refuses such a budget
-    // for the whole document (`doors_have_the_budget`), so the test calls the read itself. Source of truth: the rows of
-    // `tags` written here.
+    // for the whole document (`doors_have_the_budget`), so the test calls the read itself. It is `not_measured`, too, when an
+    // import has named a kind at `meta` since the levels were read, before the count: the read looks again after it. Source
+    // of truth: the rows of `tags` written here, docs/spec/data.md#import-meta-kinds.
     #[tokio::test]
     async fn references_over_the_budget() {
         let db = TempDb::new().await;
@@ -449,5 +449,13 @@ mod tests {
         ] {
             assert_eq!(q.references(&id, rest).await.unwrap(), want);
         }
+
+        db.clickhouse()
+            .query("INSERT INTO imports (id, meta_kinds) VALUES (1, [16])")
+            .execute()
+            .await
+            .unwrap();
+        let count = q.references(&id, budget(1_000, 3_600)).await.unwrap();
+        assert_eq!(count, Err(MissingWord::NotMeasured));
     }
 }
