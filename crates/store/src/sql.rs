@@ -1,10 +1,12 @@
 //! `bigbrotr sql` (docs/spec/cli.md#sql, docs/spec/api.md#sql): one statement as the read-only user `reader`, under its
 //! profile `bb_reader`, sent to ClickHouse as written; its rows as ClickHouse answered them, read as they come
 //! (`Rows`), which the CLI prints as a table, as JSONL or as `bigbrotr.sql/1`, or written to a CSV file; or ClickHouse's
-//! own Parquet, written to a file. Without a statement, the ClickHouse client as `reader`. The password is the secret
-//! file `ch_reader`, read under the file rules (`migrations::secret::read_secret`).
+//! own Parquet, written to a file; or, with `--dry-run`, what it would read (`Estimate`). Without a statement, the
+//! ClickHouse client as `reader`. The password is the secret file `ch_reader`, read under the file rules
+//! (`migrations::secret::read_secret`).
 
 mod cell;
+mod estimate;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -24,6 +26,7 @@ use serde_json::Value;
 
 pub use self::cell::Cell;
 use self::cell::{Shape, csv_text, json_string};
+pub use self::estimate::{Estimate, Limits, TableEstimate};
 use crate::migrations::secret::read_secret;
 use crate::{Error, Store, interrupt};
 
@@ -98,6 +101,9 @@ pub struct SqlCmd {
     /// Write the rows to FILE: Parquet when it ends in .parquet, CSV when it ends in .csv
     #[arg(long, value_name = "FILE", value_parser = Format::of_file)]
     pub out: Option<Format>,
+    /// Print what the statement would read and the limits of reader, and do not run it
+    #[arg(long, requires = "statement", conflicts_with = "out")]
+    pub dry_run: bool,
     /// The folder of the secret file `ch_reader`: the one of `restore` (`BIGBROTR_SECRETS_DIR`).
     #[arg(skip = crate::ops::Facts::default().secrets)]
     pub secrets: PathBuf,
@@ -107,6 +113,7 @@ impl SqlCmd {
     pub async fn run(self, store: &Store) -> Result<SqlAnswer, Error> {
         let password = reader_password(&self.secrets)?;
         match self.statement {
+            Some(statement) if self.dry_run => dry_run(store, &password, &statement).await,
             Some(statement) => {
                 run(
                     store,
@@ -148,26 +155,15 @@ pub async fn run(
     statement: &str,
     format: Format,
 ) -> Result<SqlAnswer, Error> {
-    let reader = store
-        .clickhouse()
-        .clone()
-        .with_user(USER)
-        .with_password(password);
-    refuse_own_form(&reader, statement).await?;
-    // The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
-    // answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows
-    // and then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes
-    // away (Ctrl-C, a closed pipe) ends its query, which frees one of the slots of reader.
-    let client = reader
-        .with_setting("wait_end_of_query", "1")
-        .with_setting("cancel_http_readonly_queries_on_client_close", "1");
-    let connection = Connection {
-        user: USER,
-        address: store.clickhouse_address().to_owned(),
-        profile: PROFILE,
-        data_as_of_ms: store.w_ms().await?,
-    };
-    let query = client.query_raw(statement);
+    let reader = reader(store, password);
+    // A statement that ClickHouse does not parse goes on: the run gives the syntax error in the words of the engine.
+    refuse_own_form(
+        &canonical(&reader, "formatQueryOrNull", statement)
+            .await
+            .map_err(statement_error)?,
+    )?;
+    let connection = connection(store).await?;
+    let query = whole_answers(&reader).query_raw(statement);
     let body = match format {
         Format::Rows => Body::Rows(Box::new(Rows::open(query).await?)),
         Format::Csv(path) => Body::Written(
@@ -181,6 +177,43 @@ pub async fn run(
         }
     };
     Ok(SqlAnswer { connection, body })
+}
+
+/// What `statement` would read as `reader` with `password`; it is not run (docs/spec/api.md#sql-limits).
+pub async fn dry_run(store: &Store, password: &str, statement: &str) -> Result<SqlAnswer, Error> {
+    let estimate = estimate::estimate(&reader(store, password), statement).await?;
+    Ok(SqlAnswer {
+        connection: connection(store).await?,
+        body: Body::Estimate(estimate),
+    })
+}
+
+fn reader(store: &Store, password: &str) -> clickhouse::Client {
+    store
+        .clickhouse()
+        .clone()
+        .with_user(USER)
+        .with_password(password)
+}
+
+/// The two settings of docs/spec/api.md#budget, neither a limit. The server answers once the query has ended (its
+/// answer waits in a temporary file of the server), so a query that fails gives its error and no row, never rows and
+/// then an error (docs/spec/api.md#overflow), and the summary header holds the whole read. A client that goes away
+/// (Ctrl-C, a closed pipe) ends its query, which frees one of the slots of reader.
+fn whole_answers(reader: &clickhouse::Client) -> clickhouse::Client {
+    reader
+        .clone()
+        .with_setting("wait_end_of_query", "1")
+        .with_setting("cancel_http_readonly_queries_on_client_close", "1")
+}
+
+async fn connection(store: &Store) -> Result<Connection, Error> {
+    Ok(Connection {
+        user: USER,
+        address: store.clickhouse_address().to_owned(),
+        profile: PROFILE,
+        data_as_of_ms: store.w_ms().await?,
+    })
 }
 
 /// The file of `--out` that `write` gives, or `Error::Interrupted` at Ctrl-C (docs/spec/cli.md#exit-codes, 130): the
@@ -224,28 +257,34 @@ async fn write_parquet(query: clickhouse::query::Query, path: &Path) -> Result<W
     })
 }
 
-/// Refuses a statement that chooses the form of its own answer (docs/spec/cli.md#sql), before it runs: ClickHouse
-/// would answer in that form, and no byte of an answer says which form it has (the rows of `JSONCompactEachRow` read
-/// as a line of names and a line of types). The parser of ClickHouse finds the choice, not a search of the statement:
-/// `client` asks for the canonical text, which `own_form` reads. A statement that ClickHouse does not parse has no
-/// canonical text (no byte): it goes on, and the run gives the syntax error of the engine in its own words. An
-/// `INSERT` keeps the format of its data on its one line and goes on too: it has no answer to read, and ClickHouse
-/// refuses the write of `reader`.
-async fn refuse_own_form(client: &clickhouse::Client, statement: &str) -> Result<(), Error> {
+/// The canonical text of `statement` from the parser of ClickHouse, by its function `function`: a statement that does
+/// not parse has no byte of it from `formatQueryOrNull`, and is an error of `formatQuery`.
+async fn canonical(
+    client: &clickhouse::Client,
+    function: &str,
+    statement: &str,
+) -> Result<Vec<u8>, clickhouse::error::Error> {
     // The statement goes as a literal, which is at most two bytes for each of its bytes: this query fits whatever
     // the statement holds, and the run alone meets `max_query_size` of the profile.
     let room = statement.len().saturating_mul(2).saturating_add(1024);
     // As bytes, never as text: the canonical text holds the bytes of a literal raw, and `'\xff'` is not UTF-8.
-    let canonical = client
-        .query("SELECT formatQueryOrNull(?)")
+    let text = client
+        .query(&format!("SELECT {function}(?)"))
         .bind(statement)
         .with_setting("max_query_size", room.to_string())
-        .fetch_bytes("RawBLOB")
-        .map_err(statement_error)?
+        .fetch_bytes("RawBLOB")?
         .collect()
-        .await
-        .map_err(statement_error)?;
-    match own_form(&canonical) {
+        .await?;
+    Ok(text.into())
+}
+
+/// Refuses a statement that chooses the form of its own answer (docs/spec/cli.md#sql), before it runs: ClickHouse
+/// would answer in that form, and no byte of an answer says which form it has (the rows of `JSONCompactEachRow` read
+/// as a line of names and a line of types). The parser of ClickHouse finds the choice, not a search of the statement:
+/// `own_form` reads its canonical text. An `INSERT` keeps the format of its data on its one line and goes on: it has no
+/// answer to read, and ClickHouse refuses the write of `reader`.
+fn refuse_own_form(canonical: &[u8]) -> Result<(), Error> {
+    match own_form(canonical) {
         Some(word) => Err(Error::SqlRefused {
             reason: format!("the statement chooses the form of its own answer ({word})"),
             fix: format!(
@@ -574,36 +613,57 @@ pub enum Body {
     /// On the heap: the stream holds the cursor and its buffer.
     Rows(Box<Rows>),
     Written(Written),
+    /// `--dry-run`
+    Estimate(Estimate),
 }
 
 /// `bigbrotr.sql/1`: the rows of one statement, one item per row, its keys the columns in the order of the statement
-/// (docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed
-/// as the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of
-/// `--out`, which has no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.
+/// (docs/spec/cli.md#sql). The list form of a command document, whose `next` is always `null`. The items are printed as
+/// the rows come (`ITEMS_HEAD`, `Rows::document`, `ITEMS_TAIL`); this type is the schema, and the document of `--out`
+/// and of `--dry-run`, which have no items. Settled at v0.3: its committed schema is `crates/store/schemas/sql-1.json`.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(transform = next_is_required)]
 pub struct SqlDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: SqlFormat,
     pub ok: bool,
-    /// One object per row; empty with `--out`.
+    /// One object per row; empty with `--out` and `--dry-run`.
     pub items: Vec<serde_json::Map<String, Value>>,
     /// Always `null`: one statement is one page.
     pub next: Option<String>,
     /// With `--out`: the file written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out: Option<Written>,
+    /// With `--dry-run`: what the statement would read; it did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Estimate>,
 }
 
 impl SqlDoc {
     /// The document of `--out`: the file, no items.
     pub fn written(out: Written) -> SqlDoc {
         SqlDoc {
+            out: Some(out),
+            ..SqlDoc::empty()
+        }
+    }
+
+    /// The document of `--dry-run`: the estimate, no items.
+    pub fn estimated(estimate: Estimate) -> SqlDoc {
+        SqlDoc {
+            estimate: Some(estimate),
+            ..SqlDoc::empty()
+        }
+    }
+
+    fn empty() -> SqlDoc {
+        SqlDoc {
             format: SqlFormat::V1,
             ok: true,
             items: Vec::new(),
             next: None,
-            out: Some(out),
+            out: None,
+            estimate: None,
         }
     }
 }
@@ -870,7 +930,7 @@ mod tests {
     use std::io::{self, ErrorKind};
     use std::path::Path;
 
-    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, SqlFormat, out_error, own_form};
+    use super::{ITEMS_HEAD, ITEMS_TAIL, SqlDoc, out_error, own_form};
     use crate::Error;
 
     // Property: a write of the file of `--out` that failed is never a failed statement (`SqlFailed`, the problem
@@ -913,15 +973,8 @@ mod tests {
     // `SqlDoc`, so the streamed document has the keys and the order of its schema. Source of truth: `SqlDoc`.
     #[test]
     fn items_head_and_tail_are_the_document() {
-        let empty = SqlDoc {
-            format: SqlFormat::V1,
-            ok: true,
-            items: Vec::new(),
-            next: None,
-            out: None,
-        };
         assert_eq!(
-            serde_json::to_string(&empty).unwrap(),
+            serde_json::to_string(&SqlDoc::empty()).unwrap(),
             format!("{ITEMS_HEAD}{ITEMS_TAIL}")
         );
     }
