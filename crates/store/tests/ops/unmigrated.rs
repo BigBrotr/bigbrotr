@@ -116,6 +116,7 @@ async fn doctor(store: &Store) -> (u8, Vec<(String, Vec<String>)>) {
     let report = OpsCmd::Doctor {
         full: false,
         strict: false,
+        report: false,
         facts: Default::default(),
     }
     .run(store)

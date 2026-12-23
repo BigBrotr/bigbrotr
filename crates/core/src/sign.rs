@@ -29,7 +29,7 @@ impl SecretKey {
         PubKey(self.0.x_only_public_key().0.to_byte_array())
     }
 
-    /// The 32 bytes, for the `nsec1…` form only.
+    /// The 32 bytes, for the `nsec1…` form and for `Nip85Secret` only.
     pub(crate) fn to_bytes(&self) -> [u8; 32] {
         self.0.to_secret_bytes()
     }
@@ -130,6 +130,13 @@ impl Nip85Secret {
     }
 }
 
+/// The secret of a key file, which holds it in the key format (docs/spec/security.md#secrets).
+impl From<&SecretKey> for Nip85Secret {
+    fn from(key: &SecretKey) -> Nip85Secret {
+        Nip85Secret(key.to_bytes())
+    }
+}
+
 impl fmt::Debug for Nip85Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Nip85Secret(..)")
@@ -142,6 +149,9 @@ const SALT: &[u8] = b"bigbrotr/nip85/1";
 /// The first byte of `info` for a view by a seed list. A later view type (a per-user view, 0x02) has another first
 /// byte, so its `info` is never the `info` of a seed list and its key never the key of a seed list.
 const VIEW_SEED_LIST: u8 = 0x01;
+
+/// `rank_runs.algorithm` of the ranking that this build computes (docs/spec/statistics.md#rank).
+pub const RANK_ALGORITHM: u16 = 1;
 
 /// `rank_runs.seeds_hash`: SHA-256 of the seed keys, each 32 bytes, sorted in byte order, duplicates removed. The
 /// order of `seeds` and a key listed twice change nothing.

@@ -5,17 +5,18 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::process::{Command, Output, Stdio};
+use std::sync::RwLock;
 
 use bigbrotr_core::{Event, EventId, Kind, PubKey};
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::dedupe::Map;
+use bigbrotr_store::dedupe::{Map, load_live};
 use bigbrotr_store::testkit::TempDb;
 
 /// The id count of a measure, set only in the process that measures.
 const MEASURE: &str = "BB_DEDUPE_MEMORY_IDS";
-/// The start of the 48 h of the load, 2026-12-08 00:00 UTC, and the second the ids hold to.
+/// The first second of the ids, 2026-12-08 00:00 UTC, and the start 48 h later: its live range holds them all.
 const FROM: u64 = 1_796_688_000;
-const UNTIL_MS: i64 = 1_797_033_600_000;
+const START_MS: i64 = 1_796_860_800_000;
 /// The bound of the map, per id: the 64 B per entry of docs/spec/collect.md#dedupe-map.
 const MAP_PER_ID: u64 = 64;
 /// The fixed bound beside it: the part of the last chunk of entries that no id uses (3.7 MB), the fewest slots of the
@@ -80,24 +81,25 @@ fn measure(test: &str, counts: &[u64]) -> Vec<(u64, u64)> {
     peaks.map(|(ids, out)| (*ids, peak(*ids, out))).collect()
 }
 
-/// The peak of the start load of `ids` ids, two sightings each, as the SQL user `collect`.
+/// The peak of the start load of `ids` ids, as the SQL user `collect`.
 async fn start_load(ids: u64) -> u64 {
     let db = TempDb::new().await;
     db.clickhouse()
         .query(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT ? + intDiv(number, 2) % 172800, SHA256(toString(intDiv(number, 2))), 1 + number % 2, 'live', \
-             0, now64(3), 20796, 1 FROM numbers(?)",
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256(toString(number % 1000)), ? + number % 172800, SHA256(toString(number)), \
+             unhex(repeat('00', 64)), [], '', 0, 'full', 20796 FROM numbers(?)",
         )
         .bind(FROM)
-        .bind(2 * ids)
+        .bind(ids)
         .execute()
         .await
         .unwrap();
     let collect = db.store_as("collect").await;
-    let mut map = Map::new();
-    let (read, peak) = peak(map.load_held(&collect, FROM, UNTIL_MS, true)).await;
-    assert_eq!(read.unwrap(), ids);
+    let map = RwLock::new(Map::new());
+    let (read, peak) = peak(load_live(&collect, &map, START_MS)).await;
+    read.unwrap();
+    assert_eq!(u64::try_from(map.read().unwrap().len()).unwrap(), ids);
     peak
 }
 
@@ -115,8 +117,8 @@ fn at_most(t: &mut Cases, ids: u64, peak: u64, bound: u64) {
     );
 }
 
-// Property: the start load costs the entries of the map alone, at most 64 B per id plus a fixed bound at any id count,
-// with two sightings per id: at two counts just above a power of two, where a power-of-two table doubles its slots, and
+// Property: the start load costs the entries of the map alone, at most 64 B per id plus a fixed bound at any id count:
+// at two counts just above a power of two, where a power-of-two table doubles its slots, and
 // at the count `FULL`, where one is full, at most 72 B per id. A HashMap of std, with 57 B a slot, costs
 // 114 B per id at 2^20 + 1 ids, above the bound at the first two counts. At 2^21 + 1 ids `FIXED` hides at most 4 B per
 // id above 64. Source of truth: the kernel's peak resident set of a process that does the start load alone, against
@@ -165,7 +167,7 @@ async fn a_flood_of_ids_costs_64_bytes_per_id() {
         let mut map = Map::new();
         let ((), peak) = peak(async {
             for n in 0..ids {
-                assert!(map.skip(&skipped(n), UNTIL_MS));
+                assert!(map.skip(&skipped(n), START_MS));
             }
         })
         .await;

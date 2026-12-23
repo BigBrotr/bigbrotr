@@ -4,17 +4,19 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, Writer};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_store::census_reads::{CanaryCount, Check, DocVersion, LogHead, StoredDoc};
+use bigbrotr_store::census_reads::{CanaryCount, Check, DocVersion, LogHead, Periodic, StoredDoc};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_state::Change;
 use bigbrotr_store::pg::rows::relay_status::HostStatus;
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 
 /// 2026-12-01T00:00:00Z: the start of a month, so a range around it crosses a partition of `checks`.
 const MONTH: i64 = 1_796_083_200_000;
@@ -1328,4 +1330,120 @@ async fn refused_url_fails_only_its_relay() {
     let id = |r: i32| u32::try_from(r).unwrap();
     assert_eq!(ids, [id(before), id(after)]);
     assert_eq!(got.refused, [RelayId(id(bad))]);
+}
+
+// Property: the last `http`, `dns` and `ssl` check of each subject since a time, by its own key (relay, host, host and
+// port), its skips too, without an `unknown` check, a row of collect and an older one;
+// and `Periodic::of` of a row says the same as the read. Of certificates and addresses only those stored come back, an
+// address by its edition, over more keys than one statement takes. Source of truth: the rows written here.
+#[tokio::test]
+async fn periodic_checks_and_stored_content() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let insert = |table: &'static str, rows: String| {
+        let ch = db.clickhouse();
+        async move {
+            ch.query(&format!("INSERT INTO {table} VALUES {rows}"))
+                .execute()
+                .await
+        }
+    };
+    let row = |kind: &str,
+               host: u32,
+               relay: u32,
+               port: u16,
+               at: i64,
+               method: u8,
+               status: &str,
+               reason: &str| {
+        format!(
+            "('{kind}', {host}, {relay}, {port}, fromUnixTimestamp64Milli(toInt64({at})), {method}, '{status}', '{reason}')"
+        )
+    };
+    let rows = [
+        row("http", 1, 5, 0, MONTH, 1, "ok", ""),
+        row("http", 1, 5, 0, MONTH + 9, 1, "skip", "dependency"),
+        row("http", 1, 5, 0, MONTH + 10, 1, "skip", "monitor"),
+        row("http", 1, 6, 0, MONTH - 1, 1, "ok", ""),
+        row("dns", 1, 0, 0, MONTH + 1, 1, "fail", "dns"),
+        row("dns", 1, 0, 0, MONTH + 2, 1, "unknown", "monitor"),
+        row("dns", 2, 0, 0, MONTH + 2, 128, "ok", ""),
+        row("ssl", 1, 0, 443, MONTH + 3, 1, "fail", "tls"),
+        row("ssl", 1, 0, 8443, MONTH + 4, 1, "ok", ""),
+        row("ssl", 1, 0, 80, MONTH + 5, 1, "skip", "not-applicable"),
+        row("open", 1, 5, 0, MONTH + 6, 1, "ok", ""),
+    ];
+    insert(
+        "checks (type, host, relay, port, at, method, status, reason)",
+        rows.join(", "),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.periodic_checks(t(MONTH)).await.unwrap(),
+        [
+            (Periodic::Http(5), MONTH + 10),
+            (Periodic::Dns(1), MONTH + 1),
+            (Periodic::Ssl(1, 80), MONTH + 5),
+            (Periodic::Ssl(1, 443), MONTH + 3),
+            (Periodic::Ssl(1, 8443), MONTH + 4),
+        ]
+    );
+    let made = |kind, status, reason| {
+        let mut row = CheckRow::new(kind, 1, 5, MONTH, status);
+        (row.reason, row.port) = (reason, 443);
+        Periodic::of(&row)
+    };
+    let monitor = Some(CheckReason::Monitor);
+    for (kind, want) in [
+        (CheckKind::Http, Periodic::Http(5)),
+        (CheckKind::Dns, Periodic::Dns(1)),
+        (CheckKind::Ssl, Periodic::Ssl(1, 443)),
+    ] {
+        assert_eq!(made(kind, CheckStatus::Ok, None), Some(want));
+        assert_eq!(
+            made(kind, CheckStatus::Fail, Some(CheckReason::Tls)),
+            Some(want)
+        );
+        assert_eq!(
+            made(kind, CheckStatus::Skip, Some(CheckReason::NotApplicable)),
+            Some(want)
+        );
+        assert_eq!(made(kind, CheckStatus::Skip, monitor), Some(want));
+        assert_eq!(made(kind, CheckStatus::Unknown, monitor), None);
+    }
+    assert_eq!(made(CheckKind::Open, CheckStatus::Ok, None), None);
+
+    insert(
+        "certs (fingerprint, der)",
+        format!("(unhex('{}'), 'x')", "07".repeat(32)),
+    )
+    .await
+    .unwrap();
+    insert(
+        "ip_info (ip, edition)",
+        "('::ffff:192.0.2.1', 'A 2027-01-20'), ('2001:db8::1', 'A 2027-02-20')".to_owned(),
+    )
+    .await
+    .unwrap();
+    let mut keys: Vec<[u8; 32]> = (0..3_000u32)
+        .map(|n| {
+            let mut key = [0xEE; 32];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            key
+        })
+        .collect();
+    keys.push([7; 32]);
+    assert_eq!(store.stored_certs(&keys).await.unwrap(), [[7; 32]]);
+    let ips: Vec<Ipv6Addr> = ["::ffff:192.0.2.1", "::ffff:192.0.2.2", "2001:db8::1"]
+        .map(|ip| ip.parse().unwrap())
+        .to_vec();
+    let first = store.stored_ip_info("A 2027-01-20", &ips).await.unwrap();
+    assert_eq!(first, [ips[0]]);
+    let second = store.stored_ip_info("A 2027-02-20", &ips).await.unwrap();
+    assert_eq!(second, [ips[2]]);
+    assert_eq!(
+        store.stored_ip_info("B", &ips).await.unwrap(),
+        Vec::<Ipv6Addr>::new()
+    );
 }

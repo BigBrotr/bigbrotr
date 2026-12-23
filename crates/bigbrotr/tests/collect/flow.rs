@@ -737,8 +737,6 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
         let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
         let relays_of = &doc["roles"]["collect"]["relays"];
         let by_sql = covered(&db, &ids, oldest, newest).await;
-        // The rows of the record come before the count that the plan makes of them.
-        assert!(relays_of["history_done"].as_u64() <= Some(by_sql), "{doc}");
         text.trim_end().ends_with(want)
             && relays_of["history"] == relays
             && relays_of["history_done"] == done

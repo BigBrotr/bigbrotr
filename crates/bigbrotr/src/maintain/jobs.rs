@@ -15,7 +15,7 @@ use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
-use bigbrotr_jobs::stats::{day, rebuild as tables};
+use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk};
@@ -504,8 +504,7 @@ impl Jobs {
     async fn load(&mut self) -> Result<(), Error> {
         let session = self.with.session().await?;
         for job in self.table {
-            let row = session.position(&job.row()).await?;
-            if let Some(last) = row.as_ref().and_then(Last::of_row) {
+            if let Some(last) = last_run(&session, job, &self.with.keep).await? {
                 self.last.insert(job.name, last);
             }
         }
@@ -606,7 +605,10 @@ impl Jobs {
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
         let asked = match job.work {
-            Work::Statistics => day::due(of, now).await,
+            Work::Statistics => match day::due(of, now).await {
+                Ok(false) => health::due(of, now).await,
+                due => due,
+            },
             Work::Rebuilds => tables::due(of, now).await,
             _ => return true,
         };
@@ -695,6 +697,20 @@ impl Jobs {
     }
 }
 
+/// The run in the `job` row of `job`. That of `keep` counts only while the key is the one of the announcement: after a
+/// change the round is due at once, and takes the announcement back or gives it the new value. Else `status` would name
+/// a removal that does not come, until the round of the next day.
+async fn last_run(session: &Session, job: &Job, keep: &Keep) -> Result<Option<Last>, Error> {
+    if job.work == Work::Keep {
+        let announced = keep::announcement(session).await?;
+        if announced.is_some_and(|a| a.keep != keep.written) {
+            return Ok(None);
+        }
+    }
+    let row = session.position(&job.row()).await?;
+    Ok(row.as_ref().and_then(Last::of_row))
+}
+
 /// One run of `job` at `now`. A failure is logged here: it ends no tick and no other job.
 async fn once(job: &'static Job, with: &With, now: SystemTime) -> Ran {
     locked(job, with, now)
@@ -721,9 +737,7 @@ async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, 
             end: End::Again(TAKEN_MS),
         });
     }
-    let row = job.row();
-    let last = session.position(&row).await?;
-    let ran = match last.as_ref().and_then(Last::of_row) {
+    let ran = match last_run(&session, job, &with.keep).await? {
         Some(last) if due(job.every, Some(last), started_ms) > started_ms => {
             tracing::debug!(job = job.name, "another maintain ran the job");
             Ran {
@@ -736,7 +750,7 @@ async fn locked(job: &'static Job, with: &With, now: SystemTime) -> Result<Ran, 
                 Ok(end) => Ran { started_ms, end },
                 Err(e) => failed(job, now, &e),
             };
-            if let Err(e) = session.set_position(&row, &ran.row()).await {
+            if let Err(e) = session.set_position(&job.row(), &ran.row()).await {
                 tracing::warn!(job = job.name, error = %e, "the run of a job was not written: a restart runs it again");
             }
             ran
@@ -980,7 +994,8 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     Ok(End::Done)
 }
 
-/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job).
+/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job), then the ended days of the census that
+/// `relay_health_day` lacks.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(day::run(with.job(&with.store), now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
@@ -990,6 +1005,12 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     }
     let days = report.days.len();
     tracing::info!(days, closed = ?report.closed, "the statistics tables have the closed days");
+    let Some(days) = Box::pin(health::run(with.job(&with.store), now)).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    if !days.is_empty() {
+        tracing::info!(?days, "the health of the relays is written by day");
+    }
     Ok(if report.failed.is_empty() {
         End::Done
     } else {

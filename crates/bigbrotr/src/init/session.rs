@@ -163,7 +163,7 @@ impl<'a, 't> Session<'a, 't> {
         let last = if self.again {
             match number {
                 1 => "? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays",
-                2 => "? 2/4 What to store of each event?  1 full · 2 lean · 3 meta",
+                2 => "? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing",
                 3 => "? 3/4 How far back should history go?",
                 _ => &short,
             }
@@ -191,6 +191,7 @@ impl<'a, 't> Session<'a, 't> {
                 Level::Meta,
                 "3 meta: id, author, kind, time; tags d, expiration",
             ),
+            (Level::Skip, "4 nothing: measure relays only"),
         ];
         let mut default = 1;
         for (i, (level, what)) in rows.into_iter().enumerate() {
@@ -202,7 +203,9 @@ impl<'a, 't> Session<'a, 't> {
                 memory: None,
                 ..answers.clone()
             };
+            // `nothing` stores no event, so it has no size.
             let draft = of.draft(self.host.seeds, self.host.today).ok();
+            let draft = draft.filter(|d| d.config.collects());
             let estimate = draft
                 .as_ref()
                 .and_then(|d| d.derived.estimate.as_ref().ok());
@@ -276,7 +279,9 @@ impl<'a, 't> Session<'a, 't> {
                     let share = self.host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                     first.push_str(&format!(", {} of events (seed list)", share_text(share)));
                 }
-                let live = if load.known {
+                let live = if !draft.config.collects() {
+                    "only the checks of the relays".to_owned()
+                } else if load.known {
                     format!("live about {} a month", about_bytes(load.live_month()))
                 } else {
                     "unknown until 24 h of collection".to_owned()
@@ -287,6 +292,7 @@ impl<'a, 't> Session<'a, 't> {
                 ]
             }
             2 => self.stored(answers, draft),
+            3 | 4 if !draft.config.collects() => vec!["collect does not run".to_owned()],
             3 => history(draft, self.host),
             _ => {
                 let c = &derived.collect;
@@ -323,7 +329,12 @@ impl<'a, 't> Session<'a, 't> {
 
     /// The level of question 2 in words, and what keeps the encrypted content.
     fn stored(&self, answers: &Answers, draft: &Draft) -> Vec<String> {
-        let level = crate::config::kinds::level_name(answers.store);
+        let level = answers.store_name();
+        if !draft.config.collects() {
+            return vec![format!(
+                "{level}{DOT}collect does not run; the census measures the relays"
+            )];
+        }
         let encrypted = draft.config.kinds.encrypted.level;
         if encrypted == Level::Full {
             return vec![format!(
@@ -419,7 +430,8 @@ fn store(text: &str) -> Result<Level, String> {
         "1" | "full" => Ok(Level::Full),
         "2" | "lean" => Ok(Level::Lean),
         "3" | "meta" => Ok(Level::Meta),
-        _ => Err("write 1, 2 or 3, or full, lean or meta".into()),
+        "4" | "nothing" => Ok(Level::Skip),
+        _ => Err("write 1, 2, 3 or 4, or full, lean, meta or nothing".into()),
     }
 }
 

@@ -198,8 +198,8 @@ GROUP BY tk ORDER BY tk";
 
 // Property: the scope of a vanish request is '' with `ALL_RELAYS`, also beside a relay; the relays in canonical form,
 // sorted and each once, with a list; and `none`, which marks nothing, with no `relay` tag and with only addresses that
-// the URL rules refuse. Two requests of one author with one scope are one row with the later time. The target is the
-// author, with all its 32 bytes. Source of truth: docs/spec/statistics.md#deletion, the rows written here.
+// the URL rules refuse. Two requests of one author with one scope are one row, with the time and the id of the later
+// one. The target is the author, with all its 32 bytes. Source of truth: docs/spec/statistics.md#deletion, the rows written here.
 #[tokio::test]
 async fn deletion_scopes() {
     let rig = Rig::new().await;
@@ -226,9 +226,10 @@ async fn deletion_scopes() {
     ])
     .await;
     rig.run(D).await;
-    let rows = "SELECT tk, lower(hex(target)), author = target, scope, max(del_ca) FROM deletion \
-                GROUP BY tk, target, author, scope ORDER BY target";
-    let row = |n: u8, scope: &str, at: u64| format!("v {} 1 {scope} {at}", author(n));
+    let rows = "SELECT tk, lower(hex(target)), author = target, scope, max(del_ca), lower(hex(max(last).2)) \
+                FROM deletion GROUP BY tk, target, author, scope ORDER BY target";
+    let row =
+        |n: u8, scope: &str, at: u64| format!("v {} 1 {scope} {at} {}", author(n), hex32(n, at));
     let expected = [
         row(1, "", T + 1),
         row(2, "", T + 2),

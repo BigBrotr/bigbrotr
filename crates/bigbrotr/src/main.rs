@@ -14,10 +14,12 @@ mod host;
 mod https;
 mod init;
 mod key;
+mod login;
 mod logs;
 mod machine;
 mod maintain;
 mod metrics;
+mod open;
 mod probe;
 mod prune;
 mod read;
@@ -28,7 +30,9 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod report;
 mod restore;
+mod serve;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -40,6 +44,7 @@ use std::process::ExitCode;
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
@@ -56,6 +61,8 @@ use cli::{
 };
 use config::Service;
 use doc::ConfigCheckDoc;
+use login::User;
+use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
@@ -123,19 +130,40 @@ fn no_secret(text: &str) -> String {
     out + &text[at..]
 }
 
-/// A word that is no argument where it stands and is a command of its own (`maintain` before `rebuild id_index`): clap
-/// suggests only names that are near to it at the same place, so this adds that command as its suggestion.
+/// The suggestions that clap does not make. A word that is no argument where it stands and is a command of its own
+/// (`maintain` before `rebuild id_index`): that command. A word that is no command of a group (`schema nope`): all the
+/// commands of the group; clap names only one that is near to the word.
 fn suggest_command(e: &mut clap::Error) {
-    let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
-        return;
+    let tip = match e.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(word)) => Cli::command()
+            .find_subcommand(word)
+            .map(|_| format!("a command of this name exists: 'bigbrotr {word}'")),
+        _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
+        _ => None,
     };
-    if Cli::command().find_subcommand(word).is_some() {
-        let tip = format!("a command of this name exists: 'bigbrotr {word}'");
+    if let Some(tip) = tip {
         e.insert(
             ContextKind::Suggested,
             ContextValue::StyledStrs(vec![tip.into()]),
         );
     }
+}
+
+/// The commands of the group in the usage line of `e`, "Usage: bigbrotr schema [OPTIONS] <COMMAND>"; `None` for a word
+/// in the place of the command itself, whose list is the help.
+fn commands_of_group(e: &clap::Error) -> Option<String> {
+    let Some(ContextValue::StyledStr(usage)) = e.get(ContextKind::Usage) else {
+        return None;
+    };
+    let usage = usage.to_string();
+    let path = usage.split_whitespace().skip(2);
+    let path: Vec<&str> = path.take_while(|w| !w.starts_with(['[', '<'])).collect();
+    let root = Cli::command();
+    let group = path
+        .iter()
+        .try_fold(&root, |group, word| group.find_subcommand(word))?;
+    let names: Vec<&str> = group.get_subcommands().map(|c| c.get_name()).collect();
+    (!path.is_empty()).then(|| format!("bigbrotr {} takes {}", path.join(" "), names.join(", ")))
 }
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
@@ -147,7 +175,6 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
-            let env = |name: &str| std::env::var(name).ok();
             let root = std::path::Path::new("/");
             let doc = config_check(&path, seeds, env, root, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
@@ -156,16 +183,31 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             }
         }
         Command::Init(args) => ended(init::command(&args, out), out),
-        Command::Schema(SchemaCmd::Json { name }) => schema_json(name.as_deref(), out),
+        Command::Schema(SchemaCmd::Json { name, rest }) => schema_json(name.as_deref(), &rest, out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
+        Command::Schema(SchemaCmd::Config) => {
+            let doc = config::ConfigKeysDoc::new();
+            out.document(&doc, |_| render::reference::config_keys(&doc))
+        }
+        Command::Schema(SchemaCmd::Alerts) => {
+            let doc = alerts::AlertRulesDoc::new();
+            out.document(&doc, |_| render::reference::alert_rules(&doc))
+        }
+        Command::Schema(SchemaCmd::Openapi) => Failure::unbuilt("schema openapi").print(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
+        Command::Store(StoreCmd::Ops(OpsCmd::Doctor {
+            full,
+            strict,
+            report: true,
+            ..
+        })) => report::command(full, strict, global, out),
         Command::Store(cmd) => {
             if matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }))
                 && let Some(refused) = deploy::foreign_folder(&global.config)
@@ -199,11 +241,13 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
         Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
+        Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
-        Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
+        Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
         // #702: the documents of the query core.
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),
@@ -211,6 +255,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
+        Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }
@@ -227,7 +272,7 @@ fn config_check(
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::today(), seeds);
-    checked.key_files(|file| key::exists(file, &env));
+    checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     let setup = setup.iter().map(render::form::gap).collect();
@@ -275,13 +320,27 @@ fn ended(result: Result<u8, Failure>, out: &Out) -> u8 {
     result.unwrap_or_else(|failure| failure.print(out))
 }
 
-/// The schema of one document; with no name, the name of every document, one per line.
-fn schema_json(name: Option<&str>, out: &Out) -> u8 {
+/// The schema of one document; with no name, the name of every document, one per line. A name is one word: `rest`, the
+/// words after it, refuses the command.
+fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
     let documents = doc::documents();
+    let names: Vec<&str> = documents.iter().map(|d| d.name).collect();
     let Some(name) = name else {
-        let names: String = documents.iter().map(|d| format!("{}\n", d.name)).collect();
-        return out.raw(&names);
+        return out.raw(&format!("{}\n", names.join("\n")));
     };
+    if !rest.is_empty() {
+        let dotted = format!("{name}.{}", rest.join("."));
+        let command = match names.contains(&dotted.as_str()) {
+            true => format!("bigbrotr schema json {dotted}"),
+            false => "bigbrotr schema json".to_owned(),
+        };
+        return Failure::usage(
+            "schema json takes one name".into(),
+            "the parts of a name are joined with dots".into(),
+            vec![command],
+        )
+        .print(out);
+    }
     match documents.iter().find(|d| d.name == name) {
         Some(d) => match serde_json::to_string_pretty(&(d.schema)()) {
             Ok(text) => out.raw(&format!("{text}\n")),
@@ -293,7 +352,7 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
         },
         None => Failure::usage(
             format!("no document has the name \"{name}\""),
-            "bigbrotr schema json with no name prints the name of every document".into(),
+            words(&format!("the names are {}", names.join(", ")), WIDTH).join("\n"),
             vec!["bigbrotr schema json".into()],
         )
         .print(out),
@@ -301,7 +360,8 @@ fn schema_json(name: Option<&str>, out: &Out) -> u8 {
 }
 
 /// What the store commands whose `Facts` carry the file of `-c` take from it (`doctor`, `backup run`, `backup verify`;
-/// docs/spec/deploy.md#backup): `file_of_store`. Without a checked file `backup verify` refuses and `doctor` shows no
+/// docs/spec/deploy.md#backup): `of_store`, and for `doctor` whether a public serve has a proxy in front. Without a
+/// checked file `backup verify` refuses and `doctor` shows no
 /// guards. `seeds` is `Seeds::load`; a test gives its own list, because it cannot set `BIGBROTR_SEEDS` and this build
 /// may ship none.
 fn with_file(
@@ -320,7 +380,11 @@ fn with_file(
     else {
         return cmd;
     };
-    facts.config = file_of_store(global, seeds());
+    let checked = config::check(&global.config, date::today(), seeds());
+    facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
+        config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
+    });
+    facts.config = of_store(global, checked);
     cmd
 }
 
@@ -330,7 +394,10 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::today(), seeds);
+    of_store(global, config::check(&global.config, date::today(), seeds))
+}
+
+fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),
@@ -349,9 +416,9 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
     let path = &global.config;
     let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
-            let tor = start.config.tor();
+            let helpers = start.config.helpers();
             return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory, tor).clickhouse,
+                clickhouse_share: config::Split::of(memory, helpers).clickhouse,
                 cores: std::thread::available_parallelism()
                     .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
             });
@@ -376,7 +443,13 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = machine(&cmd, global);
-    let ((ch, pg), runtime) = match engines_and_runtime(out) {
+    let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
+    let config = dry_run.then(|| config::changes(&global.config, date::today()));
+    let user = match &cmd {
+        StoreCmd::Sql(_) => User::Reader,
+        StoreCmd::Migrate(_) | StoreCmd::Ops(_) => User::Admin,
+    };
+    let ((ch, pg), runtime) = match engines_and_runtime(user, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -400,7 +473,8 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Ok(report)
     });
     match report {
-        Ok(Report::Migrate(doc)) => {
+        Ok(Report::Migrate(store)) => {
+            let doc = doc::MigrateDoc { store, config };
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
         Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))
@@ -438,7 +512,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
             _ => None,
         }
     }
-    with_store(out, async |store| {
+    with_store(User::Admin, out, async |store| {
         out.pages(
             page,
             async |cursor| {
@@ -466,7 +540,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
 /// The reference of the `bb.*` views, read from the database of `BIGBROTR_CLICKHOUSE_URL`, whose user needs only the
 /// grants of `reader`; `BIGBROTR_POSTGRES_URL` gives the schema lock and the ledger (docs/spec/cli.md#short-commands).
 fn schema_docs(out: &Out) -> u8 {
-    let ((ch, pg), runtime) = match engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -512,36 +586,40 @@ fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Fai
     )
 }
 
-/// The engine URLs from the environment; `Err` is the exit code after the problem is printed.
-fn engines(out: &Out) -> Result<(String, String), u8> {
-    let urls = ["BIGBROTR_CLICKHOUSE_URL", "BIGBROTR_POSTGRES_URL"]
-        .map(|name| (name, std::env::var(name)));
-    match urls {
-        [(_, Ok(ch)), (_, Ok(pg))] => Ok((ch, pg)),
-        _ => {
-            let missing: Vec<&str> = urls
-                .iter()
-                .filter(|(_, v)| v.is_err())
-                .map(|(n, _)| *n)
-                .collect();
-            Err(Failure::new(
-                Class::Usage,
-                ProblemType::EngineUrl,
-                format!("{} not set", missing.join(" and ")),
-                "the engine addresses come from the environment, never from bigbrotr.toml".into(),
-                vec![
-                    "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
-                        .into(),
-                ],
-            )
-            .print(out))
-        }
-    }
+/// A variable of the environment; one that is not UTF-8 counts as not set.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
-/// `BIGBROTR_POSTGRES_URL`, for a command that reads PostgreSQL alone; `why` says what it reads there.
+/// The engine URLs from the environment, with the login of the ClickHouse user `user`; `Err` is the exit code after
+/// the problem is printed.
+fn engines(user: User, out: &Out) -> Result<(String, String), u8> {
+    let read = || -> Result<_, login::Refused> {
+        Ok((login::clickhouse(user, &env)?, login::postgres(&env)?))
+    };
+    let missing = match read() {
+        Ok((Some(ch), Some(pg))) => return Ok((ch, pg)),
+        Ok((None, Some(_))) => "BIGBROTR_CLICKHOUSE_URL",
+        Ok((Some(_), None)) => "BIGBROTR_POSTGRES_URL",
+        Ok((None, None)) => "BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
+        Err(refused) => return Err(Failure::from(refused).print(out)),
+    };
+    Err(Failure::new(
+        Class::Usage,
+        ProblemType::EngineUrl,
+        format!("{missing} not set"),
+        "the engine addresses come from the environment, never from bigbrotr.toml".into(),
+        vec![
+            "set BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL (docs/spec/deploy.md#compose)"
+                .into(),
+        ],
+    )
+    .print(out))
+}
+
+/// `BIGBROTR_POSTGRES_URL` with its login, for a command that reads PostgreSQL alone; `why` says what it reads there.
 fn postgres_url(why: &str) -> Result<String, Failure> {
-    std::env::var("BIGBROTR_POSTGRES_URL").map_err(|_| {
+    login::postgres(&env)?.ok_or_else(|| {
         Failure::new(
             Class::Usage,
             ProblemType::EngineUrl,
@@ -564,14 +642,22 @@ fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
 
 /// The engine URLs and the runtime of a command that talks to the engines: the preamble of every such command. `Err`
 /// is the exit code after the problem is printed.
-fn engines_and_runtime(out: &Out) -> Result<((String, String), tokio::runtime::Runtime), u8> {
-    let urls = engines(out)?;
+fn engines_and_runtime(
+    user: User,
+    out: &Out,
+) -> Result<((String, String), tokio::runtime::Runtime), u8> {
+    let urls = engines(user, out)?;
     Ok((urls, runtime(out)?))
 }
 
-/// Runs `work` on a store of the engines of the environment; `Err` is the exit code after the problem.
-fn with_store<T>(out: &Out, work: impl AsyncFnOnce(Store) -> Result<T, Failure>) -> Result<T, u8> {
-    let ((ch, pg), runtime) = engines_and_runtime(out)?;
+/// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
+/// the problem.
+fn with_store<T>(
+    user: User,
+    out: &Out,
+    work: impl AsyncFnOnce(Store) -> Result<T, Failure>,
+) -> Result<T, u8> {
+    let ((ch, pg), runtime) = engines_and_runtime(user, out)?;
     runtime
         .block_on(async {
             let store = Store::connect(&ch, &pg)
@@ -599,11 +685,11 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an engine URL cannot be read".into(),
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
-        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        // A refused login is not an engine that does not answer: the fix is the URL or the secret file, not the engine.
         Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
             ProblemType::StoreUnavailable,
             "ClickHouse refused the login".into(),
-            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+            "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
         ),
         // The user logs in but lacks a grant that a migration gives (found in #1180).
         Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
@@ -617,7 +703,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Postgres { .. } if postgres_refused(e) => (
             ProblemType::StoreUnavailable,
             "PostgreSQL refused the login".into(),
-            "check the user and password in BIGBROTR_POSTGRES_URL",
+            "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr",
         ),
         // The engine answered, so no way forward looks at its container (docs/spec/cli.md#errors).
         Error::ClickHouse { source, .. } if clickhouse_answered(&source.to_string()) => {

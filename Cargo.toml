@@ -20,6 +20,7 @@ bigbrotr-jobs = { path = "crates/jobs" }
 bigbrotr-net = { path = "crates/net" }
 bigbrotr-query = { path = "crates/query" }
 bigbrotr-replay = { path = "crates/replay" }
+bigbrotr-serve = { path = "crates/serve" }
 bigbrotr-store = { path = "crates/store" }
 # The pages of serve: templates checked at compile time, each value escaped (DECISIONS.md, "Template engine").
 askama = { version = "=0.16.1", default-features = false, features = ["derive", "std"] }
@@ -49,6 +50,9 @@ hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/r
 # NFKC of the search analyzer (DECISIONS.md); idna builds the crate too.
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
 idna = "=1.1.0"
+# The address databases of the user (DECISIONS.md, "MMDB reader of the census"). The defaults are empty: a file is read
+# into memory, never mapped.
+maxminddb = "=0.33.0"
 negentropy = "=0.5.3"
 nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  # std: Event::verify
 prometheus-client = "=0.26.0"
@@ -91,6 +95,8 @@ webpki-roots = "=1.0.12"
 url = "=2.5.9"
 # The OpenAPI document of the routes of serve, from the annotation of each handler.
 utoipa = "=6.0.0"
+# The certificates of the ssl checks (DECISIONS.md, "X.509 parser of the census"). Without pem: a handshake gives DER.
+x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
 # The PostgreSQL copies of a backup (DECISIONS.md, "Compression of the backup files"): vendored libzstd.
 zstd = "=0.14.5"
 

@@ -21,7 +21,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
-use crate::config::{SMALLEST_MEMORY, best_list};
+use crate::config::{Helpers, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
@@ -267,8 +267,7 @@ fn document(
     let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
         .map(str::to_owned)
         .into();
-    files.extend(files::passwords().map(|name| format!("secrets/{name}")));
-    files.push(format!("secrets/{}", files::IDENTITY));
+    files.extend(files::secrets().map(|name| format!("secrets/{name}")));
     files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
     files.extend(["bigbrotr".to_owned(), "README".to_owned()]);
     InitDoc {
@@ -292,7 +291,7 @@ fn document(
                 Which::Seeds(n) => format!("seeds:{n}"),
                 Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
             },
-            store: level_name(answers.store).into(),
+            store: answers.store_name().into(),
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
             provenance: answers.provenance,
@@ -415,8 +414,14 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     let derived = &draft.derived;
     let list = |text_per_event: u64| {
         let bandwidth = draft.config.bandwidth;
-        best_list(host.seeds, bandwidth, whole, false, text_per_event)
-            .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < derived.load.relays))
+        best_list(
+            host.seeds,
+            bandwidth,
+            whole,
+            Helpers::default(),
+            text_per_event,
+        )
+        .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < derived.load.relays))
     };
     let of_list = |(n, need): (usize, u64), search_off: bool| Narrower {
         answer: Some(("--relays", format!("seeds:{n}"))),
@@ -458,7 +463,7 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
 fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misfit> {
     let free = host.disk.as_ref()?.free;
     let disk = draft.disk().ok()?;
-    if disk.months(free).is_some() {
+    if disk.months(free).is_some() || !draft.config.collects() {
         return None;
     }
     let size = crate::render::form::disk_size;
@@ -654,6 +659,7 @@ impl From<crate::cli::args::StoreLevel> for Level {
             StoreLevel::Full => Level::Full,
             StoreLevel::Lean => Level::Lean,
             StoreLevel::Meta => Level::Meta,
+            StoreLevel::Nothing => Level::Skip,
         }
     }
 }

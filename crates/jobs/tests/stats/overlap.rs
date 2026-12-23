@@ -310,6 +310,8 @@ async fn replication_month_equals_direct() {
     on(&rig, 6, 20_002, 1, &[3, 2, 5]).await;
     on(&rig, 6, 20_003, 1, &[5, 6]).await;
     on(&rig, 6, 20_004, 1, &[4]).await;
+    on(&rig, 4, 30_000, 50, &[1, 2]).await;
+    removals(&rig).await;
     rig.run(D).await;
     monthly_rows(&rig).await;
 
@@ -331,7 +333,8 @@ async fn replication_month_equals_direct() {
     run(&rig, "replication_month", MONTH, ONE).await.unwrap();
     assert_eq!(rig.read(state).await, ["ok"]);
 
-    let rows = "SELECT month, kind, count_by, k, sum(n), as_of FROM replication_month GROUP BY ALL ORDER BY kind, k";
+    let rows = "SELECT month, kind, count_by, k, sum(n), as_of FROM replication_month \
+                WHERE count_by = 'content_groups' GROUP BY ALL ORDER BY kind, k";
     let direct = format!(
         "SELECT {MONTH}, kind, 'content_groups', k, count(), {D} \
          FROM (SELECT any(kind) AS kind, uniqExact(if(relay IN (1, 2, 3), 1, relay)) AS k \
@@ -341,12 +344,126 @@ async fn replication_month_equals_direct() {
     assert_eq!(rows, rig.read(&direct).await);
     let by_hand = [
         format!("{MONTH} 1 content_groups 1 10000 {D}"),
+        format!("{MONTH} 4 content_groups 1 50 {D}"),
         format!("{MONTH} 6 content_groups 2 2 {D}"),
         format!("{MONTH} 7 content_groups 1 2 {D}"),
     ];
     assert_eq!(rows, by_hand);
     let seen_at_any_time =
         "SELECT kind, k, sum(delta) AS n FROM replication FINAL GROUP BY kind, k ORDER BY kind, k";
-    let relays = ["1 2 10000", "6 2 1", "6 3 1", "7 1 1", "7 2 1"];
+    let relays = ["1 2 10000", "4 2 50", "6 2 1", "6 3 1", "7 1 1", "7 2 1"];
     assert_eq!(rig.read(seen_at_any_time).await, relays);
+
+    let held = "SELECT kind, k, sum(n) FROM replication_month WHERE count_by = 'held_at_last_audit' GROUP BY ALL \
+                ORDER BY kind, k";
+    let by_hand = ["1 1 4000", "1 2 6000", "4 2 50", "6 2 2", "7 0 1", "7 2 1"];
+    assert_eq!(rig.read(held).await, by_hand);
+    assert_eq!(rig.read(HELD_DIRECT).await, by_hand);
+    run(&rig, "replication_month", MONTH, 1_000).await.unwrap();
+    assert_eq!(rig.read(held).await, by_hand, "in slices");
+}
+
+/// The relays that hold each event by the last mark of each pair, in the order of time and at one time a return, a
+/// removal, a sighting: a pair whose last mark is a removal holds the event no more. Relay 3 is an alias of 1, 4 a pseudo
+/// relay, and a horizon says nothing about kind 4.
+const HELD_DIRECT: &str = "\
+WITH pairs AS (SELECT DISTINCT created_at, id, kind, if(relay = 3, 1, relay) AS r FROM sightings WHERE relay != 4),
+marks AS (
+  SELECT id, if(relay = 3, 1, relay) AS r, min(first_seen) AS at, 2 AS p FROM sightings GROUP BY id, relay, method
+  UNION ALL SELECT id, if(relay = 3, 1, relay), at, if(state = 'gone', 1, 0) FROM transitions
+  WHERE toDate(at) <= '2026-12-09'
+  UNION ALL SELECT p.id, p.r, h.at, 1 FROM pairs AS p INNER JOIN retention AS h ON h.relay = p.r
+  WHERE p.created_at >= h.t_from AND p.created_at < h.t_min AND p.kind != 4 AND toDate(h.at) <= '2026-12-09')
+SELECT kind, k, count() FROM (
+  SELECT p.id, any(p.kind) AS kind, countIf(m.last != 1) AS k
+  FROM pairs AS p INNER JOIN (SELECT id, r, argMax(p, (at, p)) AS last FROM marks GROUP BY id, r) AS m
+    ON m.id = p.id AND m.r = p.r GROUP BY p.id)
+GROUP BY kind, k ORDER BY kind, k";
+
+/// The removals of `replication_month_equals_direct`, an hour after the sightings of the day `D` or later. The relay 2
+/// holds nothing of kind 1 below a horizon after the first 4,000 events; the events of kind 4 below it have no removal.
+async fn removals(rig: &Rig) {
+    let hour = |n: u64| format!("toDateTime64({}, 3, 'UTC')", T + n * 3_600);
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+         (2, {at}, 1, 'anon', {START}, {START} + 4000, 4000), (2, {at}, 2, 'anon', {START} + 100, {START} + 200, 0), \
+         (2, {at}, 3, 'anon', {START} + 30000, {START} + 40000, 50), \
+         (2, {next}, 4, 'anon', {START}, {START} + 9000, 0)",
+        at = hour(1),
+        next = hour(24),
+    ))
+    .await;
+    // Gone from 5; gone and back on 2; gone from the other address of 1; gone from 5, which gave it again live with no
+    // `back`; gone from 1 on the day after the run.
+    let moves = [
+        (20_002, 5, 1, "gone"),
+        (20_000, 2, 1, "gone"),
+        (20_000, 2, 2, "back"),
+        (20_001, 3, 1, "gone"),
+        (20_003, 5, 1, "gone"),
+        (20_002, 1, 24, "gone"),
+    ];
+    let rows: Vec<String> = moves
+        .iter()
+        .map(|(n, relay, at, state)| {
+            let id = hex32(0, *n);
+            format!(
+                "({START} + {n}, unhex('{id}'), {relay}, {}, '{state}', 1)",
+                hour(*at)
+            )
+        })
+        .collect();
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+        rows.join(", ")
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+         ({START} + 20003, unhex('{}'), 5, 'req', 0, {}, {D}, 6)",
+        hex32(0, 20_003),
+        hour(2)
+    ))
+    .await;
+}
+
+// Property: a month of `replication_month` runs again when its last run is 30 days old and the audits since then found
+// 1% of its pairs gone, whatever the cause; one pair less, one day less, or removals that the last run had counted are
+// not enough, and `overlap`, whose numbers no removal moves, is never due for them. Source of truth:
+// docs/spec/statistics.md#monthly-hold, and the counts written here.
+#[tokio::test]
+async fn a_month_runs_again_after_removals() {
+    let rig = Rig::new().await;
+    // 2,000 pairs.
+    on(&rig, 1, 0, 1_000, &[1, 2]).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    for table in ["overlap", "replication_month"] {
+        run(&rig, table, MONTH, ONE).await.unwrap();
+    }
+    let session = Session::open(rig.job()).await.unwrap();
+    let due = async |name: &str| {
+        monthly::due(rig.job(), &session, table(name))
+            .await
+            .unwrap()
+    };
+    let removed = async |ins: i32, cells: &str| {
+        rig.ch(&format!(
+            "INSERT INTO relay_removal_month SELECT 2, 202612, w, {ins}, {cells}, 7, 900 \
+             FROM (SELECT arrayJoin([{MONTH}, 202610]) AS w)"
+        ))
+        .await;
+    };
+    removed(D, "100, 100, 100, 100, 100").await;
+    removed(D + 1, "3, 4, 5, 6, 1").await;
+    rig.checkpoint("relay_day", D + 30, "ok").await;
+    assert_eq!(due("replication_month").await, [0; 0], "19 of 2,000 pairs");
+    removed(D + 30, "0, 0, 0, 0, 1").await;
+    rig.checkpoint("relay_day", D + 29, "ok").await;
+    assert_eq!(due("replication_month").await, [0; 0], "29 days");
+    rig.checkpoint("relay_day", D + 30, "ok").await;
+    assert_eq!(due("replication_month").await, [MONTH]);
+    assert_eq!(due("overlap").await, [0; 0]);
+    run(&rig, "replication_month", MONTH, ONE).await.unwrap();
+    assert_eq!(due("replication_month").await, [0; 0]);
 }

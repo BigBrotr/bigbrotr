@@ -294,6 +294,8 @@ pub enum Sought {
     /// A statistics question.
     Question,
     Backup,
+    /// A name of the tokens file.
+    Token,
     /// A release of BigBrotr, or one of its files.
     Release,
     /// A path of the HTTP surface.
@@ -310,6 +312,7 @@ impl Sought {
             Sought::Relay => "relay",
             Sought::Question => "question",
             Sought::Backup => "backup",
+            Sought::Token => "token",
             Sought::Release => "release",
             Sought::Route => "route",
         }

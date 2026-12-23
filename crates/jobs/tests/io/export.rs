@@ -565,6 +565,16 @@ async fn no_closed_day() {
     for (table, key, when) in [
         ("events", "id", "ins"),
         ("sightings", "(id, relay, method, src)", "ins"),
+        (
+            "transitions",
+            "(created_at, id, relay, at)",
+            "toUInt16(toDate(at, 'UTC'))",
+        ),
+        (
+            "retention",
+            "(relay, at, session)",
+            "toUInt16(toDate(at, 'UTC'))",
+        ),
         ("samples", "(relay, session, id)", "ins"),
         ("sessions", "id", "toUInt16(toDate(ended, 'UTC'))"),
         ("checks", "(type, relay, at)", "toUInt16(toDate(at, 'UTC'))"),

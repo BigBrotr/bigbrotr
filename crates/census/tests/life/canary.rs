@@ -227,7 +227,7 @@ async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Rela
 async fn most_in_an_hour(w: &World) -> u64 {
     w.db.clickhouse()
         .query(
-            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type != 'read' AND method < 128 \
+            "SELECT max(n) FROM (SELECT count() AS n FROM checks WHERE type IN ('open', 'nip11') AND method < 128 \
              GROUP BY relay, toStartOfHour(at))",
         )
         .fetch_one()
@@ -374,7 +374,7 @@ async fn the_ipv4_of_the_canary() {
         let rows: (u64, u64, u64, u64) =
             w.db.clickhouse()
                 .query(
-                    "SELECT countIf(type != 'read'), countIf(type = 'read' AND status != 'skip'), \
+                    "SELECT countIf(type IN ('open', 'nip11')), countIf(type = 'read' AND status != 'skip'), \
                        countIf(type = 'open' AND status = 'ok'), uniqExactIf(at, type = 'open' AND status = 'ok') \
                      FROM checks WHERE relay = ? AND method < 128",
                 )
