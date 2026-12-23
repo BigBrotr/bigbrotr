@@ -1,4 +1,4 @@
-//! The level copy of `prune --kind K --to lean|meta` (docs/spec/code.md#level-copy, docs/spec/data.md#prune): the
+//! The level copy of `prune --kinds <list> --to lean|meta` (docs/spec/code.md#level-copy, docs/spec/data.md#prune): the
 //! one insert into `events` that is not an epoch. It copies stored rows to a poorer level inside the engine, one
 //! partition at a time, so it takes no event: only a kind, a level, a partition and a month, as typed values.
 

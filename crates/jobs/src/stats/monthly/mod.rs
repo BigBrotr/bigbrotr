@@ -5,19 +5,48 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::pg::rows::derived::{self, State};
+use serde_json::Value;
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{self, Job, Session, Sliced, count, removed, sliced, slices};
+use crate::stats::run::{
+    self, FROM_SIGHTINGS, Job, Session, Sliced, count, removed, sliced, slices,
+};
 use crate::stats::sql;
 
 /// A month runs again at the earliest this many days after its last run (start value).
 const AGAIN_DAYS: Day = 30;
 /// And only with this many new pairs for each 100 that it had at its last run (start value).
 const AGAIN_PERCENT: u128 = 1;
+
+/// The relays of a month in `overlap`: those with the most events (start value).
+const TOP_RELAYS: u32 = 1_000;
+/// Two relays are in one content group when each holds this share of the events of the other one, and they share this
+/// many (start values; docs/spec/statistics.md#overlap).
+const GROUP_CONTAINMENT: f64 = 0.99;
+const GROUP_MIN_SHARED: u64 = 10_000;
+const OVERLAP: &str = "overlap";
+
+/// The monthly tables, each one below the monthly tables that its file reads: a caller that takes their due months in
+/// this order runs `overlap` of a month before its `replication_month`.
+pub fn tables() -> Result<[Table; 3], Error> {
+    let table = |name, reads| -> Result<Table, Error> {
+        Ok(Table {
+            name,
+            sql: sql::load(name)?,
+            reads: Some(reads),
+        })
+    };
+    Ok([
+        table(OVERLAP, Reads::StoredSet)?,
+        table("seen_only_here", Reads::Restricted)?,
+        table("replication_month", Reads::Groups)?,
+    ])
+}
 
 /// One monthly table: a `MergeTree` with `PARTITION BY month`, the partition value of `created_at`.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +56,72 @@ pub struct Table {
     /// `ins <= {d}`, and every row that it writes with the month `{m}` and `as_of` = `{d}`. The rows of one key from
     /// two slices stay apart, and the read sums them.
     pub sql: &'static str,
+    pub reads: Option<Reads>,
+}
+
+impl Table {
+    /// The derived tables whose rows a run reads.
+    pub(super) fn after(self) -> &'static [&'static str] {
+        match self.reads {
+            Some(Reads::Groups) => &["relay_day", OVERLAP],
+            Some(Reads::Restricted) => &["relay_day", "write_relay_span"],
+            _ => &["relay_day"],
+        }
+    }
+}
+
+/// What the file of a table reads beside the record. A run reads it once, so every slice of a month has the same, and
+/// gives it to the file as parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// `{top}`: the stored set of `overlap`.
+    StoredSet,
+    /// `{relays}` and `{groups}`: the content groups of the rows of the month in `overlap`.
+    Groups,
+    /// `{restricted}`: the kinds that a relay serves only to a party.
+    Restricted,
+}
+
+impl Reads {
+    /// The parameters of a run of `month` up to the insert day `d`.
+    async fn params(
+        self,
+        job: Job<'_>,
+        month: u32,
+        d: u16,
+    ) -> Result<Vec<(&'static str, Value)>, Error> {
+        match self {
+            Reads::StoredSet => {
+                const FILE: &str = "overlap_top";
+                let params = [
+                    ("m", month.into()),
+                    ("d", d.into()),
+                    ("top_relays", TOP_RELAYS.into()),
+                ];
+                let top: Vec<u32> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+                Ok(vec![("top", top.into())])
+            }
+            Reads::Groups => {
+                const FILE: &str = "content_groups";
+                let params = [
+                    ("m", month.into()),
+                    ("group_containment", GROUP_CONTAINMENT.into()),
+                    ("group_min_shared", GROUP_MIN_SHARED.into()),
+                ];
+                let groups: Vec<(u32, u32)> =
+                    run::rows(job, sql::load(FILE)?, &params, FILE).await?;
+                let (relays, groups): (Vec<u32>, Vec<u32>) = groups
+                    .into_iter()
+                    .filter(|(relay, group)| relay != group)
+                    .unzip();
+                Ok(vec![("relays", relays.into()), ("groups", groups.into())])
+            }
+            Reads::Restricted => Ok(vec![(
+                "restricted",
+                RESTRICTED.map(|k| k.0).to_vec().into(),
+            )]),
+        }
+    }
 }
 
 /// What a run did with its month.
@@ -44,7 +139,8 @@ type Runs = BTreeMap<u32, u16>;
 
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs since. A month that is kept is never
-/// due, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes.
+/// due, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of
+/// `replication_month` before `overlap` ran for it.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let Some(row) = derived::get(&session.pg, table.name).await? else {
         return Ok(Vec::new());
@@ -55,11 +151,17 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
     if row.state == State::Rebuilding {
         return Ok(Vec::new());
     }
-    let runs = last_runs(session, table).await?;
+    let runs = last_runs(session, table.name).await?;
+    // The groups of a month come from the last run of `overlap` for it.
+    let overlap = match table.reads {
+        Some(Reads::Groups) => Some(last_runs(session, OVERLAP).await?),
+        _ => None,
+    };
     let mut due = Vec::new();
     for (month, pairs, at_run) in pairs(job, &runs, day).await? {
         let kept = i32::try_from(month).is_ok_and(|m| row.kept_months.contains(&m));
-        if kept || !ended(month, day)? {
+        let waits = overlap.as_ref().is_some_and(|o| !o.contains_key(&month));
+        if kept || waits || !ended(month, day)? {
             continue;
         }
         let last = runs.get(&month).copied();
@@ -108,7 +210,7 @@ pub async fn all(
     let Some(day) = as_of(session).await? else {
         return Ok(Vec::new());
     };
-    let runs = last_runs(session, table).await?;
+    let runs = last_runs(session, table.name).await?;
     let mut months: Vec<u32> = pairs(job, &runs, day).await?.iter().map(|p| p.0).collect();
     months.extend(runs.keys());
     months.sort_unstable();
@@ -138,11 +240,20 @@ async fn locked(
         table: "relay_day".to_owned(),
     })?;
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
+    if table.reads == Some(Reads::Groups)
+        && !last_runs(session, OVERLAP).await?.contains_key(&month)
+    {
+        return Err(Error::NoOverlap { month });
+    }
+    let mut params = vec![("m", month.into()), ("d", d.into())];
+    if let Some(reads) = table.reads {
+        params.extend(reads.params(job, month, d).await?);
+    }
     let next = place::next(job.store, table.name).await?;
     let fill = Sliced {
         target: Target::Next(&next),
         sql: table.sql,
-        params: &[("m", month.into()), ("d", d.into())],
+        params: &params,
         tables: &["events"],
         days: (0, d),
     };
@@ -166,10 +277,12 @@ async fn locked(
             }
         })
         .await?;
-    let mut runs = last_runs(session, table).await?;
+    let mut runs = last_runs(session, table.name).await?;
     runs.insert(month, d);
     let position = serde_json::to_value(&runs).map_err(Error::Json)?;
-    session.set_position(&position_of(table), &position).await?;
+    session
+        .set_position(&position_of(table.name), &position)
+        .await?;
     Ok(Run::Done { as_of: day })
 }
 
@@ -200,11 +313,11 @@ async fn as_of(session: &Session) -> Result<Option<Day>, Error> {
     Ok(row.map(|row| row.done_ins))
 }
 
-fn position_of(table: Table) -> String {
-    format!("monthly:{}", table.name)
+fn position_of(table: &str) -> String {
+    format!("monthly:{table}")
 }
 
-async fn last_runs(session: &Session, table: Table) -> Result<Runs, Error> {
+async fn last_runs(session: &Session, table: &str) -> Result<Runs, Error> {
     match session.position(&position_of(table)).await? {
         Some(runs) => serde_json::from_value(runs).map_err(Error::Json),
         None => Ok(Runs::new()),
@@ -227,7 +340,7 @@ async fn pairs(job: Job<'_>, runs: &Runs, day: Day) -> Result<Vec<(u32, u64, u64
 /// The first prune action that removed `month` whole from a table that a monthly run reads. A `running` one counts: it
 /// removes rows already.
 async fn source_removed(job: Job<'_>, month: u32) -> Result<Option<u64>, Error> {
-    let removed = removed(job, &["months", "keep", "provenance"]).await?;
+    let removed = removed(job, FROM_SIGHTINGS).await?;
     Ok(removed
         .iter()
         .find(|(m, _)| *m == month)
@@ -248,7 +361,7 @@ fn ended(month: u32, day: Day) -> Result<bool, Error> {
 
 /// The seconds of `created_at` in the partition `month`: `YYYYMM`, 0 for the time before 2020 and 1 for that from 2040
 /// (docs/spec/data.md#conventions).
-fn seconds(month: u32) -> Result<RangeInclusive<u64>, Error> {
+pub(super) fn seconds(month: u32) -> Result<RangeInclusive<u64>, Error> {
     let start = |year: u32, m: u32| {
         Month::parse(&format!("{year:04}-{m:02}"))
             .map(Month::start_s)
