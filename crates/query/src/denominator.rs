@@ -13,9 +13,9 @@ use crate::{Query, ReadError};
 /// The denominators of the counts of one answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Denominators<T> {
-    /// The insert day (days since 1970-01-01) that the numbers are of: the cut of the answer, or, while the job of
-    /// `coverage_month` is behind it, the last day of that job. An answer that says another day beside them gives other
-    /// numbers when it is asked again.
+    /// The insert day (days since 1970-01-01) that the numbers are of: the first of the cut of the answer and the last
+    /// closed days of `coverage_month` and `relay_day`, which do not wait for each other; 0 while `relay_day` has none.
+    /// An answer that says another day beside them gives other numbers when it is asked again.
     pub as_of: u16,
     /// One for each count, in the order of the request.
     pub of: Vec<Denominator<T>>,
@@ -85,17 +85,16 @@ async fn read<T>(
             vec![USE_SQL.to_owned()],
         )
     };
-    let done =
-        "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_month'";
-    let done: Vec<u16> = rest
-        .within(q.read(done, "last day of coverage_month", rest))
+    let done = "SELECT maxIf(done_ins, tbl = 'coverage_month'), maxIf(done_ins, tbl = 'relay_day') \
+                FROM bigbrotr.derived_state FINAL WHERE tbl IN ('coverage_month', 'relay_day')";
+    let done: Vec<(u16, u16)> = rest
+        .within(q.read(done, "last days of the denominators", rest))
         .await
         .map_err(refused)?;
-    // With no closed day the table is empty, and the store reads the sessions up to any cut.
-    let as_of = match done.first() {
-        Some(&done) if done > 0 => cut.min(done),
-        _ => cut,
-    };
+    let (of_coverage, of_relays) = done.first().copied().unwrap_or_default();
+    // While `coverage_month` has no day the store reads the sessions, up to any cut; nothing stands in for `relay_day`.
+    let of_coverage = if of_coverage == 0 { cut } else { of_coverage };
+    let as_of = cut.min(of_coverage).min(of_relays);
     let found = coverage::denominators(q.door(rest), counts, as_of)
         .await
         .map_err(refused)?;
