@@ -15,10 +15,12 @@ mod login;
 mod page;
 pub mod state;
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::Extension;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
-use crate::http::Pages;
+use crate::http::{OwnPage, Pages};
 
 pub use html::Html;
 pub use page::{Page, Place, Reader};
@@ -35,6 +37,12 @@ pub fn pages() -> Pages {
 /// and what a page and a crawler load before it. A path that only decodes to one of them is none.
 pub(crate) fn is_open(path: &str) -> bool {
     path == login::PATH || path == "/robots.txt" || assets::serves(path)
+}
+
+/// `page` with a status of its own: a form that says what was wrong with it. Every other error is a `Problem`, whose
+/// page the front layer writes; without this mark it would write one here too.
+pub fn answer(status: StatusCode, page: Html) -> Response {
+    (status, Extension(OwnPage), page).into_response()
 }
 
 /// The content type of a page.

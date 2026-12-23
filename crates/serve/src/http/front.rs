@@ -58,7 +58,7 @@ impl<S: Sync> FromRequestParts<S> for Relay {
     }
 }
 
-/// On an answer with an error status whose body a handler of this crate wrote: a form that says what was wrong with it.
+/// On an answer with an error status whose page a handler wrote itself (`web::answer`).
 #[derive(Clone)]
 pub(crate) struct OwnPage;
 

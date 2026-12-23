@@ -24,8 +24,7 @@ pub enum ServeCmd {
     Serve,
 }
 
-/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others. No route here
-/// reads the record: a route that does joins with the check of the caller's token (docs/spec/api.md#access).
+/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others.
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
     let on = |surface| surfaces.contains(&surface);
     http::router(

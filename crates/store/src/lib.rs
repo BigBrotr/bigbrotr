@@ -399,6 +399,23 @@ impl Store {
         Store::open(&ch, &pg).await
     }
 
+    /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
+    /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
+    pub async fn connect_as(
+        clickhouse_url: &str,
+        postgres_url: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        let ch = ClickHouseUrl {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            ..ch
+        };
+        Store::open(&ch, &pg).await
+    }
+
     pub(crate) async fn open(
         ch: &ClickHouseUrl,
         pg: &tokio_postgres::Config,

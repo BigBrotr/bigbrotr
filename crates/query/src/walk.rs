@@ -40,7 +40,8 @@ const BATCH: usize = 500;
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 const TERMS: usize = 502;
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
-/// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind.
+/// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
+/// profile `bb_public` has them for the user who may set none (`Walk::in_order`).
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
 const ESTIMATE: &str = "estimate";
@@ -669,7 +670,7 @@ impl<'q> Reads<'q> {
                     ),
                     at: "created_at",
                     id: "id",
-                    tail: format!(" {IN_ORDER}"),
+                    tail: self.in_order(),
                     in_order: true,
                     bytes: 32,
                     locator: Some(Locator::IdIndex),
@@ -719,7 +720,7 @@ impl<'q> Reads<'q> {
             at: "created_at",
             id,
             tail: if in_order {
-                format!(" WITH TIES {IN_ORDER}")
+                format!(" WITH TIES{}", self.in_order())
             } else {
                 " WITH TIES".to_owned()
             },
@@ -1162,6 +1163,13 @@ impl<'q> Reads<'q> {
         let sql = sightings(&self.relay, &keys(&rows));
         let seen: HashSet<String> = self.fetch::<String>(&sql, f).await?.into_iter().collect();
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
+    }
+
+    fn in_order(&self) -> String {
+        if self.q.limits_in_profile {
+            return String::new();
+        }
+        format!(" {IN_ORDER}")
     }
 
     /// The registry ids of every address of the relay of `f`: the addresses that the relay map counts as its

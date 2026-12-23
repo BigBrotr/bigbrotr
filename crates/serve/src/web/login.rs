@@ -14,7 +14,7 @@ use super::blocks::Title;
 use super::html::Html;
 use super::page::{Page, Reader};
 use crate::access::end_session;
-use crate::http::{App, Caller, OwnPage, Problem, params};
+use crate::http::{App, Caller, Problem, params};
 
 pub(super) const PATH: &str = "/login";
 
@@ -76,12 +76,10 @@ fn token(form: &str) -> Result<Option<String>, Problem> {
 /// would send the reader wherever a link says.
 fn open(app: &App, reader: Reader, secret: &str) -> Response {
     let Some(token) = app.access.token(secret.as_bytes()) else {
-        let mut response = page(reader, true).into_response();
-        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        let mut response = super::answer(StatusCode::UNAUTHORIZED, page(reader, true));
         response
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        response.extensions_mut().insert(OwnPage);
         return response;
     };
     let now_s = u64::try_from(unix_ms(SystemTime::now()) / 1000).unwrap_or_default();

@@ -40,9 +40,9 @@ impl App {
     }
 
     /// `public` mode. `anonymous` reads as `reader_public`, the user of every request without a token.
-    pub fn public(access: Access, operator: Query, anonymous: &Query) -> App {
+    pub fn public(access: Access, operator: Query, anonymous: Query) -> App {
         App {
-            anonymous: Some(Arc::new(anonymous.hiding_paths())),
+            anonymous: Some(Arc::new(anonymous.anonymous())),
             ..App::private(access, operator)
         }
     }
