@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::backup::Report;
-use bigbrotr_store::ops::doctor::{DoctorDoc, Severity};
+use bigbrotr_store::ops::doctor::{ConfigState, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
@@ -144,6 +144,11 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
             ));
         }
         for (section, items) in &sections {
+            if *section == "data"
+                && let Some(config) = &doc.config
+            {
+                s.push_str(&config_lines(doc, config, style));
+            }
             if style.tty {
                 // The invariants go two to a line, as in the spec: six on one line do not fit 120 columns.
                 let per_line = if *section == "invariants" {
@@ -234,6 +239,43 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
         }
     }
     s
+}
+
+/// The file and whether the roles run it: `! config      valid · not applied: collect`, then the generated files on a
+/// line of their own, so that four roles fit 80 columns. The finding `config` names the roles.
+fn config_lines(doc: &DoctorDoc, config: &ConfigState, style: &Style) -> String {
+    let finding = doc.findings.iter().find(|f| f.key == "config");
+    let mark = if finding.is_some() {
+        style.attention()
+    } else {
+        style.ok()
+    };
+    let valid = if config.valid { "valid" } else { "not valid" };
+    let named = finding.and_then(|f| f.detail.split(" · ").find(|d| d.starts_with("not applied")));
+    let roles = match config.config_applied {
+        Some(true) => Some("applied to every role"),
+        Some(false) => named,
+        None => None,
+    };
+    let files = config.generated_current.map(|current| {
+        if current {
+            "generated files current"
+        } else {
+            "generated files stale"
+        }
+    });
+    let apart = config.config_applied == Some(false);
+    let (beside, under) = if apart { (None, files) } else { (files, None) };
+    let first: Vec<&str> = [Some(valid), roles, beside].into_iter().flatten().collect();
+    if !style.tty {
+        let facts: Vec<&str> = first.into_iter().chain(under).collect();
+        return format!("config\t{}\t{mark}\n", facts.join("\t"));
+    }
+    let mut text = format!("{mark} {:<11} {}\n", "config", first.join(" · "));
+    if let Some(files) = under {
+        let _ = writeln!(text, "{:14}{files}", "");
+    }
+    text
 }
 
 /// The two invariants of the write chain: a prune between its steps raises them, so while one is `running` they are

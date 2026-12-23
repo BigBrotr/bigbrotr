@@ -213,7 +213,9 @@ fn config(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             .map(|words| vec![format!("{words} {}", style.attention())])
             .collect();
         s.row("config", &lines);
-        s.fix(LABEL, &inert_all(&doc.config_fix));
+        // The steps are one line to copy.
+        let way = inert_all(doc.config_fix.as_deref().unwrap_or_default());
+        s.fix(LABEL, &[way.join(" && ")]);
     }
 }
 

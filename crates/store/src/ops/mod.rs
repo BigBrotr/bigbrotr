@@ -47,6 +47,11 @@ pub const REBUILT: [Locator; 5] = [
 /// The one way to apply a change of `bigbrotr.toml`, of `.env` or of the secret files (docs/spec/config.md#reload).
 pub const APPLY: &str = "bigbrotr config env && docker compose up -d";
 
+/// `APPLY` as the steps of a document.
+pub fn apply_steps() -> Vec<String> {
+    APPLY.split(" && ").map(str::to_owned).collect()
+}
+
 /// The configuration file of `-c` (docs/spec/cli.md, global options) that the app read and whose check (`config check`)
 /// found no error (docs/spec/deploy.md#backup): its path, its `[resources] disk_free_min` and the ClickHouse share of
 /// its `memory`.

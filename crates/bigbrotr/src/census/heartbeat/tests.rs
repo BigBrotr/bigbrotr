@@ -283,9 +283,15 @@ async fn stopped_is_the_last_write() {
     assert_eq!(
         seen,
         [
-            write("running", "{}"),
-            write("running", "{\"last_check_ms\": 7}"),
-            write("stopped", "{\"last_check_ms\": 7}"),
+            write("running", "{\"config_loaded\": \"5e1d07c2\"}"),
+            write(
+                "running",
+                "{\"config_loaded\": \"5e1d07c2\", \"last_check_ms\": 7}",
+            ),
+            write(
+                "stopped",
+                "{\"config_loaded\": \"5e1d07c2\", \"last_check_ms\": 7}",
+            ),
         ]
     );
     assert_eq!(row(&db).await.unwrap().0, "stopped");

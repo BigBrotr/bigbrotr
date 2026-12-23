@@ -19,10 +19,11 @@ use day::{CHECKS, Days};
 pub use day::{Day, check_day, closed_days};
 pub use parts::{Parts, broken_parts};
 
+use super::apply_steps;
 use super::progress::{self, Bar};
 use super::prune::{Run, kept};
 use super::stop::Stop;
-use super::{APPLY, Facts, PER_PARTITION, rebuild, reconcile, restore};
+use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::applied::{self, Applied, File};
 use crate::calendar;
 use crate::migrations::{self, Mode, Step};
@@ -45,7 +46,7 @@ pub struct DoctorDoc {
     /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
-    /// Absent when there is no file at the path of `-c` (v0.3).
+    /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigState>,
     pub engines: Engines,
@@ -103,10 +104,10 @@ pub struct ConfigState {
     pub hash: String,
     /// `config check` finds no error in it.
     pub valid: bool,
-    /// Every role that runs has loaded what the install folder gives it now; null with no role to compare, or outside
-    /// an install folder. The finding `config` names the roles that have not.
+    /// Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding
+    /// `config` names the roles that have not.
     pub config_applied: Option<bool>,
-    /// No input of `config env` changed after its last run; null outside an install folder.
+    /// No input of `config env` changed after its last run; null with an error in the file or in the folder.
     pub generated_current: Option<bool>,
 }
 
@@ -455,20 +456,20 @@ impl DoctorDoc {
         let (detail, fix) = if !file.valid {
             (
                 format!("{} is not valid", file.path),
-                "bigbrotr config check",
+                vec!["bigbrotr config check".to_owned()],
             )
         } else if left.is_empty() {
             self.summary.ok += 1;
             return;
         } else {
-            (left.join(" · "), APPLY)
+            (left.join(" · "), apply_steps())
         };
         self.summary.warn += 1;
         self.findings.push(Finding {
             key: "config".to_owned(),
             severity: Severity::Warning,
             detail,
-            fix: vec![fix.to_owned()],
+            fix,
         });
     }
 

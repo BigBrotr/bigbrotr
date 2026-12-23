@@ -13,7 +13,7 @@ pub const LOADED: &str = "config_loaded";
 /// A role whose row is older than 3 ticks is `stale` (docs/spec/flow.md#status).
 pub const STALE_MS: i64 = 30_000;
 
-/// The file of `-c`, and what `config env` makes of its install folder now.
+/// The file of `-c` in its install folder, and what `config env` makes of the folder now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
     /// The path of `-c`.
@@ -22,7 +22,7 @@ pub struct File {
     pub hash: String,
     /// `config check` finds no error in it.
     pub valid: bool,
-    /// `None`: the file has an error, or the working folder is not its install folder.
+    /// `None`: the file or the folder has an error, which `config check` names.
     pub installed: Option<Installed>,
 }
 

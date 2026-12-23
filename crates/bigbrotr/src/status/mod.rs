@@ -42,7 +42,7 @@ use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::lookup::LookupError;
-use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
@@ -360,7 +360,7 @@ pub(crate) struct View {
 }
 
 impl View {
-    /// Adds whether each role of `rows` runs `file` (docs/spec/config.md#reload). `None`: the file is not there.
+    /// Adds whether each role of `rows` runs `file` (docs/spec/config.md#reload). `None`: outside an install folder.
     pub(crate) fn compare(mut self, file: Option<File>, rows: &Rows) -> View {
         let doc = &mut self.doc;
         let Some(file) = file else { return self };
@@ -380,9 +380,8 @@ impl View {
         }
         doc.config_applied = applied.all();
         doc.generated_current = Some(now.current);
-        if doc.config_applied == Some(false) || !now.current {
-            doc.config_fix = vec![APPLY.to_owned()];
-        }
+        let left = doc.config_applied == Some(false) || !now.current;
+        doc.config_fix = Some(if left { apply_steps() } else { Vec::new() });
         self
     }
 }
@@ -611,7 +610,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         config_hash: None,
         config_applied: None,
         generated_current: None,
-        config_fix: Vec::new(),
+        config_fix: None,
         schema: SchemaVersions {
             postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },

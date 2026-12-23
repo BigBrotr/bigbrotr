@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{self as core_doc, Document};
 use bigbrotr_store::applied::Applied;
-use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -560,10 +560,11 @@ impl ConfigCheckDoc {
             kinds,
             relays_see,
             config_applied: roles.all(),
-            apply: (stale || !not_applied.is_empty())
-                .then(|| APPLY.to_owned())
-                .into_iter()
-                .collect(),
+            apply: if stale || !not_applied.is_empty() {
+                apply_steps()
+            } else {
+                Vec::new()
+            },
             not_applied: not_applied.into_iter().map(str::to_owned).collect(),
             setup,
             files,

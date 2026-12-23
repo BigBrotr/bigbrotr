@@ -222,13 +222,29 @@ fn missing_role_file(release: &Release) {
     release.up();
 }
 
+/// What `status` says of the files: the roles that do not run them, and whether the generated files are current.
+fn said(release: &Release) -> (Vec<String>, bool) {
+    let doc: Value = serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap();
+    let roles = doc["roles"].as_object().unwrap().iter();
+    let not = roles.filter(|(_, role)| role["config_applied"] == false);
+    let not: Vec<String> = not.map(|(name, _)| name.clone()).collect();
+    assert_eq!(doc["config_applied"], not.is_empty(), "{doc}");
+    (not, doc["generated_current"].as_bool().unwrap())
+}
+
 fn env_lines_through_config_env(release: &Release) {
+    let maintain = || vec!["maintain".to_owned()];
+    assert_eq!(said(release), (Vec::new(), true));
     let other = format!("BIGBROTR_BACKUP_URL=s3://{BUCKET}/other?endpoint=http://s3:18333\n");
     release.write_env(&["BIGBROTR_BACKUP_URL"], &other);
     let made = made_by(release, || up_alone(release));
     assert_eq!(made, BTreeSet::new());
-    let made = made_by(release, || one_way(release));
+    assert_eq!(said(release), (maintain(), false));
+    release.bigbrotr(&["config", "env"]);
+    assert_eq!(said(release), (maintain(), true));
+    let made = made_by(release, || release.up());
     assert_eq!(made, BTreeSet::from(["maintain", "migrate"]));
+    assert_eq!(said(release), (Vec::new(), true));
 }
 
 fn env_value_as_written(release: &Release) {
@@ -271,8 +287,9 @@ fn run_copies_the_install_files(release: &Release) {
 /// and one that is gone stops `up`, makes no folder and comes back with the next run. An edit of BIGBROTR_BACKUP_URL or
 /// BIGBROTR_INSTANCE is applied the same way, and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as
 /// it is. A backup, that of maintain and one by hand in its container, holds the two files that the last `config env`
-/// read. Sources of truth: the ids, the mounts and the variables that `docker inspect` gives, the files on the host, the
-/// settings of ClickHouse, the objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
+/// read. After a changed line of `.env` `status` names maintain until both commands have run. Sources of truth: the ids,
+/// the mounts and the variables that `docker inspect` gives, the files on the host, the settings of ClickHouse, the
+/// objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
 #[test]
 fn the_one_way_applies_a_change() {
     let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));

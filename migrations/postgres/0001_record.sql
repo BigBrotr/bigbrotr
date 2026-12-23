@@ -348,7 +348,7 @@ CREATE TABLE role_status (               -- v0.3: one row per role but collect, 
   at     timestamptz NOT NULL,           -- the heartbeat: the time of the last tick of the role
   state  text NOT NULL CHECK (state IN ('running', 'idle', 'stopped')),  -- never 'stale': a reader judges that from at
   since  timestamptz NOT NULL,           -- the start of this run of the role: since_ms of api.md#res-status
-  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them
+  fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object')  -- the fields of the role in bigbrotr.status/1 (api.md#res-status) but state, since_ms and heartbeat_age_s: that document versions them; and config_loaded, the hash of what the role runs (config.md#reload)
 );
 
 -- Only the rows that the census has not copied to ClickHouse yet, so the read of each round stays small

@@ -118,7 +118,7 @@ impl Toml {
     /// Whether it is the `bigbrotr.toml` of the working folder, from which the files of the services come. A file that
     /// cannot be read here (a link of the host, seen from the container) does not say no.
     fn is_of_this_folder(&self) -> bool {
-        fs::read("bigbrotr.toml").map_or(true, |bytes| bytes == self.text.as_bytes())
+        is_own_file(&self.text)
     }
 }
 
@@ -241,6 +241,11 @@ fn chown(uid: u32, gid: u32, path: &str) -> String {
 /// another file than its own.
 pub(crate) fn installed(toml: Toml) -> Option<Result<Installed, Refusal>> {
     (is_install_folder() && toml.is_of_this_folder()).then(|| compare(&plan(read(toml)?)?))
+}
+
+/// Whether `text` is that of the `bigbrotr.toml` of the working folder (`Toml::is_of_this_folder`).
+pub(crate) fn is_own_file(text: &str) -> bool {
+    fs::read("bigbrotr.toml").map_or(true, |bytes| bytes == text.as_bytes())
 }
 
 /// The working folder has a `.env` that sets `BIGBROTR_DATA`.

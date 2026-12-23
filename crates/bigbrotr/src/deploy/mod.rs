@@ -183,9 +183,13 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
     Some((files, now))
 }
 
-/// The file of `-c` and its install folder, for `status` and `doctor`. `None`: no file is there.
+/// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install
+/// folder.
 pub(crate) fn file(path: &Path) -> Option<applied::File> {
     let checked = checked(path);
+    if !env::is_install_folder() || !env::is_own_file(&checked.text) {
+        return None;
+    }
     let toml = env::Toml::of(&checked);
     let installed = toml.and_then(env::installed).and_then(Result::ok);
     Some(applied::File {

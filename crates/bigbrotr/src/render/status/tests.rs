@@ -291,6 +291,56 @@ fn status_first_start() {
     assert!(text.contains("\ntry       bigbrotr relay list\n"), "{text}");
 }
 
+// render::status_config_line. Property: the roles that do not run the files stand on one line and the stale generated
+// files on the next, over the one way; four roles fit 80 columns; stale files alone have the one line; with nothing to
+// do there is no line, and the version line says `applied`. Source of truth: the example of
+// docs/spec/config.md#reload.
+#[test]
+fn status_config_line() {
+    let mut doc = first_screen();
+    assert!(status(&doc, &TTY).contains("config 5e1d07c2 applied"));
+    assert!(!status(&doc, &TTY).contains("\nconfig "));
+    let spec = include_str!("../../../../../docs/spec/config.md");
+    let (_, example) = spec.split_once(" · config 7a1d0e4b · ").unwrap();
+    let (version, example) = example.split_once('\n').unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+
+    doc.config_hash = Some("7a1d0e4b".to_owned());
+    (doc.config_applied, doc.generated_current) = (Some(false), Some(false));
+    doc.config_fix = Some(vec![
+        "bigbrotr config env".to_owned(),
+        "docker compose up -d".to_owned(),
+    ]);
+    let r = &mut doc.roles;
+    r.collect.as_mut().unwrap().config_applied = Some(false);
+    r.census.as_mut().unwrap().config_applied = Some(false);
+    r.maintain.as_mut().unwrap().config_applied = Some(false);
+    let text = status(&doc, &TTY);
+    assert!(text.contains(example), "{text}");
+    assert!(
+        text.contains(&format!(" · config 7a1d0e4b · {version}\n")),
+        "{text}"
+    );
+
+    let paused: StatusDoc = golden("status");
+    doc.roles.serve = paused.roles.serve;
+    doc.roles.serve.as_mut().unwrap().config_applied = Some(false);
+    let text = status(&doc, &TTY);
+    let four = "config    not applied: collect, census, serve, maintain !\n          generated files stale !\n";
+    assert!(text.contains(four), "{text}");
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+
+    let mut stale = first_screen();
+    stale.generated_current = Some(false);
+    stale.config_fix.clone_from(&doc.config_fix);
+    let text = status(&stale, &TTY);
+    assert!(text.contains("config 5e1d07c2 applied"), "{text}");
+    assert!(
+        text.contains("\nconfig    generated files stale !\n          fix: "),
+        "{text}"
+    );
+}
+
 // Property: at the collection guard the screen says what is stopped, why, that nothing is lost, and gives each alert
 // its command. Source of truth: the first example of docs/spec/cli.md#errors.
 #[test]

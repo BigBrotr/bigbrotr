@@ -47,14 +47,15 @@ pub struct StatusDoc {
     pub verdict: Verdict,
     /// The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.
     pub setup: Option<Vec<SetupGap>>,
-    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared.
+    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three
+    /// after it are null outside an install folder.
     pub config_hash: Option<String>,
-    /// The files are applied to every role that is compared; null with none to compare, or outside an install folder.
+    /// The files are applied to every role that is compared; null with none to compare.
     pub config_applied: Option<bool>,
-    /// No input of `config env` changed after its last run; null outside an install folder.
+    /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
-    /// The one way to apply the files; empty with nothing to do (docs/spec/config.md#reload).
-    pub config_fix: Vec<String>,
+    /// The one way to apply the files; `[]`: nothing to do (docs/spec/config.md#reload).
+    pub config_fix: Option<Vec<String>>,
     pub schema: SchemaVersions,
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.

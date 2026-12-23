@@ -288,10 +288,10 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
 
 /// The one way to apply the file, and what it starts again; no line with nothing to apply.
 fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
-    let Some(way) = doc.apply.first() else {
+    if doc.apply.is_empty() {
         return;
-    };
-    let mut lines = vec![way.clone()];
+    }
+    let mut lines = vec![doc.apply.join(" && ")];
     if let Some((last, others)) = doc.not_applied.split_last() {
         let roles = if others.is_empty() {
             last.clone()
