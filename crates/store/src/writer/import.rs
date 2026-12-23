@@ -3,29 +3,29 @@
 //! number, its `by_arrival` rows, its bodies, then its sightings and the rows of the other locators, and one PostgreSQL
 //! transaction. Every sighting has `src` = the run, so a run is counted apart and removed again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, Event, EventId, Kind, Method, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId};
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 use super::{
     COMMIT_CEILING, Epoch, ImportIds, SightingRow, by_arrival_rows, by_author_rows, by_time_rows,
-    content_len, copied_ids, event_months, id_index_rows, insert_client, registry_rows, row_bytes,
-    send, sighting_method, tag_rows,
+    content_len, copied_ids, event_months, id_index_rows, insert_client, level_value,
+    registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::chain::{Clock, Wall};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::{batch, repeats};
+use crate::pg::rows::{batch, level_raise, repeats};
 use crate::{Error, Store, count, pg_error};
 
 /// The longest wait for the job lock of a run. `maintain` holds it for milliseconds at a tick
@@ -94,6 +94,9 @@ pub struct BlockAck {
     pub epoch: u64,
     /// The bodies of ids that the record did not hold.
     pub new: u64,
+    /// Those of `new` at the level `lean`, and at the level `meta`.
+    pub new_lean: u64,
+    pub new_meta: u64,
     /// The bodies that replace a poorer row of a stored id.
     pub richer: u64,
     /// The bodies that the record held at their level or a richer one: not written again.
@@ -193,7 +196,7 @@ async fn start_job(pg: &Client, run: NonZeroU16) -> Result<(i64, Checkpoint), Er
         )
         .await
         .map_err(pg_error(at))?;
-    // Only `acknowledge` writes the checkpoint: an object.
+    // Only `set_checkpoint` writes the checkpoint: an object.
     let checkpoint = serde_json::from_str(row.get(1)).unwrap_or_default();
     Ok((row.get(0), checkpoint))
 }
@@ -218,10 +221,27 @@ impl Epoch {
         self.body_bytes = self.bodies.iter().map(|b| row_bytes(&b.row)).sum();
         (count(self.bodies.len()) - richer, richer)
     }
+
+    /// The bodies of new ids at `level`, once `keep_richer` has run.
+    fn new_at(&self, level: Level) -> u64 {
+        let level = level_value(level);
+        let new = |b: &&super::Body| b.stored.is_none() && Some(b.row.level) == level;
+        count(self.bodies.iter().filter(new).count())
+    }
+
+    /// The bodies that replace a poorer row of a stored id, by kind.
+    fn richer_kinds(&self) -> BTreeMap<u16, u64> {
+        let mut kinds = BTreeMap::new();
+        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
+            *kinds.entry(b.row.kind).or_default() += 1;
+        }
+        kinds
+    }
 }
 
 /// The transaction of a block: its `batch` row, the rows that repeat a stored key (docs/spec/data.md#compaction), the
-/// delete of its open number, and the checkpoint of the run in its job row.
+/// richer rows that a rebuilt table has not read (docs/spec/statistics.md#level-raise), the delete of its open number,
+/// and the checkpoint of the run in its job row.
 async fn acknowledge(
     pg: &mut Client,
     writer: BodyWriter,
@@ -246,14 +266,21 @@ async fn acknowledge(
         let part = i32::try_from(part).unwrap_or(i32::MAX);
         repeats::add(&tx, repeats::Table::Events, part, rows).await?;
     }
+    level_raise::add_late(&tx, &epoch.richer_kinds()).await?;
     open_epoch::acknowledged(&tx, epoch.number).await?;
-    tx.execute(
+    set_checkpoint(&tx, job, checkpoint).await?;
+    tx.commit().await.map_err(pg_error(at))
+}
+
+/// Sets the keys of `checkpoint`, a JSON object, in the checkpoint of the job row `job`; its other keys stay.
+async fn set_checkpoint(c: &impl GenericClient, job: i64, checkpoint: &str) -> Result<(), Error> {
+    c.execute(
         "UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || $1::text::jsonb WHERE id = $2",
         &[&checkpoint, &job],
     )
     .await
-    .map_err(pg_error(at))?;
-    tx.commit().await.map_err(pg_error(at))
+    .map_err(pg_error("write the checkpoint of an import"))?;
+    Ok(())
 }
 
 impl ImportWriter {
@@ -274,12 +301,17 @@ impl ImportWriter {
         &self.checkpoint
     }
 
-    /// Writes one block and acknowledges it, with the keys of `checkpoint` in the checkpoint of the run. A body goes in
-    /// when the record does not hold its id, or holds it at a poorer level: then with the stored insert day
+    /// Writes one block and acknowledges it. `checkpoint` gives the keys that the block sets in the checkpoint of the run
+    /// from what the block wrote, so the counts of a run are as exact as its progress: one transaction holds both. A body
+    /// goes in when the record does not hold its id, or holds it at a poorer level: then with the stored insert day
     /// (docs/spec/data.md#events, "`ins` of a stored id").
     /// While a prune holds `prune_pause`, the block waits before its first row, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3). An error ends the run.
-    pub async fn block(&self, block: Block, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {
+    pub async fn block(
+        &self,
+        block: Block,
+        checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
+    ) -> Result<BlockAck, Error> {
         let _in_flight = self.pass_the_gate().await?;
         let written = self.write(block.0, checkpoint).await;
         if written.is_err() {
@@ -287,6 +319,16 @@ impl ImportWriter {
             self.session.lock().await.take();
         }
         written
+    }
+
+    /// Sets `keys` in the checkpoint of the run with no block: what names the source of a run, before its first block.
+    pub async fn note(&self, keys: &Checkpoint) -> Result<(), Error> {
+        // An object of JSON values always serializes.
+        let keys = serde_json::to_string(keys).unwrap_or_default();
+        self.on_session("write the checkpoint of a run", async |pg| {
+            set_checkpoint(pg, self.job, &keys).await
+        })
+        .await
     }
 
     /// Sets the job row `done` and frees the job lock. Every block is on disk by then: the tables of the record sync each
@@ -304,7 +346,11 @@ impl ImportWriter {
         .await
     }
 
-    async fn write(&self, mut epoch: Epoch, checkpoint: &Checkpoint) -> Result<BlockAck, Error> {
+    async fn write(
+        &self,
+        mut epoch: Epoch,
+        checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
+    ) -> Result<BlockAck, Error> {
         // Before the number is taken: while it is open, the walk by arrival ends below it.
         self.copy_registry(&epoch).await?;
         let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
@@ -341,8 +387,17 @@ impl ImportWriter {
             self.insert("by_author", &by_author),
         )?;
         let rows = epoch.rows();
+        let ack = BlockAck {
+            epoch: epoch.number,
+            new,
+            new_lean: epoch.new_at(Level::Lean),
+            new_meta: epoch.new_at(Level::Meta),
+            richer,
+            known: count(keys.len()) - new - richer,
+            sightings: count(sightings.len()),
+        };
         // An object of JSON values always serializes.
-        let checkpoint = serde_json::to_string(checkpoint).unwrap_or_default();
+        let checkpoint = serde_json::to_string(&checkpoint(&ack)).unwrap_or_default();
         let chain_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.on_session("acknowledge a block", async |pg| {
             acknowledge(pg, writer, epoch, chain_ms, self.job, &checkpoint).await
@@ -355,13 +410,7 @@ impl ImportWriter {
             chain_ms,
             "import block acknowledged"
         );
-        Ok(BlockAck {
-            epoch: epoch.number,
-            new,
-            richer,
-            known: count(keys.len()) - new - richer,
-            sightings: count(sightings.len()),
-        })
+        Ok(ack)
     }
 
     /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.

@@ -82,8 +82,58 @@ fn spec_cli(dir: &Path) -> Value {
     doc["services"]["cli"].clone()
 }
 
+/// The `cli` service of the spec with the binary of this build, on the engines of compose.yaml.
+pub(super) fn test_cli(dir: &Path) -> Value {
+    let mut cli = spec_cli(dir);
+    // The binary of this build over the entry point of the release image.
+    cli["image"] = json!(BASE);
+    cli["entrypoint"] = json!([BINARY]);
+    cli["volumes"].as_array_mut().unwrap().push(json!({
+        "type": "bind", "source": env!("CARGO_BIN_EXE_bigbrotr"), "target": BINARY, "read_only": true
+    }));
+    // The engines of compose.yaml with the user of its URLs: this binary takes the password from the URL.
+    let env = cli["environment"].as_object_mut().unwrap();
+    env.insert(
+        "BIGBROTR_CLICKHOUSE_URL".into(),
+        json!("http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr"),
+    );
+    env.insert(
+        "BIGBROTR_POSTGRES_URL".into(),
+        json!("postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr"),
+    );
+    // The seed list that the check of bigbrotr.toml reads (docs/spec/census.md#seeds). The release binary ships one;
+    // this build has none, so the cli gets the list of the tracer file, as collect of compose.yaml does. A command that
+    // needs disk_free_min refuses a file that did not pass its check.
+    env.insert("BIGBROTR_SEEDS".into(), json!(SEEDS));
+    cli["volumes"].as_array_mut().unwrap().push(json!({
+        "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
+    }));
+    cli
+}
+
+/// The wrapper `bigbrotr` and the `.env` that names the Compose files of `project`, in the install folder `dir`.
+pub(super) fn write_wrapper(project: &Project, dir: &Path) {
+    let wrapper = dir.join("bigbrotr");
+    std::fs::write(
+        &wrapper,
+        "#!/bin/sh\nexec docker compose run --rm cli \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        dir.join(".env"),
+        format!(
+            "COMPOSE_PROJECT_NAME={}\nCOMPOSE_FILE={}:{}\n",
+            project.name,
+            root().join("compose.yaml").display(),
+            project.overrides.display()
+        ),
+    )
+    .unwrap();
+}
+
 /// A new password of 32 hex characters.
-fn password() -> String {
+pub(super) fn password() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!(
         "{:016x}{:016x}",
@@ -94,7 +144,7 @@ fn password() -> String {
 
 /// Writes `text` as the secret file `name` of `dir` under the file rules of docs/spec/security.md#secrets: owned by
 /// this uid, mode 0600.
-fn secret(dir: &Path, name: &str, text: &str) -> PathBuf {
+pub(super) fn secret(dir: &Path, name: &str, text: &str) -> PathBuf {
     let file = dir.join("secrets").join(name);
     std::fs::write(&file, text).unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -103,7 +153,7 @@ fn secret(dir: &Path, name: &str, text: &str) -> PathBuf {
 
 /// `./bigbrotr <args>` in the install folder `dir`: the wrapper of `init` (docs/spec/cli.md, one line), which finds the
 /// project and its files in the `.env` of the folder, as in an installation.
-fn bb(dir: &Path, args: &[&str]) -> Command {
+pub(super) fn bb(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("./bigbrotr");
     cmd.args(args)
         .current_dir(dir)
@@ -114,7 +164,7 @@ fn bb(dir: &Path, args: &[&str]) -> Command {
 }
 
 /// The exit code and the text (stdout, then stderr) of a run.
-fn ended(out: &Output) -> (Option<i32>, String) {
+pub(super) fn ended(out: &Output) -> (Option<i32>, String) {
     (
         out.status.code(),
         format!(
@@ -205,34 +255,9 @@ fn restore_sets_each_user_from_its_file() {
     let toml = read("config/tracer.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
 
-    let mut cli = spec_cli(&dir);
-    // The binary of this build over the entry point of the release image.
-    cli["image"] = json!(BASE);
-    cli["entrypoint"] = json!([BINARY]);
-    cli["volumes"].as_array_mut().unwrap().push(json!({
-        "type": "bind", "source": env!("CARGO_BIN_EXE_bigbrotr"), "target": BINARY, "read_only": true
-    }));
-    // The engines of compose.yaml with the user of its URLs: this binary takes the password from the URL.
-    let env = cli["environment"].as_object_mut().unwrap();
-    env.insert(
-        "BIGBROTR_CLICKHOUSE_URL".into(),
-        json!("http://bigbrotr:bigbrotr@clickhouse:8123/bigbrotr"),
-    );
-    env.insert(
-        "BIGBROTR_POSTGRES_URL".into(),
-        json!("postgres://bigbrotr:bigbrotr@postgres:5432/bigbrotr"),
-    );
-    env.insert(
-        "BIGBROTR_BACKUP_URL".into(),
-        json!(format!("s3://{BUCKET}/install?endpoint=http://s3:18333")),
-    );
-    // The seed list that the check of bigbrotr.toml reads (docs/spec/census.md#seeds). The release binary ships one;
-    // this build has none, so the cli gets the list of the tracer file, as collect of compose.yaml does. Without a
-    // checked file, backup run has no disk_free_min and refuses.
-    env.insert("BIGBROTR_SEEDS".into(), json!(SEEDS));
-    cli["volumes"].as_array_mut().unwrap().push(json!({
-        "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
-    }));
+    let mut cli = test_cli(&dir);
+    cli["environment"]["BIGBROTR_BACKUP_URL"] =
+        json!(format!("s3://{BUCKET}/install?endpoint=http://s3:18333"));
     // The S3 key, a Compose secret as deploy/compose.yaml gives it for an s3:// target (config env, #559).
     match cli.get_mut("secrets").and_then(Value::as_array_mut) {
         Some(list) => list.push(json!("backup_credentials")),
@@ -254,22 +279,7 @@ secrets:
 ",
         credentials.display()
     ));
-    std::fs::write(
-        dir.join("bigbrotr"),
-        "#!/bin/sh\nexec docker compose run --rm cli \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(dir.join("bigbrotr"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(
-        dir.join(".env"),
-        format!(
-            "COMPOSE_PROJECT_NAME={}\nCOMPOSE_FILE={}:{}\n",
-            project.name,
-            root().join("compose.yaml").display(),
-            project.overrides.display()
-        ),
-    )
-    .unwrap();
+    write_wrapper(&project, &dir);
 
     project.up(&["clickhouse", "postgres", "s3"]);
     let bucket = project.exec(&[

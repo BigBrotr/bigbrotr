@@ -124,6 +124,10 @@ impl Kinds {
         })
     }
 
+    pub(crate) fn policy(&self) -> &KindPolicy {
+        &self.policy
+    }
+
     pub(crate) fn level(&self, kind: u16) -> Level {
         self.policy.level(Kind(kind))
     }

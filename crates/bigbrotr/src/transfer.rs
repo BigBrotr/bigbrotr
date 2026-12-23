@@ -1,0 +1,139 @@
+//! `bigbrotr export` and `bigbrotr import` (docs/spec/cli.md#export, #import): what the commands of `crates/jobs` take
+//! from the file of `-c`, the engines, Ctrl-C and the printed result.
+
+use std::fmt::Display;
+use std::path::Path;
+use std::time::SystemTime;
+
+use bigbrotr_core::shell_word;
+use bigbrotr_jobs::io::{self, IoCmd, Name, export, import};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::{Error, Store, interrupt};
+
+use crate::cli::{Global, Out};
+use crate::render::inert;
+
+pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
+    let name = cmd.name();
+    let typed = std::env::args()
+        .skip(1)
+        .fold("bigbrotr".to_owned(), |line, word| {
+            format!("{line} {}", shell_word(&word))
+        });
+    if let Err(e) = cmd.check_place(&typed) {
+        return failed(&e, name, out);
+    }
+    let without = match name {
+        Name::Export => "export does not start: it needs disk_free_min of [resources]",
+        Name::Import => {
+            "import does not start: it needs [collect] and disk_free_min of [resources]"
+        }
+    };
+    let (config, _) = match crate::checked_file(global, out, without) {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    runtime.block_on(async {
+        let store = match Store::connect(&ch, &pg).await {
+            Ok(store) => store,
+            Err(e) => return store_failed(&e, out),
+        };
+        let job = Job {
+            store: &store,
+            postgres_url: &pg,
+            disk_free_min: config.disk_free_min.of_store(),
+        };
+        let now_ms = bigbrotr_core::unix_ms(SystemTime::now());
+        match cmd {
+            IoCmd::Export(cmd) => {
+                let version = bigbrotr_net::VERSION;
+                let (version, commit) = version.split_once('+').unwrap_or((version, ""));
+                let run = export::Run {
+                    job,
+                    version,
+                    commit,
+                    now_ms,
+                };
+                let target = cmd.out.display().to_string();
+                let mut done = String::new();
+                let mut said = |said: export::Said<'_>| match said {
+                    export::Said::Done { .. } => done = text(&said),
+                    _ => out.step(|_| text(&said)),
+                };
+                let work = Box::pin(cmd.run(run, &mut said));
+                match interrupt::until(interrupt::ctrl_c(), work).await {
+                    Some(Ok(export::Done::Folder(doc))) => out.document(&*doc, |_| done),
+                    // Its plan is on the screen already.
+                    Some(Ok(export::Done::Plan(doc))) => out.document(&*doc, |_| String::new()),
+                    Some(Err(e)) => failed(&e, name, out),
+                    None => interrupted(
+                        format!("export stopped: with no MANIFEST.json {target} is not complete"),
+                        format!("delete what it wrote in {target}, then {typed}"),
+                        out,
+                    ),
+                }
+            }
+            IoCmd::Import(cmd) => {
+                let writing = import::Writing::default();
+                let run = import::Run {
+                    job,
+                    policy: config.kinds.policy(),
+                    max_event_size: u32::try_from(config.max_event_size).unwrap_or(u32::MAX),
+                    home: Path::new("."),
+                    command: &typed,
+                    now_ms,
+                    writing: &writing,
+                };
+                let mut done = String::new();
+                let mut said = |said: import::Said<'_>| match said {
+                    import::Said::Done(_) | import::Said::NothingToDo(_) => done = text(&said),
+                    _ => out.step(|_| text(&said)),
+                };
+                let work = Box::pin(cmd.run(run, &mut said));
+                let stop = writing.stop(
+                    interrupt::ctrl_c(),
+                    || out.step(|_| text(&import::Said::Stops)),
+                    interrupt::ctrl_c(),
+                );
+                match interrupt::until(stop, work).await {
+                    Some(Ok(report)) => match out.document(&report, |_| done) {
+                        0 => report.exit_code(),
+                        code => code,
+                    },
+                    Some(Err(e)) => failed(&e, name, out),
+                    None => interrupted(
+                        "import stopped: each block that it wrote whole stays, under the number of the import"
+                            .to_owned(),
+                        format!("{typed}: it goes on after the last whole block"),
+                        out,
+                    ),
+                }
+            }
+        }
+    })
+}
+
+/// What a command says, with each hidden character of a path or a URL as a visible escape.
+fn text(said: &impl Display) -> String {
+    let lines = said.to_string();
+    lines.lines().map(|line| inert(line) + "\n").collect()
+}
+
+fn failed(e: &io::Error, name: Name, out: &Out) -> u8 {
+    match e {
+        io::Error::Job(bigbrotr_jobs::Error::Store(e)) => store_failed(e, out),
+        e => out.problem(&e.problem(name), e.exit_code()),
+    }
+}
+
+fn store_failed(e: &Error, out: &Out) -> u8 {
+    out.problem(&crate::store_problem(e), crate::store_exit(e))
+}
+
+fn interrupted(done: String, fix: String, out: &Out) -> u8 {
+    store_failed(&Error::Interrupted { done, fix }, out)
+}

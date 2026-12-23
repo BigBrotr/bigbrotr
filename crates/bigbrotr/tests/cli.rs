@@ -8,6 +8,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use bigbrotr_core::Kind;
+use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
@@ -2333,6 +2335,111 @@ async fn long_commands_say_stop() {
         said.contains("it writes nothing, so nothing was changed"),
         "{said}"
     );
+}
+
+/// Property: SIGINT ends `import` with exit 130 and the command that goes on, here while it waits for collect; that
+/// command then ends with exit 3, because of the line that is no event, and its document says so. Source of truth:
+/// docs/spec/cli.md#import and #exit-codes, and the row of the event.
+#[tokio::test]
+async fn import_ends_at_ctrl_c_and_goes_on() {
+    use std::io::{BufRead as _, Read as _};
+
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("import_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("bigbrotr.toml"),
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
+    )
+    .unwrap();
+    let event = Signer::from_secret([7; 32]).unwrap().sign(
+        Template {
+            created_at: 1_793_500_000,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: "one".to_owned(),
+        },
+        [0; 32],
+    );
+    let dump = [event.to_json().as_slice(), b"\n{}\n"].concat();
+    std::fs::write(home.join("dump.jsonl"), dump).unwrap();
+    let import = || {
+        let args = [
+            "-c",
+            "bigbrotr.toml",
+            "import",
+            "dump.jsonl",
+            "--source",
+            "x",
+        ];
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ];
+        let mut command = command(&args, &env);
+        command.current_dir(&home);
+        command
+    };
+
+    // The lock of collect with no `governor` row: no go-ahead.
+    let lock = "x'6262636f6c6c6563'::bigint";
+    db.postgres()
+        .batch_execute(&format!("SELECT pg_advisory_lock({lock})"))
+        .await
+        .unwrap();
+    let mut child = import()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let plan: Vec<String> = std::io::BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|line| !line.starts_with("stop "))
+        .collect();
+    assert!(plan[0].starts_with("waits "), "{plan:?}");
+    let source =
+        "SELECT EXISTS (SELECT 1 FROM job WHERE name = 'import:1' AND checkpoint ? 'source')";
+    let rows = db.postgres();
+    while !rows.query_one(source, &[]).await.unwrap().get::<_, bool>(0) {}
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let code = child.wait().unwrap().code();
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert_eq!(code, Some(130), "{said}");
+    assert!(
+        said.contains("bigbrotr -c bigbrotr.toml import dump.jsonl --source x: it goes on"),
+        "{said}"
+    );
+
+    db.postgres()
+        .batch_execute(&format!("SELECT pg_advisory_unlock({lock})"))
+        .await
+        .unwrap();
+    let out = import().arg("--json").output().unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&doc["import_id"], &doc["ok"], &doc["events"]["new"]),
+        (&Value::from(1), &Value::from(false), &Value::from(1)),
+        "{doc}"
+    );
+    let stored: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM events FINAL")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 /// The `state` of the status row of maintain; `None` with no row.

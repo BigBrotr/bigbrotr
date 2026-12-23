@@ -127,7 +127,7 @@ fn open(store: &Store, sql: &str, params: Params<'_>, kind: &str) -> Result<Quer
         }))
 }
 
-fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
+pub(crate) fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {
     move |source| {
         Error::Store(bigbrotr_store::Error::ClickHouse {
             at: format!("run the job statement {kind}"),

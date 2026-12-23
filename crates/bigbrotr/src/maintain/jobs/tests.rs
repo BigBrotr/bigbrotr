@@ -126,7 +126,7 @@ async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
     let writer = db.store().import(NonZeroU16::MIN).await.unwrap();
     let writer = writer.with_clock(Arc::new(Manual::new(NOW)));
     for block in blocks {
-        writer.block(block, &Checkpoint::new()).await.unwrap();
+        writer.block(block, |_| Checkpoint::new()).await.unwrap();
     }
     writer.finish().await.unwrap();
 }
