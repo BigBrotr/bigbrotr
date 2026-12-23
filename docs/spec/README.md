@@ -55,7 +55,7 @@ The stages that `Release:` lines name, each for one need ([product.md#releases](
 | v0.4 | read | the query core, statistics with coverage, export and import, `keep` |
 | v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
 | v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
-| v0.7 | stable | `--json`, API and configuration formats to rely on, attested releases |
+| v0.7 | stable | the `--json`, API and configuration formats (frozen at `1.0.0`), attested releases |
 | v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
 | v0.9 | protocols | the archive relay and NIP-50 |
 | v0.10 | graph | follow history, counts per key, relay reach, zap receipt amounts (unverified), ranking, NIP-85 |
