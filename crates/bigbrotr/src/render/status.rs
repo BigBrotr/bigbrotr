@@ -147,7 +147,7 @@ pub(super) fn setup_facts(gaps: &[SetupGap], version: &str) -> Vec<String> {
 }
 
 /// The page of the documentation of the release `version`: `https://bigbrotr.com/docs/0.5/setup`.
-pub(super) fn docs(version: &str, page: &str) -> String {
+pub(crate) fn docs(version: &str, page: &str) -> String {
     let release = version
         .match_indices('.')
         .nth(1)

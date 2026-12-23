@@ -1107,16 +1107,16 @@ fn refuses_field(args: &[&str], field: &str) -> String {
     refused(args, "invalid-filter", Some(field))
 }
 
-/// The names under "Commands:" of a `--help`.
+/// The commands that a `--help` lists: each stands two columns in, and no option does.
 fn listed(args: &[&str]) -> Vec<String> {
     let out = bigbrotr(args, &[]);
     assert_eq!(out.status.code(), Some(0), "{args:?}");
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
-        .skip_while(|l| *l != "Commands:")
-        .skip(1)
-        .take_while(|l| !l.is_empty())
+        .take_while(|l| *l != "Global options:")
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
         .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
         .collect()
 }
@@ -1126,8 +1126,8 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
-/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help lists the commands,
-/// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help
+/// lists the commands that this build has, those of `JobsCmd` among them, and none that answers `unbuilt`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
 /// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
 /// question, `period` of each) and #time-values (the forms), and the nprofile of the
 /// test vectors of NIP-19.
@@ -1302,14 +1302,18 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["author", "coverage", "query", "stats"]
+    for name in ["query"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
     {
         assert!(help.iter().any(|h| h == name), "no {name} in {help:?}");
     }
+    for name in ["author", "coverage", "stats"] {
+        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
+    }
     let relay = listed(&["relay", "--help"]);
-    assert!(relay.iter().any(|h| h == "alias"), "{relay:?}");
+    assert!(relay.iter().any(|h| h == "check"), "{relay:?}");
+    assert!(!relay.iter().any(|h| h == "alias"), "{relay:?}");
 }
 
 /// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
@@ -1802,7 +1806,7 @@ fn v02_commands_print_their_flags() {
             &["relay", "sync", "--help"][..],
             &["<RELAY>", "--month", "--since", "--until", "--dry-run"][..],
         ),
-        (&["relay", "--help"][..], &["check", "sync"][..]),
+        (&["relay", "--help"][..], &["check", "normalize"][..]),
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(0), "{args:?}");

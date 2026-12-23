@@ -22,7 +22,7 @@ pub use place::in_cli_service;
 pub enum IoCmd {
     /// Write Parquet or JSONL into a folder, with a manifest
     Export(export::ExportCmd),
-    /// Read an export folder, or a file of signed events, as one numbered import
+    /// Import an export folder, or a JSONL file with --source
     Import(import::ImportCmd),
     /// Fetch richer bodies of kinds after a level raise
     Refetch(refetch::RefetchCmd),

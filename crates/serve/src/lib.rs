@@ -9,6 +9,6 @@ pub mod web;
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
 #[derive(clap::Subcommand, Debug)]
 pub enum ServeCmd {
-    /// Serve the HTTP API and the web interface (docs/spec/api.md, docs/spec/web.md)
+    /// HTTP API and web interface
     Serve,
 }

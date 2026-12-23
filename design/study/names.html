@@ -427,7 +427,7 @@
 </tbody>
 </table></div>
 <p class="note">There is no <code>seal</code> command: a month is never closed for correctness. There is no <code>alerts</code> command: <code>status</code> lists the alerts firing now with their fix. A command that reads a resource prints the document of that resource, the body of its HTTP path.</p>
-<!-- term:help:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr --help
+<!-- term:help:colour --><pre class="term cols-80 l77" tabindex="0"><span class="p">$</span> bigbrotr --help
 Discover, monitor and archive the Nostr network, with provenance,
 on your own machine.
 
@@ -438,28 +438,17 @@ on your own machine.
   status       The verdict, then roles, record, history, disk, backup, alerts
                collect | history | relays | relay | census | disk | backup
   doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
-  meta         What this installation is and has: version, access, record
+  health       Exit 0 when a role is ready: the Compose healthcheck
 <b>Configure:</b>
   config       check | env
   key          show | new | import
-  open         Print the login link of the web interface
-  token        new | list | remove
   notify       test
   completions  Print shell completions (bash, zsh, fish)
 <b>Relays:</b>
-  relay        list | show | add | alias | block | unblock | check | sync
-               discover | normalize
+  relay        list | show | add | block | unblock | check | normalize
 <b>Read</b> (read-only ClickHouse user):
   event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
   query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | authors | delay | deletions
-               overlap | relay | arrival-spread | spot-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
   sql          Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export       Write Parquet or JSONL into a folder, with a manifest
@@ -469,18 +458,17 @@ on your own machine.
   restore      Restore a backup into empty engines
   upgrade      Show the next release, or move this installation to it
   migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data by month, import, provenance, kinds, mark, author, id
+  prune        Delete data by month, import, provenance, kinds, author, id
   refetch      Fetch richer bodies of kinds after a level raise
   rebuild      Rebuild one derived table from the record
   reconcile    Rebuild cursors and identities from the record
   scrub        Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema       json | config | alerts | metrics | docs | openapi
+  schema       json | metrics | docs
 <b>Roles</b> (Compose runs them, one per service):
   collect      Read the relays and write the record
   census       Keep the relay registry: checks, health, discovery, NIP-66
   maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
 
 <b>Global options:</b>
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -488,12 +476,15 @@ on your own machine.
   -q, --quiet          Print only the result; on stderr only errors
   -v, --verbose...     More detail on stderr; -vv adds the engine queries
       --color &lt;WHEN&gt;   auto, always or never; NO_COLOR is respected
+      --progress &lt;PROGRESS&gt;
+                       Progress and symbols: plain prints ASCII only [auto,
+                       plain]
   -h, --help           Print help
   -V, --version        Print version
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The help text comes from the doc comments of the clap types, so it cannot drift from the code.</p>
 
 <h3>Flags</h3>

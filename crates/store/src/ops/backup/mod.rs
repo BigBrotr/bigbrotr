@@ -58,6 +58,16 @@ pub enum BackupCmd {
         #[arg(skip)]
         facts: Facts,
     },
+    /// The complete backups at the target, newest first
+    List {
+        /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
+        #[arg(long, value_name = "URL")]
+        from: Option<String>,
+        #[command(flatten)]
+        page: Page,
+        #[arg(skip)]
+        facts: Facts,
+    },
     /// Prove a backup now: the next partition of the newest one, or of <ID>; every partition with --all
     Verify {
         /// The backup id or its tag; the newest backup when absent
@@ -65,17 +75,6 @@ pub enum BackupCmd {
         /// Every partition of the backup, one at a time, in the space of one
         #[arg(long, requires = "id")]
         all: bool,
-        #[arg(skip)]
-        facts: Facts,
-    },
-    /// The complete backups at the target, newest first
-    #[command(after_help = "Examples:\n  bigbrotr backup list --json --all | jq -c '.items[]'")]
-    List {
-        /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
-        #[arg(long, value_name = "URL")]
-        from: Option<String>,
-        #[command(flatten)]
-        page: Page,
         #[arg(skip)]
         facts: Facts,
     },

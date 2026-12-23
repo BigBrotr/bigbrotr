@@ -112,12 +112,16 @@ fn richness(level: Level) -> u8 {
 /// text, not parsed values: clap repeats a refused value in its error, and the input can be an `nsec1…` key, so
 /// `action` decodes them with `core::nip19`, whose reason never holds the input.
 #[derive(clap::Args, Clone, Debug)]
-#[command(group(
-    clap::ArgGroup::new("form")
-        .required(true)
-        .multiple(true)
-        .args(["before", "import", "kinds", "author", "id"])
-))]
+#[command(
+    // With the value of each form the line of clap has 111 columns.
+    override_usage = "bigbrotr prune [OPTIONS] <--before|--import|--kinds|--author|--id>",
+    group(
+        clap::ArgGroup::new("form")
+            .required(true)
+            .multiple(true)
+            .args(["before", "import", "kinds", "author", "id"])
+    )
+)]
 pub struct Args {
     /// Drop the whole created_at months before this month; with --kinds, only their rows before it
     #[arg(long, value_name = "YYYY-MM", value_parser = Month::parse)]

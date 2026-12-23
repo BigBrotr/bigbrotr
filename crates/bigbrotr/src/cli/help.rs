@@ -1,0 +1,725 @@
+//! The help of every command (docs/spec/cli.md#command-tree): at most 80 columns, what the command does, its own
+//! arguments first, the global options apart, then its examples. The words are those of the command tree in the code; the
+//! groups of the first help and the examples are the two tables here.
+
+use std::fmt::Write as _;
+
+use clap::{Arg, Command, CommandFactory};
+
+use super::Cli;
+use crate::render::screen::{WIDTH, pad, width, words};
+use crate::render::status::docs;
+
+/// What the program is, in the two lines of the first help.
+pub(super) const ABOUT: &str = "Discover, monitor and archive the Nostr network, with provenance,
+on your own machine.";
+
+/// The commands of the first help, in the order in which a person meets them.
+const GROUPS: [(&str, &[&str]); 8] = [
+    ("Start", &["init", "status", "doctor", "health"]),
+    ("Configure", &["config", "key", "notify", "completions"]),
+    ("Relays", &["relay"]),
+    (
+        "Read (read-only ClickHouse user)",
+        &["event", "author", "query", "coverage", "stats", "sql"],
+    ),
+    ("Data in and out", &["export", "import"]),
+    (
+        "Care",
+        &[
+            "backup",
+            "restore",
+            "upgrade",
+            "migrate",
+            "prune",
+            "refetch",
+            "rebuild",
+            "reconcile",
+            "scrub",
+        ],
+    ),
+    ("Reference", &["schema"]),
+    (
+        "Roles (Compose runs them, one per service)",
+        &["collect", "census", "maintain"],
+    ),
+];
+
+const EXIT_CODES: &str = "Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
+            3 a check found a problem · 4 not found · 130 interrupted";
+
+/// The examples of each command that runs, each with what it is for.
+const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "init",
+        &[
+            ("init", "the whole network, all history"),
+            (
+                "init --relays seeds:20 --since 7d",
+                "a trial: 20 relays, one week",
+            ),
+            (
+                "init --relay wss://my.relay --encrypted full",
+                "a full copy of your own relay",
+            ),
+            (
+                "init --kinds 0,3,10002,10050",
+                "profiles, follow and relay lists",
+            ),
+        ],
+    ),
+    (
+        "status",
+        &[
+            ("status", "the first screen"),
+            ("status --watch", "the same, drawn again every 2 s"),
+            ("status disk", "one part of it"),
+        ],
+    ),
+    ("status collect", &[("status collect", "")]),
+    ("status history", &[("status history", "")]),
+    ("status relays", &[("status relays", "")]),
+    (
+        "status relay",
+        &[
+            ("status relay nos.lol", ""),
+            ("status relay 912", "by the number that a log prints"),
+        ],
+    ),
+    ("status census", &[("status census", "")]),
+    ("status disk", &[("status disk", "")]),
+    ("status backup", &[("status backup", "")]),
+    (
+        "doctor",
+        &[
+            ("doctor", ""),
+            ("doctor --strict", "in a script: a warning exits 3 too"),
+            ("doctor --full", "reads the whole record again"),
+        ],
+    ),
+    ("health", &[("health collect", "")]),
+    (
+        "config check",
+        &[
+            ("config check", "the file that the roles run"),
+            ("config check new.toml --strict", "a file before its use"),
+            ("config check --kinds 4,30023", "why a kind has its level"),
+        ],
+    ),
+    ("config env", &[("config env", "")]),
+    ("key show", &[("key show", "")]),
+    ("key new", &[("key new identity", "")]),
+    ("key import", &[("key import identity old-key.txt", "")]),
+    ("notify test", &[("notify test", "")]),
+    ("completions", &[("completions bash", "")]),
+    (
+        "relay list",
+        &[
+            ("relay list --health down", ""),
+            ("relay list --candidates", "found, not validated yet"),
+            ("relay list --json --all | jq -c '.items[]'", ""),
+        ],
+    ),
+    (
+        "relay show",
+        &[
+            ("relay show nos.lol", ""),
+            ("relay show nos.lol --sessions", ""),
+            (
+                "relay show nos.lol --checks --json --all | jq -c '.items[]'",
+                "",
+            ),
+        ],
+    ),
+    (
+        "relay add",
+        &[
+            ("relay add wss://nos.lol", ""),
+            ("relay add --file relays.txt", "one URL a line"),
+        ],
+    ),
+    (
+        "relay block",
+        &[
+            ("relay block nos.lol --dry-run", "what the block ends"),
+            ("relay block nos.lol", ""),
+            ("relay block nos.lol --confirm=nos.lol", "in a script"),
+        ],
+    ),
+    ("relay unblock", &[("relay unblock nos.lol", "")]),
+    ("relay check", &[("relay check nos.lol", "")]),
+    (
+        "relay normalize",
+        &[("relay normalize WSS://Nos.lol:443/", "")],
+    ),
+    (
+        "event",
+        &[
+            ("event note1…", ""),
+            (
+                "event note1… --relays --presence absent,unknown",
+                "who lacks it",
+            ),
+            ("event note1… --relays --json --all | jq -c '.items[]'", ""),
+        ],
+    ),
+    (
+        "query",
+        &[
+            ("query --authors npub1… --kinds 1 --since 30d", ""),
+            ("query --kinds 30023 --count", "how many"),
+            (
+                "query '{\"kinds\":[1],\"limit\":20}' --json",
+                "a filter of NIP-01",
+            ),
+        ],
+    ),
+    (
+        "sql",
+        &[
+            ("sql", "opens the ClickHouse client"),
+            ("sql 'SHOW TABLES FROM bb'", ""),
+            (
+                "sql 'SELECT kind, count() FROM bb.event GROUP BY kind' --dry-run",
+                "",
+            ),
+        ],
+    ),
+    (
+        "export",
+        &[
+            ("export --out exports/2027-05 --month 2027-05", ""),
+            ("export --out notes --kinds 1 --format jsonl --dry-run", ""),
+        ],
+    ),
+    (
+        "import",
+        &[
+            ("import exports/2027-05", ""),
+            ("import events.jsonl --source old-relay", ""),
+        ],
+    ),
+    (
+        "backup run",
+        &[
+            ("backup run", ""),
+            ("backup run --tag before-disk-swap", "kept beyond 35 days"),
+        ],
+    ),
+    (
+        "backup list",
+        &[
+            ("backup list", ""),
+            ("backup list --json --all | jq -c '.items[]'", ""),
+        ],
+    ),
+    (
+        "backup verify",
+        &[
+            ("backup verify", "the next partition of the newest"),
+            ("backup verify 2027-05-16T0911Z --all", ""),
+        ],
+    ),
+    (
+        "restore",
+        &[
+            ("restore 2027-05-16T0911Z --dry-run", "the plan"),
+            ("restore pre-0.5.0", "by its tag"),
+        ],
+    ),
+    (
+        "upgrade",
+        &[
+            ("upgrade", "which release is next"),
+            ("upgrade 0.5.0 --dry-run", "the plan"),
+            ("upgrade 0.5.0", ""),
+        ],
+    ),
+    (
+        "migrate",
+        &[("migrate --dry-run", "the plan"), ("migrate", "")],
+    ),
+    (
+        "prune",
+        &[
+            ("prune --before 2026-01 --dry-run", "the plan"),
+            ("prune --kinds 4,1059 --to lean", ""),
+            ("prune --import 2", "undo one import"),
+        ],
+    ),
+    (
+        "refetch",
+        &[
+            ("refetch --kinds 30023 --dry-run", "the plan"),
+            ("refetch --kinds 30023", ""),
+            ("refetch --cancel", ""),
+        ],
+    ),
+    (
+        "rebuild",
+        &[
+            ("rebuild id_index", ""),
+            ("rebuild relay_day --drop-removed --dry-run", ""),
+        ],
+    ),
+    ("reconcile", &[("reconcile", "")]),
+    (
+        "scrub",
+        &[
+            ("scrub --sample 10000", ""),
+            ("scrub", "every event of the record"),
+        ],
+    ),
+    (
+        "schema json",
+        &[
+            ("schema json", "the name of every document"),
+            ("schema json status", ""),
+        ],
+    ),
+    ("schema metrics", &[("schema metrics", "")]),
+    ("schema docs", &[("schema docs", "")]),
+    ("collect", &[("collect --config bigbrotr.toml", "")]),
+    ("census", &[("census --config bigbrotr.toml", "")]),
+    ("maintain", &[("maintain --config bigbrotr.toml", "")]),
+];
+
+/// The command tree with the help and the usage line of each command.
+pub(crate) fn command() -> Command {
+    of(env!("CARGO_PKG_VERSION"))
+}
+
+/// The command tree of the release `version`, whose pages the first help names.
+fn of(version: &str) -> Command {
+    // clap knows the whole path and the global options of a command only in a tree that is built.
+    let mut built = Cli::command();
+    built.build();
+    with_help(Cli::command(), &mut built, "", version)
+}
+
+/// `command` and every command under it; `built` is the same command in the built tree and `path` its words after
+/// `bigbrotr`.
+fn with_help(command: Command, built: &mut Command, path: &str, version: &str) -> Command {
+    let usage = built.render_usage().to_string();
+    let usage = usage.trim_start_matches("Usage: ").to_owned();
+    let help = if path.is_empty() {
+        first(built, &usage, version)
+    } else {
+        page(built, &usage, path)
+    };
+    let names: Vec<String> = built
+        .get_subcommands()
+        .map(|c| c.get_name().to_owned())
+        .collect();
+    let mut command = command.override_usage(usage).override_help(help);
+    // `help`, which clap adds, is in the built tree alone.
+    for name in names.iter().filter(|name| *name != "help") {
+        if let Some(under) = built.find_subcommand_mut(name) {
+            let path = format!("{path} {name}");
+            command =
+                command.mut_subcommand(name, |c| with_help(c, under, path.trim_start(), version));
+        }
+    }
+    command
+}
+
+/// The help of `bigbrotr` itself: the groups in place of one long list.
+fn first(root: &Command, usage: &str, version: &str) -> String {
+    let mut s = format!("{ABOUT}\n\nUsage: {usage}\n\n");
+    for (group, names) in GROUPS {
+        let _ = writeln!(s, "{group}:");
+        let commands = names.iter().filter_map(|name| root.find_subcommand(name));
+        for command in commands.filter(|c| !c.is_hide_set()) {
+            // A group says what is in it; `status` is a command too.
+            let mut says = Vec::new();
+            if !command.is_subcommand_required_set() {
+                says.push(about(command));
+            }
+            says.extend(under(command));
+            row(&mut s, command.get_name(), &says, 15);
+        }
+    }
+    options(&mut s, "Global options", root.get_arguments(), 23);
+    let docs = docs(version, "");
+    let _ = write!(s, "\n{EXIT_CODES}\nDocs: {docs}\n");
+    s
+}
+
+/// The names of the commands under `command`.
+fn under(command: &Command) -> Option<String> {
+    let names: Vec<&str> = listed(command).map(Command::get_name).collect();
+    (!names.is_empty()).then(|| names.join(" | "))
+}
+
+/// The commands under `command` that its help lists: not `help`, and not one that this build does not have.
+fn listed(command: &Command) -> impl Iterator<Item = &Command> {
+    command
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set() && c.get_name() != "help")
+}
+
+fn page(command: &Command, usage: &str, path: &str) -> String {
+    let mut s = String::new();
+    for line in words(&about(command), WIDTH) {
+        let _ = writeln!(s, "{line}");
+    }
+    let _ = writeln!(s, "\nUsage: {usage}");
+
+    let commands: Vec<_> = listed(command).collect();
+    if !commands.is_empty() {
+        let at = column(commands.iter().map(|c| width(c.get_name())));
+        let title = command.get_subcommand_help_heading();
+        let _ = writeln!(s, "\n{}:", title.unwrap_or("Commands"));
+        for command in commands {
+            row(&mut s, command.get_name(), &[about(command)], at);
+        }
+    }
+
+    let root = Cli::command();
+    let global = |arg: &Arg| {
+        let id = arg.get_id();
+        id == "help" || root.get_arguments().any(|a| a.get_id() == id)
+    };
+    let shown = || command.get_arguments().filter(|a| !a.is_hide_set());
+    let at = column(shown().map(|a| width(&name(a))));
+    options(
+        &mut s,
+        "Arguments",
+        shown().filter(|a| a.is_positional()),
+        at,
+    );
+    let own = shown().filter(|a| !a.is_positional() && !global(a));
+    options(&mut s, "Options", own, at);
+    options(&mut s, "Global options", shown().filter(|a| global(a)), at);
+    if let Some(more) = command.get_after_help() {
+        let _ = writeln!(s, "\n{more}");
+    }
+    examples(&mut s, path);
+    s
+}
+
+/// The column of the texts beside names of these widths. A name that is wider than most has its text on the next line.
+fn column(names: impl Iterator<Item = usize>) -> usize {
+    names.filter(|w| *w <= 28).max().unwrap_or(0) + 4
+}
+
+/// One line of a list: `name`, then what it is, from the column `at` on.
+fn row(s: &mut String, name: &str, says: &[String], at: usize) {
+    let mut lines = says
+        .iter()
+        .flat_map(|text| words(text, WIDTH - at))
+        .collect::<Vec<_>>()
+        .into_iter();
+    if width(name) + 4 > at {
+        let _ = writeln!(s, "  {name}");
+    } else {
+        let line = format!(
+            "  {}{}",
+            pad(name, at - 2),
+            lines.next().unwrap_or_default()
+        );
+        let _ = writeln!(s, "{}", line.trim_end());
+    }
+    for line in lines {
+        let _ = writeln!(s, "{:at$}{line}", "");
+    }
+}
+
+/// The arguments under the heading `title`, or nothing when there is none.
+fn options<'a>(s: &mut String, title: &str, args: impl Iterator<Item = &'a Arg>, at: usize) {
+    for (i, arg) in args.enumerate() {
+        if i == 0 {
+            let _ = writeln!(s, "\n{title}:");
+        }
+        row(s, &name(arg), &says(arg), at);
+    }
+}
+
+/// `-c, --config <FILE>`; an argument with no letter keeps its place free.
+fn name(arg: &Arg) -> String {
+    match arg.get_short() {
+        _ if arg.is_positional() => arg.to_string(),
+        Some(letter) => format!("-{letter}, {arg}"),
+        None => format!("    {arg}"),
+    }
+}
+
+/// The text of an argument, then the values that it takes.
+fn says(arg: &Arg) -> Vec<String> {
+    let mut text = match arg.get_id().as_str() {
+        // clap says on some of its own that `--help` has more, which holds for none here.
+        "help" => "Print help".to_owned(),
+        _ => arg.get_help().map(ToString::to_string).unwrap_or_default(),
+    };
+    if let Some(variable) = arg.get_env() {
+        let _ = write!(text, " [env: {}]", variable.to_string_lossy());
+    }
+    let values = arg.get_possible_values();
+    if !arg.get_action().takes_values() || arg.is_hide_possible_values_set() || values.is_empty() {
+        return vec![text];
+    }
+    let of = |v: &clap::builder::PossibleValue| {
+        let help = v.get_help().map(|help| format!("{}: {help}", v.get_name()));
+        help.unwrap_or_else(|| v.get_name().to_owned())
+    };
+    let shown: Vec<_> = values.iter().filter(|v| !v.is_hide_set()).collect();
+    if shown.iter().any(|v| v.get_help().is_some()) {
+        return std::iter::once(text)
+            .chain(shown.iter().map(|v| of(v)))
+            .collect();
+    }
+    let names: Vec<_> = shown.iter().map(|v| v.get_name()).collect();
+    let _ = write!(text, " [{}]", names.join(", "));
+    vec![text]
+}
+
+fn about(command: &Command) -> String {
+    command
+        .get_about()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+fn examples(s: &mut String, path: &str) {
+    let Some((_, examples)) = EXAMPLES.iter().find(|(of, _)| *of == path) else {
+        return;
+    };
+    let _ = writeln!(s, "\nExamples:");
+    let lines: Vec<_> = examples
+        .iter()
+        .map(|(command, says)| (format!("bigbrotr {command}"), says))
+        .collect();
+    let longest = lines.iter().map(|(_, says)| width(says)).max().unwrap_or(0);
+    let beside = lines
+        .iter()
+        .filter(|(_, says)| !says.is_empty())
+        .map(|(command, _)| width(command))
+        .filter(|w| 5 + w + longest <= WIDTH);
+    let at = beside.max().map_or(0, |w| w + 5);
+    for (command, says) in &lines {
+        if says.is_empty() {
+            let _ = writeln!(s, "  {command}");
+        } else if width(command) + 5 <= at {
+            let _ = writeln!(s, "  {}{says}", pad(command, at - 2));
+        } else {
+            let _ = writeln!(s, "  {command}\n{:at$}{says}", "");
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use clap::{ArgMatches, Command, FromArgMatches};
+
+    use super::{EXAMPLES, GROUPS, listed, of};
+    use crate::cli::Cli;
+    use crate::render::screens::Reference;
+
+    /// The help of `path` in the release 0.5.0.
+    fn help(path: &str) -> String {
+        let mut tree = of("0.5.0");
+        let command = path
+            .split_whitespace()
+            .fold(&mut tree, |c, name| c.find_subcommand_mut(name).unwrap());
+        command.render_long_help().to_string()
+    }
+
+    /// The screens of the help: the first one, a group, a command with parts and one with many options.
+    pub(crate) fn references() -> Vec<Reference> {
+        let screen = |name, path: &'static str| {
+            let typed = format!("bigbrotr {path} --help").replace("  ", " ");
+            Reference::fixed(name, typed, move |_| help(path))
+        };
+        vec![
+            screen("help/bigbrotr", ""),
+            screen("help/init", "init"),
+            screen("help/relay", "relay"),
+            screen("help/relay-list", "relay list"),
+            screen("help/status", "status"),
+        ]
+    }
+
+    /// Every command that a help lists, by its words after `bigbrotr`.
+    fn every(command: &Command, path: &str, found: &mut Vec<(String, Command)>) {
+        for under in listed(command) {
+            let path = format!("{path} {}", under.get_name())
+                .trim_start()
+                .to_owned();
+            found.push((path.clone(), under.clone()));
+            every(under, &path, found);
+        }
+    }
+
+    fn commands() -> Vec<(String, Command)> {
+        let mut found = Vec::new();
+        every(&of("0.5.0"), "", &mut found);
+        assert!(found.len() > 40, "{}", found.len());
+        found
+    }
+
+    fn parse(line: &[String]) -> Result<ArgMatches, clap::Error> {
+        super::command().try_get_matches_from(line)
+    }
+
+    /// The words of a command line as a shell reads them, up to the first pipe.
+    fn shell(line: &str) -> Vec<String> {
+        let (mut words, mut quoted) = (vec![String::new()], false);
+        for c in line.split(" | ").next().unwrap().chars() {
+            match c {
+                '\'' => quoted = !quoted,
+                ' ' if !quoted => words.push(String::new()),
+                c => words.last_mut().unwrap().push(c),
+            }
+        }
+        assert!(!quoted, "{line}");
+        words
+    }
+
+    /// The commands of the lines `  name  text` of `text`.
+    fn names(text: &str) -> Vec<String> {
+        let lines = text.lines().filter_map(|l| l.strip_prefix("  "));
+        let names = lines.filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()));
+        names
+            .map(|l| l.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    }
+
+    // Property: the first help has each command of this build once, in the group and with the words that `GROUPS` and the
+    // command tree give it, and the lines to come of docs/spec/cli.md#command-tree have each other command; together
+    // they are the commands of the table there. Source of truth: that table and that block, read as text.
+    #[test]
+    fn root_matches_spec() {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/cli.md");
+        let page = std::fs::read_to_string(page).unwrap();
+        let at = |mark: &str| page.find(mark).unwrap_or_else(|| panic!("no {mark}"));
+        let tree = &page[at("<a id=\"command-tree\"></a>")..at("<a id=\"exit-codes\"></a>")];
+        let rows = tree.lines().filter(|l| l.starts_with("| `"));
+        let table: BTreeSet<String> = rows
+            .flat_map(|row| {
+                row.split(" | ")
+                    .next()
+                    .unwrap()
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+            })
+            .map(|command| command.split_whitespace().next().unwrap().to_owned())
+            // `· --kinds` of a row is one more form of its command.
+            .filter(|word| !word.starts_with('-'))
+            .collect();
+        let (_, block) = tree.split_once("```\n").unwrap();
+        let later = names(block.split_once("\n```").unwrap().0);
+
+        let first = help("");
+        let (listed, _) = first.split_once("\nGlobal options:\n").unwrap();
+        let now = names(listed);
+        let grouped = GROUPS.iter().map(|(_, names)| names.len()).sum::<usize>();
+        let hidden = of("0.5.0")
+            .get_subcommands()
+            .filter(|c| c.is_hide_set())
+            .count();
+        assert_eq!(
+            now.len() + hidden,
+            grouped,
+            "a command in no group, or in two"
+        );
+
+        let all: BTreeSet<String> = now.iter().chain(&later).cloned().collect();
+        assert_eq!(all, table);
+        assert_eq!(
+            now.len() + later.len(),
+            all.len(),
+            "a command to come that is here"
+        );
+    }
+
+    // Property: each command that runs has one to three examples (`init`, whose flags are its questions, up to five), and
+    // each is a line of that command that the binary takes. Source of truth: docs/spec/cli.md#command-tree, and the
+    // parser of the binary.
+    #[test]
+    fn examples_parse() {
+        let mut have: BTreeSet<&str> = EXAMPLES.iter().map(|(path, _)| *path).collect();
+        assert_eq!(have.len(), EXAMPLES.len(), "a command twice");
+        for (path, command) in commands() {
+            if command.is_subcommand_required_set() {
+                continue;
+            }
+            assert!(have.remove(path.as_str()), "{path} has no example");
+            let (_, examples) = EXAMPLES.iter().find(|(of, _)| *of == path).unwrap();
+            let most = if path == "init" { 5 } else { 3 };
+            assert!((1..=most).contains(&examples.len()), "{path}");
+            let help = help(&path);
+            let (_, shown) = help.split_once("\nExamples:\n").unwrap();
+            for (example, _) in *examples {
+                assert!(shown.contains(&format!("  bigbrotr {example}")), "{shown}");
+                assert!(
+                    format!("{example} ").starts_with(&format!("{path} ")),
+                    "{example}"
+                );
+                let line = shell(&format!("bigbrotr {example}"));
+                let read = parse(&line).and_then(|m| Cli::from_arg_matches(&m));
+                assert!(read.is_ok(), "{example}: {}", read.unwrap_err());
+            }
+        }
+        assert!(have.is_empty(), "examples of no command: {have:?}");
+    }
+
+    // Property: every help fits 80 columns, names no file of the repository, and has the options of its command before
+    // the global ones, which stand under their own heading and nowhere else; a usage error prints the usage line of the
+    // help, with no option in it. Source of truth: docs/spec/cli.md#command-tree and #rules.
+    #[test]
+    fn global_options_apart() {
+        let global = [
+            "--config",
+            "--json",
+            "--quiet",
+            "--verbose",
+            "--color",
+            "--help",
+        ];
+        let commands = commands();
+        for path in commands.iter().map(|(path, _)| path.as_str()).chain([""]) {
+            let help = help(path);
+            for line in help.lines() {
+                assert!(crate::render::screen::width(line) <= 80, "{path}: {line}");
+            }
+            for path_of_file in ["docs/spec", ".md#", "crates/"] {
+                assert!(!help.contains(path_of_file), "{path}: {help}");
+            }
+            let (own, rest) = help.split_once("\nGlobal options:\n").unwrap();
+            for option in global {
+                assert!(rest.contains(option), "{path} lacks {option}");
+                let listed = |l: &str| l.starts_with("  ") && l.trim_start().starts_with(option);
+                assert!(!own.lines().any(listed), "{path}: {option} among its own");
+            }
+            assert!(
+                !rest.contains("\nOptions:"),
+                "{path}: its own options after them"
+            );
+        }
+        let line = ["bigbrotr", "relay", "block"].map(str::to_owned);
+        let wrong = parse(&line).unwrap_err().to_string();
+        let usage = "Usage: bigbrotr relay block [OPTIONS] <RELAY>\n";
+        assert!(wrong.contains(usage), "{wrong}");
+        assert!(help("relay block").contains(usage));
+    }
+
+    // Property: `completions --help` has the line that installs the script of each shell. Source of truth:
+    // docs/spec/cli.md#short-commands, and the folders that bash-completion, zsh and fish read.
+    #[test]
+    fn completions_install_lines() {
+        let help = help("completions").replace("\\\n          ", "");
+        for line in [
+            "bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr\n",
+            "bigbrotr completions zsh > ~/.zfunc/_bigbrotr\n",
+            "bigbrotr completions fish > ~/.config/fish/completions/bigbrotr.fish\n",
+        ] {
+            assert!(help.contains(line), "{help}");
+        }
+    }
+}

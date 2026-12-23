@@ -19,6 +19,7 @@ use crate::render::{self, mark::Mark};
 
 pub(crate) mod args;
 mod fail;
+pub(crate) mod help;
 pub(crate) mod read;
 mod reference;
 
@@ -30,9 +31,8 @@ pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 
-/// Discover, monitor and archive the Nostr network, with provenance, on your own machine.
 #[derive(Parser, Debug)]
-#[command(name = "bigbrotr", version = bigbrotr_net::VERSION)]
+#[command(name = "bigbrotr", version = bigbrotr_net::VERSION, about = help::ABOUT)]
 pub(crate) struct Cli {
     #[command(flatten)]
     pub(crate) global: Global,
@@ -47,6 +47,7 @@ pub(crate) struct Global {
         short,
         long,
         global = true,
+        value_name = "FILE",
         env = "BIGBROTR_CONFIG",
         default_value = "/etc/bigbrotr/bigbrotr.toml"
     )]
@@ -57,11 +58,18 @@ pub(crate) struct Global {
     /// Print only the result; on stderr only errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     pub(crate) quiet: bool,
-    /// More detail on stderr: each -v adds one log level
+    /// More detail on stderr; -vv adds the engine queries
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub(crate) verbose: u8,
-    /// Color of the symbols on a terminal; NO_COLOR is respected
-    #[arg(long, global = true, value_enum, default_value_t = Color::Auto)]
+    /// auto, always or never; NO_COLOR is respected
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "WHEN",
+        hide_possible_values = true,
+        default_value_t = Color::Auto
+    )]
     pub(crate) color: Color,
     /// Progress and symbols: plain prints ASCII only
     #[arg(long, global = true, value_enum, default_value_t = Progress::Auto)]
@@ -89,28 +97,29 @@ pub(crate) enum Command {
     Census(CensusCmd),
     #[command(flatten)]
     Jobs(JobsCmd),
-    /// Run the role that reads the relays and writes the record, until SIGTERM (docs/spec/collect.md#role)
+    /// Read the relays and write the record
     Collect,
-    /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
+    /// Compaction, backups, verify, alerts, statistics, repairs
     Maintain,
-    /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
+    /// Ask four questions, then write the install folder
     Init(InitArgs),
-    /// Rebuild one derived table from the record now
+    /// Rebuild one derived table from the record
     Rebuild(RebuildArgs),
-    /// check | env
+    /// The configuration file and what the engines read from it
     #[command(subcommand)]
     Config(ConfigCmd),
-    /// Move this installation to the next release (docs/spec/cli.md#upgrade)
+    /// Show the next release, or move this installation to it
     Upgrade(UpgradeArgs),
-    /// show | new | import
+    /// The keys of this installation
     #[command(subcommand)]
     Key(KeyCmd),
-    /// test
+    /// The notifications of maintain
     #[command(subcommand)]
     Notify(NotifyCmd),
-    /// Print shell completions
+    /// Print shell completions (bash, zsh, fish)
     #[command(after_help = "Install:
-  bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
+  bash  bigbrotr completions bash \\
+          > ~/.local/share/bash-completion/completions/bigbrotr
   zsh   bigbrotr completions zsh > ~/.zfunc/_bigbrotr
         in ~/.zshrc, before compinit: fpath+=~/.zfunc
   fish  bigbrotr completions fish > ~/.config/fish/completions/bigbrotr.fish")]
@@ -119,29 +128,31 @@ pub(crate) enum Command {
         #[arg(value_enum)]
         shell: Shell,
     },
-    /// The verdict and what each role is doing now
+    /// The verdict, then roles, record, history, disk, backup, alerts
     Status(StatusArgs),
-    /// Exit 0 when a role is ready: the Compose healthcheck (docs/spec/cli.md#short-commands)
+    /// Exit 0 when a role is ready: the Compose healthcheck
     Health {
         /// The role to check
         #[arg(value_enum)]
         role: Role,
     },
-    /// list | show | add | alias | block | unblock | normalize | check | sync
+    /// The relays: the registry, one relay, and what to collect
     #[command(subcommand)]
     Relay(RelayCmd),
-    /// One event with its provenance (hex, note, nevent, naddr, kind:pubkey:d)
+    /// One event with its provenance (hex, note, nevent, naddr)
     Event(EventArgs),
     /// An author's summary (hex, npub, nprofile)
+    #[command(hide = true)]
     Author(AuthorArgs),
     /// What was collected per relay and month, and what is unknown
+    #[command(hide = true)]
     Coverage(CoverageArgs),
     /// Run a NIP-01 filter through the query core
     Query(QueryArgs),
-    /// events | replication | authors | delay | deletions | overlap | relay
-    #[command(subcommand)]
+    /// The statistics, by the question
+    #[command(subcommand, hide = true)]
     Stats(StatsCmd),
-    /// json | metrics
+    /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),
 }
@@ -186,6 +197,7 @@ impl Role {
 
 /// `status` (docs/spec/cli.md#status): the first screen, or the detail of one part of it.
 #[derive(clap::Args, Debug)]
+#[command(subcommand_value_name = "PART", subcommand_help_heading = "Parts")]
 pub(crate) struct StatusArgs {
     /// Redraw every 2 s
     #[arg(long, global = true)]
@@ -226,6 +238,7 @@ pub(crate) enum RelayCmd {
     /// Add URLs as candidates and run their first validation now
     Add(RelayAddArgs),
     /// Make an address an alias of a relay, or a relay of its own again
+    #[command(hide = true)]
     Alias(RelayAliasArgs),
     /// Stop collecting and checking a relay; its past rows stay
     Block(RelayBlockArgs),
@@ -234,27 +247,28 @@ pub(crate) enum RelayCmd {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,
     },
+    /// Test one relay now: its class, nip77, paged or live
+    Check {
+        /// A URL, a host (read as wss://) or a relay number
+        relay: String,
+        /// Store the checks as a round
+        #[arg(long, hide = true)]
+        store: bool,
+    },
+    /// Queue one history window of one relay as a job that collect runs
+    #[command(hide = true)]
+    Sync(RelaySyncArgs),
     /// Print the canonical form of URLs under URL rules v1; writes nothing
     Normalize {
         /// The relay URLs
         #[arg(required = true)]
         urls: Vec<String>,
     },
-    /// Test one relay now: its class, nip77, paged or live (docs/spec/collect.md#class)
-    Check {
-        /// A URL, a host (read as wss://) or a relay number
-        relay: String,
-        /// Store the checks as a round (docs/spec/census.md#checks)
-        #[arg(long)]
-        store: bool,
-    },
-    /// Queue one history window of one relay as a job that collect runs (docs/spec/collect.md#nip77)
-    Sync(RelaySyncArgs),
 }
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ConfigCmd {
-    /// Validate the file and print its effects (docs/spec/config.md#config-check)
+    /// Check the file and print each value, its origin and its effects
     Check {
         /// The file to check; default: the one of -c
         file: Option<PathBuf>,
@@ -265,7 +279,7 @@ pub(crate) enum ConfigCmd {
         #[arg(long, value_name = "LIST", value_delimiter = ',')]
         kinds: Vec<u16>,
     },
-    /// Write deploy/ and the marked block of .env from bigbrotr.toml (docs/spec/cli.md#short-commands)
+    /// Write deploy/ and the marked block of .env from bigbrotr.toml
     Env,
 }
 
@@ -273,12 +287,12 @@ pub(crate) enum ConfigCmd {
 pub(crate) enum SchemaCmd {
     /// Print the JSON Schema of a document, or the name of every document
     Json {
-        /// The name of the document, as in `bigbrotr schema json config.check`; default: print every name, one per line
+        /// The document, as status or config.check; default: print every name
         name: Option<String>,
     },
-    /// Print the metrics reference: name, type, unit and HELP text of every metric, as Markdown
+    /// Print the reference of the metrics, as Markdown
     Metrics,
-    /// Print the reference of the bb.* views from their comments, as Markdown: the text of SCHEMA.md
+    /// Print the reference of the bb.* views, as Markdown
     Docs,
 }
 
@@ -552,6 +566,16 @@ fn write(text: &str) -> std::io::Result<()> {
 /// The exit code when stdout takes no more. A closed pipe (`| head`) is the reader's choice: nothing more to say.
 fn closed(e: &std::io::Error) -> u8 {
     u8::from(e.kind() != std::io::ErrorKind::BrokenPipe)
+}
+
+/// The help or the version, printed before a command is known.
+pub(crate) fn own_text(text: &str) -> u8 {
+    let env = |name: &str| std::env::var(name).ok();
+    if dumb_terminal(&env) || !utf8_locale(&env) {
+        stdout(&render::ascii(text))
+    } else {
+        stdout(text)
+    }
 }
 
 fn stdout(text: &str) -> u8 {

@@ -48,8 +48,8 @@ use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
+use clap::FromArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{CommandFactory, Parser};
 
 use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
@@ -58,7 +58,8 @@ use config::Service;
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let read = cli::help::command().try_get_matches();
+    let cli = match read.and_then(|m| Cli::from_arg_matches(&m)) {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(e)),
     };
@@ -74,10 +75,7 @@ fn main() -> ExitCode {
 /// `stats` 4, with `--json` also as a problem document.
 fn usage(mut e: clap::Error) -> u8 {
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
-        return match e.print() {
-            Ok(()) => 0,
-            Err(_) => 1,
-        };
+        return cli::own_text(&e.to_string());
     }
     suggest_command(&mut e);
     let whole = e.to_string();
@@ -129,7 +127,7 @@ fn suggest_command(e: &mut clap::Error) {
     let Some(ContextValue::String(word)) = e.get(ContextKind::InvalidArg) else {
         return;
     };
-    if Cli::command().find_subcommand(word).is_some() {
+    if cli::help::command().find_subcommand(word).is_some() {
         let tip = format!("a command of this name exists: 'bigbrotr {word}'");
         e.insert(
             ContextKind::Suggested,
@@ -878,6 +876,7 @@ fn clickhouse_refused(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser as _;
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of

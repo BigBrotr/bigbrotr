@@ -109,80 +109,33 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |
 | `schema json [<document>]` · `schema metrics` · `schema docs` · `schema config` · `schema alerts` · `schema openapi` | print the JSON Schema of a document, or the name of every document; the metrics reference ([code.md#metrics](code.md#metrics)); the reference of the `bb.*` views; every key of the configuration; every alert rule; the OpenAPI document that `/openapi.json` serves ([api.md#openapi](api.md#openapi)) | v0.1; `schema config`, `schema alerts` v0.3; `schema openapi` v0.6 |
 
-Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`. No other option is global. Every command that prints a list takes `--limit`, `--cursor` and `--all`: `--all` prints every row as text and, with `--json`, one page document per line. The help of a command lists its own options first, then the global ones under the heading `Global options`, then one to three examples under `Examples`; the test `help::examples_parse` runs each example through the parser.
+Global options: `-c, --config <FILE>` (env `BIGBROTR_CONFIG`, default `/etc/bigbrotr/bigbrotr.toml`), `--json`, `-q, --quiet`, `-v, --verbose` (repeatable; `-vv` adds the engine queries), `--color auto|always|never` (`NO_COLOR` is respected), `-h`, `--help`, `-V, --version`. No other option is global. Every command that prints a list takes `--limit`, `--cursor` and `--all`: `--all` prints every row as text and, with `--json`, one page document per line. The help of a command lists its own options first, then the global ones under the heading `Global options`, then one to three examples under `Examples` (`init` has one for each goal of [product.md#users](product.md#users)); the test `help::examples_parse` runs each example through the parser. No line of a help is longer than 80 columns.
 
 The roles and the commands without a section of their own (`config env`, `open`, `notify test`, `completions`, `health`, `reconcile`, `scrub`, `schema`) are in [Roles and short commands](#short-commands). The roles also serve `/healthz`, `/readyz` and `/metrics` ([deploy.md#monitoring](deploy.md#monitoring)).
 
 There is no `seal` command: a month is never closed for correctness, and `maintain` compacts by harm ([data.md#compaction](data.md#compaction)). There is no `alerts` command: `status` lists the alerts firing now with their fix and the alerts that ended in the last 24 hours, and maintain logs one line per change. A role is never a group of commands: the detail of a role is a part of `status` (`status collect`, `status census`), discovery is `relay discover`, and `rebuild` is a command of its own; only `serve snapshot`, a tool of the project, stands under a role. A role that is started on a terminal first prints `this runs the <role> role until Ctrl-C; in an installation Compose runs it`, so `bigbrotr maintain` typed to see its commands surprises nobody. There are no commands for engines the user runs outside Compose (a later row, [deploy.md#static-binary](deploy.md#static-binary)).
 
+Screens: [help/bigbrotr.txt](../../crates/bigbrotr/screens/help/bigbrotr.txt), [help/relay.txt](../../crates/bigbrotr/screens/help/relay.txt), [help/relay-list.txt](../../crates/bigbrotr/screens/help/relay-list.txt), [help/status.txt](../../crates/bigbrotr/screens/help/status.txt).
+
+The first help has the commands in the groups `Start`, `Configure`, `Relays`, `Read`, `Data in and out`, `Care`, `Reference` and `Roles`, then the global options, the exit codes and the page of the documentation of this version. The line of a group of commands is the names of the commands in it. A help lists what its build has: an option or a command that answers `unbuilt` is in none. These lines come with the issue that builds their command, each at its place in the group:
+
 ```
-$ ./bigbrotr --help
-Discover, monitor and archive the Nostr network, with provenance,
-on your own machine.
-
-Usage: bigbrotr [OPTIONS] <COMMAND>
-
 Start:
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
   meta         What this installation is and has: version, access, record
 Configure:
-  config       check | env
-  key          show | new | import
   open         Print the login link of the web interface
   token        new | list | remove
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
-Relays:
-  relay        list | show | add | alias | block | unblock | check | sync
-               discover | normalize
 Read (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
   author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
+  kinds        The kind registry: name, NIP, family, class and level here
   coverage     What was collected per relay and month, and what is unknown
   stats        events | replication | authors | delay | deletions
                overlap | relay | arrival-spread | spot-checks
                deletion-compliance | no-holder-left | selective-absence
                relay-reach | zaps
   rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
-Data in and out:
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
-Care:
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data by month, import, provenance, kinds, mark, author, id
-  refetch      Fetch richer bodies of kinds after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
-Reference:
-  schema       json | config | alerts | metrics | docs | openapi
 Roles (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
   serve        HTTP API and web interface on 127.0.0.1:7070
-
-Global options:
-  -c, --config <FILE>  The configuration file [env: BIGBROTR_CONFIG]
-      --json           Print one JSON document on stdout
-  -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
-      --color <WHEN>   auto, always or never; NO_COLOR is respected
-  -h, --help           Print help
-  -V, --version        Print version
-
-Exit codes: 0 ok · 1 runtime error · 2 usage or configuration
-            3 a check found a problem · 4 not found · 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/
 ```
 
 Release: per row
@@ -341,17 +294,7 @@ The secret path of a relay URL (never published, [data.md#export](data.md#export
 
 The `next:` block has two commands, and both work as pasted in the install folder: `docker compose up -d` and `./bigbrotr status`. `config check` is not a step of the install, because `init` has checked the file that it wrote; it is the line `after an edit of bigbrotr.toml`. `init` cannot see the Docker version from inside its container, so the first line of the install page is the check `docker version --format '{{.Server.Version}}'` (27 or newer, [deploy.md#compose](deploy.md#compose)).
 
-`init --help` shows the goals of [product.md#users](product.md#users) as its examples, so a person finds their case without the documentation:
-
-```
-Examples:
-  bigbrotr init                                the whole network, all history
-  bigbrotr init --relays seeds:20 --since 7d   a trial: 20 relays, one week
-  bigbrotr init --relay wss://my.relay --encrypted full
-                                               a full copy of your own relay
-  bigbrotr init --kinds 0,3,10002,10050        profiles, follow and relay lists
-  bigbrotr init --store nothing                measure relays, store no event
-```
+`init --help` shows the goals of [product.md#users](product.md#users) as its examples, so a person finds their case without the documentation. Screen: [help/init.txt](../../crates/bigbrotr/screens/help/init.txt). Its fifth example comes with `--store nothing` (v0.5): `bigbrotr init --store nothing`, "measure relays, store no event".
 
 The default installation, Enter at every question (v0.3.0; from v0.5 question 2 has the fourth answer `4 nothing: measure relays only`):
 

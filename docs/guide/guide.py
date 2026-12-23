@@ -233,18 +233,10 @@ def run(binary, *args, env=None):
 
 
 def help_commands(text):
-    """The commands of the "Commands:" list of a clap help text, in order, without help."""
-    out, inside = [], False
-    for line in text.split("\n"):
-        if line.strip() == "Commands:":
-            inside = True
-        elif inside and not line.strip():
-            break
-        elif inside:
-            m = re.match(r"^  (\S+)(\s|$)", line)
-            if m and m.group(1) != "help":
-                out.append(m.group(1))
-    return out
+    """The commands that a help lists, in order: each stands two columns in, and no option does. Those of `bigbrotr`
+    itself are in groups."""
+    listed = text.split("\nGlobal options:\n")[0]
+    return re.findall(r"^  ([a-z][a-z0-9-]*)(?:\s|$)", listed, re.M)
 
 
 def pre(text):

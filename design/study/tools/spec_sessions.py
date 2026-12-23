@@ -10,7 +10,7 @@ the characters that the product has:
   status-why-disk  `status disk`                                  status/disk.txt
   init             the default session                            init/init.txt
   doctor           a healthy run, then a run with a problem       cli.md#doctor
-  help             the root help                                  cli.md#command-tree
+  help             the root help                                  help/bigbrotr.txt
   config-check     the default file, then a change not applied    config.md#config-check
   status-not-applied  the `config` lines of the first screen      config.md#reload
 
@@ -31,7 +31,6 @@ Standard library only.
 
 import re
 import sys
-import textwrap
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -101,10 +100,7 @@ def main(argv):
     problem = block(doctor, "$ ./bigbrotr doctor\n…\n", "cli.md#doctor")
     write("doctor", markup(healthy + "\n" + problem))
 
-    tree = block(section(cli, "command-tree"), "$ ./bigbrotr --help", "cli.md#command-tree")
-    # a line of more than 80 columns goes on under its text, as the other long lines of the help do
-    write("help", markup("\n".join(textwrap.fill(x, 80, subsequent_indent=" " * 15, drop_whitespace=True,
-                                                 break_on_hyphens=False) if len(x) > 80 else x for x in tree.split("\n"))))
+    write("help", markup(screen(root, "help/bigbrotr")))
 
     # config.md#config-check has more than one example of the default file: the session is the one in 80 columns
     examples = re.findall(r"```\n(\$ bigbrotr config check\n✓ bigbrotr\.toml · hash 5e1d07c2.*?)\n```",
