@@ -5,7 +5,7 @@
 
 use std::time::SystemTime;
 
-use tokio_postgres::GenericClient;
+use tokio_postgres::{GenericClient, Row};
 
 use super::{Id, get};
 use crate::{Error, pg_error};
@@ -94,18 +94,36 @@ pub async fn read(
     )
     .await
     .map_err(pg_error(at))?
-    .map(|r| {
-        Ok(OwnEvent {
-            pubkey: *pubkey,
-            addr: addr.to_owned(),
-            id: get::<Id>(&r, 0, at)?.0,
-            kind: get(&r, 1, at)?,
-            created_at: get(&r, 2, at)?,
-            event: get(&r, 3, at)?,
-            send_until: get(&r, 4, at)?,
-        })
-    })
+    .map(|r| own_event(&r, pubkey, addr.to_owned(), at))
     .transpose()
+}
+
+/// The event of a row that starts with `id, kind, created_at, event, send_until`.
+fn own_event(r: &Row, pubkey: &[u8; 32], addr: String, at: &str) -> Result<OwnEvent, Error> {
+    Ok(OwnEvent {
+        pubkey: *pubkey,
+        addr,
+        id: get::<Id>(r, 0, at)?.0,
+        kind: get(r, 1, at)?,
+        created_at: get(r, 2, at)?,
+        event: get(r, 3, at)?,
+        send_until: get(r, 4, at)?,
+    })
+}
+
+/// Every event of `pubkey`, by address.
+pub async fn of_key(c: &impl GenericClient, pubkey: &[u8; 32]) -> Result<Vec<OwnEvent>, Error> {
+    let at = "read the own events of a key";
+    c.query(
+        "SELECT id, kind, created_at, event, send_until, addr FROM own_events WHERE pubkey = $1 \
+         ORDER BY addr COLLATE \"C\"",
+        &[&&pubkey[..]],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| own_event(r, pubkey, get(r, 5, at)?, at))
+    .collect()
 }
 
 /// The sends that are due at `now`, at most `per_relay` of each relay, the longest due first: not done, their next
@@ -181,4 +199,15 @@ pub async fn expire(
     )
     .await
     .map_err(pg_error("remove the expired own events"))
+}
+
+/// Removes every event of `pubkeys` with their sends, the delivered and the open ones. Returns their number.
+pub async fn delete_keys(c: &impl GenericClient, pubkeys: &[[u8; 32]]) -> Result<u64, Error> {
+    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
+    c.execute(
+        "DELETE FROM own_events WHERE pubkey = ANY($1::bytea[])",
+        &[&pubkeys],
+    )
+    .await
+    .map_err(pg_error("remove the own events of keys"))
 }

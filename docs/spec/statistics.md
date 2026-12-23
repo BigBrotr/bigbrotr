@@ -2041,7 +2041,7 @@ FROM (
 GROUP BY month, kind, kb, b;
 ```
 
-Rules: only local live arrivals (`src = 0`, `live` or `live_auth`) count, as in `delay_first`; a `req`, `neg` or `import` time is never an arrival ([#rules](#rules)). An event is in the table once, on the step 8 days after its first live arrival; a live arrival after the horizon does not change it. A live row is written within seconds of its arrival, so its `ins` is the day of `first_seen` or the day after (an epoch sealed after midnight); the step reads both. The read gives, per (month, kind, band of k), the bucket of the nearest-rank p50 and p95 and the largest bucket, always with `n` and the band: the spread grows with k, so two bands are never pooled. The view is `bb.arrival_spread`. Questions: q-65. Needs: provenance `all`, live collection. Not measured on real data: the test corpus has no live arrival times, so the table is empty there ([#delay-first](#delay-first)). Test: `arrival_spread_equals_direct` (a fixture with a live arrival after the horizon, a `req` sighting, an alias address, an import pseudo relay and a step run twice).
+Rules: only local live arrivals (`src = 0`, `live` or `live_auth`) count, as in `delay_first`; a `req`, `neg` or `import` time is never an arrival ([#rules](#rules)). An event is in the table once, on the step 8 days after its first live arrival; a live arrival after the horizon does not change it. A live row is written within seconds of its arrival, so its `ins` is the day of `first_seen` or the day after (an epoch sealed after midnight); the step reads both. The read gives, per (month, kind, band of k), the bucket of the nearest-rank p50 and p95 and the largest bucket, always with `n` and the band: the spread grows with k, so two bands are never pooled. The view `bb.arrival_spread` gives the buckets, each with its two bounds, its band and its events, and the read finds these three among them. Questions: q-65. Needs: provenance `all`, live collection. Not measured on real data: the test corpus has no live arrival times, so the table is empty there ([#delay-first](#delay-first)). Test: `arrival_spread_equals_direct` (a fixture with a live arrival after the horizon, a `req` sighting, an alias address, an import pseudo relay and a step run twice).
 
 Release: v0.8
 
@@ -2848,7 +2848,7 @@ Release: v0.10
 <a id="reads"></a>
 ## Reads
 
-One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins`, and adds `as_of` from `derived_state`. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
+One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins` up to `as_of`, and adds `as_of` from `derived_state`: a step writes its rows before its checkpoint, so without the bound a view would count a day that its `as_of` does not name. A table with no checkpoint gives no row. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
 
 ```sql
 CREATE VIEW bb.relay_day AS
@@ -2856,6 +2856,7 @@ SELECT r.url AS relay_url, t.relay AS relay, t.day AS day, sum(t.n) AS n,   -- t
        (SELECT done_ins FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS as_of
 FROM bigbrotr.relay_day AS t FINAL
 INNER JOIN bigbrotr.relays AS r ON r.id = t.relay
+WHERE t.ins <= (SELECT done_ins FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day')
 GROUP BY relay_url, relay, day
 COMMENT 'New (event, relay) pairs per relay and created day. Exact as of insert day as_of.';
 ```

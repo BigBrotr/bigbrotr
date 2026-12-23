@@ -1,0 +1,539 @@
+//! The views of the statistics tables of v0.8 and v0.10 (docs/spec/data.md#views, docs/spec/statistics.md#reads), read
+//! as the readers read them. The rows of the tables are written here by hand, and so are the rows expected of a view.
+
+use bigbrotr_store::testkit::TempDb;
+
+use crate::fixture;
+
+/// 2026-11-03, 2026-11-04 and 2026-11-05: 20,788 is 2026-12-01.
+const D1: u16 = 20_760;
+const D2: u16 = 20_761;
+const D3: u16 = 20_762;
+
+/// The views of this file, each with the name of its table and an order that no two of its rows share.
+const VIEWS: [(&str, &str); 13] = [
+    ("arrival_spread", "month, kind, k_band, from_ms"),
+    ("author_counts", "pubkey"),
+    ("deletion_compliance", "month, relay, kind"),
+    ("follow_span", "followed, follower, t_from, list_id"),
+    ("id_checks", "relay, month"),
+    ("mutes", "muted, muter"),
+    ("no_holder_left", "month, kind"),
+    ("rank", "position"),
+    ("rank_runs", "run"),
+    ("selective_absence", "month, relay, kind"),
+    ("selective_absence_author", "month, relay, author, kind"),
+    ("zap_month", "month, target_type, target"),
+    ("zap_signer_month", "month, signer"),
+];
+
+/// A pair whose tables keep every row of an insert until a read merges them.
+async fn database() -> TempDb {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    for (table, _) in VIEWS {
+        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
+    }
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+         (2, 'ws://a.example', 'clearnet', 1), (3, 'wss://b.example', 'clearnet', 2)",
+    )
+    .await;
+    db
+}
+
+/// Runs `sql` as the user of the engine URL. An insert keeps two rows of one key as they are.
+async fn run(db: &TempDb, sql: &str) {
+    db.clickhouse()
+        .clone()
+        .with_setting("optimize_on_insert", "0")
+        .query_raw(sql)
+        .execute()
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+}
+
+/// Writes the checkpoint of `table`: its job has ended insert day `day`.
+async fn done(db: &TempDb, table: &str, day: u16) {
+    run(
+        db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+             VALUES ('{table}', {day}, 1, 0, NULL, [], 'ok', now64(3))"
+        ),
+    )
+    .await;
+}
+
+/// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader` and
+/// `reader_public` read the same.
+async fn read(db: &TempDb, view: &str) -> Vec<String> {
+    let order = VIEWS.iter().find(|(v, _)| *v == view).unwrap().1;
+    let sql = format!(
+        "SELECT replaceAll(formatRowNoNewline('TSV', *), '\t', ' ') FROM (SELECT * FROM bb.{view} ORDER BY {order})"
+    );
+    let rows = fixture::rows(db, &sql).await;
+    let public: Vec<String> = db
+        .clickhouse_as(&db.reader_public().await)
+        .query_raw(&fixture::views(db, &sql))
+        .fetch_all()
+        .await
+        .unwrap_or_else(|e| panic!("{view} as reader_public: {e}"));
+    assert_eq!(public, rows, "{view} as reader_public");
+    rows
+}
+
+/// 32 bytes `b`, as SQL and as the views show them.
+fn key(b: u8) -> String {
+    format!("unhex(repeat('{b:02x}', 32))")
+}
+
+fn hex(b: u8) -> String {
+    format!("{b:02x}").repeat(32)
+}
+
+// Property: a view of an empty table has no row, never a row of zeros, with no checkpoint and with one; and rows of a
+// step that wrote no checkpoint yet are in no view that sums insert days. Source of truth: docs/spec/statistics.md#reads
+// ("A table with no checkpoint gives no row") and the empty tables of a new database.
+#[tokio::test]
+async fn views_of_empty_tables() {
+    let db = database().await;
+    for (view, _) in VIEWS {
+        assert_eq!(read(&db, view).await, [""; 0], "{view}");
+        done(&db, view, D1).await;
+        assert_eq!(read(&db, view).await, [""; 0], "{view} with a checkpoint");
+    }
+
+    let db = database().await;
+    for (view, row) in [
+        ("arrival_spread", format!("(202611, 1, 2, 0, {D1}, 1)")),
+        ("id_checks", format!("(1, 202611, 'known', {D1}, 1, 1, 1)")),
+        (
+            "author_counts",
+            format!("({}, {D1}, 1, 1, 1, 1, 1, 1)", key(1)),
+        ),
+        (
+            "zap_month",
+            format!(
+                "(202611, 'p', {}, {D1}, 1, 9, [9], 0, 0, 0, 0, 0, 0, 0)",
+                key(1)
+            ),
+        ),
+        ("zap_signer_month", format!("(202611, {}, {D1}, 1)", key(1))),
+    ] {
+        run(&db, &format!("INSERT INTO {view} VALUES {row}")).await;
+        assert_eq!(read(&db, view).await, [""; 0], "{view} with no checkpoint");
+        done(&db, view, D1).await;
+        assert_eq!(read(&db, view).await.len(), 1, "{view}");
+    }
+}
+
+// Property: bb.arrival_spread and bb.id_checks sum the insert days up to as_of: a key written twice counts once, the
+// day after the checkpoint is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the two
+// overflow months read as their dates. bb.id_checks adds the rows of an alias to its canonical relay, keeps the two
+// rates apart, each over its own classified answers, NULL (never 0) when there is none, and leaves deleted_target out.
+// Source of truth: the rows written here, summed by hand; docs/spec/statistics.md#arrival-spread and #id-checks.
+#[tokio::test]
+async fn v08_views_sum_over_ins() {
+    let db = database().await;
+    let twice = format!("INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D2}, 7)");
+    for sql in [
+        &format!(
+            "INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D1}, 5), (202611, 1, 3, 10, {D2}, 2), \
+             (202611, 1, 5, 10, {D1}, 1), (0, 1, 2, 1, {D1}, 1), (1, 1, 2, 30, {D1}, 1), (202611, 1, 3, 0, {D3}, 100), \
+             (202612, 65535, 50, 1, {D1}, 18446744073709551614), (202612, 65535, 50, 1, {D2}, 1)"
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    done(&db, "arrival_spread", D2).await;
+    assert_eq!(
+        read(&db, "arrival_spread").await,
+        [
+            "1970-01-01 1 2 1 2 1 2026-11-04",
+            "2026-11-01 1 3 0 1 12 2026-11-04",
+            "2026-11-01 1 3 512 1024 2 2026-11-04",
+            "2026-11-01 1 5 512 1024 1 2026-11-04",
+            "2026-12-01 65535 50 1 2 18446744073709551615 2026-11-04",
+            "2040-01-01 1 2 536870912 1073741824 1 2026-11-04",
+        ]
+    );
+    done(&db, "arrival_spread", D3).await;
+    assert_eq!(
+        read(&db, "arrival_spread").await[1],
+        "2026-11-01 1 3 0 1 112 2026-11-05",
+        "the next day ended"
+    );
+
+    run(
+        &db,
+        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",
+    )
+    .await;
+    run(
+        &db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    )
+    .await;
+    let twice = format!("INSERT INTO id_checks VALUES (2, 202611, 'announced', {D2}, 1, 1, 0)");
+    for sql in [
+        &format!(
+            "INSERT INTO id_checks VALUES (1, 202611, 'announced', {D1}, 8, 2, 1), (1, 202611, 'known', {D1}, 1, 30, 0), \
+             (1, 202611, 'elsewhere', {D2}, 2, 7, 4), (1, 202611, 'deleted_target', {D1}, 100, 100, 100), \
+             (1, 202611, 'known', {D3}, 1000, 0, 0), (3, 202610, 'deleted_target', {D1}, 5, 5, 5), \
+             (3, 202611, 'known', {D1}, 0, 5, 0), (3, 202612, 'announced', {D1}, 0, 0, 9)"
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    done(&db, "id_checks", D2).await;
+    assert_eq!(
+        read(&db, "id_checks").await,
+        [
+            "wss://a.example 2026-11-01 9 3 1 0.25 3 37 4 0.075 2026-11-04",
+            "wss://b.example 2026-11-01 0 0 0 \\N 0 5 0 0 2026-11-04",
+            "wss://b.example 2026-12-01 0 0 9 \\N 0 0 0 \\N 2026-11-04",
+        ]
+    );
+}
+
+// Property: a view of a month table gives the newest run of each month and nothing of an earlier one, not even a key
+// that only the earlier run wrote; the slices of a run add up; a month that the job replaces, by the statement of the
+// job, reads as the new one, and the other months stay. `unknown` is told less the three classes, up to 2^64 - 1; a
+// share is NULL when expected is 0, else the missing events over the expected ones; the cells per author are not
+// summed. A row of an address that a later relay map makes an alias keeps its name. Source of truth: the rows written
+// here, summed by hand; docs/spec/statistics.md#month-replace, #deletion-compliance, #no-holder-left and
+// #selective-absence.
+#[tokio::test]
+async fn v08_month_views_latest_state() {
+    let db = database().await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO deletion_compliance VALUES (202610, 1, 1, 99, 9, 9, 9, {D1}), (202610, 3, 1, 5, 5, 0, 0, {D1}), \
+             (202609, 2, 1, 3, 1, 1, 1, {D1}), (0, 1, 1, 18446744073709551615, 0, 0, 0, {D1}), (1, 1, 1, 1, 0, 0, 0, {D1})"
+        ),
+    )
+    .await;
+    for slice in ["4, 1, 0, 1", "6, 0, 1, 1"] {
+        run(
+            &db,
+            &format!("INSERT INTO deletion_compliance VALUES (202610, 1, 1, {slice}, {D2})"),
+        )
+        .await;
+    }
+    let of_october = |row: &str| {
+        [
+            "1970-01-01 wss://a.example 1 18446744073709551615 0 0 0 18446744073709551615 2026-11-03",
+            "2026-09-01 ws://a.example 1 3 1 1 1 0 2026-11-03",
+            row,
+            "2040-01-01 wss://a.example 1 1 0 0 0 1 2026-11-03",
+        ]
+        .map(str::to_owned)
+    };
+    let newest = of_october("2026-10-01 wss://a.example 1 10 1 1 2 6 2026-11-04");
+    assert_eq!(read(&db, "deletion_compliance").await, newest);
+    run(
+        &db,
+        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",
+    )
+    .await;
+    run(
+        &db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    )
+    .await;
+    assert_eq!(read(&db, "deletion_compliance").await, newest, "a new map");
+    for sql in [
+        "CREATE TABLE deletion_compliance_next AS deletion_compliance",
+        &format!("INSERT INTO deletion_compliance_next VALUES (202610, 3, 7, 2, 0, 0, 2, {D3})"),
+        "ALTER TABLE deletion_compliance REPLACE PARTITION 202610 FROM deletion_compliance_next",
+    ] {
+        run(&db, sql).await;
+    }
+    assert_eq!(
+        read(&db, "deletion_compliance").await,
+        of_october("2026-10-01 wss://b.example 7 2 0 0 2 0 2026-11-05")
+    );
+
+    for sql in [
+        format!(
+            "INSERT INTO no_holder_left VALUES (202610, 1, 50, 5, 5, 5, {D1}), (202610, 6, 9, 9, 0, 0, {D1}), \
+             (202610, 1, 10, 4, 1, 2, {D2})"
+        ),
+        format!("INSERT INTO no_holder_left VALUES (202610, 1, 5, 0, 5, 0, {D2})"),
+        format!(
+            "INSERT INTO selective_absence VALUES (202610, 1, 1, 77, 7, 7, 7, {D1}), (202610, 1, 1, 6, 1, 0, 2, {D2}), \
+             (202610, 1, 4, 0, 0, 0, 0, {D2})"
+        ),
+        format!("INSERT INTO selective_absence VALUES (202610, 1, 1, 2, 0, 1, 1, {D2})"),
+        format!(
+            "INSERT INTO selective_absence_author VALUES (202610, 1, {a}, 1, 40, 9, 40, 0, 0, {D1}), \
+             (202610, 1, {a}, 1, 20, 5, 15, 3, 4, {D2}), (202610, 1, {b}, 1, 25, 6, 0, 0, 25, {D2})",
+            a = key(0xa1),
+            b = key(0xb0)
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    assert_eq!(
+        read(&db, "no_holder_left").await,
+        ["2026-10-01 1 15 2 6 4 2026-11-04"]
+    );
+    assert_eq!(
+        read(&db, "selective_absence").await,
+        [
+            "2026-10-01 wss://a.example 1 8 1 1 3 0.25 2026-11-04",
+            "2026-10-01 wss://a.example 4 0 0 0 0 \\N 2026-11-04",
+        ]
+    );
+    assert_eq!(
+        read(&db, "selective_absence_author").await,
+        [
+            format!(
+                "2026-10-01 wss://a.example {} 1 20 5 15 3 4 0.9 2026-11-04",
+                hex(0xa1)
+            ),
+            format!(
+                "2026-10-01 wss://a.example {} 1 25 6 0 0 25 0 2026-11-04",
+                hex(0xb0)
+            ),
+        ]
+    );
+}
+
+// Property: bb.author_counts sums the insert days up to as_of, a key written twice once, with the smallest created_at of
+// all days, 0 included, and NULL for a key with no stored event; its notes hold its replies. bb.follow_span gives NULL
+// for the end of the newest list and for the followed key of the row of a list; bb.mutes gives the edges. bb.rank_runs
+// gives every run, the last write of each. bb.rank gives the newest run that converged and no other: not the run after
+// it that did not converge, not the converged one before; with no converged run it has no row. Source of truth: the
+// rows written here by hand; docs/spec/statistics.md#v010.
+#[tokio::test]
+async fn v010_graph_views() {
+    const NONE: u64 = u64::MAX;
+    let db = database().await;
+    let twice = format!(
+        "INSERT INTO author_counts VALUES ({}, {D2}, 900, 1, 1, 0, 3, 0)",
+        key(1)
+    );
+    for sql in [
+        &format!(
+            "INSERT INTO author_counts VALUES ({k1}, {D1}, 1000, 2, 1, 5, 0, 1), ({k1}, {D3}, 0, 50, 50, 50, 50, 50), \
+             ({k2}, {D1}, {NONE}, 0, 0, 7, 0, 0), ({k2}, {D2}, {NONE}, 0, 0, 18446744073709551608, 0, 0), \
+             ({k3}, {D1}, 0, 0, 0, 0, 0, 0)",
+            k1 = key(1),
+            k2 = key(2),
+            k3 = key(3)
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    done(&db, "author_counts", D2).await;
+    assert_eq!(
+        read(&db, "author_counts").await,
+        [
+            format!("{} 5 2 5 3 1 900 2026-11-04", hex(1)),
+            format!("{} 0 0 18446744073709551615 0 0 \\N 2026-11-04", hex(2)),
+            format!("{} 0 0 0 0 0 0 2026-11-04", hex(3)),
+        ]
+    );
+
+    let zero = key(0);
+    run(
+        &db,
+        &format!(
+            "INSERT INTO follow_span VALUES ({a}, {b}, 100, 200, {l1}, {D1}, 1), ({a}, {zero}, 100, 200, {l1}, {D1}, 1), \
+             ({a}, {zero}, 200, {NONE}, {l2}, {D2}, 0)",
+            a = key(0xa1),
+            b = key(0xb0),
+            l1 = key(0x11),
+            l2 = key(0x22)
+        ),
+    )
+    .await;
+    let spans = |as_of: &str| {
+        let (a, l1, l2) = (hex(0xa1), hex(0x11), hex(0x22));
+        [
+            format!("{} {a} 100 200 {l1} 2026-11-03 true {as_of}", hex(0xb0)),
+            format!("\\N {a} 100 200 {l1} 2026-11-03 true {as_of}"),
+            format!("\\N {a} 200 \\N {l2} 2026-11-04 false {as_of}"),
+        ]
+    };
+    assert_eq!(
+        read(&db, "follow_span").await,
+        spans("\\N"),
+        "no checkpoint"
+    );
+    done(&db, "follow_span", D2).await;
+    assert_eq!(read(&db, "follow_span").await, spans("2026-11-04"));
+    run(
+        &db,
+        &format!(
+            "INSERT INTO mutes VALUES ({}, {}), ({}, {})",
+            key(9),
+            key(1),
+            key(9),
+            key(2)
+        ),
+    )
+    .await;
+    done(&db, "mutes", D1).await;
+    assert_eq!(
+        read(&db, "mutes").await,
+        [1, 2].map(|muter| format!("{} {} 2026-11-03", hex(9), hex(muter)))
+    );
+
+    let write_run = async |run_id: u32, end: u8, converged: u8, service: u8| {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO rank_runs VALUES ({run_id}, {D1}, '2026-11-04 02:00:00.000', '2026-11-04 02:00:{end}.500', \
+                 [{}, {}], {}, 1, 3, 2, 1, 4, 1, 80, 0.5, {converged}, 2, 0.625, {})",
+                key(1),
+                key(2),
+                key(0xee),
+                key(service)
+            ),
+        )
+        .await;
+    };
+    let shown = |run_id: u32, end: u8, converged: bool, service: &str| {
+        format!(
+            "{run_id} 2026-11-03 2026-11-04 02:00:00.000 2026-11-04 02:00:{end}.500 ['{}','{}'] {} 1 3 2 1 4 1 80 0.5 \
+             {converged} 2 0.625 {service}",
+            hex(1),
+            hex(2),
+            hex(0xee)
+        )
+    };
+    write_run(6, 10, 0, 0).await;
+    let ranked = |run_id: u32, by: u32| {
+        format!(
+            "INSERT INTO rank VALUES ({run_id}, {}, 1, 0.625, 100, 1, {by}, 77, 3, 2, 1, 1, 4), \
+             ({run_id}, {}, 0, 0.375, 0, 2, 0, {NONE}, 0, 0, 0, 0, 0)",
+            key(2),
+            key(1)
+        )
+    };
+    let keys = |by: u32, run: &str| {
+        [
+            format!("{} 1 100 0.625 {by} 5 2 1 1 4 77 {run}", hex(2)),
+            format!("{} 2 0 0.375 0 0 0 0 0 0 \\N {run}", hex(1)),
+        ]
+    };
+    assert_eq!(read(&db, "rank_runs").await, [shown(6, 10, false, "\\N")]);
+    assert_eq!(read(&db, "rank").await, [""; 0], "no run converged");
+    run(&db, &ranked(7, 40)).await;
+    assert_eq!(read(&db, "rank").await, [""; 0], "keys with no run");
+    write_run(7, 11, 1, 0).await;
+    assert_eq!(
+        read(&db, "rank").await,
+        keys(40, &shown(7, 11, true, "\\N"))
+    );
+    run(&db, &ranked(8, 41)).await;
+    write_run(8, 12, 1, 0x5e).await;
+    write_run(8, 13, 1, 0x5e).await;
+    write_run(9, 14, 0, 0x5e).await;
+    let newest = shown(8, 13, true, &hex(0x5e));
+    assert_eq!(read(&db, "rank").await, keys(41, &newest));
+    assert_eq!(
+        read(&db, "rank_runs").await,
+        [
+            shown(6, 10, false, "\\N"),
+            shown(7, 11, true, "\\N"),
+            newest,
+            shown(9, 14, false, &hex(0x5e)),
+        ]
+    );
+}
+
+// Property: bb.zap_month gives the receipts and the msat of the insert days up to as_of, a key written twice once, and
+// the nearest-rank median of the amounts of these days together: the lower of the two middle amounts of an even number,
+// the middle one of an odd number, NULL when no receipt counts; each other class has its own count; a sum reaches
+// 2^64 - 1. The three target types of one receipt stay apart. The table answers for the first day alone.
+// bb.zap_signer_month sums per month and signer. Source of truth: the amounts written here, sorted and summed by hand;
+// docs/spec/statistics.md#zap-month.
+#[tokio::test]
+async fn zap_views() {
+    let db = database().await;
+    let twice = format!(
+        "INSERT INTO zap_month VALUES (202611, 'p', {}, {D2}, 1, 2000, [2000], 0, 1, 1, 1, 9, 1, 7)",
+        key(1)
+    );
+    for sql in [
+        &format!(
+            "INSERT INTO zap_month VALUES \
+             (202611, 'p', {k1}, {D1}, 3, 9000, [5000, 1000, 3000], 2, 0, 0, 1, 50, 0, 0), \
+             (202611, 'p', {k1}, {D3}, 1, 1, [1], 0, 0, 0, 0, 0, 0, 0), \
+             (202611, 'e', {k1}, {D1}, 1, 9, [9], 0, 0, 0, 0, 0, 0, 0), \
+             (202611, 'e', {k1}, {D2}, 2, 8, [7, 1], 0, 0, 0, 0, 0, 0, 0), \
+             (202611, 'P', {k1}, {D1}, 0, 0, [], 3, 0, 0, 0, 0, 0, 0), \
+             (202610, 'p', {k2}, {D1}, 1, 18446744073709551614, [18446744073709551614], 0, 0, 0, 0, 0, 0, 0), \
+             (202610, 'p', {k2}, {D2}, 1, 1, [1], 0, 0, 0, 0, 0, 0, 0)",
+            k1 = key(1),
+            k2 = key(2)
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    let expected = |first: String| {
+        [
+            format!(
+                "2026-10-01 p {} 2 18446744073709551615 1 0 0 0 0 0 0 0 2026-11-04",
+                hex(2)
+            ),
+            first,
+            format!("2026-11-01 e {} 3 17 7 0 0 0 0 0 0 0 2026-11-04", hex(1)),
+            format!("2026-11-01 P {} 0 0 \\N 3 0 0 0 0 0 0 2026-11-04", hex(1)),
+        ]
+    };
+    done(&db, "zap_month", D2).await;
+    assert_eq!(
+        read(&db, "zap_month").await,
+        expected(format!(
+            "2026-11-01 p {} 4 11000 2000 2 1 1 2 59 1 7 2026-11-04",
+            hex(1)
+        ))
+    );
+    let first_day = format!(
+        "SELECT concat(toString(sum(receipts)), ' ', toString(sum(msat)), ' ', toString(sum(invalid))) \
+         FROM bigbrotr.zap_month FINAL WHERE month = 202611 AND target_type = 'p' AND target = {} AND ins <= {D1}",
+        key(1)
+    );
+    assert_eq!(fixture::rows(&db, &first_day).await, ["3 9000 2"]);
+
+    let twice = format!(
+        "INSERT INTO zap_signer_month VALUES (202611, {}, {D2}, 4)",
+        key(1)
+    );
+    for sql in [
+        &format!(
+            "INSERT INTO zap_signer_month VALUES (202611, {k1}, {D1}, 3), (202611, {k1}, {D3}, 100), \
+             (202611, {k2}, {D1}, 1), (202610, {k1}, {D1}, 2)",
+            k1 = key(1),
+            k2 = key(2)
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    done(&db, "zap_signer_month", D2).await;
+    assert_eq!(
+        read(&db, "zap_signer_month").await,
+        [
+            format!("2026-10-01 {} 2 2026-11-04", hex(1)),
+            format!("2026-11-01 {} 7 2026-11-04", hex(1)),
+            format!("2026-11-01 {} 1 2026-11-04", hex(2)),
+        ]
+    );
+}

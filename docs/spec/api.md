@@ -366,7 +366,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 |---|---|---|---|
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
-| `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
+| `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4) |
 | the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*` | #692 |
 | `seen_only_here` | `seen_on_no_other` | `bb.seen_on_no_other` | #692 |
 | an item of `replication` and of `delay` per bucket | one item per month and kind, with its headline numbers and the histogram in `buckets` ([Statistics](#res-stats), "One item, one month and kind") | `bigbrotr.stats.replication/1`, `bigbrotr.stats.delay/1` | #700; #746 |
@@ -374,7 +374,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | `bigbrotr.census.status/1`, `census status` | `bigbrotr.status.census/1`, `status census`: a part of the family `status` | [cli.md#census](cli.md#census) | #2410 |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
 | `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) | #893 |
-| `follows(dst, src)` in an export | `follows(followed, follower)` | [Export files](#export) (v0.10) | #898 |
+| `follows(dst, src)`, and `target`, `author`, `list`, `ins` of `follow_span`, in an export | `follows(followed, follower)`; `followed`, `follower`, `list_id`, `insert_day` | [Export files](#export) (v0.10) | #898 |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
 
@@ -1900,7 +1900,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
-| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
+| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |

@@ -1239,8 +1239,8 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-// Property: the views are exactly the base and lookup views of v0.3 and bb.relay_health_day of v0.5, each with a
-// comment and a comment on every column, and each column a reader gets has the name and type that the view declares.
+// Property: the views are exactly the base and lookup views of v0.3, bb.relay_health_day of v0.5 and the statistics views
+// of v0.8 and v0.10, each with a comment and a comment on every column, and each column a reader gets has the name and type that the view declares.
 // Source of truth: the list of views of docs/spec/data.md#views, and the result columns that the engine gives the reader
 // (DESCRIBE of a SELECT * through the view), against the column list of its CREATE text.
 #[tokio::test]
@@ -1260,23 +1260,36 @@ async fn views_declare_their_columns() {
     assert_eq!(
         names,
         [
+            "arrival_spread",
+            "author_counts",
             "coverage",
+            "deletion_compliance",
             "derived_state",
             "event",
             "event_by_id",
             "events_of",
             "feed",
+            "follow_span",
             "help",
+            "id_checks",
+            "mutes",
+            "no_holder_left",
             "presence",
             "presence_of",
+            "rank",
+            "rank_runs",
             "relay",
             "relay_check_latest",
             "relay_health_day",
+            "selective_absence",
+            "selective_absence_author",
             "session",
             "sighting",
             "sightings_of",
             "spot_check",
             "tagged",
+            "zap_month",
+            "zap_signer_month",
         ]
     );
     for (name, create, comment) in &views {

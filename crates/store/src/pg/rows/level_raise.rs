@@ -10,8 +10,12 @@ use crate::{Error, pg_error};
 
 text_enum! {
     Table {
+        AuthorCounts = "author_counts",
         Deletion = "deletion",
         FacetMonth = "facet_month",
+        ZapInvoice = "zap_invoice",
+        ZapMonth = "zap_month",
+        ZapSignerMonth = "zap_signer_month",
     }
 }
 

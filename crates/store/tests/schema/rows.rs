@@ -4,8 +4,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
+use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Outcome, Refusal, Socket, Tick};
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
@@ -682,6 +684,159 @@ async fn own_events_keep_the_newest() {
     );
     assert_eq!(expired(0xaa, 30_166, 102).await, 1);
     assert_eq!(sends(pg).await, Vec::<String>::new());
+}
+
+// Property: a put on an address that has an event leaves one row, the new event, with its own sends, whether the old
+// ones were delivered or not; of_key gives every event of one key by address, and none of another; delete_keys removes
+// every event of the keys it gets with their sends, counts them, and leaves the other keys; no key, an unknown key and a
+// key given twice remove nothing more. In the transaction of a caller, a rollback takes both back. Source of truth:
+// docs/spec/nip85.md#signing (one transaction per run; a new view removes the own events of the earlier view), the keys
+// of docs/spec/data.md#postgresql, and the rows read by SQL.
+#[tokio::test]
+async fn own_events_replace_and_delete() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let relays = ["wss://x/", "wss://y/"].map(str::to_owned);
+    let event = |key: u8, b: u8, addr: &str, at: i64| OwnEvent {
+        pubkey: id(key),
+        ..own(b, addr, at)
+    };
+    let of = async |key: u8| -> Vec<u8> {
+        let events = own_events::of_key(pg, &id(key)).await.unwrap();
+        events.iter().map(|e| e.id[0]).collect()
+    };
+    let (view, old_view) = (0xaa, 0xbb);
+    let first = event(view, 1, "30382:b", 100);
+    for e in [
+        &first,
+        &event(view, 2, "30382:a", 100),
+        &event(old_view, 3, "0:", 100),
+        &event(old_view, 4, "30382:a", 100),
+        &event(0xcc, 5, "0:", 100),
+    ] {
+        assert!(own_events::put(pg, e, &relays).await.unwrap());
+    }
+    assert!(
+        own_events::tried(pg, &id(1), "wss://x/", "ok", Try::Sent(t(DAY_START)))
+            .await
+            .unwrap()
+    );
+    let second = event(view, 6, "30382:b", 200);
+    assert!(own_events::put(pg, &second, &relays[1..]).await.unwrap());
+    assert_eq!(
+        own_events::of_key(pg, &id(view)).await.unwrap(),
+        [event(view, 2, "30382:a", 100), second]
+    );
+    let of_the_view = ["2: wss://x/", "2: wss://y/"];
+    let others = ["3: wss://x/", "3: wss://y/", "4: wss://x/", "4: wss://y/"];
+    let last = ["5: wss://x/", "5: wss://y/", "6: wss://y/"];
+    let all = [&of_the_view[..], &others, &last].concat();
+    assert_eq!(sends(pg).await, all);
+    assert_eq!(of(0xdd).await, [0; 0], "a key with no event");
+
+    let mut other = crate::pg::second(&db).await;
+    let tx = other.transaction().await.unwrap();
+    assert_eq!(
+        own_events::delete_keys(&tx, &[id(old_view)]).await.unwrap(),
+        2
+    );
+    assert!(
+        own_events::put(&tx, &event(view, 7, "0:", 200), &relays)
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(sends(pg).await, all, "rolled back");
+
+    let delete = async |keys: &[[u8; 32]]| own_events::delete_keys(pg, keys).await.unwrap();
+    assert_eq!(delete(&[]).await, 0);
+    assert_eq!(delete(&[id(0xdd)]).await, 0);
+    assert_eq!(delete(&[id(old_view), id(0xcc), id(old_view)]).await, 3);
+    assert_eq!(of(old_view).await, [0; 0]);
+    assert_eq!(of(view).await, [2, 6]);
+    assert_eq!(sends(pg).await, [&of_the_view[..], &last[2..]].concat());
+    assert_eq!(delete(&[id(old_view)]).await, 0, "again");
+}
+
+// Property: rank_run gives 1 first and then a larger number at each call, from two connections too, and the number of a
+// transaction that rolls back goes to nobody; the last number is the largest that rank_runs.run holds, and the next call
+// fails and gives none. Source of truth: docs/spec/data.md#postgresql ("one per ranking computation; never reused") and
+// the UInt32 of docs/spec/statistics.md#rank.
+#[tokio::test]
+async fn rank_run_is_never_reused() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let mut other = crate::pg::second(&db).await;
+    assert_eq!(rank_run::next(pg).await.unwrap(), 1);
+    let tx = other.transaction().await.unwrap();
+    assert_eq!(rank_run::next(&tx).await.unwrap(), 2);
+    tx.rollback().await.unwrap();
+    assert_eq!(rank_run::next(pg).await.unwrap(), 3);
+    assert_eq!(rank_run::next(&other).await.unwrap(), 4);
+
+    pg.execute("SELECT setval('rank_run', $1)", &[&i64::from(u32::MAX - 1)])
+        .await
+        .unwrap();
+    assert_eq!(rank_run::next(pg).await.unwrap(), u32::MAX);
+    assert!(rank_run::next(pg).await.is_err());
+}
+
+// Property: each table of v0.10 that a level raise marks is a word of `level_raise.tbl` and the name of a migrated
+// table, and its row reads back with its kind and state. Source of truth: the table of
+// docs/spec/statistics.md#level-raise (kinds 1, 7 and 1984 mark author_counts; kind 9735 the three zap tables) and the
+// catalog of the engine.
+#[tokio::test]
+async fn level_raise_tables_of_v010() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let marks = [
+        (Table::AuthorCounts, "author_counts", 1),
+        (Table::AuthorCounts, "author_counts", 7),
+        (Table::AuthorCounts, "author_counts", 1984),
+        (Table::ZapInvoice, "zap_invoice", 9735),
+        (Table::ZapMonth, "zap_month", 9735),
+        (Table::ZapSignerMonth, "zap_signer_month", 9735),
+    ];
+    for (table, name, kind) in marks {
+        assert_eq!(table.as_str(), name);
+        let built: u8 = db
+            .clickhouse()
+            .query(
+                "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = ?",
+            )
+            .bind(name)
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(built, 1, "{name}");
+        pg.execute(
+            "INSERT INTO level_raise (tbl, kind, raised, state) VALUES ($1, $2, $3, $4)",
+            &[
+                &table.as_str(),
+                &kind,
+                &t(DAY_START),
+                &State::Waiting.as_str(),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let rows: Vec<(Table, i32, State)> = pg
+        .query(
+            "SELECT tbl, kind, state FROM level_raise ORDER BY tbl, kind",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(
+        rows,
+        marks.map(|(table, _, kind)| (table, kind, State::Waiting))
+    );
 }
 
 // Property: a send is due from its put until its OK, at each next try, and until the end of its event, each bound as
