@@ -167,8 +167,8 @@ Release: v0.3
 
 `init` reads the machine for three uses only:
 
-- to print facts: cores, total and available RAM (`MemAvailable`), the free space and type of the disk under the data folder;
-- to check feasibility: the computed memory need against the available RAM, and the months until the history guard at the answers given;
+- to print facts: cores, total and available RAM (`MemAvailable`), the free space and type of the disk under the data folder, how fast that disk and the processor are, and the most relays that the machine carries with the memory for them ([deploy.md#host-probe](deploy.md#host-probe));
+- to check feasibility: the computed memory need against the available RAM, the months until the history guard at the answers given, and the speed of the disk and of the processor against the need of the relays;
 - to write the settings of the engines and the limits of the processor from `memory` and `cores`, through `config env`.
 
 It never uses the machine to choose relays, kinds, the level or the history window, to take more memory than the need, or to set `keep` or any deletion. When the need does not fit, `init` says so and names a narrower answer that fits, with its numbers (the largest `seeds:N` whose computed need fits in the available memory, a shorter `since`, and from v0.9 `--search off` when the text index is the part of the need that does not fit); it changes nothing itself. With `--yes` it writes the file and prints the same warning, and `config check` repeats it. With less memory than the need, the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and the sessions record what was covered.

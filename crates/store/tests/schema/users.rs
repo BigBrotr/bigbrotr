@@ -575,6 +575,7 @@ async fn collect_runs_doctor() {
             full,
             strict: false,
             report: false,
+            probe: false,
             facts: Default::default(),
         }
         .run(&collect)

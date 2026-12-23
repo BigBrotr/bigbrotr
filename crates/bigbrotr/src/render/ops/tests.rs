@@ -17,6 +17,7 @@ use super::super::prune::prune;
 use super::super::screens::{PIPE, Reference, TTY};
 use super::{backup_run, backup_verify, reconcile, restore, scrub};
 use crate::cli::Style;
+use crate::machine::probe::{Measured, Need, Short};
 
 /// The largest count of a screen: 13 digits.
 const MOST: u64 = 9_999_999_999_999;
@@ -190,9 +191,27 @@ fn largest_doctor() -> Value {
     doc
 }
 
+/// The healthy document with the probe of `doctor --probe` on `host`, for the default relays.
+fn probed(host: &Measured, strict: bool) -> Value {
+    let mut doc: DoctorDoc = read(healthy());
+    let need = Need::of_the_network();
+    let (probe, mut short) = host.judge(Some(&need));
+    short.extend(host.memory_short(&need));
+    doc.probed(
+        probe,
+        short.into_iter().map(Short::finding).collect(),
+        strict,
+    );
+    serde_json::to_value(doc).unwrap()
+}
+
 fn doctors() -> Vec<Reference> {
     let of =
         |name, doc: Value| Reference::new(name, "bigbrotr doctor", &read::<DoctorDoc>(doc), doctor);
+    let with_probe = |name, host: Measured| {
+        let doc = read::<DoctorDoc>(probed(&host, false));
+        Reference::new(name, "bigbrotr doctor --probe", &doc, doctor)
+    };
     vec![
         of("doctor/doctor", healthy()),
         of("doctor/first", first_doctor()),
@@ -201,6 +220,9 @@ fn doctors() -> Vec<Reference> {
         of("doctor/not-applied", not_applied()),
         of("doctor/wrong-folder", sampled()),
         of("doctor/largest", largest_doctor()),
+        with_probe("doctor/probe", Measured::fast("./data")),
+        with_probe("doctor/slow-disk", Measured::hdd("./data")),
+        with_probe("doctor/busy-disk", Measured::busy("./data")),
     ]
 }
 
@@ -568,6 +590,43 @@ pub(crate) fn references() -> Vec<Reference> {
     all.extend(repairs());
     all.extend(prunes());
     all
+}
+
+// doctor::probe_warns. Property: `doctor --probe` holds the numbers and one warning for each part of the host that does
+// not carry the relays; the exit code stays 0, and 3 with `--strict`; each part that does is one more check. Source of
+// truth: docs/spec/deploy.md#host-probe, on the document of docs/spec/cli.md#doctor with its 13 checks.
+#[test]
+fn probe_warns() {
+    let fast = Measured::fast("./data");
+    let of = |doc: &Value| {
+        let findings = doc["findings"].as_array().unwrap();
+        let of = |f: &Value| (f["key"].clone(), f["severity"].clone());
+        let findings: Vec<_> = findings.iter().map(of).collect();
+        (findings, doc["summary"].clone(), doc["ok"].clone())
+    };
+    let whole = json!({ "ok": 16, "warn": 0, "fail": 0 });
+    assert_eq!(of(&probed(&fast, true)), (Vec::new(), whole, true.into()));
+    let hdd = Measured::hdd("./data");
+    for strict in [false, true] {
+        let doc = probed(&hdd, strict);
+        let warning = vec![("probe.disk".into(), "warning".into())];
+        let one = json!({ "ok": 15, "warn": 1, "fail": 0 });
+        assert_eq!(of(&doc), (warning, one, (!strict).into()));
+        assert_eq!(doc["probe"]["disk"]["synced_writes_per_s"], 59);
+        assert_eq!(doc["probe"]["disk"]["state"], "too_slow");
+    }
+    assert!(healthy().get("probe").is_none());
+    let text = doctor(&read(probed(&hdd, false)), &PIPE);
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("host\t")).collect();
+    assert_eq!(
+        lines,
+        [
+            "host\tdisk\t59\t200",
+            "ok\thost\tprocessor\t53250\t2035",
+            "ok\thost\tmemory\t64000000000\t10900000000",
+            "host\tnot_measured\tthe network: see bigbrotr status while collect runs",
+        ]
+    );
 }
 
 // render::doctor_in_a_pipe. Property: in a pipe each check is one line that starts with `ok` or `error:`, a warning

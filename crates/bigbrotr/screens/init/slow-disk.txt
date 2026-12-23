@@ -1,0 +1,74 @@
+$ bigbrotr init
+bigbrotr init 0.3.0 · this folder becomes an installation
+this machine   16 cores · 64.0 GB RAM, 58.2 GB available
+data folder    ./data on /dev/sda2 (ext4) · 3.6 TB free
+speed          disk 59 synced writes a second (200 needed)
+               processor 14,200 signature checks a second for each core
+carries        no relays that are supported
+network rate   3.0 M new events a day (seed list of 2027-01-20)
+! the disk of ./data is too slow: 59 synced writes a second, and BigBrotr needs
+  200. It is an HDD or as slow as one: an HDD is not supported, and a disk this
+  slow is the usual cause of slowness. On an SSD elsewhere: --data <dir>.
+Four questions. Enter keeps the default. Every answer has a flag.
+The machine facts are shown to check the answers, never to choose them.
+To try it small first, answer 2 with 20 relays, then 7d.
+
+? 1/4 Which relays?
+    1 discovered: every relay of the registry (now 1,812 seed relays)
+    2 the best N relays of the seed list (100 cover 83.6 % of events)
+    3 my own relays (URLs)                                              [1]
+  → 1,812 relays · memory need 10.9 GB
+    traffic: live about 2.2 TB a month
+
+? 2/4 What to store of each event?                   per event  a month
+    1 full: every field (encrypted content not stored)   481 B    44 GB
+    2 lean: no content; tags and signature stay          368 B    34 GB
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    4 nothing: measure relays only                           —        — [1]
+  → full · the content of the encrypted kinds is not stored
+    to keep it: --encrypted full (646 B per event, 59 GB a month)
+
+? 3/4 How far back should history go?
+      all, a duration (180d), a month (2025-01), or none              [all]
+  → 1.4 billion events: about 673 GB once, then 44 GB a month
+    download: at most 37 to 74 TB once, about 20 to 33 days
+    (the largest hosts set the end)
+    this disk reaches the history guard in about 5 years
+
+? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+  → live first: 1,812 live sockets, then 400 for history
+
+summary
+  relays    discovered · 1,812 now
+  store     full · provenance all · encrypted content not stored
+  history   all · about 673 GB once, then about 44 GB a month
+  disk      history guard in about 5 years (estimate)
+  data      ./data on /dev/sda2 (ext4) · 3.6 TB free
+            elsewhere: --data <dir>
+  traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
+            to cap it: transfer_per_month in [resources]
+  memory    11GB, the computed need · 58.2 GB available
+  setup     backup none · notify off · heartbeat off
+            how: https://bigbrotr.com/docs/0.3/setup
+! the disk of ./data is too slow: 59 synced writes a second, and BigBrotr needs
+  200. It is an HDD or as slow as one: an HDD is not supported, and a disk this
+  slow is the usual cause of slowness. On an SSD elsewhere: --data <dir>.
+✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 3de356f2
+                        every other key as a comment
+✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
+✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+                        the token and the cookie key of serve
+  keep a copy of secrets/identity_key off this host: no backup holds it
+✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
+✓ made  data/           clickhouse/ · postgres/
+✓ wrote bigbrotr, README
+same result without questions:
+  bigbrotr init --yes
+next:
+  docker compose up -d
+  ./bigbrotr status
+after an edit of bigbrotr.toml:
+  ./bigbrotr config check
+to type bigbrotr in any folder:
+  sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr

@@ -15,6 +15,7 @@ use std::path::{Component, Path};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, shell_word};
 use bigbrotr_store::ops::backup::target::Address;
+use bigbrotr_store::ops::doctor::HostProbe;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -26,6 +27,7 @@ use crate::config::{Helpers, QuietHour, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
 use crate::deploy::env::Toml;
 use crate::doc::EstimateDoc;
+use crate::machine::probe::{Measured, Need, Short};
 use crate::machine::{self, Disk, Memory};
 use crate::render::form::{gb_short, gb1};
 use answers::{Answers, Draft, Which, kind_list};
@@ -46,6 +48,8 @@ pub(crate) struct Host<'a> {
     pub(crate) data: String,
     /// `None`: the data folder is not mounted where `init` runs.
     pub(crate) disk: Option<Disk>,
+    /// How fast the disk and the processor are.
+    pub(crate) speed: Measured,
     pub(crate) uid: u32,
     pub(crate) gid: u32,
     /// The name of the install folder.
@@ -105,9 +109,19 @@ enum InitFormat {
 #[derive(Debug, Serialize, JsonSchema)]
 struct MachineDoc {
     cores: u64,
+    /// The same part as in `bigbrotr.doctor/1`, against the need of the answers.
+    probe: HostProbe,
+    /// The most relays that this machine carries, all of them live; `null`: none.
+    carries: Option<Carries>,
+}
+
+/// What this machine carries (docs/spec/deploy.md#host-probe).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+struct Carries {
+    /// The first lines of the seed list; all of them where `discovered` fits.
+    relays: u64,
+    /// The recommended `memory` for them.
     memory_bytes: u64,
-    /// `MemAvailable`, or the limit of the container when that is smaller.
-    memory_available_bytes: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -177,6 +191,9 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         )),
     }
     .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    if out.style().tty && !out.style().quiet {
+        out.line(machine::probe::RUNS);
+    }
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
         today: crate::date::today(),
@@ -188,6 +205,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
             )
         })?,
         disk: machine::disk(Path::new(&data)),
+        speed: machine::probe::measure(&data),
         data,
         uid: rustix::process::geteuid().as_raw(),
         gid: rustix::process::getegid().as_raw(),
@@ -265,6 +283,8 @@ fn document(
     installed: files::Installed,
 ) -> InitDoc {
     let derived = &draft.derived;
+    let need = Need::of(&draft.config, derived, host.cores);
+    let (probe, slow) = host.speed.judge(Some(&need));
     let mut same = vec!["bigbrotr init --yes".to_owned()];
     same.extend(answers.flags(draft));
     for (flag, value) in [("--data", &args.data), ("--backup", &args.backup)] {
@@ -284,8 +304,8 @@ fn document(
         ok: true,
         machine: MachineDoc {
             cores: host.cores,
-            memory_bytes: host.memory.total,
-            memory_available_bytes: host.memory.available,
+            probe,
+            carries: carries(host),
         },
         data: DataDoc {
             folder: host.data.clone(),
@@ -313,9 +333,14 @@ fn document(
         },
         estimate: EstimateDoc::of(&draft.config, derived, host.disk.as_ref().map(|d| d.free)),
         keep_proposed: files::proposed_keep(draft, host),
-        warnings: misfits(answers, draft, host)
+        warnings: slow
             .iter()
-            .map(|m| m.sentence(true))
+            .map(Short::sentence)
+            .chain(
+                misfits(answers, draft, host)
+                    .iter()
+                    .map(|m| m.sentence(true)),
+            )
             .collect(),
         backup: backup.map(|target| match target {
             Address::File { .. } => "file".to_owned(),
@@ -383,6 +408,21 @@ impl Misfit {
         }
         text
     }
+}
+
+/// The most relays of the seed list that this machine carries with the defaults, and the memory for them; `None` on one
+/// below the smallest supported memory and on a disk as slow as an HDD, which carries none.
+fn carries(host: &Host<'_>) -> Option<Carries> {
+    if host.speed.is_on_a_slow_disk() {
+        return None;
+    }
+    let whole = host.memory.available / crate::config::GB * crate::config::GB;
+    let bandwidth = crate::config::Config::default().bandwidth;
+    let (relays, need) = best_list(host.seeds, bandwidth, whole, Helpers::default())?;
+    Some(Carries {
+        relays: u64::try_from(relays).unwrap_or(u64::MAX),
+        memory_bytes: whole_need(need),
+    })
 }
 
 /// The answers that do not fit, the memory first (docs/spec/config.md#detection).

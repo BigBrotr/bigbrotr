@@ -174,11 +174,12 @@ fn wrapper_from_any_folder() {
             text(out.stderr),
         )
     };
-    let binary = answer(project.run(
-        Path::new(env!("CARGO_BIN_EXE_bigbrotr")),
-        &["--version"],
-        Path::new("/"),
-    ));
+    // The `cli` service names its engines, so its version has the schema.
+    let binary = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .arg("--version")
+        .env("BIGBROTR_POSTGRES_URL", "postgres://localhost/none")
+        .output();
+    let binary = answer(binary.unwrap());
     assert_eq!((binary.0, binary.1.is_empty()), (0, false), "{binary:?}");
     assert_eq!(
         answer(project.run(&wrapper, &["--version"], Path::new("/"))),

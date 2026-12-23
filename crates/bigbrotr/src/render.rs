@@ -14,6 +14,7 @@ mod config;
 pub(crate) mod doctor;
 pub(crate) mod event;
 pub(crate) mod form;
+pub(crate) mod host;
 pub(crate) mod inert;
 pub(crate) mod mark;
 pub(crate) mod migrate;

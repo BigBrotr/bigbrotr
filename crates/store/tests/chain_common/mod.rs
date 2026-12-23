@@ -362,6 +362,7 @@ pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
         full: false,
         strict: false,
         report: false,
+        probe: false,
         facts: Default::default(),
     })
     .run(db.store())

@@ -505,11 +505,44 @@ Release: v0.3
 
 Supported means built and tested in CI on each push, with an image attached to the release. The load tests run on amd64 only. The image is `ghcr.io/bigbrotr/bigbrotr:<version>`, multi-architecture from v0.6, one image for every role and the CLI.
 
-The data folder needs an SSD ([config.md#defaults](config.md#defaults)). An HDD is not supported: on an HDD the product loses nothing, but live lag, the write chain and merges are not held, and `init` and `doctor --probe` name the HDD, or a disk as slow as one, as the usual cause of slowness: the measured speed decides, not the kernel flag `queue/rotational`, which Linux sets on every virtio-blk disk ([flow.md#load-test](flow.md#load-test), "Small machine").
+The data folder needs an SSD ([config.md#defaults](config.md#defaults)). An HDD is not supported: on an HDD the product loses nothing, but live lag, the write chain and merges are not held, and `init` and `doctor --probe` name the HDD, or a disk as slow as one, as the usual cause of slowness ([#host-probe](#host-probe)).
 
 Release: v0.3, v0.6 (arm64)
 
 Open: the musl build of secp256k1 on aarch64 and the ClickHouse 26.8 arm64 image on a Raspberry Pi 5 are checked when the arm64 CI job first runs (v0.6).
+
+<a id="host-probe"></a>
+## The probe of the host
+
+`init` and `bigbrotr doctor --probe` measure the host with one probe and print one result: whether its disk, its processor and its memory carry the configured relays. The probe needs no engine. It takes 2 s on a good disk, less on a fast one, and at most 10 s (start values). `doctor` without `--probe` writes nothing and says nothing of the speed.
+
+| Part | What is measured | What the relays need |
+|---|---|---|
+| disk | synced writes a second: 4 KiB at one place of a file, each with an fsync, one after the other; their count over the sum of their times | 200 (start value), for every list of relays: the chain is bound by the parts that it syncs, not by rows, so an epoch of 10 rows costs almost as much as one of 100,000 ([flow.md#epoch](flow.md#epoch)) |
+| processor | signature checks a second of one core: the fastest of 64 batches of 16, so neither the load of the host nor the limit of a container makes a fast core slow | one check for each new event: the events a day of the relays ÷ 86,400, and `bandwidth` ÷ 2,500 B from history. Collect has a quarter of `cores` for it ([config.md#cores](config.md#cores)). The default relays bring at most 2,035 a second |
+| memory | the total and the available memory | the computed need of the relays ([config.md#shares](config.md#shares)) |
+
+The rate in bytes is not measured: live collection of the whole network writes about 60 KB a second, and history brings at most `bandwidth`. The network is not measured either: the result says so in `not_measured`, with every part that this run could not measure and its reason.
+
+<a id="disk-class"></a>**An HDD, or a busy SSD.** The measured speed decides, never the kernel flag `queue/rotational`, which Linux sets on every virtio-blk disk. An HDD of 7,200 turns a minute gives at most 120 synced writes a second, one a turn; the HDD profile of the load test gives at most 75 ([flow.md#load-test](flow.md#load-test), "Small machine"); a small SSD gives about 1,000 (one 4 KiB fsync has a p50 of 1.01 ms, measured, [flow.md#epoch](flow.md#epoch)). So 200 is 1.7 times what an HDD can do and a fifth of what a small SSD does. A median would not do: the HDD profile lets 6 writes in 7 pass at the speed of the host.
+
+The other limit is the load: on a host where other programs hold the disk, one fsync of an SSD can take more than 10 s (measured). A disk under 200 is therefore called as slow as an HDD only when the probe saw nothing that an HDD cannot do:
+
+| `state` | When | What `init` and `doctor` say |
+|---|---|---|
+| `ok` | 200 synced writes a second or more | the number; and the longest write, from 1 s on |
+| `busy` | under 200, and the disk gave 200 a second in its best half second, or did 200 operations a second for other programs meanwhile (the counters of the whole disk in `/sys`) | the disk is slow now, and what else used it; measure again when the other programs are quiet; a disk that stays this slow is as slow as an HDD, which is not supported |
+| `too_slow` | under 200 and neither | it is an HDD or as slow as one: an HDD is not supported, and a disk this slow is the usual cause of slowness; on an SSD: `init --data <dir>`, or [move the data](#move-clickhouse) |
+
+A slow disk ends the probe after 10 s, not after 2 s, so a loaded one has the time for a calm half second. A write that does not end is counted with the time that it has had; when none ends, the disk has no number and its line says why. A file system with no disk of its own, as one of the network, has no counters: its own best half second decides. In an installation that runs, the engines are such other programs.
+
+**A warning, never more.** Each part that falls short is one warning with its numbers: `init` writes the same files with it and without it, and `doctor` exits 0 (3 with `--strict`). A slow processor makes history take longer, live comes first. The memory of `init` has the narrower answers of [config.md#detection](config.md#detection). `init` also prints the most relays that the machine carries, all of them live, and the `memory` for them; a machine whose disk is `too_slow` carries none that are supported.
+
+**What it writes.** One file of 4 KiB, `.bigbrotr-probe`, in the data folder that it judges, or, before that folder is there, in the nearest one above it, which is on the same disk. A folder that is a link is measured where the link leads. The file goes at the end, at Ctrl-C (exit 130) and at SIGTERM; after a kill the next probe removes it. A probe holds a lock on the folder, because two at once would each see half of the disk: the second says that another one runs. A folder that the probe cannot write (another owner, a full disk, a link to nowhere, a folder that the container has not) has no number, and a warning with its reason and the way forward.
+
+Tests: `probe::names_a_slow_disk` (each limit on both sides, the HDD profile, one stall), `probe::ends_in_its_time`, `probe::leaves_the_folder_as_it_was`, `probe::folders_that_cannot_be_measured`, `probe::two_probes_at_once`, `probe::a_stop_leaves_nothing` (Ctrl-C, SIGTERM, a kill), `probe::warns_for_each_part`, `init::names_a_slow_disk`, `cli::doctor_probes_the_host`.
+
+Release: v0.3
 
 <a id="sizing"></a>
 ## Sizing

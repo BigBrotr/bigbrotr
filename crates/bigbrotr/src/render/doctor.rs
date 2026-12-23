@@ -3,7 +3,7 @@
 //! own: the word of its mark, the group, the check and its value.
 
 use bigbrotr_store::ops::doctor::{
-    ConfigState, Data, DoctorDoc, Finding, InvariantsPart, Severity,
+    ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, Severity,
 };
 
 use super::form::{count, counted, disk_size, minute, span, thousands};
@@ -220,6 +220,7 @@ fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
         ]],
     }));
     groups.push(disk(doc));
+    groups.extend(doc.probe.as_ref().map(|probe| host(doc, probe)));
     groups.extend(backup(doc, style));
     groups
 }
@@ -454,6 +455,46 @@ fn open_day(part: InvariantsPart, style: &Style) -> Group {
 }
 
 /// The free space, then what stops at which free space.
+/// The probe of this host. A part that does not carry the relays is a warning, whose finding has its mark.
+fn host(doc: &DoctorDoc, probe: &HostProbe) -> Group {
+    let item = |key: &'static str, text: String, bare: String| {
+        let of_part = |f: &Finding| f.key.strip_prefix("probe.") == Some(key);
+        match doc.findings.iter().any(of_part) {
+            true => Item::fact(key, text, bare),
+            false => Item::check(key, text, bare, true),
+        }
+    };
+    let or_none = |n: Option<u64>| n.map_or_else(String::new, |n| n.to_string());
+    let disk = probe.disk.as_ref().map(|d| {
+        let bare = format!("{}\t{}", d.synced_writes_per_s, d.needed_per_s);
+        item("disk", super::host::disk(d), bare)
+    });
+    let p = &probe.processor;
+    let bare = format!(
+        "{}\t{}",
+        p.collect_per_s.unwrap_or(p.signatures_per_core_per_s),
+        or_none(p.needed_per_s)
+    );
+    let processor = Some(item("processor", super::host::processor(p), bare));
+    let memory = probe.memory.as_ref().map(|m| {
+        let bare = format!("{}\t{}", m.total_bytes, or_none(m.needed_bytes));
+        item("memory", super::host::memory(m), bare)
+    });
+    let measured = [disk, processor, memory].into_iter().flatten();
+    let not_measured = probe.not_measured.iter().map(|what| {
+        let what = inert(what);
+        Item::fact("not_measured", format!("not measured: {what}"), what)
+    });
+    Group {
+        name: "host",
+        keys: &["probe"],
+        lines: measured
+            .chain(not_measured)
+            .map(|item| vec![item])
+            .collect(),
+    }
+}
+
 fn disk(doc: &DoctorDoc) -> Group {
     let d = &doc.disk;
     let percent = format!("{:.1}", d.free_ratio * 100.0);

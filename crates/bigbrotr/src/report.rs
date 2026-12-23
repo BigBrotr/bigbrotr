@@ -85,7 +85,7 @@ impl Versions {
 
 /// The exit code is that of `doctor`, but 3 for an engine that does not answer: the report is made and names it, and a
 /// second run would say the same.
-pub(crate) fn command(full: bool, strict: bool, global: &Global, out: &Out) -> u8 {
+pub(crate) fn command(full: bool, strict: bool, probe: bool, global: &Global, out: &Out) -> u8 {
     let document = |command: Command| -> (Value, u8) {
         let kept = Out::kept();
         let exit = crate::run(command, global, &kept);
@@ -98,6 +98,7 @@ pub(crate) fn command(full: bool, strict: bool, global: &Global, out: &Out) -> u
         full,
         strict,
         report: false,
+        probe,
         facts: Facts::default(),
     })));
     if exit == crate::exit_code(crate::cli::Class::Interrupted) {

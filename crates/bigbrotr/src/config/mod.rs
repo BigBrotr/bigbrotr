@@ -279,6 +279,18 @@ pub(crate) struct Derived {
 }
 
 impl Derived {
+    /// The new events that the relays bring in a second: live, and from history at `bandwidth`. Collect checks one
+    /// signature for each (docs/spec/deploy.md#host-probe).
+    pub(crate) fn new_events_per_s(&self) -> u64 {
+        let live = self.load.events_per_day.div_ceil(86_400);
+        let history = match self.since {
+            Window::LiveOnly => 0,
+            _ if !self.collects => 0,
+            _ => self.bandwidth.unwrap_or(0) / estimate::COPY,
+        };
+        live + history
+    }
+
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let split = Split::of(memory, config.helpers());
         let collects = config.collects();

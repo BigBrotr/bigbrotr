@@ -2082,6 +2082,68 @@ async fn doctor_and_scrub_in_a_pipe() {
     assert_eq!(run(&["scrub", "-q"]), line);
 }
 
+/// cli::doctor_probes_the_host. Property: `doctor --probe` measures the disk of `BIGBROTR_DATA` and this processor against
+/// the relays of the file, in the document, and leaves the folder as it was; without the option there is no `probe`. A
+/// data folder that cannot be written is named in a warning, exit 0. With no ClickHouse the problem has the numbers. The
+/// speed of this host is not judged: only that the state follows from the numbers. Source of truth: the names in the
+/// folder, and the keys of docs/spec/deploy.md#host-probe.
+#[tokio::test]
+async fn doctor_probes_the_host() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let dir = Secrets::of(&db);
+    let home = &dir.0;
+    let data = home.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(home.join(".env"), "BIGBROTR_DATA=./data\n").unwrap();
+    let run = |clickhouse: &str, args: &[&str]| -> (Option<i32>, Value) {
+        let env = [
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse),
+            ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+            ("BIGBROTR_CONFIG", &example()),
+        ];
+        let args = [&["doctor", "--json"], args].concat();
+        let out = command(&args, &env).current_dir(home).output().unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+        )
+    };
+    let (_, plain) = run(&ch, &[]);
+    assert!(plain.get("probe").is_none(), "{plain}");
+    let (code, doc) = run(&ch, &["--probe"]);
+    assert_eq!(code, Some(0), "{doc}");
+    assert!(std::fs::read_dir(&data).unwrap().next().is_none());
+    let probe = &doc["probe"];
+    let slow = probe["disk"]["synced_writes_per_s"].as_u64().unwrap() < 200;
+    assert_eq!(probe["disk"]["state"] != "ok", slow, "{doc}");
+    let key = |f: &Value| f["key"] == "probe.disk";
+    let named = doc["findings"].as_array().unwrap().iter().any(key);
+    assert_eq!(named, slow, "{doc}");
+    assert!(probe["processor"]["needed_per_s"].as_u64() > Some(0));
+    assert!(probe["memory"]["needed_bytes"].as_u64() > Some(0));
+
+    let closed = std::fs::Permissions::from_mode(0o500);
+    std::fs::set_permissions(&data, closed).unwrap();
+    let (code, doc) = run(&ch, &["--probe"]);
+    assert_eq!(code, Some(0), "{doc}");
+    assert_eq!(doc["probe"]["disk"], Value::Null);
+    let why =
+        "the disk of ./data was not measured: the probe cannot write in it: Permission denied";
+    assert!(doc["findings"].to_string().contains(why), "{doc}");
+
+    let (login, _) = ch.rsplit_once(':').unwrap();
+    let away = format!("{login}:{}/none", closed_port());
+    let (code, problem) = run(&away, &["--probe"]);
+    assert_eq!(code, Some(1), "{problem}");
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("the probe of this host: disk not measured"),
+        "{detail}"
+    );
+    assert!(detail.contains(why), "{detail}");
+}
+
 /// Property (#618, #1530): `doctor` and `backup verify` take `disk_free_min` of the file of `-c`, the value that
 /// collect's governor runs with, never `auto` in its place: with `disk_free_min = "200GB"` the guards of `doctor --json`
 /// are 200, 266.67 and 333.33 GB (where `auto` gives 10 to 40 GB). With no file to read, `doctor` shows no guard and
