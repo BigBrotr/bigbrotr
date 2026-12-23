@@ -370,6 +370,7 @@ async fn restore(
         store,
         &Options {
             files,
+            restore: true,
             ..Options::new()
         },
     )
@@ -540,8 +541,17 @@ async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
         if !safe_segment(table) {
             return Err(refuse(format!("postgres holds the table {table:?}")).await);
         }
+        // A `done` row of a rewrite is a row of `migrate`, on engines whose tables hold no part (`migrations::rewrite`).
+        let of_migrate = if table == "job" {
+            "WHERE NOT (state = 'done' AND starts_with(name, 'migrate:'))"
+        } else {
+            ""
+        };
         let any: bool = pg
-            .query_one(&format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")"), &[])
+            .query_one(
+                &format!("SELECT EXISTS (SELECT 1 FROM \"{table}\" {of_migrate})"),
+                &[],
+            )
             .await
             .map_err(pg_error(format!("read the PostgreSQL table {table}")))?
             .get(0);

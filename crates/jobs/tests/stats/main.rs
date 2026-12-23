@@ -18,6 +18,7 @@ mod holder_month;
 mod level_raise;
 mod monthly;
 mod overlap;
+mod pass;
 mod rebuild;
 mod relay_list_stats;
 mod relays;

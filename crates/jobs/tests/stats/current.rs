@@ -187,7 +187,7 @@ SELECT tk, countIf(author = owner) AS targets, countIf(owner = '') AS id_not_sto
 FROM (
   SELECT d.tk AS tk, substring(d.author, 1, 32) AS author, substring(e.pubkey, 1, 32) AS owner
   FROM (SELECT DISTINCT tk, target, author FROM deletion WHERE tk = 'e') AS d
-  LEFT JOIN (SELECT DISTINCT substring(id, 1, 32) AS target, toString(pubkey) AS pubkey FROM events) AS e
+  LEFT JOIN (SELECT DISTINCT substring(id, 1, 32) AS target, substring(pubkey, 1, 32) AS pubkey FROM events) AS e
     ON e.target = d.target
   UNION ALL
   SELECT tk, substring(author, 1, 32), unhex(splitByChar(':', target)[2])
