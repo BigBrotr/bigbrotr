@@ -1,7 +1,8 @@
 //! The chain: fills an epoch from the rows of collect, seals it after the epoch length, 128 MB of `events` rows or
 //! 1,000,000 rows, takes its number, commits it with retries, and passes each acknowledgement back. One epoch is in
-//! flight; the next fills meanwhile and waits when it is due before the chain is done (docs/spec/flow.md#epoch). The
-//! rows of cold months wait in `Cold` and join the epochs that it fills. The census has a chain of its own (`census`).
+//! flight; the next fills meanwhile, past its length too, and is sealed when the chain is done (docs/spec/flow.md#epoch).
+//! The rows of cold months wait in `Cold` and join the epochs that it fills. The census has a chain of its own
+//! (`census`).
 
 pub mod census;
 
@@ -123,10 +124,10 @@ impl Default for Inputs {
 type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send>>;
 
 /// Runs until `items` closes, then writes every cold and held row in the epochs that follow, commits the last one and
-/// returns. A failed commit is sent again with growing waits: collect waits, because no row of the next epoch is read
-/// while that one is due. The end does not wait for the `wanted` keys that the writer holds for later epochs: their
-/// rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens with the length on the governor's channel at that
-/// moment. The writer publishes the seal time of the epoch in flight from its take to its acknowledgement
+/// returns. A failed commit is sent again with growing waits, and the open epoch takes rows meanwhile until it is full:
+/// a slow chain costs delay, and collect waits only at the bound of one epoch. The end does not wait for the `wanted`
+/// keys that the writer holds for later epochs: their rows stay (docs/spec/flow.md#wanted-delete). Each epoch opens with
+/// the length on the governor's channel at that moment. The writer publishes the seal time of the epoch in flight from its take to its acknowledgement
 /// (`Writer::chain_running`). `Err(CollectLocked)` at once when another process holds the collect lock, and
 /// `Err(CollectFenced)` when a take of the lock again finds another fence token: collect exits 1
 /// (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`,
@@ -203,7 +204,7 @@ pub async fn run(
             return w.mark_clean().await;
         }
         tokio::select! {
-            item = items.recv(), if !closed && !due && !open.full() => {
+            item = items.recv(), if !closed && !open.full() => {
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),

@@ -120,6 +120,94 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
     }
 }
 
+// chain::slow_chain_keeps_reading. Property: a chain that PostgreSQL holds for 30 s stops no read: each copy that a live
+// relay sends in that time is admitted while the chain is held, no read of the relay pauses, its live session goes on,
+// and after the hold every copy is in the record, in the one epoch that filled meanwhile. Source of truth:
+// docs/spec/flow.md#epoch (an epoch past its length takes rows until it is full); the copies that this test publishes,
+// more than the channels between the socket and the chain hold (512 each); `batch`, `events` and `sessions` by SQL.
+// Hostile: a session that holds `LOCK TABLE batch`. Race: the epoch is due before, while and after the copies come. The
+// 30 s pass on the clocks of the chain and of the actors, which the test moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_chain_keeps_reading() {
+    const SECONDS: usize = 30;
+    const COPIES: usize = 100 * SECONDS;
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let actors = Moved::new((now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
+    let clock = Manual::new(actors.unix_ms());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
+        clock: Arc::new(clock.clone()),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: actors.wiring(),
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), calm(), wiring).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    all_live(&mut role, &relays).await;
+
+    let lock = db.postgres();
+    lock.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let due = clock
+        .deadline()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap()
+        .unwrap();
+    clock.set(due);
+    let held = "SELECT count(*) FROM pg_locks WHERE relation = 'batch'::regclass AND NOT granted";
+    reached("the chain waits on the lock", || async {
+        lock.query_one(held, &[]).await.unwrap().get::<_, i64>(0) > 0
+    })
+    .await;
+    let taken = *role.running.borrow();
+    assert!(taken.is_some());
+
+    let now_s = u64::try_from(actors.unix_ms() / 1_000).unwrap();
+    for part in synthetic_at(COPIES, now_s).chunks(COPIES / SECONDS) {
+        clock.set(clock.now() + 1_000);
+        actors.forward(Duration::from_secs(1));
+        for e in part {
+            net.publish(0, e.clone());
+        }
+    }
+    let copies = u64::try_from(COPIES).unwrap();
+    while role.tally.copies() < copies {
+        second(&actors).await;
+    }
+    assert_eq!(*role.running.borrow(), taken, "the chain is still held");
+    assert_eq!(role.status(*relay).read_pause, Duration::ZERO);
+    assert!(role.saw.try_recv().is_err(), "a session ended");
+
+    lock.batch_execute("ROLLBACK").await.unwrap();
+    role.stop().await;
+    assert_eq!(bodies(&db).await, copies);
+    assert_eq!(live_rows(&db).await, [(relay.0, "ok".to_owned(), 1)]);
+    // The hold filled one epoch, or two when the stop came before the seal of the last copies.
+    let most: i64 = db
+        .postgres()
+        .query_one("SELECT max(rows) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(most > 2 * 512, "{most} rows in the largest epoch");
+}
+
 // chain::cold_total_holds_history. Property: with the total cold quota at 64 MB, 40 replay relays serve events of all
 // 242 partitions by history and live; no published cold total passes the quota, as a row that does not fit keeps its
 // permit; while the total holds, the history pool gives no permit (its credit is 0 and its bytes in use never grow),
