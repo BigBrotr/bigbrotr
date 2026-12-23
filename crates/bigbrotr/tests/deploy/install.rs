@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_store::testkit::fresh_name;
 
 use super::generated::{BASE, BIN};
-use super::stack::{PINNED, VERSION, release_files, text};
+use super::stack::{PINNED, VERSION, edge_subnet, release_files, text};
 use super::{Removed, read, root, until};
 
 /// A new, empty staging folder, removed when the first value goes; its name is also a Compose project name of its own
@@ -791,19 +791,29 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
         let line = format!("  {name}: *role\n");
         (line, format!("  {name}: {{<<: *role, {check}}}\n"))
     };
-    let (collect, maintain) = (role("collect", quick), role("maintain", quick));
+    let [collect, maintain, serve] = ["collect", "maintain", "serve"].map(|name| role(name, quick));
     let census = role(
         "census",
         "healthcheck: {test: [CMD, \"true\"], interval: 1s, start_period: 1s}",
     );
     let staging = at.join("deploy/staging");
     std::fs::create_dir_all(&staging).unwrap();
-    for name in ["install", "restore-drill"] {
+    // The ports and the networks of the host are for the real staging stack.
+    let (edge, edge_of_drill) = (edge_subnet(), edge_subnet());
+    let install = [
+        ("HTTP_PORT=27070", "HTTP_PORT=0"),
+        ("172.31.254.0/28", edge.as_str()),
+    ];
+    let drill = [("172.31.253.0/28", edge_of_drill.as_str())];
+    for (name, own) in [("install", &install[..]), ("restore-drill", &drill)] {
         let file = staging.join(name);
         std::fs::copy(root().join("deploy/staging").join(name), &file).unwrap();
         std::fs::write(
             &file,
-            changed(read(&format!("deploy/staging/{name}")), &names),
+            changed(
+                read(&format!("deploy/staging/{name}")),
+                &[&names[..], own].concat(),
+            ),
         )
         .unwrap();
     }
@@ -817,6 +827,7 @@ fn staging_repo(at: &Path, project: &str, seeds: &str) -> [String; 2] {
             ("clickhouse: {", &engine),
             (&collect.0, &collect.1),
             (&maintain.0, &maintain.1),
+            (&serve.0, &serve.1),
             (&census.0, &census.1),
         ],
     );
@@ -951,7 +962,14 @@ impl Staging {
         let ps = self.compose(&["ps", "--format", "{{.Service}} {{.Health}}"]);
         let mut ps: Vec<&str> = ps.lines().collect();
         ps.sort_unstable();
-        let services = ["census", "clickhouse", "collect", "maintain", "postgres"];
+        let services = [
+            "census",
+            "clickhouse",
+            "collect",
+            "maintain",
+            "postgres",
+            "serve",
+        ];
         assert_eq!(ps, services.map(|s| format!("{s} healthy")));
     }
 

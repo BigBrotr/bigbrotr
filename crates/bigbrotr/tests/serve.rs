@@ -73,7 +73,7 @@ impl Drop for Folder {
 
 /// Property: `open` prints the login link of the token `ops`, or of the named one, and the command for another machine;
 /// with the profile `proxy` on, from `.env` of the install folder or from the environment, also the link on the public
-/// name. An unknown name exits 4 and prints no secret; a missing or empty file, one that others can read and one with a
+/// name; the port of 127.0.0.1 is that of `BIGBROTR_HTTP_PORT`. An unknown name exits 4 and prints no secret; a missing or empty file, one that others can read and one with a
 /// bad line exit 2 and print no secret either. No log line holds the secret, also with the most detail. Source of truth:
 /// the row of `open` in docs/spec/cli.md#short-commands, written out here, and the session of docs/spec/api.md#access.
 #[test]
@@ -122,6 +122,8 @@ fn open_prints_login() {
         "no name yet"
     );
     assert_eq!(folder.run(&["open"], &proxy[1..]).1, two(&ops), "no proxy");
+    let other = folder.run(&["open"], &[("BIGBROTR_HTTP_PORT", "7171")]).1;
+    assert_eq!(other, two(&ops).replace("7070", "7171"));
     folder.write(
         ".env",
         "BIGBROTR_DATA=./data\nCOMPOSE_PROFILES=observe,proxy\nBIGBROTR_DOMAIN=nostr.example.org\n",

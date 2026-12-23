@@ -40,13 +40,13 @@ impl Service {
 }
 
 impl Service {
-    /// The services of the release `compose.yaml` of this build, in the order in which they start: each has a file in
-    /// `deploy/roles/`. It has no `serve` yet.
-    pub(crate) const INSTALLED: [Service; 4] = [
+    /// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start.
+    pub(crate) const INSTALLED: [Service; 5] = [
         Service::Migrate,
         Service::Collect,
         Service::Census,
         Service::Maintain,
+        Service::Serve,
     ];
 }
 

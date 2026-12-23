@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use super::common::closed_port;
 use super::common::role::clickhouse_admin_url;
 use super::stack::release_compose;
-use super::{Removed, root, until};
+use super::{Removed, read, root, until};
 
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
 /// leave, each rounded down (docs/spec/config.md#shares).
@@ -35,11 +35,21 @@ BIGBROTR_MEM_SERVE=619676144
 type Tree = BTreeMap<PathBuf, (u32, Vec<u8>)>;
 
 /// An install folder with the files that `init` leaves: `bigbrotr.toml`, `.env` with the three facts of the machine, and
-/// `secrets/ch_admin`. It goes with the test.
+/// the secret files without a key. It goes with the test.
 pub(super) struct Install {
     pub(super) dir: PathBuf,
     _removed: Removed,
 }
+
+/// The secret files that Compose gives to a service and `config env` does not read.
+const OTHERS: [&str; 6] = [
+    "ch_collect",
+    "ch_census",
+    "ch_reader",
+    "pg_bigbrotr",
+    "ch_reader_public",
+    "serve_cookie_key",
+];
 
 impl Install {
     pub(super) fn new() -> Install {
@@ -53,6 +63,10 @@ impl Install {
         install.memory("11GB");
         install.set_env("");
         install.secret("ch_admin", "a password of the admin");
+        install.secret("serve_tokens", "ops bbt_0b5ec4e7 unlimited ops");
+        for (name, digit) in OTHERS.iter().zip(["1", "2", "3", "4", "5", "6"]) {
+            install.secret(name, &digit.repeat(64));
+        }
         install
     }
 
@@ -282,18 +296,19 @@ fn config_env_golden() {
         ("secret", "notify_url"),
         ("secret", "heartbeat_url"),
     ];
-    let [migrate, collect, census, maintain] = [
+    let [migrate, collect, census, maintain, serve] = [
         ("migrate", machine.clone(), &[target][..]),
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{memory}"), &of_maintain),
+        ("serve", format!("{relays}{machine}"), &[]),
     ]
     .map(|(service, text, given)| {
         let path = role_path(service, &text, given);
         assert_eq!(install.read(&path), text, "{service}");
         path
     });
-    let mut private: Vec<String> = [&migrate, &collect, &census, &maintain]
+    let mut private: Vec<String> = [&migrate, &collect, &census, &maintain, &serve]
         .map(|path| format!("600 {path}"))
         .to_vec();
     private.sort();
@@ -342,6 +357,9 @@ services:
       - {{<<: *file, source: ./{maintain}}}
       - {{<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}}
       - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+  serve:
+    volumes:
+      - {{<<: *file, source: ./{serve}}}
   cli:
     environment:
       BIGBROTR_BACKUP_URL: "file://{backups}"
@@ -397,7 +415,6 @@ secrets:
         .lines()
         .map(|line| line.split(' ').next().unwrap().split_once('=').unwrap())
         .map(|(key, bytes)| (key["BIGBROTR_MEM_".len()..].to_lowercase(), bytes.into()))
-        .filter(|(service, _)| service != "serve") // no service before v0.6
         .collect();
     for (service, bytes) in &limits {
         assert_eq!(
@@ -425,7 +442,11 @@ secrets:
     let real = fs::canonicalize(&install.dir).unwrap();
     let real = |path: &str| real.join(path).to_str().unwrap().to_owned();
     let of_service = |path: &str| (real(path), "/etc/bigbrotr/bigbrotr.toml".to_owned());
-    for (service, path) in [("collect", &collect), ("census", &census)] {
+    for (service, path) in [
+        ("collect", &collect),
+        ("census", &census),
+        ("serve", &serve),
+    ] {
         assert_eq!(mounts(service), [of_service(path)], "{service}");
     }
     let copies = (real("deploy/config"), "/etc/bigbrotr/install".to_owned());
@@ -835,6 +856,33 @@ fn config_env_refuses_before_it_writes() {
             "BIGBROTR_UID of .env is not a number",
         ),
         (
+            "a missing secret file",
+            |i| {
+                fs::remove_file(i.path("secrets/ch_census")).unwrap();
+                fs::remove_file(i.path("secrets/serve_tokens")).unwrap();
+            },
+            "missing: secrets/ch_census, secrets/serve_tokens",
+        ),
+        (
+            "no token",
+            |i| i.secret("serve_tokens", "# none"),
+            "secrets/serve_tokens is missing or empty",
+        ),
+        (
+            "a line that is no token",
+            |i| i.secret("serve_tokens", "ops hunter2 unlimited"),
+            "line 1",
+        ),
+        (
+            "a public name that is configuration of Caddy",
+            |i| {
+                i.set_env(
+                    "COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN='a.example { respond hunter2 }'\n",
+                )
+            },
+            "BIGBROTR_DOMAIN of .env is no host name",
+        ),
+        (
             "a refused target",
             |i| i.set_env("BIGBROTR_BACKUP_URL=s3://bucket/x?password=hunter2\n"),
             "BIGBROTR_BACKUP_URL",
@@ -1117,9 +1165,83 @@ fn proxy_needs_domain() {
     }
 }
 
+// Property: the site block of Caddy stands in `deploy/caddy/Caddyfile` with the public name while the profile `proxy` is on;
+// another name changes it, and with the profile off a run writes none. Your files of `local/caddy/` stay as they are.
+// Source of truth: the block of docs/spec/deploy.md#public, read from the spec text.
+#[test]
+fn proxy_files() {
+    let install = Install::new();
+    let spec = read("docs/spec/deploy.md");
+    let part = spec.split("one site block").nth(1).unwrap();
+    let block = part.split("```\n").nth(1).unwrap();
+    install.set_env("BIGBROTR_DOMAIN=nostr.example.org\n");
+    install.config_env();
+    assert!(!install.path("deploy/caddy").exists() && !install.path("local/caddy").exists());
+
+    fs::create_dir_all(install.path("local/caddy")).unwrap();
+    install.write("local/caddy/tls.caddy", "tls internal\n");
+    for name in ["bigbrotr.example.org", "nostr.example.org"] {
+        install.set_env(&format!("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN={name}\n"));
+        let wrote = names(&install.config_env(), "files");
+        assert!(
+            wrote.iter().any(|f| f == "deploy/caddy/Caddyfile"),
+            "{wrote:?}"
+        );
+        let file = install.read("deploy/caddy/Caddyfile");
+        let (comment, site) = file.split_once('\n').unwrap();
+        assert!(comment.starts_with("# generated by bigbrotr config env"));
+        assert_eq!(site, block.replace("bigbrotr.example.org", name));
+    }
+    assert_eq!(install.read("local/caddy/tls.caddy"), "tls internal\n");
+}
+
+// Property: in a folder that has neither `ch_reader_public` nor `serve_cookie_key`, as an upgrade can find it, config
+// check says that the generated files are stale and writes nothing; config env writes both, each 64 hex digits of its own
+// and mode 0600, makes the folder of Caddy for the operator, and leaves every other secret as it was; a second run
+// changes nothing. Source of truth: docs/spec/deploy.md#secrets; the owner and the mode as the kernel gives them.
+#[test]
+fn upgrade_writes_serve_secrets() {
+    let install = Install::new();
+    install.set_env("COMPOSE_PROFILES=proxy\nBIGBROTR_DOMAIN=nostr.example.org\n");
+    install.config_env();
+    fs::remove_dir(install.path("data/caddy")).unwrap();
+    let new = ["secrets/ch_reader_public", "secrets/serve_cookie_key"];
+    for name in new {
+        fs::remove_file(install.path(name)).unwrap();
+    }
+    let before = install.tree();
+    let (code, text) = install.run(&["config", "check"]);
+    assert_eq!(code, 0, "{text}");
+    for name in new {
+        assert!(text.contains(&format!("{name} is missing")), "{text}");
+    }
+    assert_eq!(install.tree(), before);
+
+    let doc = install.config_env();
+    assert_eq!(names(&doc, "files"), new);
+    assert_eq!(names(&doc, "folders"), ["./data/caddy"]);
+    let mut after = install.tree();
+    let lines = new.map(|name| {
+        let (mode, bytes) = after.remove(Path::new(name)).unwrap();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+        String::from_utf8(bytes).unwrap()
+    });
+    for line in &lines {
+        let hex = line.strip_suffix('\n').unwrap();
+        assert!(hex.len() == 64 && hex.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+        assert!(!doc.to_string().contains(hex));
+    }
+    assert_ne!(lines[0], lines[1]);
+    let caddy = fs::metadata(install.path("data/caddy")).unwrap();
+    assert_eq!((caddy.uid(), caddy.mode() & 0o777), (install.uid(), 0o700));
+    after.remove(Path::new("data/caddy"));
+    assert_eq!(after, before);
+    assert_eq!(names(&install.config_env(), "files"), [""; 0]);
+}
+
 // Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
-// Prometheus with its profile on, and the folder of a `file://` target; the folder of your own Prometheus rules too, so
-// that Docker does not make it as root. A bind folder of another uid ends config env, config check and a doctor whose
+// Prometheus and of Caddy with their profiles on, and the folder of a `file://` target; the folders of your own rules
+// and directives too, so that Docker does not make them as root. A bind folder of another uid ends config env, config check and a doctor whose
 // ClickHouse does not answer with exit 2; each asks first whether the disk of that folder of root is mounted, then gives
 // the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner and the mode
 // of each folder as the kernel gives them; /usr, a folder of root on every host; a port where nothing listens.
@@ -1140,7 +1262,9 @@ fn config_env_bind_folders() {
         (install.path("data/postgres"), 0o700),
         (install.path("data/prometheus"), 0o700),
         (backups, 0o700),
+        (install.path("data/caddy"), 0o700),
         (install.path("local/observe"), 0o755),
+        (install.path("local/caddy"), 0o755),
     ] {
         let meta = fs::metadata(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         assert!(meta.is_dir());

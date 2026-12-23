@@ -34,6 +34,7 @@ pub struct Installed {
     pub collect: String,
     pub census: String,
     pub maintain: String,
+    pub serve: String,
     /// No input of `config env` changed after its last run.
     pub current: bool,
 }
@@ -45,6 +46,7 @@ pub struct Applied {
     pub collect: Option<bool>,
     pub census: Option<bool>,
     pub maintain: Option<bool>,
+    pub serve: Option<bool>,
     /// The start of a collect that is compared.
     pub collect_since_ms: Option<i64>,
 }
@@ -71,12 +73,13 @@ impl Applied {
             collect: collect.map(|c| c[LOADED].as_str() == Some(&now.collect)),
             census: other(Role::Census, &now.census),
             maintain: other(Role::Maintain, &now.maintain),
+            serve: other(Role::Serve, &now.serve),
         }
     }
 
     /// Whether every role that is compared runs the files; `None` with none to compare.
     pub fn all(self) -> Option<bool> {
-        let compared = [self.collect, self.census, self.maintain];
+        let compared = [self.collect, self.census, self.serve, self.maintain];
         compared.into_iter().flatten().reduce(|a, b| a && b)
     }
 
@@ -85,6 +88,7 @@ impl Applied {
         [
             ("collect", self.collect),
             ("census", self.census),
+            ("serve", self.serve),
             ("maintain", self.maintain),
         ]
         .into_iter()

@@ -55,6 +55,7 @@ services:
   # join: deploy/collect.yaml
   # join: deploy/census.yaml
   # join: deploy/maintain.yaml
+  # join: deploy/serve.yaml
   tor:                              # v0.5
     image: dockurr/tor:0.4.9.18@sha256:71fee4a190be2506c81c43c756b1dadc4c8c33c02966685486532b37c6c23c16
     hostname: tor
@@ -92,10 +93,14 @@ services:
     restart: "no"
     depends_on: {}                  # works with the roles stopped, for restore
   # join: deploy/observe/compose.yaml
+  # join: deploy/proxy/compose.yaml
 networks:
-  default:                          # facts of the host from .env; a change makes the network again
+  default: &net                     # facts of the host from .env; a change makes the network again
     enable_ipv6: ${BIGBROTR_IPV6:-true}
     driver_opts: {com.docker.network.driver.mtu: "${BIGBROTR_MTU:-1280}"}
+  edge:                             # serve and proxy only; which of its addresses serve trusts: docs/spec/security.md#public-mode
+    <<: *net
+    ipam: {config: [{subnet: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}"}]}
 secrets:
   ch_admin: {file: ./secrets/ch_admin}
   ch_collect: {file: ./secrets/ch_collect}
@@ -103,3 +108,5 @@ secrets:
   ch_reader: {file: ./secrets/ch_reader}
   ch_reader_public: {file: ./secrets/ch_reader_public}
   pg_bigbrotr: {file: ./secrets/pg_bigbrotr}
+  serve_tokens: {file: ./secrets/serve_tokens}
+  serve_cookie_key: {file: ./secrets/serve_cookie_key}

@@ -1,0 +1,18 @@
+# The Compose piece of the profile `proxy` (docs/spec/deploy.md#compose-yaml, #public): Caddy, with HTTPS for
+# BIGBROTR_DOMAIN in front of serve, as the release compose.yaml holds it under `services:`. It runs as the operator, who
+# owns its folder of certificates; the one capability is that of the file of its binary, which does not start without it.
+proxy:                            # v0.6, optional
+  image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+  profiles: [proxy]
+  user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+  read_only: true
+  tmpfs: ["/config:size=1m,uid=${BIGBROTR_UID},gid=${BIGBROTR_GID},mode=0700"]
+  environment: {BIGBROTR_DOMAIN: "${BIGBROTR_DOMAIN:-}"}   # a new name makes the container again; never ":?": Compose reads every service, active or not
+  networks: [edge]
+  ports: ["80:80", "443:443"]
+  cap_drop: [ALL]
+  cap_add: [NET_BIND_SERVICE]
+  security_opt: ["no-new-privileges:true"]
+  volumes: ["./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "./local/caddy:/etc/caddy/local:ro",
+            "${BIGBROTR_DATA}/caddy:/data"]
+  restart: unless-stopped

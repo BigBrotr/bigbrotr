@@ -18,9 +18,6 @@ use crate::deploy::env;
 const VARIABLE: &str = "BIGBROTR_TOKENS_FILE";
 /// The name of the file in the folder of the secrets.
 pub(crate) const FILE: &str = "serve_tokens";
-/// Where the release `compose.yaml` publishes serve on the host.
-pub(crate) const PUBLISHED: &str = "127.0.0.1:7070";
-
 /// `bigbrotr.open/1`: the login link of one token. It holds the secret of the token.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct OpenDoc {
@@ -55,18 +52,18 @@ pub(crate) fn command(name: Option<&str>, out: &Out) -> Result<u8, Failure> {
             vec![format!("bigbrotr open --token {}", shell_word(first))],
         ));
     };
-    let doc = document(token, env::public_name());
+    let doc = document(token, &env::http_port(), env::public_name());
     Ok(out.document(&doc, |_| text(&doc)))
 }
 
-fn document(token: &Token, domain: Option<String>) -> OpenDoc {
+fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
     let login = |origin: String| format!("{origin}/login?token={}", token.secret());
     OpenDoc {
         format: OpenFormat::V1,
         ok: true,
         token: token.name.clone(),
-        link: login(format!("http://{PUBLISHED}")),
-        tunnel: format!("ssh -L 7070:{PUBLISHED} <this host>"),
+        link: login(format!("http://127.0.0.1:{port}")),
+        tunnel: format!("ssh -L {port}:127.0.0.1:{port} <this host>"),
         public_link: domain.map(|domain| login(format!("https://{domain}"))),
     }
 }

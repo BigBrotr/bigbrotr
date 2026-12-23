@@ -38,6 +38,8 @@ use crate::{open, read};
 
 const ROLE: &str = "serve";
 const LISTEN: &str = "BIGBROTR_LISTEN";
+/// The address without that variable: this computer alone.
+const LOOPBACK: &str = "127.0.0.1:7070";
 /// The variable of the release `compose.yaml` that names the network of its proxy service. There the listen address is
 /// the one of the container, and the host publishes it on its loopback address only (docs/spec/deploy.md#services).
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
@@ -311,10 +313,10 @@ async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
 /// The address of `BIGBROTR_LISTEN`, or the loopback address of this computer.
 fn listen_addr(text: Option<&str>) -> Result<SocketAddr, Failure> {
     let text = text.map(str::trim).filter(|t| !t.is_empty());
-    text.unwrap_or(open::PUBLISHED).parse().map_err(|_| {
+    text.unwrap_or(LOOPBACK).parse().map_err(|_| {
         Failure::usage(
             format!("{LISTEN} is not an address and port"),
-            format!("{LISTEN} takes the form {}", open::PUBLISHED),
+            format!("{LISTEN} takes the form {}", LOOPBACK),
             vec![format!("unset {LISTEN}")],
         )
     })
