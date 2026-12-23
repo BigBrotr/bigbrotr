@@ -1874,7 +1874,8 @@ async fn secrets_not_logged() {
             assert_eq!(e.pubkey, signer(PROBE).public_key());
         }
     }
-    assert_eq!(net.counters(3).events, []);
+    // The relay of the publication can have the own events of a first judged round, and never a probe event.
+    assert!(net.counters(3).events.iter().all(|e| e.kind.0 != 30_078));
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
     for byte in [IDENTITY, PROBE] {

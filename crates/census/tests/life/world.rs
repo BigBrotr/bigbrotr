@@ -16,10 +16,13 @@ use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
+use bigbrotr_census::nip66::Publish;
+use bigbrotr_census::own::Monitor;
 use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
@@ -111,6 +114,9 @@ pub(crate) struct World {
     pub(crate) canaries: Canaries,
     /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
     pub(crate) canary: Option<Canary<Hosts>>,
+    /// The key and the settings of the publication of the next census that starts, and the key of its write probe.
+    pub(crate) publish: Option<(u8, Publish)>,
+    pub(crate) probe: Option<u8>,
     /// The installation of the next census that starts.
     pub(crate) of: Installation,
     net: Virtual,
@@ -141,6 +147,8 @@ impl World {
             metrics: CensusMetrics::default(),
             canaries: Canaries::spawn().await,
             canary: None,
+            publish: None,
+            probe: None,
             of: STILL,
             net,
             census: None,
@@ -246,7 +254,11 @@ impl World {
         let store = self.db.store_as("census").await;
         let of = self.of;
         let held = cycle::start(&store, &self.clock, of).await.unwrap();
-        let net = self.dialer().await;
+        let signer = |key: u8| Signer::from_secret([key; 32]).unwrap();
+        let publish = self.publish.clone();
+        let monitor = publish.map(|(key, publish)| Monitor::new(signer(key), publish));
+        let net = self.dialer().await.with_publication(monitor);
+        let net = net.with_probe(self.probe.map(signer));
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
         let (acks, acked) = watch::channel(None);

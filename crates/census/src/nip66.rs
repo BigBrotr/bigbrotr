@@ -32,6 +32,9 @@ pub const FREQUENCY_S: i64 = 3_600;
 pub const LIFE_S: i64 = 3 * FREQUENCY_S;
 /// No event carries a value older than this many seconds (docs/spec/nip66.md#rules, G4).
 pub const AGE_MAX_S: i64 = 28_800;
+/// The checks that an event of now can tell are not older than this: the 24 h of the medians before its `created_at`,
+/// which is up to an hour before now.
+pub const WINDOW_MS: i64 = 90_000_000;
 /// A relay that is checked less often is announced only while collect holds a live socket to it
 /// (docs/spec/nip66.md#cadence).
 pub const SPARSE: Duration = Duration::from_secs(2 * 3_600);
@@ -99,6 +102,16 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Of `facts`, the JSON object of `docs.facts`.
+    pub fn of(facts: &str) -> Limits {
+        let facts: serde_json::Value = serde_json::from_str(facts).unwrap_or_default();
+        let stated = |name| facts["limitation"][name].as_u64();
+        Limits {
+            max_event_tags: stated("max_event_tags"),
+            max_message_length: stated("max_message_length"),
+        }
+    }
+
     fn strictest(self, other: Limits) -> Limits {
         let least = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
         Limits {
@@ -185,6 +198,11 @@ fn seconds(ms: i64) -> i64 {
     ms.div_euclid(1_000)
 }
 
+/// The address of the 30166 of the relay `url`: `kind:d`.
+pub fn report_address(url: &RelayUrl) -> String {
+    format!("{}:{}", REPORT.0, published(url))
+}
+
 /// The text of `url` in an event: its canonical form, the root with its `/`.
 fn published(url: &RelayUrl) -> String {
     match url.path() {
@@ -193,18 +211,20 @@ fn published(url: &RelayUrl) -> String {
     }
 }
 
-/// The 30166 of `r`, or `None` when its last round gives none (docs/spec/nip66.md#rules, G1; #cadence): the relay is
-/// not `up`, its last round is not `answered`, its URL is secret, it is not `announced`, or its hour has its event.
-/// `created_at` is the time of the evidence of that round.
-pub fn build<'a>(p: &'a Publish, of: Installation, r: &Observed<'_>) -> Option<Report<'a>> {
-    let last = r.last.filter(|l| l.outcome == Outcome::Answered)?;
-    let gives = (r.state, r.health) == (RelayState::Active, Health::Up)
+/// Whether the last round of `r` gives a 30166 (docs/spec/nip66.md#rules, G1; #cadence): the relay is `up`, the round is
+/// `answered`, its URL is not secret, it is `announced`, and its hour has no event yet. It reads no row of `r`.
+pub fn gives(of: Installation, r: &Observed<'_>) -> bool {
+    (r.state, r.health) == (RelayState::Active, Health::Up)
         && !r.url.secret_path()
         && announced(r.interval, r.socket, r.collect_runs)
-        && due(of, r.id, last.at_ms, r.published_at);
-    if !gives {
-        return None;
-    }
+        && r.last.is_some_and(|last| {
+            last.outcome == Outcome::Answered && due(of, r.id, last.at_ms, r.published_at)
+        })
+}
+
+/// The 30166 of `r`, or `None` when its last round `gives` none. `created_at` is the time of the evidence of that round.
+pub fn build<'a>(p: &'a Publish, of: Installation, r: &Observed<'_>) -> Option<Report<'a>> {
+    let last = r.last.filter(|_| gives(of, r))?;
     let results = Results {
         r,
         created_at: seconds(last.evidence_ms),

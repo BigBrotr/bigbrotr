@@ -55,8 +55,9 @@ use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
 use crate::judge::Judge;
 use crate::metrics::CensusMetrics;
+use crate::own::Judged;
 use crate::places::Places;
-use crate::{status, validate};
+use crate::{own, status, validate};
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
 pub const SLICE_MS: i64 = 300_000;
@@ -106,6 +107,9 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 /// lost family took back waits for its next check point, as no probe says that this fault is over; a new or a `dormant`
 /// relay is due in each round until one of its checks counts (`Seen::keep`).
 ///
+/// With a publication (`Net::with_publication`), the own events of a judged round are signed beside the checks of the
+/// next one, once the chain has the round; an `unknown` round and one that is not stored give none (`own::Monitor`).
+///
 /// The first round starts at the time of the call. The round open at the stop is not stored, nor any of its checks, and
 /// nothing is judged from it; a stop never cuts a judgement from its round. A round whose registry, evidence or copies
 /// cannot be read is not stored either: its time is a gap, as at a stop, the next round takes its number, and the
@@ -132,6 +136,8 @@ pub async fn rounds<R: Resolve + Sync>(
     let mut probed: Vec<CheckRow> = Vec::new();
     // Whether the last probe passed; a probe that could not be made did not.
     let mut sound = true;
+    // Whether the round before was judged and sent.
+    let mut judged = false;
     loop {
         let finished = slice_end(started);
         let number = epochs.next();
@@ -148,8 +154,23 @@ pub async fn rounds<R: Resolve + Sync>(
         if sound {
             checks.retry();
         }
+        let (stored, editions) = (epochs.stored(), checks.editions());
+        let of = checks.installation();
+        let told = std::mem::take(&mut judged);
         let closed = async {
-            let checked = checks.round(store, clock, started, finished).await;
+            let publish = async {
+                if let Some(monitor) = &net.monitor
+                    && stored.await
+                {
+                    let judged = told.then_some(Judged {
+                        judge: &judge,
+                        editions: &editions,
+                    });
+                    monitor.round(net, store, clock, of, judged).await;
+                }
+            };
+            let (checked, ()) =
+                tokio::join!(checks.round(store, clock, started, finished), publish);
             let delay = checks.installation().probe_delay_ms();
             clock.until(finished.saturating_add(delay)).await;
             let proved = std::mem::replace(&mut sound, false);
@@ -206,15 +227,15 @@ pub async fn rounds<R: Resolve + Sync>(
         };
         // From the write of the changes on, the round is stored: a stop does not cut the write, nor does a failed read
         // drop the round.
-        let judged = match closed {
+        let written = match closed {
             Ok((round, probe, unknown, decision, seen)) => judge
                 .write(&held.lock, decision)
                 .await
                 .map(|()| (round, probe, unknown, seen)),
             Err(e) => Err(e),
         };
-        let (mut round, probe, unknown, seen) = match judged {
-            Ok(judged) => judged,
+        let (mut round, probe, unknown, seen) = match written {
+            Ok(written) => written,
             Err(Error::ChainEnded) => return Err(Error::ChainEnded),
             Err(e) => {
                 tracing::warn!(round = number, error = %e, "a round that is not judged is not stored");
@@ -245,6 +266,7 @@ pub async fn rounds<R: Resolve + Sync>(
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
+        judged = !unknown;
         metrics.round_closed(finished, probe.passed());
         started = next_start(finished, clock.now_ms());
     }
@@ -537,6 +559,7 @@ async fn stretch<R: Resolve + Sync>(
     stop: Pin<&mut impl Future<Output = ()>>,
 ) -> Result<bool, Error> {
     let schema = &held.schema;
+    let net = checks.net();
     let writer = store.writer().await.map_err(Error::Store)?;
     let (acks, mut acked) = watch::channel(None);
     let (rows, rows_rx) = mpsc::channel(1);
@@ -567,6 +590,9 @@ async fn stretch<R: Resolve + Sync>(
         // It never ends, so its branch below only drives it.
         let (ticked, to_discovery) = watch::channel(());
         let mut discovering = Box::pin(discoverer.run(to_discovery));
+        let routes: Vec<own::Route> = net.monitor.iter().map(|m| m.route(net.probe_key())).collect();
+        // It never ends, as the one above, and with no publication it does nothing.
+        let mut delivering = Box::pin(own::deliver(net, store, clock, &routes));
         tokio::pin!(read, pass);
         let mut reading = true;
         let mut passing = validate;
@@ -577,6 +603,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
                 () = &mut discovering => {}
+                () = &mut delivering => {}
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, metrics, &held.fields));
                     reading = true;

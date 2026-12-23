@@ -29,7 +29,6 @@ pub struct OwnEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Send {
     pub id: [u8; 32],
-    pub relay_url: String,
     /// The exact bytes of the event: every try sends the same ones.
     pub event: Vec<u8>,
     /// The tries before this one.
@@ -126,24 +125,58 @@ pub async fn of_key(c: &impl GenericClient, pubkey: &[u8; 32]) -> Result<Vec<Own
     .collect()
 }
 
-/// The sends that are due at `now`, at most `per_relay` of each relay, the longest due first: not done, their next
-/// try not after `now`, and their event not past its `send_until`. So a relay that is down holds back no other.
+/// The addresses of the events of `kind` of `pubkey`, each with the `created_at` of its event.
+pub async fn times(
+    c: &impl GenericClient,
+    pubkey: &[u8; 32],
+    kind: i32,
+) -> Result<Vec<(String, i64)>, Error> {
+    let at = "read the times of the own events";
+    c.query(
+        "SELECT addr, created_at FROM own_events WHERE pubkey = $1 AND kind = $2",
+        &[&&pubkey[..], &kind],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
+/// Gives the event `id` a send that is due now to each of `relays` that it has none to: a relay that the user listed
+/// after the event was signed. Returns their number.
+pub async fn send_to(
+    c: &impl GenericClient,
+    id: &[u8; 32],
+    relays: &[String],
+) -> Result<u64, Error> {
+    c.execute(
+        "INSERT INTO own_event_send (event, relay_url) \
+           SELECT DISTINCT e.id, u.relay FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
+         ON CONFLICT DO NOTHING",
+        &[&&id[..], &relays],
+    )
+    .await
+    .map_err(pg_error("add the sends of an own event"))
+}
+
+/// The sends of the events of `pubkeys` to `relay_url` that are due at `now`, at most `limit`, the longest due first:
+/// not done, their next try not after `now`, and their event not past its `send_until`.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
-    per_relay: i64,
+    relay_url: &str,
+    pubkeys: &[[u8; 32]],
+    limit: i64,
 ) -> Result<Vec<Send>, Error> {
     let at = "read the due sends";
+    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
     c.query(
-        "SELECT id, relay_url, event, attempts FROM \
-           (SELECT e.id, s.relay_url, e.event, s.attempts, \
-                   row_number() OVER (PARTITION BY s.relay_url \
-                     ORDER BY s.next_try_at NULLS FIRST, e.created_at, e.id) AS n \
-            FROM own_event_send s JOIN own_events e ON e.id = s.event \
-            WHERE s.sent_at IS NULL AND (s.next_try_at IS NULL OR s.next_try_at <= $1) \
-              AND (e.send_until IS NULL OR e.send_until > $1)) AS d \
-         WHERE n <= $2 ORDER BY relay_url, n",
-        &[&now, &per_relay],
+        "SELECT e.id, e.event, s.attempts FROM own_event_send s JOIN own_events e ON e.id = s.event \
+         WHERE s.relay_url = $2 AND e.pubkey = ANY($3::bytea[]) AND s.sent_at IS NULL \
+           AND (s.next_try_at IS NULL OR s.next_try_at <= $1) AND (e.send_until IS NULL OR e.send_until > $1) \
+         ORDER BY s.next_try_at NULLS FIRST, e.created_at, e.id LIMIT $4",
+        &[&now, &relay_url, &pubkeys, &limit],
     )
     .await
     .map_err(pg_error(at))?
@@ -151,9 +184,8 @@ pub async fn due(
     .map(|r| {
         Ok(Send {
             id: get::<Id>(r, 0, at)?.0,
-            relay_url: get(r, 1, at)?,
-            event: get(r, 2, at)?,
-            attempts: get(r, 3, at)?,
+            event: get(r, 1, at)?,
+            attempts: get(r, 2, at)?,
         })
     })
     .collect()

@@ -9,7 +9,7 @@ Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026
 
 - **Storage first.** Every check result is stored in `checks` and its documents tables, whether or not publication is on: `open` and `read` from v0.3, every check from v0.5 ([census.md#check-result](census.md#check-result)). Any later publication form is built from storage.
 - **Publication is opt-in** and needs an explicit setting ([enable](#enable)).
-- **Publication never probes.** The builder reads `relay_latest`, `rounds`, the outcome of the round that the census has just judged with the time of its evidence (G1, [rules](#rules)), the socket state of the relay in `relay_status`, and the census `open` and `read` rows of the last 24 h for `c open`, `c read` and the medians of `rtt-open` and `rtt-read`. It never opens a connection to a measured relay.
+- **Publication never probes.** The builder reads the census rows of `checks` of the last 24 h with the documents and the addresses that they name, `rounds`, the outcome of the round that the census has just judged with the time of its evidence (G1, [rules](#rules)), and the socket state of the relay in `relay_status`. It never opens a connection to a measured relay.
 
 Release: v0.5.
 
@@ -338,21 +338,21 @@ Every event that the installation signs for the network is an *own event*: NIP-6
 
 ```mermaid
 flowchart LR
-  R[round results in relay_latest] --> B[nip66 builder]
+  R[stored checks of a judged round] --> B[nip66 builder]
   B -->|every hour per relay| S[sign with identity_key]
   K[rank run] -->|changed assertions| S2[sign with the service key]
   S --> O[(own_events, PostgreSQL: exact bytes)]
   S2 --> O
-  O -->|LISTEN/NOTIFY| D[deliverer]
+  O -->|due sends, every 10 s| D[deliverer]
   D -->|EVENT| P[listed relays]
   P -->|OK true| D
-  D -->|timeout or OK false: retry 1, 5, 30 min| O
+  D -->|timeout or OK false: again at 1, 5, 30 min| O
   O -->|REQ by a signing key| A[relay interface, v0.9]
 ```
 
 - The census holds the identity key (or the file of `[census.publish] key_file`) and signs NIP-66; maintain derives the service key and signs NIP-85.
 - **One event per address.** The table keeps the newest event per signing key and address: `kind:d` of a replaceable or addressable event (`d` = `''` for 10166, 10002 and kind 0). A kind 5 of NIP-85 takes the address that it deletes. A newer event of an address replaces the older one and drops its undelivered sends, because a relay keeps only the newest version. An event leaves the table only when a newer event or a deletion replaces it, or when it expires: only a 30166 does, and at each round the census removes each one whose `created_at` is more than 3 × `frequency` ago ([expiration](#expiration); the table has no column for it); never because it was delivered or because a delivery gave up. One exception: the last kind 0 and the kind 62 of a NIP-85 view that ended ([nip85.md#signing](nip85.md#signing)). The key of a kind 62 is `62:<relay URL>`.
-- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). Retries at 1, 5 and 30 minutes, then every 30 minutes. A send of a NIP-66 event gives up after 28,800 s (its values are then too old); a send of a NIP-85 event does not give up while the event is in the table. At most 10 events per second go to one relay (start value). A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. A relay can also refuse an event for its age: `relaypag.es` answered `invalid: created_at too early` to three kind 5 events signed about 2 h before their send (measured 2026-12-14); such a send goes on by the retry steps: a NIP-66 send up to its limit, a NIP-85 send with no end. The due NIP-85 sends to one relay go newest first (by `created_at`), and a relay that refuses them all has a bound: after 10 answers in a row of `OK false` with a prefix other than `rate-limited:` and `auth-required:` (start value), it gets one NIP-85 send in 30 minutes, the newest due one, until an `OK true`; then the retry steps and the cap of 10 a second hold again (`DECISIONS.md`, "A relay that refuses every NIP-85 own event"). Through the dial guard, never over a connection with an unverified certificate.
+- **Delivery** to each listed relay has its own row in `own_event_send`: `sent_at`, the last answer, the attempts. Exact bytes, so a retry delivers the same event (same id), never a re-dated one. A send is done at `OK true`; the deliverer reads no event back (`DECISIONS.md`, NIP-66 feed relays). After the first try it is tried again at 1, 5 and 30 minutes, then every 30 minutes. A send of a 30166 gives up after 28,800 s (its values are then too old); a send of any other event does not give up while the event is in the table. At most 10 events per second go to one relay (start value), all on one connection, which stays open between the rounds: a new connection for each round would take the 12 of the hour that the checks and collect share ([collect.md#limits](collect.md#limits)). The deliverer sends no AUTH. A relay that takes no event of a batch, or that asks to slow down, gets the next batch by the same steps, its new events with it. A relay that the user lists later gets the stored 10166, kind 10002 and kind 0 with their bytes. Only the events of a publication that is on go out. A relay that answers `rate-limited:` or `auth-required:` gets the next try by the retry steps. A relay can also refuse an event for its age: `relaypag.es` answered `invalid: created_at too early` to three kind 5 events signed about 2 h before their send (measured 2026-12-14); such a send goes on by the retry steps: the send of a 30166 up to its limit, another one with no end. The due NIP-85 sends to one relay go newest first (by `created_at`), and a relay that refuses them all has a bound: after 10 answers in a row of `OK false` with a prefix other than `rate-limited:` and `auth-required:` (start value), it gets one NIP-85 send in 30 minutes, the newest due one, until an `OK true`; then the retry steps and the cap of 10 a second hold again (`DECISIONS.md`, "A relay that refuses every NIP-85 own event"). Through the dial guard, never over a connection with an unverified certificate.
 - **Served** events are read from `own_events`, never from `events`: own events are not rows of `events` or `sightings`. A copy that the collector later fetches from a relay is stored as any event of the network.
 - The write probe's test events are not own events: they are probes, signed by the probe key, sent to the probed relay only and never served, under the rules of [census.md#write-probe](census.md#write-probe). The probe key's kind 0 belongs to the write probe too.
 

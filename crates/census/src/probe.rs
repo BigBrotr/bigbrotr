@@ -22,6 +22,7 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::url::Network;
 use bigbrotr_core::{Event, EventId, Kind, RelayId};
+use bigbrotr_net::addr;
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_net::publish::{self, Ack, Answer, Opened, Outgoing};
 use bigbrotr_net::read_back::{Again, Ask, Found, ReadBack};
@@ -544,6 +545,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
         let opened = turn
             .open(publish::open(
                 &self.relay.url,
+                addr::Kind::Other,
                 &net.guard,
                 &net.resolver,
                 &net.table,

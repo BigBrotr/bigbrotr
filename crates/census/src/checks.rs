@@ -74,7 +74,8 @@ use crate::epochs::Contents;
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
-use crate::places::Places;
+use crate::own::Monitor;
+use crate::places::{Editions, Places};
 use crate::probe::Probes;
 
 mod periodic;
@@ -118,6 +119,7 @@ pub struct Net<R> {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) coordination: Coordination,
     probe: Option<Signer>,
+    pub(crate) monitor: Option<Monitor>,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
     /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
     /// tests move forward (docs/spec/census.md#alias-retest).
@@ -196,6 +198,7 @@ impl<R> Net<R> {
             clock,
             coordination,
             probe: None,
+            monitor: None,
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             pairs: Semaphore::new(Part::CENSUS.other_sockets - 1),
@@ -206,6 +209,12 @@ impl<R> Net<R> {
     /// make none.
     pub fn with_probe(mut self, signer: Option<Signer>) -> Net<R> {
         self.probe = signer;
+        self
+    }
+
+    /// The dialer of a run that publishes with `monitor`; `None`: it signs nothing and sends no own event.
+    pub fn with_publication(mut self, monitor: Option<Monitor>) -> Net<R> {
+        self.monitor = monitor;
         self
     }
 
@@ -524,14 +533,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 .filter_map(|h| Some((h.relay, unix_ms(h.newest?.at))))
                 .collect(),
         };
-        // Every `active` relay of the host, listed or not, as `relay show` counts them (docs/spec/api.md#res-relay,
-        // `host_active_relays`).
-        let mut active_on: HashMap<u32, u64> = HashMap::new();
-        for r in &registry.relays {
-            if r.state == RelayState::Active {
-                *active_on.entry(r.host).or_default() += 1;
-            }
-        }
+        let active_on = active_on(&registry.relays);
         let measured = |r: &CensusRelay| self.listed.as_ref().is_none_or(|l| l.contains(&r.url));
         let to_probe: Vec<CensusRelay> = match self.net.probe_key() {
             Some(_) => registry
@@ -698,6 +700,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     pub(crate) fn vantage(&self, probe: &canary::Probe) -> (String, Option<u32>) {
         let public = probe.egress().filter(|ip| self.net.guard.public(*ip));
         self.places.vantage(public)
+    }
+
+    /// The editions of the address databases, as the last round read them.
+    pub(crate) fn editions(&self) -> Editions {
+        self.places.editions()
     }
 
     /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
@@ -1339,6 +1346,16 @@ impl<R: Resolve + Sync> Net<R> {
             }
         })
     }
+}
+
+/// The `active` relays of each host, listed or not, as `relay show` counts them (docs/spec/api.md#res-relay,
+/// `host_active_relays`).
+pub(crate) fn active_on(relays: &[CensusRelay]) -> HashMap<u32, u64> {
+    let mut on = HashMap::new();
+    for r in relays.iter().filter(|r| r.state == RelayState::Active) {
+        *on.entry(r.host).or_default() += 1;
+    }
+    on
 }
 
 /// The NIP-11 document of an answer, with its body (docs/spec/census.md#checks, row `nip11`).

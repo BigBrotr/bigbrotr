@@ -1,6 +1,7 @@
-//! One signed event to one relay (docs/spec/code.md#workspace, `publish`), for the write probe of the census and the
-//! own events (docs/spec/census.md#write-probe, docs/spec/nip66.md#own-events): a fresh connection through
-//! `dial::dial`, `["EVENT", <event>]`, the relay's `OK`, then the socket closes. With a key, an `OK false` with
+//! Signed events to one relay (docs/spec/code.md#workspace, `publish`). The write probe of the census sends one
+//! (docs/spec/census.md#write-probe): a fresh connection through `dial::dial`, `["EVENT", <event>]`, the relay's `OK`,
+//! then the socket closes. The own events (docs/spec/nip66.md#own-events) share one connection (`Opened::send_all`),
+//! which stays open between two batches (`Opened::ended`), with no `AUTH`. With a key, an `OK false` with
 //! `auth-required:` gets one NIP-42 `AUTH` on the same socket, when the relay sent a challenge on it by then, and
 //! after its `OK true` one retry of the event; both answers are kept (docs/spec/census.md#write-probe, "AUTH, payment,
 //! PoW"). No other `AUTH`, no other retry.
@@ -8,6 +9,7 @@
 //! Every text of the relay is read for its type, its id and its prefix; the message of an `OK` is kept for the caller
 //! and never logged.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
@@ -85,7 +87,7 @@ pub async fn publish(
     table: &Table,
 ) -> Ack {
     let opened = match Outgoing::of(bytes) {
-        Ok(event) => open(url, guard, resolver, table)
+        Ok(event) => open(url, Kind::Other, guard, resolver, table)
             .await
             .map(|opened| (event, opened)),
         Err(invalid) => Err(invalid),
@@ -119,16 +121,18 @@ impl Outgoing {
     }
 }
 
-/// A connection of its own to one relay, for one event (`Opened::send`) or one read of it (`crate::read_back`), with
-/// the NIP-42 state of its socket.
+/// A connection of its own to one relay, for one event (`Opened::send`), one read of it (`crate::read_back`) or the own
+/// events (`Opened::send_all`), with the NIP-42 state of its socket.
 pub struct Opened {
     pub(crate) socket: Socket,
     pub(crate) nip42: Nip42,
 }
 
-/// Opens the connection through `guard` and the per-address `table`; `Err` with why there is none.
+/// Opens the connection through `guard` and the per-address `table`, on a place of `kind`: `Kind::Live` for one that
+/// stays open. `Err` with why there is none.
 pub async fn open(
     url: &RelayUrl,
+    kind: Kind,
     guard: &Guard,
     resolver: &impl Resolve,
     table: &Table,
@@ -138,7 +142,7 @@ pub async fn open(
     }
     let paused = || table.paused(url).map_or(Ok(()), |p| Err(Answer::Paused(p)));
     paused()?;
-    let dialled = dial::dial(url, guard, resolver, table, Kind::Other, MESSAGE_MAX).await;
+    let dialled = dial::dial(url, guard, resolver, table, kind, MESSAGE_MAX).await;
     let socket = dialled
         .map_err(|failed| match validate::dial_failed(url, table, &failed) {
             Validation::Fail(failure) => Answer::Failed(failure),
@@ -180,6 +184,81 @@ impl Opened {
         }
         self.close().await;
         (Ack { first, after_auth }, ms)
+    }
+
+    /// Sends `events` in their order, the first one `gap` from now and each other one `gap` after the one before, and
+    /// tells `answered` the answer to each with its place in `events`: its `OK`, a `timeout` when none came within
+    /// `ACK_WAIT`, or the end of the connection. An `OK` can come after the next event went out. No `AUTH`, no retry.
+    ///
+    /// An `OK false` with `rate-limited:` and a `NOTICE` of the refused class, which also pauses the host, end the
+    /// sending: the events after it did not go out and have no answer. False: the connection takes nothing more.
+    pub async fn send_all(
+        &mut self,
+        events: &[Outgoing],
+        gap: Duration,
+        url: &RelayUrl,
+        table: &Table,
+        mut answered: impl AsyncFnMut(usize, Answer),
+    ) -> bool {
+        let mut left = events.iter().enumerate();
+        let mut next = left.next();
+        // The events with no answer yet and the time of each, the oldest first.
+        let mut sent: VecDeque<(usize, Instant)> = VecDeque::new();
+        let mut at = Instant::now() + gap;
+        loop {
+            let until = match (next, sent.front()) {
+                (None, None) => return true,
+                (_, Some((_, first))) => *first + ACK_WAIT,
+                (Some(_), None) => at,
+            };
+            let end = tokio::select! {
+                () = tokio::time::sleep_until(at), if next.is_some() => {
+                    let Some((i, event)) = next else { continue };
+                    sent.push_back((i, Instant::now()));
+                    next = left.next();
+                    at = Instant::now() + gap;
+                    match write(&mut self.socket, Message::text(event.frame.clone())).await {
+                        Ok(()) => continue,
+                        Err(_) => Answer::failed(CheckReason::Protocol),
+                    }
+                }
+                text = next_text(&mut self.socket, until), if !sent.is_empty() => match text {
+                    Err(CheckReason::Timeout) => {
+                        if let Some((i, _)) = sent.pop_front() {
+                            answered(i, Answer::failed(CheckReason::Timeout)).await;
+                        }
+                        continue;
+                    }
+                    Err(reason) => Answer::failed(reason),
+                    Ok(text) => {
+                        if let Some(Reply::Ok { id, accepted, message }) =
+                            RelayMsg::reply(text.as_bytes())
+                            && let Some(k) = sent.iter().position(|(i, _)| events[*i].id == id)
+                            && let Some((i, _)) = sent.remove(k)
+                        {
+                            if !accepted && Closed::parse(&message) == Closed::RateLimited {
+                                next = None;
+                            }
+                            answered(i, Answer::Ok { accepted, message }).await;
+                            continue;
+                        }
+                        match refused_notice(&text, url, table) {
+                            Some(refused) => refused,
+                            None => continue,
+                        }
+                    }
+                },
+            };
+            for (i, _) in sent.drain(..) {
+                answered(i, end.clone()).await;
+            }
+            return false;
+        }
+    }
+
+    /// Reads past what the relay sends, so its pings get their answer, and ends when the connection has.
+    pub async fn ended(&mut self) {
+        while let Some(Ok(_)) = self.socket.ws.next().await {}
     }
 
     pub(crate) async fn close(mut self) {
@@ -224,17 +303,23 @@ async fn send(
             return Answer::Ok { accepted, message };
         }
         nip42.read(text.as_bytes());
-        if let Ok(RelayMsg::Notice { message }) = RelayMsg::parse(text.as_bytes()) {
-            let answer = refused::Answer::Notice {
-                text: &message,
-                answered: false,
-            };
-            if let Some(refusal) = refused::classify(&answer) {
-                table.refused(url, refusal, None, spread());
-                return Answer::Refused(refusal, None);
-            }
+        if let Some(refused) = refused_notice(&text, url, table) {
+            return refused;
         }
     }
+}
+
+/// The answer that `text` is when it is a `NOTICE` of the refused class; the pause of the host is set in the table.
+fn refused_notice(text: &str, url: &RelayUrl, table: &Table) -> Option<Answer> {
+    let Ok(RelayMsg::Notice { message }) = RelayMsg::parse(text.as_bytes()) else {
+        return None;
+    };
+    let refusal = refused::classify(&refused::Answer::Notice {
+        text: &message,
+        answered: false,
+    })?;
+    table.refused(url, refusal, None, spread());
+    Some(Answer::Refused(refusal, None))
 }
 
 /// The one `AUTH` of the socket, when the relay sent a challenge on it. Whether the relay accepted it within

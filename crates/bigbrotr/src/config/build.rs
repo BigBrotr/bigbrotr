@@ -8,14 +8,8 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
         "collect.networks" => Some("collect and census open clearnet relays only (#756, #753)"),
         "collect.auth" => Some("collect answers no AUTH challenge (#756)"),
-        "identity.nip05" => Some("the census of this build publishes nothing (#751)"),
-        "census.geohash_precision"
-        | "census.publish.enabled"
-        | "census.publish.relays"
-        | "census.publish.key_file"
-        | "census.publish.extended" => Some("the census of this build publishes nothing (#751)"),
         "census.publish.vantage" => {
-            Some("each round stores it, but the census of this build publishes nothing (#751)")
+            Some("each round stores it, but the 10166 of this build does not say it (#739)")
         }
         "collect.keep" => {
             Some("history of this build still fetches the months that keep removes (#2140)")

@@ -18,7 +18,7 @@ mod read_back {
     use bigbrotr_core::sign::{Signer, Template};
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::{Event, EventId, Kind};
-    use bigbrotr_net::addr::{Table, TokioClock};
+    use bigbrotr_net::addr::{self, Table, TokioClock};
     use bigbrotr_net::dial::Guard;
     use bigbrotr_net::metrics::NetMetrics;
     use bigbrotr_net::publish;
@@ -70,7 +70,7 @@ mod read_back {
     ) -> (ReadBack, Duration) {
         let url = canonical(&format!("ws://relay.test:{}", at.port())).unwrap();
         let table = Table::new(Arc::new(TokioClock::default()), &NetMetrics::default());
-        let opened = publish::open(&url, &Guard::default(), &At(LOOPBACK), &table).await;
+        let opened = publish::open(&url, addr::Kind::Other, &Guard::default(), &At(LOOPBACK), &table).await;
         let ask = Ask {
             id,
             kind: Kind(30078),

@@ -1264,7 +1264,7 @@ CREATE TABLE own_events (                -- events this installation signs for t
   kind       integer NOT NULL,
   created_at bigint NOT NULL,            -- a 30166 is removed 3 × frequency after it (nip66.md#expiration); no other row expires but those of an ended NIP-85 view (nip85.md#signing)
   event      bytea NOT NULL,             -- the exact signed JSON; a retry and a REQ send the same bytes
-  send_until timestamptz,                -- NIP-66: created + 28,800 s, then undelivered sends give up; NULL: no limit
+  send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
@@ -1274,7 +1274,7 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   sent_at     timestamptz,
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
-  next_try_at timestamptz,               -- retries at 1, 5 and 30 min
+  next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
   PRIMARY KEY (event, relay_url)
 );
 

@@ -1,5 +1,5 @@
 //! The publications of a restored `bigbrotr.toml` (docs/spec/deploy.md#restore): off until the operator turns them on
-//! again, so that no event is signed with a `created_at` older than one already published.
+//! again: the host that made the backup can still publish with the same key.
 
 use toml::de::{DeTable, DeValue};
 
