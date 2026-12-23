@@ -382,10 +382,12 @@ mod lookup {
             .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
             .replace("FROM day_new", "FROM (SELECT *, 0 AS readded FROM events)");
         run(db, &sql).await;
-        let vanish = "INSERT INTO deletion SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events \
+        let vanish = "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+                      SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events \
                       WHERE kind = 62 AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey";
         run(db, vanish).await;
-        let scoped = "INSERT INTO deletion SELECT 'v', toString(pubkey), pubkey, 'wss://r1.example', max(created_at) \
+        let scoped = "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+                      SELECT 'v', toString(pubkey), pubkey, 'wss://r1.example', max(created_at) \
                       FROM events WHERE kind = 62 AND NOT has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey";
         run(db, scoped).await;
         done(db, "deletion", INS, "ok").await;
