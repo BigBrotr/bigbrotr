@@ -1,4 +1,4 @@
-//! A JSON Schema check, independent of schemars, for the document tests of `core` and the process tests of `bigbrotr`.
+//! A JSON Schema check, independent of schemars, for the tests of the documents of `core`, `query` and `bigbrotr`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use serde_json::Value;
