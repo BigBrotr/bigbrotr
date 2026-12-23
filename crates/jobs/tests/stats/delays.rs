@@ -736,6 +736,39 @@ async fn a_rebuild_reads_no_list_of_a_removed_month() {
     assert_eq!(rig.read(LAGS).await, all(1, &new));
 }
 
+// Property (a stated limit): an author has a list of June that names A and one of July that names C. After a round of `keep`
+// that removes July alone, the list of June holds again: a new pair counts on A and not on C, and a rebuild counts the
+// older pairs of December in the same way. Source of truth: the rows by hand, and docs/spec/statistics.md#relay-lag.
+#[tokio::test]
+async fn the_list_before_a_removed_one_holds_again() {
+    let rig = rig().await;
+    let x = NOON * 1_000;
+    let mut rows = Rows::default();
+    list(&mut rows, 1, T - 177 * DAY, D, &[(A, "")]);
+    list(&mut rows, 1, T - 147 * DAY, D, &[(C, "")]);
+    rows.event(1, 1, T, D, &[(1, "live", x), (5, "live", x + 64)]);
+    rows.write(&rig).await;
+    rig.run(D).await;
+    let on_c = format!("5 202612 7 {D} 1");
+    assert_eq!(rig.read(LAGS).await, [on_c.as_str()]);
+
+    prune::keep(rig.db.store(), Month::parse("2026-07").unwrap())
+        .await
+        .unwrap();
+    let months = "SELECT toYYYYMM(toDateTime(created_at)) FROM events WHERE kind = 10002";
+    assert_eq!(rig.read(months).await, ["202606"]);
+    let mut next = Rows::default();
+    let y = x + DAY * 1_000;
+    next.event(1, 1, T + 1, D + 1, &[(1, "live", y), (5, "live", y + 64)]);
+    next.write(&rig).await;
+    rig.run(D + 1).await;
+    let new_on_a = format!("1 202612 0 {} 1", D + 1);
+    assert_eq!(rig.read(LAGS).await, [new_on_a.as_str(), &on_c]);
+    rebuilt(&rig, "relay_lag", D + 1).await;
+    let on_a = format!("1 202612 0 {D} 1");
+    assert_eq!(rig.read(LAGS).await, [on_a.as_str(), &new_on_a]);
+}
+
 // Property: a day of 100,000 events, whose join of the working tables does not fit one statement, gives both tables the
 // rows of a run with no limit: the whole slice fails with code 241, and the statements that end well name parts that do
 // not overlap. Source of truth: the run with no limit, the two direct queries, and `system.query_log`.
@@ -771,7 +804,9 @@ async fn a_join_over_the_limit_is_cut() {
         whole.push(rows);
     }
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    // Measured with no limit: the whole slice takes 31 MB for `delay_first` and 46 MB for `relay_lag`, a slice of one
+    // second 9 MB. This limit is far from both. Near 40 MB the statement of `delay_first` ends well in some runs.
+    let store = limited(&rig, &memory(20_000_000)).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     let failed = report.unwrap().unwrap().failed;
     assert!(failed.is_empty(), "{failed:?}");

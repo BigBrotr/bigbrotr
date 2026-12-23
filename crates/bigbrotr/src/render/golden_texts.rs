@@ -510,8 +510,8 @@ fn rebuild_of_cli_md() {
 /// Property: the plan of `rebuild --drop-removed` prints each of its examples of docs/spec/cli.md#rebuild on a terminal,
 /// each line in at most 80 columns, and one row with every month in a pipe; months in a row are one run, over the end of a
 /// year and at both overflow partitions, and a gap is shown. A table that loses its months with another one, or that
-/// counts them again, says so. Only a table with months and none removed says that every row stays. Source of truth: the
-/// examples, and the calendar by hand.
+/// counts them again, says so. Only a table with months and none removed says that nothing is to drop. Source of truth:
+/// the examples, and the calendar by hand.
 #[test]
 fn drop_plan_of_cli_md() {
     let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
@@ -589,7 +589,7 @@ fn drop_plan_of_cli_md() {
     );
     assert_eq!(
         last(&drop(&[], 0)),
-        "no removed month in t: every row of it stays"
+        "no removed month in t: nothing to drop"
     );
 }
 
