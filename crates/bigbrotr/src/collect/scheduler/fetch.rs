@@ -14,10 +14,11 @@
 //! takes its relay when it is free (new, back from a request, or left by a session), so a step costs the freed ids
 //! and the relays with a queue, not every open id.
 //!
-//! A relay is away while a session or a probe runs in its actor (`Ways::runs`) or a request to it is `late`: a request
-//! would wait behind that. It gets none, and an id goes to another relay that has it. When the relay is back, the ids of
-//! its own sessions come back to it. A session whose own relay is late waits for that request, as only its end says
-//! which of the ids the relay does not serve.
+//! A relay is away while a session or a probe runs in its actor (`Ways::run`) or a request to it is `late`: a request
+//! would wait behind that. It gets none, and an id goes to another relay that has it. An id that no other relay is left
+//! for waits for its return, but not for one that is away for long. When the relay is back, the ids of its own sessions
+//! come back to it. A session whose own relay is late waits for that request, as only its end says which of the ids the
+//! relay does not serve.
 //!
 //! Only a relay that can be asked in a step is asked at that step (`Ways::can`: it has an actor, docs/spec/collect.md#relays,
 //! and its request waits for no new connection, docs/spec/collect.md#limits): the ids queued at any other relay take a
@@ -97,8 +98,8 @@ pub(crate) struct Fetch {
     pending: Vec<EventId>,
     /// The ids that wait for a free request of their relay.
     queues: BTreeMap<RelayId, Queue>,
-    /// The relays that were away at the last step.
-    away: BTreeSet<RelayId>,
+    /// The relays that were away at the last step; `true`: for long, with a session of 60 s or a late request.
+    away: BTreeMap<RelayId, bool>,
     /// The relay of the last request: the next step starts after it.
     last_relay: Option<RelayId>,
     next_no: u64,
@@ -285,7 +286,7 @@ impl Fetch {
             .queues
             .keys()
             .copied()
-            .filter(|r| !busy.contains(r) && !self.away.contains(r))
+            .filter(|r| !busy.contains(r) && !self.away.contains_key(r))
             .collect();
         if let Some(last) = self.last_relay {
             let after = relays.partition_point(|r| *r <= last);
@@ -483,18 +484,20 @@ impl Fetch {
         }
     }
 
-    /// The relays that are away now. The ids that wait for one that went away take a relay again; and so do those of a
-    /// session of a relay that is back, which other relays got meanwhile: a session asks its own relay first.
+    /// The relays that are away now. The ids that wait for one that went away, or is away for long now, take a relay
+    /// again; and so do those of a session of a relay that is back, which other relays got meanwhile: a session asks
+    /// its own relay first.
     fn go_and_come(&mut self, ways: &Ways) {
-        let late = self.late.values().map(|r| r.relay);
-        let away: BTreeSet<RelayId> = late.chain(ways.running()).collect();
+        let mut away = ways.running().clone();
+        away.extend(self.late.values().map(|r| (r.relay, true)));
         let was = std::mem::replace(&mut self.away, away);
-        let gone: Vec<RelayId> = self.away.difference(&was).copied().collect();
+        let gone = self.away.iter().filter(|(r, long)| was.get(r) != Some(long));
+        let gone: Vec<RelayId> = gone.map(|(r, _)| *r).collect();
         for relay in gone {
             self.drop_queue(relay);
         }
         let back = |s: &&Session| {
-            s.stop.is_none() && was.contains(&s.relay) && !self.away.contains(&s.relay)
+            s.stop.is_none() && was.contains_key(&s.relay) && !self.away.contains_key(&s.relay)
         };
         let ids: Vec<EventId> = self
             .sessions
@@ -526,13 +529,12 @@ impl Fetch {
     /// Each pending id takes its relay and the session that asks: a session asks its own relay first, of several
     /// sessions the one whose relay has the fewest ids in its queue; then each holder that can be asked and was not
     /// yet, fewest bytes first, ties by relay id; then the one asked fewest times. So a sole holder is asked `ATTEMPTS`
-    /// times. Of two holders asked as often, one that is away comes last. One whose request is late comes after all
-    /// others, however often they were asked, as its end can be hours away; but not when only its own session waits for
-    /// the id: that session waits for the end of the request too. An id that no session can still ask waits idle.
+    /// times. Of two holders asked as often, one that is away comes last. One that is away for long comes after all
+    /// others, however often they were asked, as its return can be hours away; but not when only its own session waits
+    /// for the id: that session waits for its relay too. An id that no session can still ask waits idle.
     fn place(&mut self, served: &BTreeMap<RelayId, u64>, ways: &Ways) {
         let bytes = |r: &RelayId| served.get(r).copied().unwrap_or(0);
         let away = &self.away;
-        let late: BTreeSet<RelayId> = self.late.values().map(|r| r.relay).collect();
         for id in std::mem::take(&mut self.pending) {
             let Some(e) = self.ids.get_mut(&id) else {
                 continue;
@@ -551,16 +553,17 @@ impl Fetch {
             };
             let times = |r: &RelayId| e.asked.get(r).copied().unwrap_or(0);
             let own = live()
-                .filter(|(_, r)| times(r) == 0 && !away.contains(r))
+                .filter(|(_, r)| times(r) == 0 && !away.contains_key(r))
                 .min_by_key(|(_, r)| (queued(&self.queues, *r), bytes(r), *r));
             // The own relay of a live session can be asked: `leave` stopped every other session in this step.
             let pick = own.or_else(|| {
                 let (first, _) = live().next()?;
-                let last = |r: &RelayId| late.contains(r) && live().any(|(_, own)| own != *r);
+                let long = |r: &RelayId| away.get(r) == Some(&true);
+                let last = |r: &RelayId| long(r) && live().any(|(_, own)| own != *r);
                 e.holders
                     .iter()
                     .filter(|r| ways.can(**r))
-                    .min_by_key(|r| (last(r), times(r), away.contains(r), bytes(r), **r))
+                    .min_by_key(|r| (last(r), times(r), away.contains_key(r), bytes(r), **r))
                     .map(|r| (first, *r))
             });
             e.place = match pick {
@@ -754,16 +757,14 @@ mod tests {
         fetch.step(served, &mut ways, slots)
     }
 
-    /// `step_of` with room for every request, while the actor of each of `running` runs a session.
+    /// `step_of` with room for every request, while the actor of each of `running` runs a session; `true`: for long.
     fn step_beside(
         fetch: &mut Fetch,
         actors: &BTreeSet<RelayId>,
-        running: &[RelayId],
+        running: &[(RelayId, bool)],
     ) -> super::Step {
         let mut ways = Ways::open(actors.len(), actors.iter().copied());
-        for relay in running {
-            ways.runs(*relay);
-        }
+        ways.run(running.iter().copied().collect());
         fetch.step(&none(), &mut ways, 16)
     }
 
@@ -1845,17 +1846,48 @@ mod tests {
         fetch.add(S1, A, &[wanted(1, &[A, B], 0), wanted(2, &[A], 0)]);
         assert_eq!(step_beside(&mut fetch, &actors, &[]).requests, []);
         fetch.report(first.no, &[], &[], End::Interrupted);
-        let step = step_beside(&mut fetch, &actors, &[A]);
+        let step = step_beside(&mut fetch, &actors, &[(A, false)]);
         let b = only(&step.requests).clone();
         assert_eq!((b.relay, &b.ids[..]), (B, &[id(1)][..]));
         assert_eq!(
             fetch.report(b.no, &b.ids, &[], End::Interrupted),
             [(id(1), 1)]
         );
-        let step = step_beside(&mut fetch, &actors, &[A]);
+        let step = step_beside(&mut fetch, &actors, &[(A, false)]);
         assert_eq!((step.requests, step.failed), (vec![], vec![]));
         let a = only(&step_beside(&mut fetch, &actors, &[]).requests).clone();
         assert_eq!((a.relay, &a.ids[..]), (A, &[id(1), id(2)][..]));
+    }
+
+    // Property: a session waits for another relay that runs a session, as it can have the id, but not for a long one: then
+    // the id is asked again of the holders that are here, up to its three attempts, and the session ends. Source of
+    // truth: docs/spec/collect.md#slow-request. Hostile: B announced the id and does not serve it.
+    #[test]
+    fn a_long_session_holds_no_other_session() {
+        let actors = actors(&[A, B]);
+        for long in [false, true] {
+            let mut fetch = Fetch::default();
+            fetch.add(S1, B, &[wanted(1, &[A, B], 0)]);
+            let b = only(&step_beside(&mut fetch, &actors, &[(A, false)]).requests).clone();
+            assert_eq!(b.relay, B);
+            fetch.report(b.no, &b.ids, &[], End::Interrupted);
+            let step = step_beside(&mut fetch, &actors, &[(A, false)]);
+            assert_eq!(step, super::Step::default(), "it waits for A");
+            if !long {
+                let a = only(&step_beside(&mut fetch, &actors, &[]).requests).clone();
+                assert_eq!((a.relay, &a.ids[..]), (A, &[id(1)][..]));
+                continue;
+            }
+            for n in 2..=ATTEMPTS {
+                let b = only(&step_beside(&mut fetch, &actors, &[(A, true)]).requests).clone();
+                assert_eq!(b.relay, B);
+                let counted = fetch.report(b.no, &b.ids, &[], End::Interrupted);
+                assert_eq!(counted, [(id(1), n)]);
+            }
+            let step = step_beside(&mut fetch, &actors, &[(A, true)]);
+            assert_eq!(step.failed, [(S1, id(1))]);
+            assert_eq!(step.ended, [(S1, End::Done)]);
+        }
     }
 
     // Property: an id that only the session of the late relay waits for is not asked again of a holder that did not

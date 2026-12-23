@@ -2,6 +2,8 @@
 //! (docs/spec/collect.md#sweep, #slow-request; docs/spec/flow.md#wanted-share), through the role: `wanted`, the
 //! sightings and the sessions are read with SQL of this test, the requests are those that the replay relays count.
 
+use bigbrotr_net::addr::CONNECTIONS_PER_RELAY;
+
 use super::neg::{ONE_TURN, verdicts, want_made_up, wanted_rows};
 use super::relays::set_state;
 use super::*;
@@ -9,7 +11,7 @@ use super::*;
 /// History asks nothing of its own: it goes back to a second after the plan's clock.
 const NO_HISTORY: u64 = START_S + 200 * 86_400;
 /// `Setup::slow` in the tests with late requests: less than a step of the plan.
-const SLOW: Duration = Duration::from_secs(60);
+pub(super) const SLOW: Duration = Duration::from_secs(60);
 /// One event in about 5 s: 500 of them take 40 min, and the relay is never silent.
 const TRICKLE: Hostile = Hostile::Slow { bytes_per_s: 100 };
 
@@ -70,7 +72,7 @@ impl Own {
     }
 }
 
-async fn want(db: &TempDb, relay: RelayId, events: &[Event]) {
+pub(super) async fn want(db: &TempDb, relay: RelayId, events: &[Event]) {
     let ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
     db.store()
         .want(relay, SystemTime::now(), &ids)
@@ -459,6 +461,52 @@ async fn rows_go_out_at_the_end_of_a_walk() {
         .await;
     assert_eq!(role.steps(), 4);
     assert_eq!(own.asked(0).len(), 1);
+    role.stop().await;
+}
+
+// Property: a request whose dial waits for the next hour is late at once: the ids of a relay whose request waits for a
+// permit, and whose last connection of the hour another role takes meanwhile, come from the other relay that announced
+// them, with no attempt counted, and the first one is never dialled for them. Source of truth: `wanted`, `sightings`
+// and the requests that the relays count; docs/spec/collect.md#slow-request and #history-reach. Restricted: a credit of
+// 1 byte, which gives no permit. Race: the connection goes between the request and its dial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_whose_dial_waits_is_late() {
+    let events = synthetic(50);
+    let db = TempDb::new().await;
+    let mut own = Own::default();
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        both.push(own.add(&db, &events, ReplayClass::Paged, None).await);
+    }
+    // Only the first one, so it gets the request.
+    want(&db, both[0], &events).await;
+    let wiring = Wiring {
+        credit: 1,
+        ..by_step()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+    role.step().await;
+    want(&db, both[1], &events).await;
+    role.step().await;
+    let (table, url) = (role.table.clone(), own.relays[0].1.clone());
+    let spend = || {
+        let now = now_ms();
+        let hour = now - now.rem_euclid(3_600_000);
+        table.others(&url, hour, CONNECTIONS_PER_RELAY, CONNECTIONS_PER_RELAY);
+    };
+    spend();
+    role.step().await;
+    role.credit.set(CREDIT);
+    role.until("no row", || async {
+        spend();
+        wanted_rows(&db, both[0]).await + wanted_rows(&db, both[1]).await == 0
+    })
+    .await;
+    assert!(own.asked(0).is_empty());
+    assert_eq!(own.asked(1), [events.iter().map(|e| e.id).collect()]);
+    for relay in both {
+        assert_eq!(sighted(&db, relay).await, hex_ids(&events));
+    }
     role.stop().await;
 }
 

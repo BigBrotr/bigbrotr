@@ -375,6 +375,8 @@ impl Wait {
 /// A history session of the runner, from its start to its final row.
 struct Run {
     relay: RelayId,
+    /// The plan step that started it.
+    began: SystemTime,
     /// The method that it asks by: `Paged` also for the `refused_size` window of a NIP-77 relay.
     class: Class,
     /// The class of the relay when it began.
@@ -1119,9 +1121,7 @@ impl Runner {
                 ways.works(relay, Reach::Visit, &host);
             }
         }
-        for relay in self.running() {
-            ways.runs(relay);
-        }
+        ways.run(self.running());
         for relay in relays {
             if let Some((reach, host)) = self.reach(relay) {
                 ways.add(relay, reach, &host);
@@ -1375,8 +1375,8 @@ impl Runner {
         self.parts.board.wanted_only(&relays);
         relays.extend(self.parts.board.wanted_relays());
         if !self.counted {
-            let all = self.parts.store.relay_endpoints().await?;
-            relays.extend(all.iter().map(|r| r.relay.id));
+            let all = self.parts.store.relays().await?;
+            relays.extend(all.iter().map(|r| r.id));
         }
         for relay in relays {
             let rows = self.parts.store.wanted_count(relay).await?;
@@ -1897,6 +1897,7 @@ impl Runner {
             session,
             Run {
                 relay,
+                began: self.now,
                 class,
                 of,
                 window,
@@ -2016,21 +2017,26 @@ impl Runner {
         }));
     }
 
-    /// The relays whose actor runs a session or a probe. No body request goes to them, as it would wait behind that; the
-    /// bodies that only such a relay has are asked at its end, before the next step of the plan gives it a session.
-    fn running(&self) -> BTreeSet<RelayId> {
-        let runs = self.runs.values().filter(|r| r.ended.is_none());
-        let relays = runs.map(|r| r.relay);
-        relays.chain(self.probing.iter().copied()).collect()
+    /// The relays whose actor runs a session or a probe; `true`: a session for `Setup::slow` or longer. No body request
+    /// goes to them, as it would wait behind that; the bodies that only such a relay has are asked at its end, before
+    /// the next step of the plan gives it a session.
+    fn running(&self) -> BTreeMap<RelayId, bool> {
+        let probes = self.probing.iter().map(|r| (*r, false));
+        let mut running: BTreeMap<RelayId, bool> = probes.collect();
+        for run in self.runs.values().filter(|r| r.ended.is_none()) {
+            let time = self.now.duration_since(run.began).unwrap_or_default();
+            *running.entry(run.relay).or_default() |= time >= self.setup.slow;
+        }
+        running
     }
 
-    /// The relays whose rows in the sweep wait for the end of a session or a probe. They take no turn from another relay,
-    /// and no rows of the next page: else 16 of them stop all others.
+    /// The relays whose rows in the sweep wait for the end of a session. They take no turn from another relay, and no
+    /// rows of the next page: else 16 of them stop all others. A probe is short: its relay keeps its turn.
     fn waiting(&self) -> BTreeSet<RelayId> {
-        let mut waiting = self.running();
+        let runs = self.runs.values().filter(|r| r.ended.is_none());
         // An open request of the relay runs before that session.
-        waiting.retain(|r| !self.asked.contains_key(r));
-        waiting
+        let waits = |r: &RelayId| !self.asked.contains_key(r);
+        runs.map(|r| r.relay).filter(waits).collect()
     }
 
     /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
