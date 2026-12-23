@@ -82,7 +82,7 @@ fn pipe_is_tab_separated_words() {
         "{relays_pipe}"
     );
     // The two tags of the event of api.md are two fields.
-    let event_pipe = event(&golden("event"), &golden("sightings"), &PIPE);
+    let event_pipe = event(&golden("event"), &golden("event_relays"), &PIPE);
     assert!(
         event_pipe.contains("\ntags\tt nostr\tt relays\n"),
         "{event_pipe}"
