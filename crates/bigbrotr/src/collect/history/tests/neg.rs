@@ -1525,7 +1525,7 @@ async fn dropped_wanted_keys_leave() {
     }
     assert_eq!(asked.len(), EVENTS);
     assert!(asked.values().all(|n| *n == 1), "{asked:?}");
-    let dropped = |epochs| (EVENTS - epochs * fetch::IDS_PER_REQUEST - LIMIT) as u64;
+    let dropped = |epochs| u64::try_from(EVENTS - epochs * fetch::IDS_PER_REQUEST - LIMIT).unwrap();
     let pages = tapped.lock().unwrap().pages.clone();
     assert!(
         pages.iter().all(|p| p.2 == 0),
