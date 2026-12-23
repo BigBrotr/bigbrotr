@@ -566,7 +566,7 @@ async fn refuses_non_empty() {
         .clickhouse()
         .query(
             "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations'",
+             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'kinds')",
         )
         .fetch_one()
         .await
@@ -630,9 +630,15 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
-    // B holds the tables of every migration and the rows that migrate itself writes, as after a restore killed after
-    // its migrations: it runs again and passes.
+    // B holds the tables of every migration and the rows that migrate itself writes, those of a write of `kinds` that
+    // stopped among them, as after a restore killed after its migrations: it runs again and passes.
     t.case("the engines hold what migrate wrote");
+    for sql in [
+        "CREATE TABLE kinds_next AS kinds",
+        "INSERT INTO kinds_next SELECT * FROM kinds",
+    ] {
+        b.clickhouse().query(sql).execute().await.unwrap();
+    }
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));

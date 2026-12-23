@@ -2,7 +2,7 @@
 //! values in force that `config check` prints.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
@@ -271,14 +271,18 @@ impl File {
                 .iter()
                 .chain([&kinds.encrypted])
                 .filter(|r| r.level == Level::Skip && r.line.is_some())
-                .filter(|r| r.left.span().is_none_or(|(a, b)| a < 20000 || b > 29999))
+                .filter(|r| {
+                    r.left
+                        .span()
+                        .is_none_or(|(a, b)| !(EPHEMERAL.contains(&a) && EPHEMERAL.contains(&b)))
+                })
                 .copied()
                 .collect();
             for r in skipped {
                 let key = format!("collect.kinds.{}", r.left.key());
                 let what = match r.left {
                     Left::Encrypted => {
-                        format!("the encrypted kinds {}", kinds::runs(kinds::ENCRYPTED))
+                        format!("the encrypted kinds {}", kinds::encrypted())
                     }
                     Left::Class(c) => format!("the {} kinds", kinds::class_name(Some(c))),
                     Left::Kind(k) => format!("kind {k}"),
