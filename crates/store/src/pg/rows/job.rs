@@ -98,6 +98,23 @@ pub async fn states(
     .collect()
 }
 
+/// The `args` of the `queued` row of the job `name`, such as the announcement of `keep`; `None` with no such row and
+/// with one that has none.
+pub async fn queued_args(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    let at = "read the queued row of a job";
+    let row = c
+        .query_opt(
+            "SELECT args FROM job WHERE name = $1 AND state = 'queued'",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map_or(Ok(None), |row| json(&row, 0, at))
+}
+
 /// The import runs with a `running` row, in the order of their ids: each writes now, waits, or its process went before
 /// its end. A name `import:` with no run id is an error, never a row that is left out.
 pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
@@ -505,6 +522,16 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
 }
 
 impl Coordination {
+    /// The `args` of the `queued` row of the job `name` (`queued_args`): maintain reads the announcement of `keep` at
+    /// each tick.
+    pub async fn queued_args(&self, name: &str) -> Result<Option<serde_json::Value>, Error> {
+        self.run(Again::Always, |c| async move {
+            let args = queued_args(&c, name).await;
+            (c, args)
+        })
+        .await
+    }
+
     /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
     /// to write. `None` before the first one, and for a position that this binary cannot read.
     pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {

@@ -335,7 +335,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
-/// (docs/spec/code.md#maintain-jobs).
+/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -359,10 +359,21 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
             format!("{head}{name} {when}")
         })
         .collect();
-    if jobs.is_empty() {
-        return vec![vec!["no job is planned".to_owned()]];
-    }
-    vec![jobs]
+    let jobs = if jobs.is_empty() {
+        vec!["no job is planned".to_owned()]
+    } else {
+        jobs
+    };
+    let keep = m.keep.as_ref().map(|k| {
+        let when = if k.at_ms <= doc.as_of_ms {
+            "now".to_owned()
+        } else {
+            format!("in {}", age_between(doc.as_of_ms, k.at_ms))
+        };
+        let (month, keep) = (inert_line(&k.month), inert_line(&k.keep));
+        vec![format!("keep removes {month} {when} (keep = {keep})")]
+    });
+    std::iter::once(jobs).chain(keep).collect()
 }
 
 /// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
