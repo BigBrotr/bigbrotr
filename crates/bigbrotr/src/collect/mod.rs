@@ -19,7 +19,7 @@ mod budget;
 mod evidence;
 mod flow;
 mod health;
-mod history;
+pub(crate) mod history;
 mod lists;
 mod memory;
 pub(crate) mod metrics;

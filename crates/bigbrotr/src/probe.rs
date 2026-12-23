@@ -952,6 +952,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::{DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe, step_ids};
+    use crate::collect::history::tests::sightings_by_writer;
 
     /// Every name has `ip`: the replay relays listen on loopback, which the URL rules refuse as a literal.
     struct At(IpAddr);
@@ -1288,24 +1289,17 @@ mod tests {
             .zip([0, 3, 10_002, 30_023])
             .map(|(at, k)| fixtures::signed(key, at, Kind(k), Vec::new(), String::new()))
             .collect();
-        let of = |relay: u32| {
-            move |e: &Event| {
-                let (at, id, kind) = (e.created_at, hex::encode(e.id.0), e.kind.0);
-                format!("({at}, unhex('{id}'), {relay}, 'req', 0, now64(3), 20796, {kind})")
-            }
-        };
-        let rows: Vec<String> = versions
-            .iter()
-            .map(of(1))
-            .chain(other.iter().map(of(2)))
-            .collect();
-        db.clickhouse()
-            .query(&format!("INSERT INTO sightings VALUES {}", rows.join(", ")))
-            .execute()
-            .await
-            .unwrap();
+        let mut relays = Vec::new();
+        for url in ["wss://own.example.org", "wss://other.example.org"] {
+            let url = canonical(url).unwrap();
+            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let of_own = versions.iter().map(|e| (e, relays[0]));
+        let of_other = other.iter().map(|e| (e, relays[1]));
+        let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
+        sightings_by_writer(&db, &copies).await;
         let store = db.store_as("collect").await;
-        let ids = step_ids(&store, Some(RelayId(1)), SystemTime::now(), 7)
+        let ids = step_ids(&store, Some(relays[0]), SystemTime::now(), 7)
             .await
             .unwrap();
         let newest = versions[3].id;

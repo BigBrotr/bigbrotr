@@ -8,6 +8,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, EventId, Kind};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic, synthetic_at};
 use bigbrotr_replay::loadtest::row5;
+use bigbrotr_replay::tap::Tap;
 use bigbrotr_replay::{Class, Config, Hostile, Nip77, Rate, Server};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::Probe;
@@ -16,6 +17,7 @@ use bigbrotr_store::testkit::TempDb;
 use super::common::role::{Collect, RELAYS_AT, count, live_open, replay, urls, wait_until};
 use super::flow::{history_done, probed};
 use super::history::history_env;
+use super::live::closes_lists;
 use super::{assert_doctor_zero, assert_invariants_zero, env, invariants, live_only};
 
 /// The messages that a `Malformed` relay sends first on each `REQ`: one per reject reason of the verification chain
@@ -114,7 +116,7 @@ async fn verdicts_sum_to_copies_read() {
 
 // Property: collect admits with the kind policy of v0.2: an ephemeral kind is `skip`, so its copy is counted
 // `skipped` before any check, also with a false signature (never `bad_sig`), and leaves no row; the other kinds are
-// stored at `full`.
+// stored at `full`. The relay takes no list of kinds, so live asks it for all of them and the ephemeral copy comes.
 // Source of truth: docs/spec/collect.md#verification (`skipped` counted before any check), docs/spec/config.md#kinds
 // (an ephemeral kind that no rule names is `skip`; the file of this test has no rule), and the events published here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -134,7 +136,8 @@ async fn ephemeral_kinds_skipped() {
     )
     .await
     .unwrap();
-    let c = live_only(&db, &urls(&net));
+    let tap = Tap::play(net.addr(0), closes_lists(|_| true, "error: too many kinds")).await;
+    let c = live_only(&db, &[format!("ws://r0.replay.test:{}", tap.addr.port())]);
     live_open(&db, &c, 1).await;
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)

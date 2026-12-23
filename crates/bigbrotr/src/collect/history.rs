@@ -3589,4 +3589,4 @@ fn e_is_neg(class: Class) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

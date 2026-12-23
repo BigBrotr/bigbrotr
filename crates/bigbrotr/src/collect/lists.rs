@@ -50,21 +50,13 @@ pub(super) async fn keep(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use bigbrotr_core::url::canonical;
     use bigbrotr_core::{Kind, Level};
+    use bigbrotr_replay::fixtures;
     use bigbrotr_store::testkit::TempDb;
 
     use super::*;
-
-    async fn event(db: &TempDb, kind: u16) {
-        db.clickhouse()
-            .query(&format!(
-                "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) VALUES \
-                 ({kind}, unhex(repeat('ab', 32)), 1796774400, unhex(repeat('{kind:04x}', 16)), [], 0, 'meta', 20796)"
-            ))
-            .execute()
-            .await
-            .unwrap();
-    }
+    use crate::collect::history::tests::sightings_by_writer;
 
     fn has(lists: &LiveLists, kind: u16) -> bool {
         assert_eq!(
@@ -92,9 +84,13 @@ mod tests {
         let first = read(&store, &policy).await.unwrap().unwrap();
         assert!(!has(&first, 39_123));
 
-        for kind in [39_123, 39_125, 21_421] {
-            event(&db, kind).await;
-        }
+        let url = canonical("wss://relay.example.org").unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        let events = [39_123, 39_125, 21_421].map(|kind| {
+            let key = &fixtures::keys()[0];
+            fixtures::signed(key, 1_796_774_400, Kind(kind), Vec::new(), String::new())
+        });
+        sightings_by_writer(&db, &events.each_ref().map(|e| (e, relay))).await;
         let (lists, mut now) = watch::channel(Arc::new(first.clone()));
         let every = Duration::from_millis(1);
         let task = tokio::spawn(keep(Arc::clone(&store), policy, lists, every));

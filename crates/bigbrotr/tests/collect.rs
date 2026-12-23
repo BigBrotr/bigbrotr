@@ -946,11 +946,15 @@ async fn first_start_asks_no_gap() {
                     "zero_w {zero_w}, relay {r}: {q:?}"
                 );
                 if q.sub == "live" {
+                    // The known kinds are the test `live::new_kind_joins_the_list`.
+                    let mut filters = q.filters;
+                    let kinds = filters[0].kinds.take();
+                    assert!(kinds.is_some_and(|k| k.contains(&bigbrotr_core::Kind(1))));
                     let live = Filter {
                         limit: Some(0),
                         ..Filter::default()
                     };
-                    assert_eq!(q.filters, [live], "zero_w {zero_w}, relay {r}");
+                    assert_eq!(filters, [live], "zero_w {zero_w}, relay {r}");
                 }
             }
         }
@@ -1012,10 +1016,19 @@ async fn restart_asks_gap_from_w() {
         assert_eq!(since, gap_since(w), "relay {r}");
         assert!(until >= w_s, "relay {r}: until {until}, W {w_s}");
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
+        // The row names the list of the kinds that the relay was asked.
+        let asked = gaps[0].kinds.as_ref().unwrap();
+        let listed: String = db
+            .clickhouse()
+            .query("SELECT name FROM kind_lists FINAL WHERE kinds = ?")
+            .bind(asked.iter().map(|k| k.0).collect::<Vec<u16>>())
+            .fetch_one()
+            .await
+            .unwrap();
         assert_eq!(
             filter,
             &format!(
-                r#"{{"since":{since},"until":{until},"limit":500,"skipped":[[20000,29999]]}}"#
+                r#"{{"since":{since},"until":{until},"limit":500,"listed":"{listed}","skipped":[[20000,29999]]}}"#
             )
         );
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());

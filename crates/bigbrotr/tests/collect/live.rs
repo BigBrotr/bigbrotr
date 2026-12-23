@@ -24,6 +24,19 @@ fn listed(frame: &str) -> Option<BTreeSet<u16>> {
             .collect(),
     )
 }
+/// A relay that closes with `text` each live `REQ` whose list of kinds it `refuses`, and gets every other frame.
+pub(super) fn closes_lists(refuses: fn(&BTreeSet<u16>) -> bool, text: &'static str) -> Play {
+    Play {
+        up: Box::new(move |frame| match listed(frame) {
+            Some(kinds) if refuses(&kinds) => {
+                let sub = frame.split('"').nth(3).unwrap();
+                Up::Answer(format!(r#"["CLOSED","{sub}","{text}"]"#))
+            }
+            _ => Up::Pass(frame.to_owned()),
+        }),
+        ..Play::pass()
+    }
+}
 
 // live::new_kind_joins_the_list. Property: two kinds that no NIP names join the list of the live subscriptions after
 // the record holds an event of each: one came live from a relay that refuses every list and so gets the open filter, one
@@ -31,7 +44,8 @@ fn listed(frame: &str) -> Option<BTreeSet<u16>> {
 // `bb.kind_list` gives its kinds: those of the `REQ`. `relay_status` tells which filter each relay took. Of three events
 // that the listing relay gets, the two of kept kinds have their live sighting, and the ephemeral one never comes.
 // Source of truth: the `REQ` frames of the taps; docs/spec/collect.md#live-filter, #sessions. Hostile: the open-filter
-// relay closes each list with `error: too many kinds`.
+// relay closes each list with `error: too many kinds`; a third relay closes a list that has kind 4 with
+// `auth-required:`, and takes the one without the private kinds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn new_kind_joins_the_list() {
     const OF_LIVE: u16 = 39_123;
@@ -45,20 +59,11 @@ async fn new_kind_joins_the_list() {
     let serves = replay(1, vec![event(OF_HISTORY, 7_200)], Rate::off()).await;
     let lists = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&lists);
-    let first = Tap::play(
-        refuses.addr(0),
-        Play {
-            up: Box::new(|text| match listed(text) {
-                Some(_) => {
-                    let sub = text.split('"').nth(3).unwrap();
-                    Up::Answer(format!(r#"["CLOSED","{sub}","error: too many kinds"]"#))
-                }
-                None => Up::Pass(text.to_owned()),
-            }),
-            ..Play::pass()
-        },
-    )
-    .await;
+    let open_only = closes_lists(|_| true, "error: too many kinds");
+    let first = Tap::play(refuses.addr(0), open_only).await;
+    let private = replay(1, Vec::new(), Rate::off()).await;
+    let no_private = closes_lists(|kinds| kinds.contains(&4), "auth-required: kind 4");
+    let third = Tap::play(private.addr(0), no_private).await;
     let second = Tap::play(
         serves.addr(0),
         Play {
@@ -73,11 +78,12 @@ async fn new_kind_joins_the_list() {
     let urls = [
         format!("ws://refuses.replay.test:{}", first.addr.port()),
         format!("ws://serves.replay.test:{}", second.addr.port()),
+        format!("ws://private.replay.test:{}", third.addr.port()),
     ];
     let env = history_env(&db, &urls);
 
     let c = Collect::spawn(&env, &[], std::process::Stdio::null());
-    live_open(&db, &c, 2).await;
+    live_open(&db, &c, 3).await;
     refuses.publish(0, event(OF_LIVE, 0));
     wait_until("the record holds both kinds", &c, || async {
         let sql =
@@ -100,8 +106,8 @@ async fn new_kind_joins_the_list() {
         "SELECT count() FROM sessions FINAL WHERE method = 'live' AND status = 'open' \
          AND started >= fromUnixTimestamp64Milli({started})"
     );
-    wait_until("both live sessions are open again", &c, || async {
-        count(&db, &open).await == 2
+    wait_until("the live sessions are open again", &c, || async {
+        count(&db, &open).await == 3
     })
     .await;
     let mut of_first = before[0].clone();
@@ -115,12 +121,33 @@ async fn new_kind_joins_the_list() {
         .clickhouse_as(&db.reader().await)
         .query(&target.statement(&format!(
             "SELECT k.kinds FROM bb.session AS s INNER JOIN bb.kind_list AS k ON k.kind_list = \
-             JSONExtractString(s.filter, 'listed') WHERE s.method = 'live' AND s.started >= fromUnixTimestamp64Milli({started})"
+             JSONExtractString(s.filter, 'listed') WHERE s.method = 'live' AND s.started >= fromUnixTimestamp64Milli({started}) ORDER BY length(k.kinds)"
         )))
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(named, [of_first.into_iter().collect::<Vec<u16>>()]);
+    // The list that the third relay took: the known kinds, the two new ones too, but none that is private.
+    let took = private.counters(0).reqs;
+    let took = took.iter().rfind(|q| q.sub == "live").unwrap();
+    let took: Vec<u16> = took.filters[0]
+        .kinds
+        .iter()
+        .flatten()
+        .map(|k| k.0)
+        .collect();
+    let left_out: Vec<u16> = of_first
+        .iter()
+        .copied()
+        .filter(|k| !took.contains(k))
+        .collect();
+    assert!(took.contains(&OF_LIVE) && took.contains(&OF_HISTORY));
+    assert!(
+        [4, 14, 15, 78, 1_059, 30_078]
+            .iter()
+            .all(|k| left_out.contains(k))
+    );
+    assert_eq!(took.len() + left_out.len(), of_first.len());
+    assert_eq!(named, [took, of_first.into_iter().collect::<Vec<u16>>()]);
     wait_until("the tick wrote the filters", &c, || async {
         let rows = db
             .postgres()
@@ -131,7 +158,7 @@ async fn new_kind_joins_the_list() {
             .await
             .unwrap();
         let filters: Vec<Option<String>> = rows.iter().map(|r| r.get(1)).collect();
-        filters == [Some("all".to_owned()), Some("known".to_owned())]
+        filters == ["public", "all", "known"].map(|f| Some(f.to_owned()))
     })
     .await;
     // The ephemeral event goes out first: with the open filter it would come before the others.

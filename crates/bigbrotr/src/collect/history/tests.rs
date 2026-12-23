@@ -1612,7 +1612,7 @@ async fn registry_change_interrupts() {
 }
 
 /// Writes a `req` sighting of each event on its relay, `src` 0, through the writer: one acknowledged epoch.
-async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
+pub(crate) async fn sightings_by_writer(db: &TempDb, copies: &[(&Event, RelayId)]) {
     sightings_by_writer_as(db, copies, Method::Req).await;
 }
 

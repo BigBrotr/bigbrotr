@@ -6,6 +6,7 @@ use std::hash::BuildHasher;
 use std::process::Stdio;
 
 use bigbrotr_replay::Header;
+use bigbrotr_replay::tap::{Play, Tap, Up};
 
 use super::start::now_ms;
 use super::*;
@@ -31,7 +32,7 @@ fn forms(text: &str) -> Vec<String> {
 // of a refused upgrade reach the `checks` rows of collect (`reason_text`, `server`, `cf_mitigated`, `via`), and no log
 // line of collect at its most verbose level holds them, raw, JSON-escaped or hex-encoded. Source of truth: the markers
 // made here; docs/spec/census.md#check-result (the kept headers, `reason_text`); docs/spec/code.md#logs. Hostile: relay
-// 0 never sends `EOSE` and answers its live `REQ` with `CLOSED`; relay 1 answers each upgrade 403 with three marked
+// 0 never sends `EOSE` and answers each live `REQ` with `CLOSED`, of a list of kinds and of all; relay 1 answers each upgrade 403 with three marked
 // headers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn logs_hold_no_relay_bytes() {
@@ -53,22 +54,24 @@ async fn logs_hold_no_relay_bytes() {
         })),
     )
     .unwrap();
-    let c = Collect::start_with(&db, &urls(&net), &["-vv"], Stdio::null());
-    wait_until(
-        "relay 0 got the live request, relay 1 refused",
-        &c,
-        || async {
-            // Step 1 of the probe is a request with `limit` 0 too, open at the same time or 30 s later: each such
-            // request that came has its subscription, and the live one is among them.
-            let mut asked = net.counters(0).reqs;
-            asked.retain(|r| r.filters.iter().all(|f| f.limit == Some(0)));
-            asked.iter().any(|r| r.sub == "live")
-                && net.live_subscriptions(0) == asked.len()
-                && !net.counters(1).upgrades.is_empty()
-        },
-    )
-    .await;
-    net.closed(0, &format!("auth-required: {closed}"));
+    let answer = format!(r#"["CLOSED","live","auth-required: {closed}"]"#);
+    let closes = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["REQ","live","#) {
+                Up::Answer(answer.clone())
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), closes).await;
+    let relays = [
+        format!("ws://r0.replay.test:{}", tap.addr.port()),
+        urls(&net).remove(1),
+    ];
+    let c = Collect::start_with(&db, &relays, &["-vv"], Stdio::null());
+    // Both relays are asked again on the failure ladder, and each refusal is a row more.
     wait_until("both marked rows are in the record", &c, || async {
         let read = count(
             &db,
@@ -86,7 +89,7 @@ async fn logs_hold_no_relay_bytes() {
             ),
         )
         .await;
-        read == 1 && open >= 1
+        read >= 1 && open >= 1
     })
     .await;
     let (status, log) = c.term().await;
