@@ -1237,7 +1237,7 @@ async fn copy_piece(
     let mut written = 0;
     for _ in 0..COPY_TRIES {
         let mut parts = Parts::default();
-        parts.read(store, p).await?;
+        parts.read(store, ids, p).await?;
         let sizes = backup_piece(store, target, ids, p, piece, base).await?;
         written += sizes.compressed_size;
         hooks
@@ -1246,7 +1246,7 @@ async fn copy_piece(
         let named = parts_of(target, piece).await?;
         let mut rows = parts.rows_of(&named);
         if rows.is_none() {
-            parts.read(store, p).await?;
+            parts.read(store, ids, p).await?;
             rows = parts.rows_of(&named);
         }
         if let Some(rows) = rows {
@@ -1293,7 +1293,7 @@ impl Parts {
     /// Adds the parts of `p` that `system.parts` has now. An inactive part counts too: ClickHouse keeps the parts that
     /// a `BACKUP` reads until it has copied them, and then for `old_parts_lifetime`. The rows of a part under a
     /// lightweight `DELETE` still count the hidden ones, so its mask is read, which only an active part allows.
-    async fn read(&mut self, store: &Store, p: &Partition) -> Result<(), Error> {
+    async fn read(&mut self, store: &Store, ids: &Ids, p: &Partition) -> Result<(), Error> {
         let ch = store.clickhouse();
         let at = || {
             ch_error(format!(
@@ -1324,12 +1324,13 @@ impl Parts {
         }
         // The mask is a column of the part. Without `apply_deleted_mask = 0` a part whose every row is hidden gives no
         // row here, as a part that is gone.
-        let seen: Vec<(String, u64)> = ch
-            .query(&format!(
-                "SELECT _part, countIf(_row_exists) FROM {} WHERE _part IN ? GROUP BY _part \
-                 SETTINGS apply_deleted_mask = 0",
-                p.table
-            ))
+        let mask = ch.query(&format!(
+            "SELECT _part, countIf(_row_exists) FROM {} WHERE _part IN ? GROUP BY _part \
+             SETTINGS apply_deleted_mask = 0",
+            p.table
+        ));
+        let seen: Vec<(String, u64)> = ids
+            .tag(mask, "backup")
             .bind(&masked)
             .fetch_all()
             .await

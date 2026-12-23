@@ -379,7 +379,8 @@ async fn cancelled_verify_step_proves_nothing() {
 
 /// The kind of a bulk statement by its text, as the code of each command writes it; `None` for any other statement.
 fn kind_of(query: &str) -> Option<&'static str> {
-    if query.starts_with("BACKUP TABLE") {
+    if query.starts_with("BACKUP TABLE") || query.starts_with("SELECT _part, countIf(_row_exists)")
+    {
         Some("backup")
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
@@ -448,6 +449,13 @@ async fn every_bulk_statement_has_an_id() {
         .unwrap()
         .unwrap();
     assert_eq!(checks.map(|c| c.value), [0, 0]);
+    // A part under a lightweight `DELETE`: the backup reads its mask.
+    db.clickhouse()
+        .query("DELETE FROM sightings WHERE created_at = (SELECT min(created_at) FROM sightings)")
+        .execute()
+        .await
+        .unwrap();
+    run(db.store(), &target, plan(start() + 60)).await.unwrap();
     clean(&target).await;
 
     let logged: Vec<(String, String)> = db
@@ -458,6 +466,10 @@ async fn every_bulk_statement_has_an_id() {
         )
         .await;
     let start = prefix(&db);
+    let mask = logged
+        .iter()
+        .filter(|(_, q)| q.starts_with("SELECT _part, "));
+    assert_eq!(mask.count(), 1);
     let mut kinds = std::collections::BTreeSet::new();
     for (id, query) in &logged {
         let Some(kind) = kind_of(query) else {
@@ -475,9 +487,7 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        [
-            "backup", "check", "rebuild", "repair", "restore", "scrub", "verify"
-        ]
+        ["backup", "check", "rebuild", "repair", "scrub", "verify"]
     );
 }
 

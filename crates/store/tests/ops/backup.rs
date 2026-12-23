@@ -1807,7 +1807,10 @@ async fn count_without_restore() {
             _ => 0,
         })
         .sum();
-    let (read, wrote) = (after - before + of_command as u64, second.bytes_written);
+    let (read, wrote) = (
+        after - before + u64::try_from(of_command).unwrap(),
+        second.bytes_written,
+    );
     assert!(wrote > 20_000 * 32, "{second:?}");
     assert!(wrote * 5 < first.bytes_written, "{first:?} {second:?}");
     assert!(read < 2 * wrote, "read {read}, wrote {wrote}");
