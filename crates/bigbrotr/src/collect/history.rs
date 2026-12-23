@@ -397,7 +397,6 @@ struct Run {
     of: Class,
     /// The asked window.
     window: Window,
-    wanted: Vec<EventId>,
     /// The bodies that came for this session.
     came: u64,
     /// The end the actor reported, once it did: the session then waits on its wanted ids, since `waits_ms`.
@@ -2168,7 +2167,6 @@ impl Runner {
                 class,
                 of,
                 window,
-                wanted: Vec::new(),
                 came: 0,
                 ended: None,
                 waits_ms: 0,
@@ -2389,11 +2387,6 @@ impl Runner {
 
     async fn toward(&mut self, t: Toward) {
         match t {
-            Toward::Needed { session, wanted } => {
-                if let Some(run) = self.runs.get_mut(&session) {
-                    run.wanted.extend(wanted);
-                }
-            }
             Toward::Fetched {
                 session,
                 relay,
@@ -2440,9 +2433,11 @@ impl Runner {
         }
         let session = e.session;
         let void = self.parts.hub.void_rows(session);
-        if void.is_none()
-            && (run.class != Class::Nip77 || e.status != Status::Ok || run.wanted.is_empty())
-        {
+        let ids = match e.status {
+            Status::Ok if void.is_none() => self.parts.hub.open_ids(session),
+            _ => Vec::new(),
+        };
+        if void.is_none() && ids.is_empty() {
             self.finish(session, e).await;
             return;
         }
@@ -2459,7 +2454,7 @@ impl Runner {
             self.unwant(session, rows);
             return;
         }
-        let (relay, ids) = (run.relay, run.wanted.clone());
+        let relay = run.relay;
         run.ended = Some(e);
         run.waits_ms = now_ms();
         let wanted = match session_wanted(&self.parts.store, &self.parts.map, relay, &ids).await {
@@ -2617,6 +2612,7 @@ impl Runner {
         };
         // Out of the hub first: no failure and no sighting reaches the Tally after its count.
         let tally = self.parts.hub.tally(session).unwrap_or_default();
+        let wants = tally.wants();
         let mut moves = Vec::new();
         if e.method == Method::Neg {
             let end = tally.end(e.status, e.window, &self.parts.unserved);
@@ -2625,7 +2621,7 @@ impl Runner {
             e.missing = end.missing;
             e.unserved = end.unserved;
             e.found = e.found.saturating_add(run.came);
-            if !run.wanted.is_empty() {
+            if wants {
                 e.ended_ms = e.ended_ms.max(now_ms());
             }
         }

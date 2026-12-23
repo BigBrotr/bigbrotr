@@ -660,7 +660,7 @@ async fn covered(db: &TempDb, role: &mut Role, relays: &[RelayId], from: u64) {
 // three keeps the 500 ids that are its own and no more. Hostile: none of their bodies reaches the stage. Race: the five
 // are ready at the same step. Restricted: the part of the NIP-77 sessions, at most 1.65 MB, has no room for a fourth,
 // so it starts only because the actors of the three are at rest. Source of truth: docs/spec/flow.md#history-memory
-// (rules 1 to 4), `sessions FINAL`, 500 × 630 B by hand.
+// (rules 1 to 4), `sessions FINAL`, 500 × 500 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_bodies_stop_no_other_relay() {
     let db = TempDb::new().await;
@@ -697,7 +697,7 @@ async fn slow_bodies_stop_no_other_relay() {
     covered(&db, &mut role, &others, HISTORY[1]).await;
     role.until("the ids of the three slow sessions alone", || {
         let held = [Lists::Walks, Lists::Neg].map(|of| account.lists(of));
-        async move { held == [0, 3 * 500 * 630] }
+        async move { held == [0, 3 * 500 * 500] }
     })
     .await;
     for relay in slow {
@@ -825,7 +825,7 @@ async fn hold_ends_whatever_one_relay_does() {
 // room::local_set_counts_once. Property: while a NIP-77 session reconciles, the account holds its local set once, 40 B
 // an id, beside its first 500 wanted ids. The relay has 500 ids of the set and 10 new ones. Restricted: collect reads
 // nothing of the relay from its need list on, so the session does not end. Source of truth:
-// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 500 × 630 B by hand; that the actor has one set in
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 500 × 500 B by hand; that the actor has one set in
 // memory: `net::neg`, `pieces_read_the_local_set_in_place`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_set_counts_once() {
@@ -844,7 +844,7 @@ async fn local_set_counts_once() {
         !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
-    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 500 * 630);
+    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 500 * 500);
     role.release(relay.0);
     covered(&db, &mut role, &[relay.0], DEC_1).await;
     role.stop().await;
@@ -854,7 +854,7 @@ async fn local_set_counts_once() {
 // and nothing else: the local set went with the reconciliation, and the held sightings with the verdict of its samples.
 // After its final row it holds nothing. 500 ids of the relay are in its local set, 500 others are known from elsewhere,
 // and 10 are new. Restricted: the bodies do not come until the test has read the account. Source of truth:
-// docs/spec/flow.md#history-memory ("In the account"), 500 × 630 B by hand.
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 500 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lists_leave_with_their_holder() {
     let db = TempDb::new().await;
@@ -875,7 +875,7 @@ async fn lists_leave_with_their_holder() {
         !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
-    assert_eq!(account.lists(Lists::Neg), 500 * 630);
+    assert_eq!(account.lists(Lists::Neg), 500 * 500);
     role.release(relay.0);
     covered(&db, &mut role, &[relay.0], DEC_1).await;
     role.until("no list left", || {

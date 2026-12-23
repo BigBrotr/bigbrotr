@@ -1064,12 +1064,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner
-        .toward(Toward::Needed {
-            session: end.session,
-            wanted: need.clone(),
-        })
-        .await;
+    runner.parts.hub.wants(end.session, &need, false);
     runner.parts.credit.set(0);
     runner.toward(Toward::End(end.clone())).await;
     let fetched = loop {
@@ -1291,12 +1286,7 @@ async fn fetch_violation_ends_session() {
         .want(relay, std::time::SystemTime::now(), &need)
         .await
         .unwrap();
-    runner
-        .toward(Toward::Needed {
-            session: end.session,
-            wanted: need,
-        })
-        .await;
+    runner.parts.hub.wants(end.session, &need, false);
     runner.toward(Toward::End(end.clone())).await;
     let (fetched, rejected) = fetched_of(&mut reports, relay).await;
     let Toward::Fetched { violation, .. } = &fetched else {

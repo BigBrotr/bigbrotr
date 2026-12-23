@@ -450,7 +450,7 @@ pub(super) mod tests {
         }
     }
 
-    // Property: the set of a revisit takes a quarter of the part of the NIP-77 sessions at most, and 315,000 B in any case;
+    // Property: the set of a revisit takes a quarter of the part of the NIP-77 sessions at most, and the 250,000 B of `FIRST` in any case;
     // a charge that grows as the set is read stops at what a session may start with, and takes only what it adds. Source
     // of truth: docs/spec/flow.md#history-memory; a part of 12,000,000 B, by hand.
     #[test]
@@ -476,7 +476,7 @@ pub(super) mod tests {
     }
 
     // Property: a NIP-77 session wants ids until they take a fifth of what the others leave of the part, whatever the
-    // number of its need lists, and `FIRST` (500 ids of 630 B) in any case. So eight relays that give no body, one after
+    // number of its need lists, and `FIRST` (500 ids of 500 B) in any case. So eight relays that give no body, one after
     // the other, never fill the part, and each of them wants some ids. Source of truth: docs/spec/flow.md#history-memory;
     // the part of 12,000,000 B, by hand.
     #[test]
@@ -485,8 +485,8 @@ pub(super) mod tests {
             sessions: 16_000_000,
             ..ROOM
         });
-        assert_eq!(FIRST, 315_000);
-        assert_eq!(account.for_wanted(0), 2_400_000 / 630);
+        assert_eq!(FIRST, 250_000);
+        assert_eq!(account.for_wanted(0), 2_400_000 / 500);
         let mut slow = Vec::new();
         let mut before = u64::MAX;
         for n in 0..8 {
@@ -499,7 +499,7 @@ pub(super) mod tests {
                 if more == 0 {
                     break;
                 }
-                own += more * 630;
+                own += more * 500;
                 charge.set(own.max(FIRST));
             }
             assert!(own >= FIRST && own <= before, "{n}: {own} after {before}");
@@ -511,7 +511,7 @@ pub(super) mod tests {
         let mut rest = account.charge(Lists::Neg);
         rest.set(12_000_000 - held);
         assert_eq!(account.for_wanted(FIRST), 0);
-        assert_eq!(account.for_wanted(FIRST - 630), 1);
+        assert_eq!(account.for_wanted(FIRST - 500), 1);
     }
 
     /// 1,000 entries for the 48 h part, 100 for the windows and 100 for the sessions.

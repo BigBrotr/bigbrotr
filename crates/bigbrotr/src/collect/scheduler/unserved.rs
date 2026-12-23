@@ -17,12 +17,10 @@ use prometheus_client::metrics::counter::Counter;
 
 use crate::collect::memory::{Charge, FIRST};
 
-/// What a wanted id of a running session takes in RAM (docs/spec/flow.md#history-memory): while it is open or failed, its
+/// What a wanted id of a running session takes in RAM while it is open or failed (docs/spec/flow.md#history-memory): its
 /// slot here and its places in the body fetch (`fetch::Fetch`: the entry with its three sets, the set of its session,
-/// the queue); from the first to the end of the session, its places in the lists of the runner (`history::Run`).
-const OPEN_BYTES: u64 = 500;
-const NAMED_BYTES: u64 = 130;
-pub(crate) const WANTED_BYTES: u64 = OPEN_BYTES + NAMED_BYTES;
+/// the queue).
+pub(crate) const WANTED_BYTES: u64 = 500;
 /// The failed ids that a session keeps. A failed id frees its wanted row, so the wanted cap does not bound them; a
 /// failure above this counts with no id kept (docs/spec/collect.md#nip77).
 pub(crate) const FAILED_KEPT: usize = 1_000_000;
@@ -48,8 +46,9 @@ pub(crate) struct Tally {
     order: u64,
     /// `wanted` had no room for one of its need ids, so nobody asks its body.
     cut: bool,
-    /// The ids that it ever held, and what they take in RAM.
-    named: u64,
+    /// It held an id at some time.
+    wants: bool,
+    /// What `ids` take in RAM.
     charge: Charge,
 }
 
@@ -74,16 +73,18 @@ impl Tally {
     /// A need id without a body, which the session gives to `Store::want`, also when an earlier session left its row.
     /// An id it holds already keeps its state.
     pub(crate) fn wanted(&mut self, id: EventId) {
-        self.ids.entry(id).or_insert_with(|| {
-            self.named += 1;
-            None
-        });
+        self.wants = true;
+        self.ids.entry(id).or_default();
+    }
+
+    /// It wanted an id at some time.
+    pub(crate) fn wants(&self) -> bool {
+        self.wants
     }
 
     /// What its ids take in RAM.
     fn bytes(&self) -> u64 {
-        let open = u64::try_from(self.ids.len()).unwrap_or(u64::MAX);
-        open * OPEN_BYTES + self.named * NAMED_BYTES
+        u64::try_from(self.ids.len()).unwrap_or(u64::MAX) * WANTED_BYTES
     }
 
     /// Its charge follows its ids. The runner charged the first ones at the start of the session (`FIRST`).
@@ -247,6 +248,13 @@ impl Tallies {
     /// Some Tally holds `id` open: a relay has a `wanted` row of it that a session waits on.
     pub(crate) fn is_open(&self, id: &EventId) -> bool {
         self.of.values().any(|(_, t)| t.is_open(id))
+    }
+
+    /// The ids that the Tally of `session` holds open.
+    pub(crate) fn open(&self, session: SessionId) -> Vec<EventId> {
+        let ids = self.of.get(&session).map(|(_, t)| t.ids.iter());
+        let open = ids.into_iter().flatten().filter(|(_, n)| n.is_none());
+        open.map(|(id, _)| *id).collect()
     }
 
     /// The Tally of `session` holds `id` open: it wanted the id, and no third failure has come for it since.

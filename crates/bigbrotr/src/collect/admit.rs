@@ -109,15 +109,9 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
 }
 
 /// What the stage gives the history runner of a history session that the runner named (`Hub::run`), in the order
-/// of the reports of its actor.
+/// of the reports of its actor and after the rows of its need ids (`Stage::in_line`).
 #[derive(Debug)]
 pub(super) enum Toward {
-    /// The need ids of a piece that are `wanted` rows now: the stage wrote them, and gave them to the session's
-    /// Tally before, so the third failure of each reaches it (`Hub::failed`).
-    Needed {
-        session: SessionId,
-        wanted: Vec<EventId>,
-    },
     /// The end of a body request (`Report::Fetched`), less its counts, which the stage took.
     Fetched {
         session: SessionId,
@@ -423,6 +417,20 @@ impl Hub {
                     .map(|id| (*relay, *id))
             })
             .collect()
+    }
+
+    /// The NEG session `session` wants `ids`, need ids without a body, before their rows exist; `cut`: there was no room
+    /// for all of its list. Returns whether this is its first cut.
+    pub(super) fn wants(&self, session: SessionId, ids: &[EventId], cut: bool) -> bool {
+        let mut s = self.state();
+        s.tallies.wanted(session, ids);
+        cut && s.tallies.cut(session)
+    }
+
+    /// The ids that `session` waits on: wanted, with no third failure and no sighting so far. When the runner reads the
+    /// end that the actor reported, their rows are on disk (`Stage::in_line`).
+    pub(super) fn open_ids(&self, session: SessionId) -> Vec<EventId> {
+        self.state().tallies.open(session)
     }
 
     /// The Tally of `session` holds `id` open.
@@ -822,10 +830,10 @@ impl Delivery {
 
 /// The answer of a statement, with its step.
 enum Answer {
-    /// The rows of the need ids `ids` of `session` are on disk; `added` of them are new.
+    /// The rows of `n` need ids of `session` are on disk; `added` of them are new.
     Written {
         session: SessionId,
-        ids: Vec<EventId>,
+        n: u64,
         added: u64,
     },
     Announcers(Delivery, Vec<(EventId, RelayId)>),
@@ -1384,19 +1392,17 @@ impl Stage {
         wanted.truncate(room);
         // The Tally first: a third failure that deletes the new rows finds the ids in it
         // (docs/spec/collect.md#nip77, "Unserved ids").
-        if let Some(hub) = &self.hub {
-            let mut s = hub.state();
-            s.tallies.wanted(session, &wanted);
-            if cut && s.tallies.cut(session) {
-                tracing::info!(
-                    relay = open.relay.0,
-                    session = session.0,
-                    rows = own,
-                    others,
-                    held,
-                    "no room in wanted: the session covers nothing"
-                );
-            }
+        if let Some(hub) = &self.hub
+            && hub.wants(session, &wanted, cut)
+        {
+            tracing::info!(
+                relay = open.relay.0,
+                session = session.0,
+                rows = own,
+                others,
+                held,
+                "no room in wanted: the session covers nothing"
+            );
         }
         if wanted.is_empty() {
             return;
@@ -1441,12 +1447,13 @@ impl Stage {
                     relay,
                     ids,
                 } => {
-                    let write = (self.want)(relay, ids.clone());
+                    let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+                    let write = (self.want)(relay, ids);
                     return Ok(Some(Box::pin(async move {
                         Answer::Written {
                             session,
+                            n,
                             added: write.await,
-                            ids,
                         }
                     })));
                 }
@@ -1472,24 +1479,12 @@ impl Stage {
     /// The answer of the statement in flight.
     async fn executed(&mut self, answer: Answer) -> Result<(), Closed> {
         match answer {
-            Answer::Written {
-                session,
-                ids,
-                added,
-            } => {
-                let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+            Answer::Written { session, n, added } => {
                 self.lined = self.lined.saturating_sub(n);
                 if let Some(open) = self.sessions.get_mut(&session) {
                     open.lined = open.lined.saturating_sub(n);
                     self.board.wanted_added(open.relay, added);
                 }
-                self.give(
-                    session,
-                    Toward::Needed {
-                        session,
-                        wanted: ids,
-                    },
-                );
                 Ok(())
             }
             Answer::Announcers(d, holders) => self.deliver(d, holders).await,
