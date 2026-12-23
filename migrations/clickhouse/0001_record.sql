@@ -1091,10 +1091,27 @@ CREATE TABLE IF NOT EXISTS absence_pairs (
   kind  UInt16 COMMENT 'Event kind.',
   created_at UInt64 COMMENT 'created_at of the event.',
   id    FixedString(32) COMMENT 'Event id.',
-  class Enum8('present' = 1, 'refused_or_never' = 2, 'removed' = 3, 'out' = 4) COMMENT 'What the relay did with the event; out: not expected.',
-  audited UInt8 COMMENT '1: inside an ok audit of the relay.'
+  class Enum8('present' = 1, 'refused_or_never' = 2, 'removed' = 3, 'out' = 4) COMMENT 'What the relay did with the event; out: fewer than three other relays served it, so the pair counts for the rate of the list alone.',
+  audited  UInt8 COMMENT '1: inside an ok audit of the relay.',
+  declared UInt8 COMMENT '1: the relay is a declared write relay of the author at created_at.',
+  served   UInt8 COMMENT '1: the relay served the event to this installation, so it is expected there whatever the author declares.',
+  reached  UInt8 COMMENT '1: a sighting of the event on the relay, by any method and source.'
 ) ENGINE = MergeTree ORDER BY (relay, author, kind)
 SETTINGS storage_policy = 'derived';
+
+-- Not a view of bb: the rows of absence_pairs that are expected on their relay. The relay served the event, or the
+-- author declares it and keeps to the list: at least 80% of the pairs of the month with their other declared write
+-- relays reached those relays, and there is one.
+CREATE OR REPLACE VIEW expected_pairs AS
+WITH lists AS (
+  SELECT author, relay, sum(n) OVER of_author - n AS others, sum(got) OVER of_author - got AS there
+  FROM (SELECT author, relay, count() AS n, countIf(reached) AS got FROM bigbrotr.absence_pairs
+        WHERE declared GROUP BY author, relay)
+  WINDOW of_author AS (PARTITION BY author))
+SELECT relay, author, kind, created_at, class, audited
+FROM bigbrotr.absence_pairs
+WHERE class != 'out'
+  AND (served OR declared AND (author, relay) IN (SELECT author, relay FROM lists WHERE others > 0 AND there * 5 >= others * 4));
 
 -- The graph tables of v0.10 (docs/spec/statistics.md#v010): the follow history, the mutes, the counts per key and the
 -- ranking. follow_span and mutes are built again whole after each step of current and swapped in.
@@ -3051,31 +3068,28 @@ INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discov
 GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 
--- Not a view of bb: what bb.presence and the jobs of the removals share. The `gone` rows of a range of the key of
--- `transitions` with `at` in [since, until), each on the canonical relay with its removal cause, the first that holds
--- (docs/spec/statistics.md#removal-causes): `retention` is no cause of such a row. A kind range and the first bytes of
--- the author let the read of one event use the key of `events`; 0, 65535 and '' take every event. The flags `hit` say
--- that a joined row is there, so the result is the same with join_use_nulls on and off.
-CREATE OR REPLACE VIEW gone_causes AS
+-- Not a view of bb: the one classification of the removal causes (docs/spec/statistics.md#removal-causes). Per event of
+-- a range of the key of `sightings`, of no restricted kind: whether a newer version of it is stored, whether a request
+-- of its author names it, the canonical relays that its author vanished from at or after it (0: every relay), and when
+-- it expires (0: never). A kind range and the first bytes of the author let the read of one event use the key of
+-- `events`; 0, 65535 and '' take every event. {gone} = 1: only the events with a `gone` row whose `at` is in [since,
+-- until). The flags `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off.
+CREATE OR REPLACE VIEW event_causes AS
 WITH
-  g AS (
-    SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay) AS relay, t.at AS at,
-           t.session AS session
-    FROM bigbrotr.transitions AS t FINAL
-    WHERE t.state = 'gone' AND t.created_at BETWEEN {a:UInt64} AND {b:UInt64}
-      AND t.id BETWEEN unhex({i:String}) AND unhex({j:String})
-      AND t.at >= {since:DateTime64(3)} AND t.at < {until:DateTime64(3)}),
   ev AS (
-    SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, any(e.pubkey) AS pubkey,
-           argMax(e.tags, e.ver) AS tags,
+    SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, any(e.pubkey) AS pubkey, any(e.content_len) AS content_len,
+           argMax(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], ''), e.ver) AS d,
+           argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]), e.ver) AS expires,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
-           if(kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', tags)[2], '') AS d,
-           concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord,
-           toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]) AS expires
+           concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord
     FROM bigbrotr.events AS e
     WHERE e.kind BETWEEN {kind_from:UInt16} AND {kind_to:UInt16} AND startsWith(e.pubkey, unhex({author:String}))
       AND e.created_at BETWEEN {a:UInt64} AND {b:UInt64} AND e.id BETWEEN unhex({i:String}) AND unhex({j:String})
-      AND (e.created_at, e.id) IN (SELECT created_at, id FROM g)
+      AND ({gone:UInt8} = 0 OR (e.created_at, e.id) IN (
+            SELECT created_at, id FROM bigbrotr.transitions
+            WHERE state = 'gone' AND created_at BETWEEN {a:UInt64} AND {b:UInt64}
+              AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+              AND at >= {since:DateTime64(3)} AND at < {until:DateTime64(3)}))
       AND e.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'))
     GROUP BY e.created_at, e.id),
   newest AS (   -- the winner of each coordinate
@@ -3083,29 +3097,51 @@ WITH
     WHERE (kind, pubkey) IN (SELECT kind, pubkey FROM ev) GROUP BY kind, pubkey, d),
   by_id AS (    -- substring: toString drops the zero bytes at the end
     SELECT target, author, 1 AS hit FROM bigbrotr.deletion
-    WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM g) GROUP BY target, author),
+    WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM ev) GROUP BY target, author),
   by_coord AS (
     SELECT target, author, max(del_ca) AS until_ca, 1 AS hit FROM bigbrotr.deletion
     WHERE tk = 'a' AND target IN (SELECT coord FROM ev) GROUP BY target, author),
-  vanish AS (   -- per relay of the scope; a scope that names any address of a relay names the relay
-    SELECT v.author AS author, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id) AS relay, max(v.del_ca) AS until_ca, 1 AS hit
-    FROM (SELECT author, scope, max(del_ca) AS del_ca FROM bigbrotr.deletion
-          WHERE tk = 'v' AND target IN (SELECT substring(pubkey, 1, 32) FROM ev) GROUP BY author, scope) AS v
-    CROSS JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r
-    WHERE v.scope = '' OR has(splitByChar(' ', v.scope), r.url)
-    GROUP BY author, relay)
+  scopes AS (
+    SELECT author, scope, max(del_ca) AS until_ca FROM bigbrotr.deletion
+    WHERE tk = 'v' AND scope != 'none' AND target IN (SELECT substring(pubkey, 1, 32) FROM ev) GROUP BY author, scope),
+  vanish AS (   -- a scope that names any address of a relay names the relay
+    SELECT author, groupArray((relay, until_ca)) AS rows
+    FROM (SELECT author, 0 AS relay, until_ca FROM scopes WHERE scope = ''
+          UNION ALL
+          SELECT s.author, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id), s.until_ca
+          FROM scopes AS s CROSS JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r
+          WHERE s.scope != '' AND has(splitByChar(' ', s.scope), r.url))
+    GROUP BY author)
+SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
+       ev.expires AS expires,
+       ev.repl AND newest.hit = 1 AND newest.w > (ev.created_at, bitNot(ev.id)) AS superseded,
+       by_id.hit = 1 OR by_coord.hit = 1 AND by_coord.until_ca >= ev.created_at AS deleted,
+       arrayMap(v -> v.1, arrayFilter(v -> v.2 >= ev.created_at, vanish.rows)) AS vanished
+FROM ev
+LEFT JOIN newest ON newest.kind = ev.kind AND newest.pubkey = ev.pubkey AND newest.d = ev.d
+LEFT JOIN by_id ON by_id.target = substring(ev.id, 1, 32) AND by_id.author = ev.pubkey
+LEFT JOIN by_coord ON by_coord.target = ev.coord AND by_coord.author = ev.pubkey
+LEFT JOIN vanish ON vanish.author = ev.pubkey;
+
+-- Not a view of bb: what bb.presence and the jobs of the removals share. The `gone` rows of a range of the key of
+-- `transitions` with `at` in [since, until), each on the canonical relay with its removal cause, the first that holds in
+-- event_causes, whose other parameters these are: `retention` is no cause of such a row.
+CREATE OR REPLACE VIEW gone_causes AS
 SELECT g.created_at AS created_at, g.id AS id, g.relay AS relay, g.at AS at, g.session AS session, ev.kind AS kind,
-       multiIf(ev.repl AND newest.hit = 1 AND newest.w > (g.created_at, bitNot(g.id)), 'superseded',
-               by_id.hit = 1 OR by_coord.hit = 1 AND by_coord.until_ca >= g.created_at
-                 OR vanish.hit = 1 AND vanish.until_ca >= g.created_at, 'deleted',
+       multiIf(ev.superseded, 'superseded',
+               ev.deleted OR hasAny(ev.vanished, [0, g.relay]), 'deleted',
                ev.expires > 0 AND ev.expires <= toUnixTimestamp(g.at), 'expired',
                'unexplained') AS cause
-FROM g
-INNER JOIN ev ON ev.created_at = g.created_at AND ev.id = g.id
-LEFT JOIN newest ON newest.kind = ev.kind AND newest.pubkey = ev.pubkey AND newest.d = ev.d
-LEFT JOIN by_id ON by_id.target = substring(g.id, 1, 32) AND by_id.author = ev.pubkey
-LEFT JOIN by_coord ON by_coord.target = ev.coord AND by_coord.author = ev.pubkey
-LEFT JOIN vanish ON vanish.author = ev.pubkey AND vanish.relay = g.relay;
+FROM (SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay) AS relay,
+             t.at AS at, t.session AS session
+      FROM bigbrotr.transitions AS t FINAL
+      WHERE t.state = 'gone' AND t.created_at BETWEEN {a:UInt64} AND {b:UInt64}
+        AND t.id BETWEEN unhex({i:String}) AND unhex({j:String})
+        AND t.at >= {since:DateTime64(3)} AND t.at < {until:DateTime64(3)}) AS g
+INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
+                                 kind_from = {kind_from:UInt16}, kind_to = {kind_to:UInt16}, author = {author:String},
+                                 since = {since:DateTime64(3)}, until = {until:DateTime64(3)}, gone = 1) AS ev
+        ON ev.created_at = g.created_at AND ev.id = g.id;
 
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions that ended by the insert day {d} with a
 -- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that

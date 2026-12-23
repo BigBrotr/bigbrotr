@@ -5,6 +5,7 @@
 // clippy.toml allows unwrap in #[test] functions only; the helpers here are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod absence;
 mod author_cohort;
 mod author_dist;
 mod author_volume;

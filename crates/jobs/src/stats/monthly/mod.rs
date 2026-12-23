@@ -44,12 +44,19 @@ const ABSENCE: [&str; 2] = ["selective_absence", "selective_absence_author"];
 
 /// The monthly tables, each one below the monthly tables that its file reads: a caller that takes their due months in
 /// this order runs `overlap` of a month before its `replication_month`.
-pub fn tables() -> Result<[Table; 7], Error> {
+pub fn tables() -> Result<[Table; 9], Error> {
     let table = |name, reads| -> Result<Table, Error> {
         Ok(Table {
             name,
             sql: sql::load(name)?,
             reads: Some(reads),
+        })
+    };
+    // One file makes both, so either name runs the same step.
+    let absence = |name| -> Result<Table, Error> {
+        Ok(Table {
+            name,
+            ..table(ABSENCE[0], Reads::Expected)?
         })
     };
     Ok([
@@ -60,6 +67,8 @@ pub fn tables() -> Result<[Table; 7], Error> {
         table("author_volume_month", Reads::Authors)?,
         table("deletion_compliance", Reads::Requests)?,
         table("no_holder_left", Reads::Holders)?,
+        absence(ABSENCE[0])?,
+        absence(ABSENCE[1])?,
     ])
 }
 
@@ -168,7 +177,8 @@ pub enum Reads {
     Requests,
     /// `{restricted}`. The removals of the month with their causes, and the audits that could find one.
     Holders,
-    /// `{restricted}`, and as `Holders`: `absence` fills its working table with it, and counts two tables from that.
+    /// No parameter. As `Holders`, and what each relay states and each author declares: `absence` fills its working table
+    /// with the file, and counts two tables from that.
     Expected,
 }
 
@@ -203,15 +213,13 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Restricted | Reads::Requests | Reads::Holders | Reads::Expected => {
-                Ok(restricted())
-            }
+            Reads::Restricted | Reads::Requests | Reads::Holders => Ok(restricted()),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
                 Ok(restricted())
             }
-            Reads::Authors => Ok(Vec::new()),
+            Reads::Authors | Reads::Expected => Ok(Vec::new()),
         }
     }
 }
