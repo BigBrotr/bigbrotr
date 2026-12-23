@@ -2,9 +2,9 @@
 //! the facts of the machine, and the one writer, which never overwrites a file.
 
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
@@ -17,6 +17,7 @@ use crate::cli::{Class, Failure};
 use crate::config::kinds::{self, Left, level_name};
 use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
+use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
 
 /// Where a comment of `bigbrotr.toml` starts.
@@ -588,8 +589,13 @@ pub(super) struct Installed {
 /// Writes the install folder into the working folder: every file new, in an order in which `.env`, that makes the folder
 /// an installation, comes after what it names. A run that cannot end takes away what it made, so that the next one
 /// finds an empty folder.
-pub(super) fn write(files: &Files, compose: &[u8], draft: &Draft) -> Result<Installed, Failure> {
-    let mut made = Made::default();
+pub(super) fn write(
+    files: &Files,
+    compose: &[u8],
+    draft: &Draft,
+    owner: Owner,
+) -> Result<Installed, Failure> {
+    let mut made = Made::of(owner);
     let result = install(&mut made, files, compose, draft);
     if result.is_err() {
         made.undo();
@@ -651,7 +657,7 @@ fn secret(name: &str) -> Result<Vec<u8>, Failure> {
 /// `init --secrets`: writes each secret file of `secrets/` that is missing and gives their names. A run that cannot end
 /// takes away what it made: the next one skips a file that is there, also an empty one.
 pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
-    let mut made = Made::default();
+    let mut made = Made::of(env::owner_here()?);
     let result = make_secrets(&mut made);
     if result.is_err() {
         made.undo();
@@ -661,6 +667,10 @@ pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
 
 fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
     let folder = Path::new("secrets");
+    if made.owner.refuses(folder) {
+        let e = io::Error::other("it is a symbolic link, which init does not follow as root");
+        return Err(not_written(folder, &e));
+    }
     if !folder.is_dir() {
         made.folder(folder, 0o700)?;
     }
@@ -681,19 +691,30 @@ fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
     Ok(written)
 }
 
-/// What a run made, in the order in which it made it.
-#[derive(Default)]
+/// What a run made, in the order in which it made it, and whom it gives that.
 struct Made {
+    owner: Owner,
     paths: Vec<PathBuf>,
     trees: Vec<PathBuf>,
 }
 
 impl Made {
-    fn folder(&mut self, path: &Path, mode: u32) -> Result<(), Failure> {
-        match DirBuilder::new().mode(mode).create(path) {
-            Ok(()) => self.paths.push(path.to_owned()),
-            Err(e) => return Err(refused(path, "/", &e)),
+    fn of(owner: Owner) -> Made {
+        Made {
+            owner,
+            paths: Vec::new(),
+            trees: Vec::new(),
         }
+    }
+
+    /// A new folder; never one that is there.
+    fn folder(&mut self, path: &Path, mode: u32) -> Result<(), Failure> {
+        let made = match fs::symlink_metadata(path) {
+            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+            Err(_) => self.owner.make(path, mode),
+        };
+        made.map_err(|e| refused(path, "/", &e))?;
+        self.paths.push(path.to_owned());
         Ok(())
     }
 
@@ -710,7 +731,9 @@ impl Made {
             .mode(mode)
             .open(path)?;
         self.paths.push(path.to_owned());
-        file.write_all(bytes).and_then(|()| file.sync_all())
+        file.write_all(bytes)
+            .and_then(|()| self.owner.give(&file))
+            .and_then(|()| file.sync_all())
     }
 
     /// A folder that a later step makes with all that is in it, when it is not there yet.

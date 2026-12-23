@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::cli::{Action, Class, Confirm, Failure, Global, KeyCmd, NewKey, Out, Style};
 use crate::date::{Date, unix_ms};
+use crate::deploy::owner::Owner;
 use crate::render::form::DOT;
 
 /// The one mode of a file that a key command writes.
@@ -184,11 +185,13 @@ pub(crate) enum NotWritten {
 /// Writes `bytes` as the key file `path` with mode 0600 and keeps a file already there as `<name>.old-<today>`, mode
 /// 0600 (docs/spec/security.md#secrets). The bytes go to a new file in the same folder first, written to disk, and a
 /// rename puts it in place, so `path` holds the old key or the new one, whole, at every instant. The old copy is a
-/// hard link, which fails when the name exists: two replacements of one day never lose a key. Returns the old copy.
+/// hard link, which fails when the name exists: two replacements of one day never lose a key. Returns the old copy,
+/// which keeps its owner; the new file goes to `owner`.
 pub(crate) fn install(
     path: &Path,
     bytes: &[u8],
     today: Date,
+    owner: Owner,
 ) -> Result<Option<PathBuf>, NotWritten> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -200,6 +203,10 @@ pub(crate) fn install(
     );
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(NotWritten::Link);
+    }
+    if owner.refuses(dir) {
+        let e = ErrorKind::PermissionDenied.into();
+        return Err(NotWritten::Io("follow the link of its folder as root", e));
     }
     // Random, not the pid: in the `cli` container bigbrotr is always pid 1, so the file of a killed run would block
     // every later one. A file of that name is never deleted first: it may be the new file of a run going on now.
@@ -218,6 +225,7 @@ pub(crate) fn install(
         let mut file = written;
         file.set_permissions(Permissions::from_mode(KEY_MODE))
             .and_then(|()| file.write_all(bytes))
+            .and_then(|()| owner.give(&file))
             .and_then(|()| file.sync_all())
             .map_err(|e| NotWritten::Io("write the new key file", e))?;
         let old = dir.join(format!("{name}.old-{today}"));
@@ -382,7 +390,8 @@ pub(crate) fn command(cmd: KeyCmd, global: &Global, out: &Out) -> u8 {
 }
 
 fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
-    let secret = read_secret(path).map_err(|why| unusable(path, why))?;
+    let owner = crate::deploy::owner_of_key(path)?;
+    let secret = owner.read(path).map_err(|why| unusable(path, why))?;
     let (key, _) = parse_key(secret.bytes()).map_err(|why| bad_format(path, why))?;
     let written = secret
         .metadata()
@@ -408,6 +417,7 @@ fn show(path: &Path, out: &Out) -> Result<u8, Failure> {
 
 fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u8, Failure> {
     let today = Date::today();
+    let owner = crate::deploy::owner_of_key(path)?;
     let action = Action {
         title: "key new identity",
         effect: "replaces the identity of this installation",
@@ -418,7 +428,7 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
     if action.confirm(given)? == Confirm::Ask {
         action.ask(
             out,
-            |_| question(path, today),
+            |_| question(path, today, owner),
             "Type \"identity\" to confirm: ",
         )?;
     }
@@ -428,7 +438,8 @@ fn new(path: &Path, given: Option<&str>, global: &Global, out: &Out) -> Result<u
             format!("/dev/urandom: {e}; nothing was changed"),
         )
     })?;
-    let old = install(path, file_of(&key).as_bytes(), today).map_err(|e| not_written(path, e))?;
+    let old =
+        install(path, file_of(&key).as_bytes(), today, owner).map_err(|e| not_written(path, e))?;
     let mut notes = Vec::new();
     if given.is_some() && old.is_some() {
         // No question said it (docs/spec/security.md#secrets: `key new` warns of the relays to tell).
@@ -455,7 +466,9 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
     // The format and the file rules of the file to import first, then the copy (docs/spec/security.md#secrets).
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
     let (key, form) = parse_key(secret.bytes()).map_err(|why| bad_format(from, why))?;
-    let old = install(path, secret.bytes(), Date::today()).map_err(|e| not_written(path, e))?;
+    let owner = crate::deploy::owner_of_key(path)?;
+    let old =
+        install(path, secret.bytes(), Date::today(), owner).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,
@@ -475,9 +488,9 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
 
 /// The question of `key new identity` on a terminal (docs/spec/cli.md#key): the key it replaces, by its npub, and who
 /// must be told.
-fn question(path: &Path, today: Date) -> String {
+fn question(path: &Path, today: Date, owner: Owner) -> String {
     let file = shown(path);
-    match read_secret(path) {
+    match owner.read(path) {
         Err(Refused::Missing) => format!("Make the identity key of this installation as {file}?\n"),
         current => {
             let what = match current.map(|s| parse_key(s.bytes())) {
@@ -608,9 +621,10 @@ fn named(
     })
 }
 
-/// The npub of the key file at `path`; `None` when there is none. `Err` says why it cannot be used.
-pub(crate) fn npub_of(path: &Path) -> Result<Option<String>, String> {
-    let secret = match read_secret(path) {
+/// The npub of the key file at `path`, which belongs to `owner`; `None` when there is none. `Err` says why it cannot be
+/// used.
+pub(crate) fn npub_of(path: &Path, owner: Owner) -> Result<Option<String>, String> {
+    let secret = match owner.read(path) {
         Ok(secret) => secret,
         Err(Refused::Missing) => return Ok(None),
         Err(why) => return Err(why.to_string()),

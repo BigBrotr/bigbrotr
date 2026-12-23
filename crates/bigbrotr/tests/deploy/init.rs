@@ -205,3 +205,241 @@ fn wrapper_from_any_folder() {
     let (code, _, error) = answer(project.run(&wrapper, &["no-command"], Path::new("/")));
     assert!(code == 2 && error.contains("no-command"), "{code} {error}");
 }
+
+/// A container of its own whose `/work` is an install folder in the making, on none of the disks of the host.
+struct Machine(String);
+
+impl Machine {
+    /// With the binary, its seed list and the `compose.yaml` of the release, and with root as its user.
+    fn new(name: &str, at: &Path, flags: &[&str]) -> Machine {
+        let release = at.join("release.yaml");
+        fs::write(&release, spec_compose()).unwrap();
+        let mut run = Command::new("docker");
+        run.args([
+            "run",
+            "-d",
+            "--rm",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            "-w",
+            "/work",
+            "--name",
+            name,
+        ])
+        .args(flags)
+        .args(["-e", "BIGBROTR_SECRETS_DIR=/work/secrets"])
+        .args(["-e", &format!("BIGBROTR_SEEDS={SEEDS}"), "-v"])
+        .arg(format!(
+            "{}:/usr/share/bigbrotr/compose.yaml:ro",
+            release.display()
+        ));
+        for mount in mounts() {
+            run.args(["-v", &mount]);
+        }
+        let out = run
+            .args(["--entrypoint", "sleep", BASE, "600"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Machine(name.to_owned())
+    }
+
+    /// The exit code of `command` as `user`, and its stdout and stderr.
+    fn run(&self, user: &str, command: &[&str]) -> (i32, String) {
+        let out = Command::new("docker")
+            .args(["exec", "--user", user, &self.0])
+            .args(command)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+    }
+
+    #[track_caller]
+    fn done(&self, user: &str, command: &[&str]) -> String {
+        let (code, text) = self.run(user, command);
+        assert_eq!(code, 0, "{command:?}: {text}");
+        text
+    }
+
+    /// `owner mode path` of each path of `/work`, by its path.
+    fn paths(&self) -> Vec<(String, String, String)> {
+        let text = self.done("0:0", &["find", "/work", "-printf", "%U:%G %m %P\n"]);
+        let mut paths: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let mut words = line.splitn(3, ' ').map(str::to_owned);
+                let [owner, mode, path] = [(); 3].map(|()| words.next().unwrap());
+                (path, owner, mode)
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
+    }
+}
+
+/// Property: `init` as root makes an installation of the user of the image: every folder and file that it made belongs to
+/// uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner, every service
+/// runs as that uid, and the screen says it. As root `config env`, `key new` and `init --secrets` then write files of that
+/// uid too, the old key among them; that uid reads all of it, and writes there after the printed `chown`. Any other uid is
+/// refused as before, and so is a symbolic link of the folder, through which nothing is written. Where the owner cannot be
+/// changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the Dockerfile, `find` in the
+/// container, and `docker compose config`.
+#[test]
+fn as_root() {
+    const IMAGE: &str = "65532:65532";
+    let dockerfile = fs::read_to_string(super::root().join("Dockerfile")).unwrap();
+    assert!(dockerfile.contains(&format!("\nUSER {IMAGE}\n")));
+    let name = fresh_name();
+    let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let _removed = Removed(at.clone());
+    fs::create_dir_all(&at).unwrap();
+    let machine = Machine::new(&name, &at, &[]);
+    machine.done("0:0", &["touch", "/work/mine"]);
+    let init = [
+        BIN,
+        "init",
+        "--yes",
+        "--force",
+        "--relay",
+        "wss://relay.example.com/7f3a9c51d2e84b06a1c5f09e3d7b2846",
+    ];
+    let said = machine.done("0:0", &init);
+    for line in [
+        "note\tinit ran as root: what it made belongs to uid 65532, the user of the services\n",
+        &format!("chown {IMAGE} .\n"),
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+
+    let all_given = || {
+        let paths = machine.paths();
+        for (path, owner, mode) in &paths {
+            let is_mine = path.is_empty() || path == "mine";
+            assert_eq!(owner, if is_mine { "0:0" } else { IMAGE }, "{path}");
+            let is_secret = path.starts_with("secrets/")
+                || path == "bigbrotr.toml"
+                || path.ends_with("users.xml");
+            assert!(!is_secret || mode == "600", "{path}: {mode}");
+            assert!(!path.contains(".new"), "{path}");
+        }
+        paths.into_iter().map(|(path, ..)| path).collect::<Vec<_>>()
+    };
+    let paths = all_given();
+    for path in [
+        "secrets/ch_admin",
+        "secrets/identity_key",
+        "data/clickhouse",
+        "data/postgres",
+        ".env",
+        "deploy/compose.yaml",
+    ] {
+        assert!(paths.iter().any(|p| p == path), "{path}: {paths:?}");
+    }
+
+    let copy = at.join("copy");
+    let copied = Command::new("docker")
+        .args(["cp", &format!("{name}:/work"), copy.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        copied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copied.stderr)
+    );
+    let config = Command::new("docker")
+        .args(["compose", "--profile", "*", "config", "--format", "json"])
+        .current_dir(&copy)
+        .env("COMPOSE_PROJECT_NAME", &name)
+        .output()
+        .unwrap();
+    let config: Value = serde_json::from_slice(&config.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&config.stderr)));
+    for service in [
+        "clickhouse",
+        "postgres",
+        "migrate",
+        "collect",
+        "census",
+        "maintain",
+        "cli",
+    ] {
+        assert_eq!(config["services"][service]["user"], IMAGE, "{service}");
+    }
+
+    // The commands that write into the folder, as root.
+    machine.done("0:0", &["sh", "-c", "echo '# mine' >> .env"]);
+    let env = [BIN, "-c", "bigbrotr.toml", "config", "env"];
+    assert!(machine.done("0:0", &env).contains("wrote\t.env\n"));
+    all_given();
+    machine.done(
+        "0:0",
+        &[
+            BIN,
+            "-c",
+            "bigbrotr.toml",
+            "key",
+            "new",
+            "identity",
+            "--confirm",
+            "identity",
+        ],
+    );
+    machine.done("0:0", &[BIN, "key", "show"]);
+    machine.done("0:0", &["rm", "secrets/ch_reader"]);
+    machine.done("0:0", &[BIN, "init", "--secrets"]);
+    let paths = all_given();
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.starts_with("secrets/identity_key.old-")),
+        "{paths:?}"
+    );
+    assert!(paths.iter().any(|p| p == "secrets/ch_reader"), "{paths:?}");
+
+    // The user of the services.
+    machine.done(IMAGE, &[BIN, "-c", "bigbrotr.toml", "config", "check"]);
+    machine.done("0:0", &["sh", "-c", "echo '# mine too' >> .env"]);
+    let before = machine.paths();
+    let (code, said) = machine.run(IMAGE, &env);
+    assert!(
+        code == 1 && said.contains(&format!("sudo chown {IMAGE} .\n")),
+        "{code}: {said}"
+    );
+    let (code, said) = machine.run("1000:1000", &env);
+    assert_eq!(code, 2, "{said}");
+    assert_eq!(machine.paths(), before);
+    machine.done("0:0", &["chown", IMAGE, "."]);
+    assert!(machine.done(IMAGE, &env).contains("wrote\t.env\n"));
+
+    let link = "mv deploy /tmp/elsewhere && ln -s /tmp/elsewhere deploy && echo '# mine again' >> .env && touch /tmp/before";
+    machine.done(IMAGE, &["sh", "-c", link]);
+    let (code, said) = machine.run("0:0", &env);
+    assert!(
+        code == 2 && said.contains("deploy is a symbolic link"),
+        "{code}: {said}"
+    );
+    let newer = ["find", "/tmp/elsewhere", "/work", "-newer", "/tmp/before"];
+    assert_eq!(machine.done("0:0", &newer), "");
+
+    let name = format!("{name}-kept");
+    let machine = Machine::new(&name, &at, &["--cap-drop", "CHOWN"]);
+    let (code, said) = machine.run("0:0", &init);
+    assert!(
+        code == 1 && said.contains("what this run made is taken away again"),
+        "{code}: {said}"
+    );
+    assert_eq!(machine.paths().len(), 1, "{:?}", machine.paths());
+}

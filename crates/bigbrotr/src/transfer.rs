@@ -15,6 +15,7 @@ use bigbrotr_store::{Error, Store, interrupt};
 
 use crate::cli::{Global, Out};
 use crate::config::{self, Identity};
+use crate::deploy::owner::Owner;
 use crate::key;
 use crate::render::inert;
 
@@ -140,7 +141,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
 /// one of `.env`, which can be older (docs/spec/data.md#export).
 fn source(identity: &Identity) -> Result<Source, io::Error> {
     let file = Facts::default().secrets.join("identity_key");
-    let npub = key::npub_of(&file).map_err(|why| io::Error::Refused {
+    let npub = key::npub_of(&file, Owner::default()).map_err(|why| io::Error::Refused {
         reason: format!(
             "the identity key file {} cannot be used: {why}",
             key::shown(&file)
