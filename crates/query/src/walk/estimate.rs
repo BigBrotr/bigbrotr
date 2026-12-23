@@ -130,19 +130,20 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// The oldest `since` with which the count is inside the budget, as the estimates of the halves of `slice` say it;
-    /// `reads`: how often it reads the rows of its tables.
-    pub(super) async fn since_that_fits(
+    /// The oldest `since` with which the count reads at most `most` rows, and fits the budget, as the estimates of the
+    /// halves of `slice` say it.
+    pub(super) async fn since_of(
         &self,
         source: &Source,
         f: &Filter,
         slicer: &Slicer,
         mut slice: Slice,
-        reads: u64,
+        most: u64,
     ) -> Result<Option<u64>, ReadError> {
+        let most = most.min(self.budget.max_rows_to_read);
         while let Some(half) = slicer.halved(&slice) {
             let rows = self.rows_of(source, f, &half).await?;
-            if fits(&rows, |rows| self.has_room(rows.saturating_mul(reads))) {
+            if sum(&rows).is_some_and(|rows| rows <= most) {
                 return Ok(Some(half.from));
             }
             slice = half;
@@ -268,8 +269,4 @@ impl Reads<'_> {
 pub(super) fn sum(rows: &[Option<u64>]) -> Option<u64> {
     rows.iter()
         .try_fold(0u64, |sum, rows| Some(sum.saturating_add((*rows)?)))
-}
-
-pub(super) fn fits(rows: &[Option<u64>], has_room: impl Fn(u64) -> bool) -> bool {
-    sum(rows).is_some_and(has_room)
 }

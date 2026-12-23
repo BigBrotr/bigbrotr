@@ -237,16 +237,22 @@ impl Reads<'_> {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
+        // the rows and the time that the other reads left are for the estimates and for the reads
         let kept = std::mem::take(&mut self.kept);
+        let marks = self.marks_of(f, rows).await;
+        self.kept = kept;
+        marks
+    }
+
+    async fn marks_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Marks>, ReadError> {
+        let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let n = self
             .fitting(f, &groups, |n| {
                 let (requests, winners) = reads(&rows[..n]);
                 requests.into_iter().chain(winners).collect()
             })
-            .await;
-        self.kept = kept;
-        let rows = &rows[..n?];
+            .await?;
+        let rows = &rows[..n];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
         let (mut is_known, mut periods) = (false, Vec::new());
