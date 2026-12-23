@@ -10,7 +10,7 @@
 //!
 //! A relay sees no event that it is not listed for, and a log names no relay.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ use bigbrotr_store::chain::Clock;
 use bigbrotr_store::pg::rows::own_events::{OwnEvent, Send, Try};
 use bigbrotr_store::pg::rows::relay_status::{self, RelayStatus};
 use bigbrotr_store::writer::IpInfoRow;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 
 use crate::checks::{GET_GAP, HOST_GAP, Net, active_on, document, system_time};
 use crate::installation::Installation;
@@ -168,16 +168,16 @@ impl Monitor {
         clock: &dyn Clock,
         registry: &[CensusRelay],
     ) -> Result<Vec<(RelayUrl, Limits)>, bigbrotr_store::Error> {
-        let relays = self.publish.relays.iter().map(|(url, _)| url);
+        let relays = &self.publish.relays;
         let measured: HashMap<&RelayUrl, &CensusRelay> = registry
             .iter()
-            .filter(|r| relays.clone().any(|url| *url == r.url))
+            .filter(|r| relays.iter().any(|(url, _)| *url == r.url))
             .map(|r| (&r.url, r))
             .collect();
         let keys: Vec<_> = measured.values().map(|r| (r.id, r.host)).collect();
         let facts: HashMap<_, _> = store.nip11_facts(&keys).await?.into_iter().collect();
         let mut out = Vec::new();
-        for url in relays {
+        for (url, _) in relays {
             let stored = measured.get(url).and_then(|r| facts.get(&r.id));
             let limits = match stored {
                 Some(facts) => Limits::of(facts),
@@ -270,8 +270,11 @@ impl Monitor {
         // Older rounds and rows than this say nothing in an event of now.
         let from = system_time(now_ms.saturating_sub(nip66::WINDOW_MS));
         let rounds = store.rounds(from, system_time(now_ms)).await?;
-        let unknown_rounds = rounds.iter().filter(|r| r.unknown).map(|r| r.round);
-        let unknown_rounds = unknown_rounds.collect();
+        let unknown_rounds: HashSet<u32> = rounds
+            .iter()
+            .filter(|r| r.unknown)
+            .map(|r| r.round)
+            .collect();
         let due: Vec<Observed<'_>> = registry
             .iter()
             .map(|r| Observed {
@@ -284,7 +287,7 @@ impl Monitor {
                 interval: Duration::from_secs(
                     host_interval_s(active.get(&r.host).copied().unwrap_or(1)).into(),
                 ),
-                socket: statuses.get(r.url.as_str()).and_then(|s| s.tick.socket),
+                socket: statuses.get(r.url.as_str()).map(|s| s.tick.socket),
                 collect_runs,
                 published_at: published.get(&nip66::report_address(&r.url)).copied(),
                 checks: &[],
@@ -376,7 +379,8 @@ pub async fn deliver<R: Resolve + Sync>(
             line.1.extend(route.keys.iter().map(|k| k.0));
         }
     }
-    join_all(lines.into_values().map(|(url, keys)| {
+    let mut runs: Vec<BoxFuture<'_, ()>> = Vec::new();
+    for (url, keys) in lines.into_values() {
         let line = Line {
             net,
             store,
@@ -384,10 +388,9 @@ pub async fn deliver<R: Resolve + Sync>(
             url,
             keys,
         };
-        // On the heap: the future of a dial is large.
-        Box::pin(async move { line.run().await })
-    }))
-    .await;
+        runs.push(Box::pin(async move { line.run().await }));
+    }
+    join_all(runs).await;
     std::future::pending().await
 }
 
@@ -449,19 +452,19 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 }
                 Ok(mut line) => {
                     let (sends, events): (Vec<Send>, Vec<Outgoing>) = due.into_iter().unzip();
-                    let (mut answers, mut taken) = (0, 0);
+                    let (mut answers, mut taken, mut last) = (0, 0, None);
                     let table = &self.net.table;
-                    let more = line
-                        .send_all(&events, GAP, self.url, table, async |i, answer| {
-                            answers += 1;
-                            if let Some(send) = sends.get(i) {
-                                taken += usize::from(self.answered(send, &answer).await);
-                            }
-                            self.refused(&answer).await;
-                        })
-                        .await;
-                    if more {
+                    let mut batch = line.send_all(&events, GAP, self.url, table);
+                    while let Some((i, answer)) = batch.next().await {
+                        answers += 1;
+                        taken += usize::from(self.answered(&sends[i], &answer).await);
+                        last = Some(answer);
+                    }
+                    if batch.stays() {
                         open = Some(line);
+                    }
+                    if let Some(last) = last {
+                        self.refused(&last).await;
                     }
                     taken > 0 && answers == sends.len()
                 }

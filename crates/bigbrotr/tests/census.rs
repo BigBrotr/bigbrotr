@@ -1888,3 +1888,119 @@ async fn secrets_not_logged() {
         }
     }
 }
+
+// Property (`own_events::retry_same_bytes` and `own_events::signer_is_identity` of the role): the census sends the own
+// events of its signing key alone, `identity_key` or the key of `key_file`. An event whose relay is down is tried and
+// stays; after a SIGKILL a new census sends it once, with the same id and bytes. The events of the other key do not go
+// out. Source of truth: docs/spec/nip66.md#own-events and #enable; the events signed here with `core::sign` and the ones
+// that the replay relay received.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn own_events_after_a_kill() {
+    use bigbrotr_census::own::signed;
+    use bigbrotr_core::Kind;
+    use bigbrotr_core::sign::{Signer, Template};
+    use bigbrotr_replay::{Config, Rate, Server};
+    use common::role::{RELAYS_AT, hosts, urls};
+
+    const IDENTITY: u8 = 0x5e;
+    const OTHER: u8 = 0x71;
+
+    let db = TempDb::new().await;
+    let config = Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    };
+    let net = Server::spawn_on(RELAYS_AT, config).await.unwrap();
+    let urls = urls(&net);
+    let out = bigbrotr_core::url::canonical(&urls[0]).unwrap();
+    let mut events = Vec::new();
+    for byte in [IDENTITY, OTHER] {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let template = Template {
+            created_at: now - 60,
+            kind: Kind(30_166),
+            tags: vec![vec!["d".to_owned(), "wss://a/".to_owned()]],
+            content: String::new(),
+        };
+        let signer = Signer::from_secret([byte; 32]).unwrap();
+        let event = signed(&signer, template, "30166:wss://a/".to_owned(), Some(28_800));
+        let relays = [out.as_str().to_owned()];
+        assert!(db.store().put_own_event(&event, &relays).await.unwrap());
+        events.push(event);
+    }
+    let key = |name: &str, byte| {
+        let path = key_file(&format!("{}-{name}", db.name()), byte);
+        path.display().to_string()
+    };
+    let (identity, other) = (key("identity", IDENTITY), key("other", OTHER));
+    let role = |name: &str, key_file: &str| {
+        let config = file(
+            &format!("{}-{name}.toml", db.name()),
+            &format!(
+                "[collect]\nrelays = [{0:?}]\n[resources]\nmemory = \"8GB\"\n[census]\ncanary = [{0:?}]\n\
+                 [census.publish]\nenabled = true\nrelays = [{1:?}]\n{key_file}",
+                urls[1], urls[0]
+            ),
+        );
+        let mut env = env(&db);
+        env.retain(|(k, _)| *k != "BIGBROTR_CONFIG");
+        env.extend([
+            ("BIGBROTR_CONFIG", config.display().to_string()),
+            ("BIGBROTR_IDENTITY_KEY_FILE", identity.clone()),
+            ("BB_TEST_HOSTS", hosts(&urls)),
+        ]);
+        Role::role("census", &env, &[], Stdio::null())
+    };
+    let sends = async || -> Vec<(i16, bool)> {
+        let mut out = Vec::new();
+        for event in &events {
+            let sql = "SELECT attempts, sent_at IS NOT NULL FROM own_event_send WHERE event = $1";
+            let row = db.postgres().query_one(sql, &[&&event.id[..]]).await;
+            let row = row.unwrap();
+            out.push((row.get(0), row.get(1)));
+        }
+        out
+    };
+    let received = || -> Vec<Vec<u8>> {
+        let events = net.counters(0).events;
+        events.iter().map(bigbrotr_core::Event::to_json).collect()
+    };
+
+    net.kill(0).await;
+    let first = role("identity", "");
+    until("the event is tried", || async {
+        assert!(!first.ended(), "{}", first.log());
+        sends().await[0].0 == 1
+    })
+    .await;
+    first.kill();
+    net.restart(0).await.unwrap();
+    // The time of the next try has come.
+    db.postgres()
+        .execute("UPDATE own_event_send SET next_try_at = now() WHERE attempts > 0", &[])
+        .await
+        .unwrap();
+    let second = role("identity", "");
+    until("the event is sent", || async {
+        assert!(!second.ended(), "{}", second.log());
+        sends().await[0].1
+    })
+    .await;
+    assert_eq!(second.term().await.0.code(), Some(0));
+    assert_eq!(received(), [events[0].event.clone()]);
+    assert_eq!(sends().await, [(2, true), (0, false)]);
+
+    let third = role("key-file", &format!("key_file = {other:?}\n"));
+    until("the event of the other key is sent", || async {
+        assert!(!third.ended(), "{}", third.log());
+        sends().await[1].1
+    })
+    .await;
+    assert_eq!(third.term().await.0.code(), Some(0));
+    let both: Vec<Vec<u8>> = events.iter().map(|e| e.event.clone()).collect();
+    assert_eq!(received(), both);
+}

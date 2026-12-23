@@ -186,73 +186,26 @@ impl Opened {
         (Ack { first, after_auth }, ms)
     }
 
-    /// Sends `events` in their order, the first one `gap` from now and each other one `gap` after the one before, and
-    /// tells `answered` the answer to each with its place in `events`: its `OK`, a `timeout` when none came within
-    /// `ACK_WAIT`, or the end of the connection. An `OK` can come after the next event went out. No `AUTH`, no retry.
-    ///
-    /// An `OK false` with `rate-limited:` and a `NOTICE` of the refused class, which also pauses the host, end the
-    /// sending: the events after it did not go out and have no answer. False: the connection takes nothing more.
-    pub async fn send_all(
-        &mut self,
-        events: &[Outgoing],
+    /// Sends `events` in their order, the first one `gap` from now and each other one `gap` after the one before:
+    /// `Batch::next` gives the answers.
+    pub fn send_all<'a>(
+        &'a mut self,
+        events: &'a [Outgoing],
         gap: Duration,
-        url: &RelayUrl,
-        table: &Table,
-        mut answered: impl AsyncFnMut(usize, Answer),
-    ) -> bool {
-        let mut left = events.iter().enumerate();
-        let mut next = left.next();
-        // The events with no answer yet and the time of each, the oldest first.
-        let mut sent: VecDeque<(usize, Instant)> = VecDeque::new();
-        let mut at = Instant::now() + gap;
-        loop {
-            let until = match (next, sent.front()) {
-                (None, None) => return true,
-                (_, Some((_, first))) => *first + ACK_WAIT,
-                (Some(_), None) => at,
-            };
-            let end = tokio::select! {
-                () = tokio::time::sleep_until(at), if next.is_some() => {
-                    let Some((i, event)) = next else { continue };
-                    sent.push_back((i, Instant::now()));
-                    next = left.next();
-                    at = Instant::now() + gap;
-                    match write(&mut self.socket, Message::text(event.frame.clone())).await {
-                        Ok(()) => continue,
-                        Err(_) => Answer::failed(CheckReason::Protocol),
-                    }
-                }
-                text = next_text(&mut self.socket, until), if !sent.is_empty() => match text {
-                    Err(CheckReason::Timeout) => {
-                        if let Some((i, _)) = sent.pop_front() {
-                            answered(i, Answer::failed(CheckReason::Timeout)).await;
-                        }
-                        continue;
-                    }
-                    Err(reason) => Answer::failed(reason),
-                    Ok(text) => {
-                        if let Some(Reply::Ok { id, accepted, message }) =
-                            RelayMsg::reply(text.as_bytes())
-                            && let Some(k) = sent.iter().position(|(i, _)| events[*i].id == id)
-                            && let Some((i, _)) = sent.remove(k)
-                        {
-                            if !accepted && Closed::parse(&message) == Closed::RateLimited {
-                                next = None;
-                            }
-                            answered(i, Answer::Ok { accepted, message }).await;
-                            continue;
-                        }
-                        match refused_notice(&text, url, table) {
-                            Some(refused) => refused,
-                            None => continue,
-                        }
-                    }
-                },
-            };
-            for (i, _) in sent.drain(..) {
-                answered(i, end.clone()).await;
-            }
-            return false;
+        url: &'a RelayUrl,
+        table: &'a Table,
+    ) -> Batch<'a> {
+        Batch {
+            opened: self,
+            events,
+            gap,
+            url,
+            table,
+            next: 0,
+            last: events.len(),
+            at: Instant::now() + gap,
+            sent: VecDeque::new(),
+            end: None,
         }
     }
 
@@ -263,6 +216,95 @@ impl Opened {
 
     pub(crate) async fn close(mut self) {
         let _ = tokio::time::timeout(CLOSE_WAIT, self.socket.ws.close(None)).await;
+    }
+}
+
+/// Some events on their way over one connection (`Opened::send_all`). No `AUTH`, no retry.
+pub struct Batch<'a> {
+    opened: &'a mut Opened,
+    events: &'a [Outgoing],
+    gap: Duration,
+    url: &'a RelayUrl,
+    table: &'a Table,
+    /// The events that did not go out: from `next` to `last`, the first one at `at`.
+    next: usize,
+    last: usize,
+    at: Instant,
+    /// The events with no answer yet and the time of each, the oldest first.
+    sent: VecDeque<(usize, Instant)>,
+    /// What ended the connection: the answer to every event of `sent`.
+    end: Option<Answer>,
+}
+
+impl Batch<'_> {
+    /// Sends on, and gives the next answer with the place of its event: its `OK`, which can come after the events after
+    /// it went out, a `timeout` when none came within `ACK_WAIT`, or the end of the connection. `None`: every event
+    /// that went out has its answer.
+    ///
+    /// An `OK false` with `rate-limited:` and a `NOTICE` of the refused class, which also pauses the host, end the
+    /// sending: the events after it did not go out and have no answer.
+    pub async fn next(&mut self) -> Option<(usize, Answer)> {
+        loop {
+            if let Some(end) = &self.end {
+                let (i, _) = self.sent.pop_front()?;
+                return Some((i, end.clone()));
+            }
+            let more = self.next < self.last;
+            let until = match self.sent.front() {
+                None if !more => return None,
+                None => self.at,
+                Some((_, first)) => *first + ACK_WAIT,
+            };
+            let socket = &mut self.opened.socket;
+            tokio::select! {
+                () = tokio::time::sleep_until(self.at), if more => {
+                    let frame = self.events[self.next].frame.clone();
+                    self.sent.push_back((self.next, Instant::now()));
+                    self.next += 1;
+                    self.at = Instant::now() + self.gap;
+                    if write(socket, Message::text(frame)).await.is_err() {
+                        self.end = Some(Answer::failed(CheckReason::Protocol));
+                    }
+                }
+                text = next_text(socket, until), if !self.sent.is_empty() => match text {
+                    Err(CheckReason::Timeout) => {
+                        let (i, _) = self.sent.pop_front()?;
+                        return Some((i, Answer::failed(CheckReason::Timeout)));
+                    }
+                    Err(reason) => self.end = Some(Answer::failed(reason)),
+                    Ok(text) => {
+                        if let Some(answer) = self.ok(&text) {
+                            return Some(answer);
+                        }
+                        self.end = refused_notice(&text, self.url, self.table);
+                    }
+                },
+            }
+        }
+    }
+
+    /// The `OK` that `text` is of an event with no answer yet.
+    fn ok(&mut self, text: &str) -> Option<(usize, Answer)> {
+        let Some(Reply::Ok {
+            id,
+            accepted,
+            message,
+        }) = RelayMsg::reply(text.as_bytes())
+        else {
+            return None;
+        };
+        let of = |(i, _): &(usize, Instant)| self.events[*i].id == id;
+        let place = self.sent.iter().position(of)?;
+        let (i, _) = self.sent.remove(place)?;
+        if !accepted && Closed::parse(&message) == Closed::RateLimited {
+            self.last = self.next;
+        }
+        Some((i, Answer::Ok { accepted, message }))
+    }
+
+    /// Whether the connection takes more, once `next` gave `None`.
+    pub fn stays(&self) -> bool {
+        self.end.is_none()
     }
 }
 

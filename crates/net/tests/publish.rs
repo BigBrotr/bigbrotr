@@ -390,7 +390,7 @@ mod publish {
     const GAP: Duration = Duration::from_millis(100);
 
     /// `Opened::send_all` of `events` to `relay` in a task of its own: each answer with the place of its event, whether
-    /// the connection takes more, and the time that it took.
+    /// the connection stays, and the time that it took.
     fn batch(
         relay: &Raw,
         events: &[Event],
@@ -407,12 +407,11 @@ mod publish {
             let mut opened = opened.await.unwrap();
             let from = Instant::now();
             let mut answers = Vec::new();
-            let more = opened
-                .send_all(&events, GAP, &url, &table, async |i, answer| {
-                    answers.push((i, answer));
-                })
-                .await;
-            (answers, more, from.elapsed())
+            let mut batch = opened.send_all(&events, GAP, &url, &table);
+            while let Some(answer) = batch.next().await {
+                answers.push(answer);
+            }
+            (answers, batch.stays(), from.elapsed())
         })
     }
 

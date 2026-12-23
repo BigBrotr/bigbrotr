@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use bigbrotr_census::canary::Canary;
-use bigbrotr_census::cycle;
+use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::discover::Options;
 use bigbrotr_census::nip66::{Limits, Publish};
 use bigbrotr_census::own::{self, Monitor, Route};
@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::cycle::{replay, url};
+use crate::cycle::{replay, rounds, url};
 use crate::world::*;
 
 /// The key of the publication in these tests, and that of the write probe.
@@ -416,9 +416,9 @@ async fn no_send_until_on() {
     put(&store, 30_166, &d, T0 / 1_000 - 7_200, &[&out]).await;
     let restored = stored(&w, key(KEY)).await;
 
-    let rounds = async || crate::cycle::rounds(&w).await.len();
+    let stored_rounds = async || rounds(&w).await.len();
     let run = Run::start(&w, None).await;
-    run.goes_on(&w, "two rounds are stored", async || rounds().await >= 2).await;
+    run.goes_on(&w, "two rounds are stored", async || stored_rounds().await >= 2).await;
     run.end().await;
     assert_eq!(w.health(&up).await, ("active".to_owned(), "up".to_owned()));
     assert_eq!(stored(&w, key(KEY)).await, restored);
