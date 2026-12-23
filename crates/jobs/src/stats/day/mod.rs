@@ -14,7 +14,7 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 
 use crate::Error;
 use crate::stats::level_raise;
-use crate::stats::run::{Job, Session, pg_failed};
+use crate::stats::run::{Job, Limits, Session, pg_failed};
 use step::{Place, STEPS, Step};
 
 pub use pass::pass;
@@ -92,16 +92,21 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     Ok(Tables::read(&session).await?.next_day(last).is_some())
 }
 
-/// Brings each statistics table to the last closed insert day at `now`, with slices of at most `k` rows. `None`:
+/// Brings each statistics table to the last closed insert day at `now`, within `limits`. `None`:
 /// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
 /// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with
 /// every ended step kept.
-pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>, Error> {
+pub async fn run(
+    job: Job<'_>,
+    now: SystemTime,
+    limits: impl Into<Limits>,
+) -> Result<Option<Report>, Error> {
+    let limits = limits.into();
     let session = Session::open(job).await?;
     if !session.try_lock(LOCK).await? {
         return Ok(None);
     }
-    let report = days(job, &session, now, k).await?;
+    let report = days(job, &session, now, limits).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
@@ -109,7 +114,12 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
 }
 
 /// The work of `run`, under the job lock of the working tables.
-async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Result<Report, Error> {
+async fn days(
+    job: Job<'_>,
+    session: &Session,
+    now: SystemTime,
+    limits: Limits,
+) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
     let mut report = Report {
         closed: last_closed(job.store, session, now).await?,
@@ -129,7 +139,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
         let mut slices = Vec::new();
         if tables.needs_pass(day) {
             let start = Instant::now();
-            slices = pass(job, session, (ins, ins), k).await?;
+            slices = pass(job, session, (ins, ins), limits.k).await?;
             done.pass = Some(start.elapsed());
         }
         for step in STEPS {
@@ -144,7 +154,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, (ins, holds), &slices).await {
+            match step::run(job, session, step, (ins, holds), &slices, limits).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);

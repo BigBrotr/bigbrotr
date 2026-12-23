@@ -12,7 +12,12 @@ use super::sql;
 use crate::Error;
 
 /// The tables that a raise can mark.
-const TABLES: [Table; 2] = [Table::Deletion, Table::FacetMonth];
+const TABLES: [Table; 4] = [
+    Table::AuthorCounts,
+    Table::Deletion,
+    Table::FacetDay,
+    Table::FacetMonth,
+];
 
 /// Whether a raise of `kind` from the level `from` to `to` changes rows of `table`. None changes `current`: `meta` keeps
 /// the `d` tag (docs/spec/data.md#levels).
@@ -25,6 +30,8 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
             (from, to),
             (Level::Meta, Level::Lean | Level::Full) | (Level::Lean, Level::Full)
         ),
+        // It reads the tags of every kind.
+        Table::FacetDay => from == Level::Meta && to != Level::Meta,
         // They read the tags of these kinds, as `deletion` does.
         Table::AuthorCounts => {
             matches!(kind, Kind(1 | 7 | 1984)) && from == Level::Meta && to != Level::Meta

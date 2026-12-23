@@ -115,7 +115,8 @@ async fn refetch_only(db: &TempDb, relays: &[(RelayId, RelayUrl)]) -> Role {
 }
 
 // Property: every event of the raised kind that a relay still serves is `full` with its content and its first insert
-// day, and counts as no new event: the rows of the record are as many, and none has the insert day of now. The others
+// day, and counts as no new event: the rows of the record are as many, and none has the insert day of now; each counts in
+// `late` of a rebuild that is done, the others not. The others
 // stay as they are: two that no relay serves any more (counted not served, and in no session's `missing`), one that only
 // an import brought (no holder), one that a mark lowered (no row), one of a kind that is not in the list. History
 // runs beside it and loads the window, so the ids are known to the map. Kind 30078 has no stored event and ends too.
@@ -181,6 +182,9 @@ async fn raise_then_refetch() {
         plans,
         [(LONG, Some(13), Some(1)), (30_078, Some(0), Some(0))]
     );
+    let done = "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
+                SELECT 'facet_month', kind, now(), 'done', now() FROM unnest(ARRAY[1, 30023]) AS kind";
+    db.postgres().execute(done, &[]).await.unwrap();
     // The marked event and the other kind have no row: collect asks none for them.
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
     let rows = "SELECT encode(id, 'hex') FROM wanted WHERE job IS NOT NULL";
@@ -206,6 +210,10 @@ async fn raise_then_refetch() {
         db.clickhouse().query(new).fetch_one::<u64>().await.unwrap(),
         0
     );
+    let late = "SELECT kind, late FROM level_raise ORDER BY kind";
+    let late = db.postgres().query(late, &[]).await.unwrap();
+    let late: Vec<(i32, i64)> = late.iter().map(|row| (row.get(0), row.get(1))).collect();
+    assert_eq!(late, [(1, 0), (30_023, 10)]);
     let missing = "SELECT sum(missing) FROM sessions FINAL";
     assert_eq!(
         db.clickhouse()

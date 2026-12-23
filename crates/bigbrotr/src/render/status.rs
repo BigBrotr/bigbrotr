@@ -13,8 +13,8 @@ pub(crate) use history::history;
 pub(crate) use relay::relay;
 
 use bigbrotr_core::doc::{
-    Alert, CensusStatus, CollectStatus, Delivery, MaintainStatus, MemoryUse, RoleState, StatusDoc,
-    VerdictState,
+    Alert, CensusStatus, CollectStatus, Delivery, HeavyState, MaintainStatus, MemoryUse, RoleState,
+    StatusDoc, VerdictState,
 };
 
 use super::form::{
@@ -53,6 +53,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     traffic(&mut s, style, doc);
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
+    migration(&mut s, style, doc);
     memory(&mut s, style, doc);
     alerts(&mut s, style, doc);
     notify(&mut s, style, doc);
@@ -362,6 +363,38 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         return vec![vec!["no job is planned".to_owned()]];
     }
     vec![jobs]
+}
+
+/// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
+/// that its next partition misses, and the command that a waiting or a failed one asks for.
+fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(m) = doc
+        .roles
+        .maintain
+        .as_ref()
+        .and_then(|m| m.migration.as_ref())
+    else {
+        return;
+    };
+    let name = inert_line(&m.name);
+    let all = count(style, m.partitions);
+    let mut facts = vec![
+        format!("{name} {}", word(&m.state)),
+        if m.partitions_done > 0 || m.state == HeavyState::Running {
+            format!("{} of {all} partitions", count(style, m.partitions_done))
+        } else {
+            format!("{all} partitions")
+        },
+        disk_size(m.bytes),
+    ];
+    facts.extend(
+        m.missing_free_bytes
+            .map(|b| format!("needs {} more free space", disk_size(b))),
+    );
+    s.row("migration", &[facts]);
+    if matches!(m.state, HeavyState::Waiting | HeavyState::Failed) {
+        s.fix(LABEL, &[format!("bigbrotr migrate --confirm={name}")]);
+    }
 }
 
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.

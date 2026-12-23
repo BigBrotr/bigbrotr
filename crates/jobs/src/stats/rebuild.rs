@@ -18,7 +18,7 @@ use crate::stats::day::step::{self, Place, Rows, STEPS, Step};
 use crate::stats::day::{Failure, LOCK, last_closed, pass};
 use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
-use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, removed};
+use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, removed};
 use crate::stats::{level_raise, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
@@ -190,7 +190,9 @@ impl Table {
     /// The prune actions that remove a month whole from what the table counts.
     fn removals(self) -> &'static [&'static str] {
         match self {
-            Table::Day(step) if step.by_month() && step.pass != [pass::NEW] => FROM_SIGHTINGS,
+            Table::Day(step) if step.by_month() && step.pass.contains(&pass::PAIRS) => {
+                FROM_SIGHTINGS
+            }
             Table::Day(_) | Table::Whole(_) => FROM_EVENTS,
             Table::Month(table) => table.removals(),
         }
@@ -314,17 +316,17 @@ fn lock_of(table: &str) -> String {
     format!("rebuild:{table}")
 }
 
-/// Writes the tables `names` again from the record rows up to the last closed insert day at `now`, with slices of at most
-/// `k` rows, and ends the waiting job rows `rebuild:<table>` of each. Tables that read the working tables share one fill
+/// Writes the tables `names` again from the record rows up to the last closed insert day at `now`, within `limits`, and
+/// ends the waiting job rows `rebuild:<table>` of each. Tables that read the working tables share one fill
 /// per month. `None`: another process rebuilds one of them, and nothing changed. It waits while a day of the day job runs.
 pub async fn run(
     job: Job<'_>,
     names: &[&str],
     removed: Removed<'_>,
     now: SystemTime,
-    k: u64,
+    limits: impl Into<Limits>,
 ) -> Result<Option<Report>, Error> {
-    told(job, names, removed, now, k, None).await
+    told(job, names, removed, now, limits.into(), None).await
 }
 
 /// `run` for the one table `name`, as a person asks for it: the rows of the removed months `drop` go, and `tell` hears how
@@ -339,7 +341,7 @@ pub async fn asked(
     k: u64,
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
-    let ran = told(job, &[name], Removed::Drop(drop), now, k, Some(tell)).await?;
+    let ran = told(job, &[name], Removed::Drop(drop), now, k.into(), Some(tell)).await?;
     let Some(mut report) = ran else {
         return Ok(None);
     };
@@ -362,7 +364,7 @@ async fn told(
     names: &[&str],
     removed: Removed<'_>,
     now: SystemTime,
-    k: u64,
+    limits: Limits,
     asked: Option<Tell<'_>>,
 ) -> Result<Option<Report>, Error> {
     let tell = asked.unwrap_or(&|_| {});
@@ -403,7 +405,7 @@ async fn told(
         removed,
         last: insert_day(day)?,
         canon: loaded(&session).await?,
-        k,
+        limits,
         tell,
     }
     .tables(&wanted)
@@ -437,7 +439,12 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
 /// relays by another relay map than the loaded one, one with a level raise after its wait, and one with a queued job row
 /// `rebuild:<table>`. `None`: no table needs it, no insert day is closed, or another process rebuilds one of them.
-pub async fn trigger(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>, Error> {
+pub async fn trigger(
+    job: Job<'_>,
+    now: SystemTime,
+    limits: impl Into<Limits>,
+) -> Result<Option<Report>, Error> {
+    let limits = limits.into();
     let session = Session::open(job).await?;
     let pg = &session.pg;
     let asked = queued(&session).await?;
@@ -452,7 +459,7 @@ pub async fn trigger(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Rep
     if needed.tables.is_empty() {
         return Ok(None);
     }
-    let Some(report) = run(job, &needed.tables, Removed::Keep, now, k).await? else {
+    let Some(report) = run(job, &needed.tables, Removed::Keep, now, limits).await? else {
         return Ok(None);
     };
     for (table, marks) in needed.raises {
@@ -582,7 +589,7 @@ struct Rebuild<'a> {
     /// The version of the loaded relay map at the start: a reload during the run leaves another one, and the tables are
     /// due again.
     canon: i32,
-    k: u64,
+    limits: Limits,
     tell: Tell<'a>,
 }
 
@@ -761,8 +768,15 @@ impl Rebuild<'_> {
                 let days = (first, self.last);
                 let working: Vec<&str> = tables.iter().flat_map(|t| t.step.pass).copied().collect();
                 let seconds = monthly::seconds(month)?;
-                let slices =
-                    pass::fill(self.job, self.session, &working, days, seconds, self.k).await?;
+                let slices = pass::fill(
+                    self.job,
+                    self.session,
+                    &working,
+                    days,
+                    seconds,
+                    self.limits.k,
+                )
+                .await?;
                 for table in tables {
                     let name = table.step.table;
                     let part = if table.step.part().is_some() {
@@ -774,6 +788,7 @@ impl Rebuild<'_> {
                         days: (first, insert_day(table.read.done)?),
                         into: &format!("{name}_{part}"),
                         without: &[],
+                        limits: self.limits,
                         slices: &slices,
                     };
                     if !report.has_failed(name)
@@ -820,10 +835,10 @@ impl Rebuild<'_> {
             copied: Vec::new(),
             canon_removed: None,
         };
-        let gone = if step.pass == [pass::NEW] {
-            &gone.events
-        } else {
+        let gone = if step.pass.contains(&pass::PAIRS) {
             &gone.sightings
+        } else {
+            &gone.events
         };
         let kept: Vec<u32> = (gone.iter().copied())
             .filter(|&month| !self.removed.drops(month))
@@ -898,6 +913,7 @@ impl Rebuild<'_> {
             days: (0, insert_day(read.done)?),
             into: &format!("{}_next", step.table),
             without: &without,
+            limits: self.limits,
             slices: &[],
         };
         let next = place::next(self.job.store, step.table).await?;
@@ -948,7 +964,7 @@ impl Rebuild<'_> {
         for month in months {
             run::may_start(self.job).await;
             let start = Instant::now();
-            match monthly::run(self.job, self.session, table, month, self.k).await? {
+            match monthly::run(self.job, self.session, table, month, self.limits.k).await? {
                 Some(monthly::Run::Kept { .. }) => kept.push(month),
                 _ => (self.tell)(Said::Month {
                     month,
@@ -976,7 +992,7 @@ impl Rebuild<'_> {
         self.begins(old, read.done, None);
         let lost = uncounted(self.job, table.name).await?;
         let without = self.without().await?;
-        match whole::run(self.job, self.session, table, &without, self.k).await {
+        match whole::run(self.job, self.session, table, &without, self.limits.k).await {
             Ok(Some(done)) => {
                 (self.tell)(Said::InPlace);
                 read.done = done;

@@ -3,7 +3,7 @@
 //! number, its `by_arrival` rows, its bodies, then its sightings and the rows of the other locators, and one PostgreSQL
 //! transaction. Every sighting has `src` = the run, so a run is counted apart and removed again.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -233,15 +233,6 @@ impl Epoch {
         let level = level_value(level);
         let new = |b: &&super::Body| b.stored.is_none() && Some(b.row.level) == level;
         count(self.bodies.iter().filter(new).count())
-    }
-
-    /// The bodies that replace a poorer row of a stored id, by kind.
-    fn richer_kinds(&self) -> BTreeMap<u16, u64> {
-        let mut kinds = BTreeMap::new();
-        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
-            *kinds.entry(b.row.kind).or_default() += 1;
-        }
-        kinds
     }
 }
 

@@ -6,9 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, statements};
+use super::{BackupTarget, Done, Files, Kind, Migration, Options, TargetOf, rewrite};
+use crate::disk;
 use crate::ops::backup::manifest::{Manifest, ManifestFormat};
-use crate::pg::rows::job;
+use crate::pg::rows::{governor, job};
 use crate::{Engine, Error, Store, ch_error, pg_error};
 
 /// The rate of a rewrite in the estimate of `--dry-run`, bytes on disk per second (start value: the example of
@@ -104,9 +105,10 @@ pub struct Planned {
     pub partitions: u64,
     pub rows: u64,
     pub bytes: u64,
-    /// The free disk that the rewrite needs at most: it rewrites one partition at a time, so the largest one.
+    /// The free disk that the rewrite needs at most: it rewrites one partition at a time, so for the largest one 1.4 ×
+    /// its size above the history guard; 0 when the tables hold no part.
     pub needs_free_bytes: u64,
-    /// The free bytes now on the disks of those tables, the smallest of them; `null` when none was read.
+    /// The free bytes now, which the rewrite of each partition reads again; `null` when none was read.
     pub free_bytes: Option<u64>,
     /// The time of the rewrite at `REWRITE_BYTES_PER_S`, in seconds (estimate).
     pub estimate_s: u64,
@@ -154,9 +156,14 @@ pub struct Rewrite {
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
     let pending = super::pending(store, o.files, super::On::Any).await?;
     let backup = backup_check(store, o, &pending.todo).await?;
+    // Before the first PostgreSQL file there is no `governor` table.
+    let governed = !pending
+        .todo
+        .iter()
+        .any(|(engine, m)| *engine == Engine::Postgres && m.version == 1);
     let mut planned = Vec::with_capacity(pending.todo.len());
     for (engine, m) in &pending.todo {
-        planned.push(size(store, *engine, m).await?);
+        planned.push(size(store, *engine, m, governed).await?);
     }
     Ok(MigrateDoc {
         format: MigrateFormat::V1,
@@ -201,13 +208,19 @@ pub(super) async fn doc(
     })
 }
 
-/// The size of the rewrite of one pending migration, from `system.parts` and `system.disks`.
-async fn size(store: &Store, engine: Engine, m: &Migration) -> Result<Planned, Error> {
+/// The size of the rewrite of one pending migration, from `system.parts` and `system.disks`. `governed`: the schema has
+/// the table `governor`.
+async fn size(
+    store: &Store,
+    engine: Engine,
+    m: &Migration,
+    governed: bool,
+) -> Result<Planned, Error> {
     let mut p = Planned {
         engine: engine.name().to_owned(),
         name: m.full_name(),
         kind: m.kind(),
-        tables: m.parts().1.map(tables).unwrap_or_default(),
+        tables: m.rewritten(),
         partitions: 0,
         rows: 0,
         bytes: 0,
@@ -218,9 +231,9 @@ async fn size(store: &Store, engine: Engine, m: &Migration) -> Result<Planned, E
     if p.tables.is_empty() {
         return Ok(p);
     }
-    let ch = store.clickhouse();
-    let at = format!("read the size of the rewrite of {}", p.name);
-    (p.partitions, p.rows, p.bytes, p.needs_free_bytes) = ch
+    let largest: u64;
+    (p.partitions, p.rows, p.bytes, largest) = store
+        .clickhouse()
         .query(
             "SELECT count(), sum(rows), sum(bytes), max(bytes) FROM ( \
                SELECT sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts \
@@ -229,42 +242,29 @@ async fn size(store: &Store, engine: Engine, m: &Migration) -> Result<Planned, E
         .bind(&p.tables)
         .fetch_one()
         .await
-        .map_err(ch_error(at.clone()))?;
-    p.free_bytes = ch
-        .query(
-            "SELECT minOrNull(free_space) FROM system.disks WHERE name IN ( \
-               SELECT arrayJoin(disks) FROM system.storage_policies WHERE policy_name IN ( \
-                 SELECT storage_policy FROM system.tables WHERE database = currentDatabase() AND name IN ?))",
-        )
-        .bind(&p.tables)
-        .fetch_one()
-        .await
-        .map_err(ch_error(at))?;
+        .map_err(ch_error(format!("read the size of the rewrite of {}", p.name)))?;
+    p.free_bytes = Some(disk::volume(store).await?.free);
+    if p.partitions > 0 {
+        p.needs_free_bytes = rewrite::needs(history_guard(store, governed).await?, largest);
+    }
     p.estimate_s = p.bytes.div_ceil(REWRITE_BYTES_PER_S);
     Ok(p)
 }
 
-/// The tables that the statements of a rewrite name after `ALTER TABLE` or `OPTIMIZE TABLE`, each once, without a
-/// database or quotes.
-fn tables(rewrite: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for s in statements(rewrite) {
-        let words: Vec<&str> = s
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("--"))
-            .flat_map(str::split_whitespace)
-            .collect();
-        if let [verb, table, name, ..] = words.as_slice()
-            && (verb.eq_ignore_ascii_case("ALTER") || verb.eq_ignore_ascii_case("OPTIMIZE"))
-            && table.eq_ignore_ascii_case("TABLE")
-        {
-            let name = name.rsplit('.').next().unwrap_or(name).trim_matches('`');
-            if !out.iter().any(|t| t == name) {
-                out.push(name.to_owned());
-            }
-        }
-    }
-    out
+/// The history guard, from `disk_free_min_bytes` of the `governor` row, since `migrate` reads no configuration; with no
+/// row, or none that holds it, from the partitions of the moment as `"auto"` does.
+async fn history_guard(store: &Store, governed: bool) -> Result<u64, Error> {
+    let row = if governed {
+        governor::read(store.postgres()).await?
+    } else {
+        None
+    };
+    let min = row.and_then(|r| r.stages["store"]["disk_free_min_bytes"].as_u64());
+    let min = match min {
+        Some(min) => min,
+        None => disk::auto_value(&disk::partitions(store).await?),
+    };
+    Ok(disk::thresholds(min).history)
 }
 
 /// The backup check of docs/spec/deploy.md#upgrade, in its order: nothing pending, `--no-backup`, no target, no record
@@ -400,19 +400,6 @@ pub(super) fn confirmed<'a>(files: Files<'a>, name: &str) -> Result<&'a Migratio
         })
 }
 
-/// The `job` row of the rewrite of `m`, which maintain runs.
-fn rewrite_job(m: &Migration) -> String {
-    format!("migrate:clickhouse/{}", m.full_name())
-}
-
-/// Queues the rewrite of `m` for maintain, once: a second `--confirm` finds the row and adds none. After a rewrite that
-/// ended `failed`, the next `--confirm` queues it again.
-pub(super) async fn queue(store: &Store, m: &Migration) -> Result<(), Error> {
-    let args = serde_json::json!({ "engine": "clickhouse", "version": m.version, "name": m.name });
-    job::queue_once(store.postgres(), &rewrite_job(m), &args).await?;
-    Ok(())
-}
-
 /// The heavy files among `versions` of the ClickHouse ledger, each with the state of its rewrite.
 async fn rewrites(
     store: &Store,
@@ -427,7 +414,7 @@ async fn rewrites(
     if heavy.is_empty() {
         return Ok(Vec::new());
     }
-    let names: Vec<String> = heavy.iter().map(|m| rewrite_job(m)).collect();
+    let names: Vec<String> = heavy.iter().map(|m| rewrite::job_name(m)).collect();
     let states = job::states(store.postgres(), &names).await?;
     Ok(heavy
         .iter()
@@ -441,20 +428,4 @@ async fn rewrites(
                 .to_owned(),
         })
         .collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::tables;
-
-    // Property: the tables of a rewrite are the names after ALTER TABLE and OPTIMIZE TABLE, each once, without database
-    // or quotes; other statements and comments name none. Source of truth: the statement forms of the ClickHouse
-    // manual (ALTER, OPTIMIZE), read by hand.
-    #[test]
-    fn rewrite_tables_from_alter_and_optimize() {
-        let sql = "-- ALTER TABLE comment\nALTER TABLE bigbrotr.tags MATERIALIZE COLUMN v;\n\
-                   alter table `events` UPDATE x = 1 WHERE 1;\nOPTIMIZE TABLE tags FINAL;\nSELECT 1";
-        assert_eq!(tables(sql), ["tags", "events"]);
-        assert!(tables("").is_empty());
-    }
 }
