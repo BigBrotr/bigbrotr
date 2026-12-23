@@ -3,7 +3,8 @@
 //! checked, TCP only to a checked address, TLS with the host name; then one HTTP/1.1 GET over it with the
 //! `User-Agent` of the guard. The client never resolves by itself. At most `MAX_REDIRECTS` redirects (step 5): each
 //! target passes the URL rules with `http` and `https` and then steps 1 to 4 at its own connection, and no redirect
-//! goes from `https` to `http`. The body is read in chunks and dropped past the limit, so nothing past it is kept
+//! goes from `https` to `http`. One call makes one connection, so the caller asks the budget of the target before it
+//! follows a redirect. The body is read in chunks and dropped past the limit, so nothing past it is kept
 //! (docs/spec/security.md#input-limits). Nothing of an answer is logged.
 
 use std::fmt;
@@ -32,7 +33,7 @@ pub const NIP11: &str = "application/nostr+json";
 /// The largest NIP-11 document (docs/spec/security.md#input-limits).
 pub const DOCUMENT_MAX: usize = 1 << 20;
 /// One fetch: the lookups, connections, TLS handshakes and requests of every redirect together; the waits for room
-/// in the budget are not part of it (docs/spec/census.md#checks, row `nip11`).
+/// in the budget and the time between two steps are not part of it (docs/spec/census.md#checks, row `nip11`).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The most redirects one fetch follows (docs/spec/census.md#dial-guard, step 5).
 pub const MAX_REDIRECTS: u8 = 3;
@@ -250,23 +251,52 @@ pub struct Fetched {
     pub ms: u32,
 }
 
-/// GETs `url` with `accept` and keeps at most `limit` bytes of its body. Each request, the first and each redirect,
-/// is one new connection through the guard that counts in the budget of its relay and host in `table`, as a
-/// connection of a census check (`Kind::Other`, docs/spec/collect.md#limits); a host in its refusal pause gets none.
-/// The whole fetch has `TIMEOUT`.
-// Not a parser: `accept` is a constant of the caller, sent as is.
-pub async fn fetch(
-    url: &HttpUrl,
-    accept: &str,
+/// A GET and the redirects that it follows, one connection a step.
+#[derive(Debug)]
+pub struct Fetch {
+    url: HttpUrl,
+    accept: &'static str,
     limit: usize,
-    guard: &Guard,
-    resolver: &impl Resolve,
-    table: &Table,
-) -> Result<Fetched, Fail> {
-    let mut at = url.clone();
-    let mut left = TIMEOUT;
-    let mut followed = 0;
-    loop {
+    /// What the steps before left of `TIMEOUT`.
+    left: Duration,
+    followed: u8,
+}
+
+/// What a step of a fetch gave.
+#[derive(Debug)]
+pub enum Step {
+    Done(Fetched),
+    /// The answer is a redirect that is followed: the step to its target.
+    Redirect(Fetch),
+}
+
+impl Fetch {
+    /// The GET of `url` with `accept`, which keeps at most `limit` bytes of the body.
+    // Not a parser: `accept` is a constant of the caller, sent as is.
+    pub fn new(url: HttpUrl, accept: &'static str, limit: usize) -> Self {
+        Self {
+            url,
+            accept,
+            limit,
+            left: TIMEOUT,
+            followed: 0,
+        }
+    }
+
+    /// The URL of the next connection: that of the GET, then the target of each redirect.
+    pub fn url(&self) -> &HttpUrl {
+        &self.url
+    }
+
+    /// One request on one new connection through the guard. It counts in the budget of the relay and the host of `url`
+    /// in `table`, as a connection of a census check (`Kind::Other`, docs/spec/collect.md#limits); a host in its
+    /// refusal pause gets none.
+    pub async fn step(
+        self,
+        guard: &Guard,
+        resolver: &impl Resolve,
+        table: &Table,
+    ) -> Result<Step, Fail> {
         let Reached {
             stream,
             wire:
@@ -277,36 +307,44 @@ pub async fn fetch(
                     ..
                 },
             ..
-        } = dial::reach(at.relay(), guard, resolver, table, Kind::Other, left)
-            .await
-            .map_err(|failed| Fail::Dial(failed.reason))?;
+        } = dial::reach(
+            self.url.relay(),
+            guard,
+            resolver,
+            table,
+            Kind::Other,
+            self.left,
+        )
+        .await
+        .map_err(|failed| Fail::Dial(failed.reason))?;
         // The place of the address that answered is held until the answer is read; the others return now.
         places.retain(|(addr, _)| *addr == peer);
-        let answer =
-            tokio::time::timeout_at(deadline, get(stream, &at, accept, guard.agent(), limit))
-                .await
-                .unwrap_or(Err(Fail::Dial(DialError::Timeout)));
+        let answer = get(stream, &self.url, self.accept, guard.agent(), self.limit);
+        let answer = tokio::time::timeout_at(deadline, answer)
+            .await
+            .unwrap_or(Err(Fail::Dial(DialError::Timeout)));
         drop(places);
-        left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
         match answer? {
             Answer::Ok { headers, body } => {
                 let spent = TIMEOUT.saturating_sub(left).as_millis();
-                return Ok(Fetched {
+                Ok(Step::Done(Fetched {
                     body,
                     headers,
                     ms: u32::try_from(spent).unwrap_or(u32::MAX),
-                });
+                }))
             }
             Answer::Other { status, location } => {
                 if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                     return Err(Fail::Http(status));
                 }
-                at = at.redirect(
-                    status,
-                    location.as_ref().map(HeaderValue::as_bytes),
-                    followed,
-                )?;
-                followed += 1;
+                let location = location.as_ref().map(HeaderValue::as_bytes);
+                Ok(Step::Redirect(Self {
+                    url: self.url.redirect(status, location, self.followed)?,
+                    left,
+                    followed: self.followed + 1,
+                    ..self
+                }))
             }
         }
     }

@@ -31,6 +31,7 @@ use std::sync::{Mutex, PoisonError};
 use bigbrotr_core::refusal::{Closed, SPREAD_PERMILLE};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_net::addr::CONNECTIONS_PER_HOST;
 use bigbrotr_net::dial::{DialError, Resolve};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain;
@@ -273,7 +274,7 @@ impl<'n, R: Resolve + Sync> Tester<'n, R> {
     async fn test(&self, turn: Turn, url: &RelayUrl, at_ms: i64) -> Option<Step1> {
         let net = self.net;
         let at = system_time(at_ms);
-        if validate::budget(net, url, at).await != Budget::Dial {
+        if validate::budget(net, url, at, CONNECTIONS_PER_HOST).await != Budget::Dial {
             return None;
         }
         // The test writes no `open` row, so the sockets of the host are not counted. The random path has no relay row,

@@ -67,6 +67,8 @@ mod nip11 {
     struct World {
         db: TempDb,
         clock: Manual,
+        /// The time of the dialer.
+        time: Virtual,
         hosts: Hosts,
         store: Store,
         held: Held,
@@ -81,10 +83,13 @@ mod nip11 {
             let store = db.store_as("census").await;
             let held = cycle::start(&store, &clock, STILL).await.unwrap();
             let hosts = Hosts::default();
-            let net = dialer(&db, &clock, hosts.clone()).await;
+            // No dial of a check waits for the next hour.
+            let time = Virtual::new(&clock).no_hour();
+            let net = dialer(&db, &time, hosts.clone()).await;
             World {
                 db,
                 clock,
+                time,
                 hosts,
                 store,
                 held,
@@ -151,6 +156,17 @@ mod nip11 {
             (nip11, docs)
         }
 
+        /// The connections of this hour in the row of `relay` in the shared budget.
+        async fn conns(&self, relay: RelayId) -> i64 {
+            let sql = "SELECT conns_hour::bigint FROM relay_status WHERE relay = $1";
+            let row = self
+                .db
+                .postgres()
+                .query_one(sql, &[&relay.0.cast_signed()])
+                .await;
+            row.unwrap().get(0)
+        }
+
         async fn count(&self, sql: &str) -> u64 {
             count(&self.db, sql).await
         }
@@ -207,8 +223,8 @@ mod nip11 {
         db.clickhouse().query(sql).fetch_one().await.unwrap()
     }
 
-    async fn dialer(db: &TempDb, clock: &Manual, hosts: Hosts) -> Net<Hosts> {
-        let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock));
+    async fn dialer(db: &TempDb, time: &Virtual, hosts: Hosts) -> Net<Hosts> {
+        let clock: Arc<dyn Clock> = Arc::new(time.clone());
         Net::new(
             Guard::default(),
             hosts,
@@ -274,11 +290,19 @@ mod nip11 {
     const OK: &str =
         "200 OK\r\ncontent-type: application/nostr+json\r\naccess-control-allow-origin: *";
 
-    /// A relay behind a proxy that answers each upgrade with 502 and each `GET` with `bytes`; with `again` it sends
-    /// them again until the client goes.
-    async fn raw(bytes: Vec<u8>, again: bool) -> SocketAddr {
+    /// The connections that a server got, each with the path of its `GET`, or `upgrade`.
+    type Opened = Arc<Mutex<Vec<String>>>;
+
+    /// A relay behind a proxy that answers each upgrade with 502 and the `GET` of a path with `reply`; with `again` it
+    /// sends that again until the client goes.
+    async fn site(
+        reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
+        again: bool,
+    ) -> (SocketAddr, Opened) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let opened = Opened::default();
+        let seen = Arc::clone(&opened);
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
@@ -291,19 +315,28 @@ mod nip11 {
                 }
                 let head = String::from_utf8_lossy(&head).to_lowercase();
                 if head.contains("upgrade: websocket") {
+                    seen.lock().unwrap().push("upgrade".to_owned());
                     let _ = stream.write_all(&answer("502 Bad Gateway", "")).await;
                     continue;
                 }
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                seen.lock().unwrap().push(path.to_owned());
+                let bytes = reply(path);
                 // The client closes at its limit: the write after it fails.
                 while stream.write_all(&bytes).await.is_ok() && again {}
             }
         });
-        addr
+        (addr, opened)
+    }
+
+    /// The answer that redirects to `url`.
+    fn to(status: &str, url: &str) -> Vec<u8> {
+        answer(&format!("{status}\r\nlocation: {url}"), "")
     }
 
     /// A raw server that sends `bytes` once.
     async fn fixed(bytes: Vec<u8>) -> SocketAddr {
-        raw(bytes, false).await
+        site(move |_| bytes.clone(), false).await.0
     }
 
     // Property: three hourly checks of a relay whose document changes its `created_at_lower_limit` at every GET give 3
@@ -740,7 +773,6 @@ mod nip11 {
     async fn hostile_answers() {
         use CheckReason::{BlockedAddress, Http, Protocol};
         let w = World::new().await;
-        let to = |status: &str, url: &str| answer(&format!("{status}\r\nlocation: {url}"), "");
         let deep = format!(r#"{{"x":{}{}}}"#, "[".repeat(200), "]".repeat(200));
         let mut want = Vec::new();
         for (name, bytes, reason, status) in [
@@ -778,7 +810,7 @@ mod nip11 {
         // No `content-length`: the body goes on for as long as the client reads.
         let mut endless = format!("HTTP/1.1 {OK}\r\n\r\n").into_bytes();
         endless.extend([b'['; 1 << 16]);
-        let endless = raw(endless, true).await;
+        let (endless, _) = site(move |_| endless.clone(), true).await;
         let relay = w.relay("endless", endless, "active", "up").await;
         want.push(("endless", relay.0, Protocol, None));
 
@@ -814,6 +846,186 @@ mod nip11 {
         let paused = "SELECT count(*) FROM relay_status WHERE refused_until IS NOT NULL";
         let paused = w.db.postgres().query_one(paused, &[]).await.unwrap();
         assert_eq!(paused.get::<_, i64>(0), 0);
+    }
+
+    // Property: the round ends with 13 relays whose `GET` is redirected to one URL (hostile), and no dial of it waits for
+    // the next hour: the URL gets its 12 connections, 12 checks give the document, and the 13th gives no row and goes
+    // again with the next check of its relay, the only `GET` of that round. Source of truth: docs/spec/collect.md#limits
+    // (12 an hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence (every second check); the connections
+    // that the servers counted, on a clock that fails the test at a wait for the hour.
+    #[tokio::test]
+    async fn redirects_to_one_url_end_the_round() {
+        let w = World::new().await;
+        let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
+        let mut hosts = w.hosts.0.lock().unwrap().clone();
+        hosts.insert("landing.test".to_owned(), vec![landing.ip()]);
+        *w.hosts.0.lock().unwrap() = hosts;
+        let mut opened = Vec::new();
+        for i in 0..13 {
+            let url = format!("http://landing.test:{}/", landing.port());
+            let (addr, seen) = site(move |_| to("302 Found", &url), false).await;
+            w.relay(&format!("r{i}"), addr, "active", "up").await;
+            opened.push(seen);
+        }
+        let gets = || -> usize {
+            let seen = opened.iter().map(|o| o.lock().unwrap().clone());
+            seen.flatten().filter(|p| p == "/").count()
+        };
+        let mut checks = w.checks();
+        let (rows, docs) = w.round(&mut checks, T0).await;
+        assert_eq!((rows.len(), docs), (12, 1));
+        assert!(
+            rows.values().all(|r| r.status == CheckStatus::Ok),
+            "{rows:?}"
+        );
+        assert_eq!((gets(), landed.lock().unwrap().len()), (13, 12));
+        let (rows, _) = w.round(&mut checks, T0 + HOUR).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((gets(), landed.lock().unwrap().len()), (14, 13));
+    }
+
+    // Property: each redirect of a `GET` is a connection of the shared budget and a turn of its own. On the host of the
+    // relay: `conns_hour` is the connections that the server got, each `GET` 20 s after the one before; the 12th
+    // connection of the hour is the last one, so the redirect after it gives no row; a redirect to another relay of the
+    // host counts in the row of that one. On another host: it goes out while the host has had fewer than 6 connections
+    // in the hour, on that of a canary relay also only while its probes keep theirs (at the start of an hour, 4 turns
+    // over 2 families: 8 of the 12), and in no pause (`skip` `monitor`). Restricted: the four last. Source of truth:
+    // docs/spec/census.md#pace, rule 2, and #canary; docs/spec/collect.md#limits; `relay_status` read with SQL; the
+    // connections that the servers counted.
+    #[tokio::test]
+    async fn redirects_in_the_budget() {
+        // Each checked relay is new, so its check is due at once: at the start of the hour.
+        let w = World::new().await;
+        let doc = || answer(OK, r#"{"version":"1"}"#);
+        let chain = move |path: &str| match path {
+            "/" => to("302 Found", "/n1"),
+            "/n1" => to("302 Found", "/n2"),
+            "/n2" => to("302 Found", "/n3"),
+            _ => doc(),
+        };
+        let time = w.time.clone();
+        let at_ms = Arc::new(Mutex::new(Vec::new()));
+        let times = Arc::clone(&at_ms);
+        let timed = move |path: &str| {
+            times.lock().unwrap().push(time.unix_ms());
+            chain(path)
+        };
+        let (addr, opened) = site(timed, false).await;
+        let whole = w.relay("whole", addr, "active", "unknown").await;
+        let (rows, _) = w.round(&mut w.checks(), T0).await;
+        assert_eq!(rows[&whole.0].status, CheckStatus::Ok);
+        let got = opened.lock().unwrap().clone();
+        assert_eq!(got, ["upgrade", "/", "/n1", "/n2", "/n3"]);
+        assert_eq!(w.conns(whole).await, 5);
+        for pair in at_ms.lock().unwrap().windows(2) {
+            assert!(pair[1] - pair[0] >= 20_000, "{pair:?}");
+        }
+
+        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        let before = async |relay, n| {
+            for _ in 0..n {
+                others.count_connection(relay, now).await.unwrap();
+            }
+        };
+        let (addr, full) = site(chain, false).await;
+        let near = w.relay("near", addr, "active", "unknown").await;
+        before(near, 9).await;
+        // Not due, so each connection of it is a redirect.
+        let (addr, root) = site(
+            move |p| {
+                if p == "/a" {
+                    to("302 Found", "/")
+                } else {
+                    doc()
+                }
+            },
+            false,
+        )
+        .await;
+        let home = w.relay("home", addr, "dormant", "down").await;
+        let sql = "INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+                     discovered_source) \
+                   SELECT url || '/a', 1, host, network, 'active', 'unknown', now(), now(), 'seed' FROM relay WHERE id = $1 \
+                   RETURNING id";
+        let path =
+            w.db.postgres()
+                .query_one(sql, &[&home.0.cast_signed()])
+                .await;
+        let path = RelayId(path.unwrap().get::<_, i32>(0).cast_unsigned());
+
+        let mut away = Vec::new();
+        for (name, counted) in [("five", 5), ("six", 6), ("probed", 4), ("paused", 0)] {
+            let (addr, opened) = site(move |_| doc(), false).await;
+            let target = w.relay(name, addr, "dormant", "down").await;
+            before(target, counted).await;
+            let url = format!("http://{name}.test:{}/", addr.port());
+            let from = fixed(to("302 Found", &url)).await;
+            let from = w
+                .relay(&format!("to-{name}"), from, "active", "unknown")
+                .await;
+            away.push((target, from, opened));
+        }
+        let rest = "UPDATE relay SET recheck_at = to_timestamp(1796940000) WHERE state = 'dormant'; \
+             UPDATE relay SET state = 'blocked' WHERE url LIKE '%whole%'";
+        w.db.postgres().batch_execute(rest).await.unwrap();
+        let hour = Duration::from_secs(3_600);
+        let paused = away[3].0;
+        others
+            .pause_host(paused, now, now + hour, 3_600)
+            .await
+            .unwrap();
+        let mut checks = w.checks();
+        // Another relay of the host is in the pool.
+        checks.pool(&vec![canonical("wss://probed.test/b").unwrap(); 9]);
+        let (rows, _) = w.round(&mut checks, T0).await;
+
+        assert_eq!(full.lock().unwrap().clone(), ["upgrade", "/", "/n1"]);
+        assert_eq!(w.conns(near).await, 12);
+        assert!(!rows.contains_key(&near.0));
+        assert_eq!(root.lock().unwrap().clone(), ["upgrade", "/a", "/"]);
+        assert_eq!((w.conns(path).await, w.conns(home).await), (2, 1));
+        assert_eq!(rows[&path.0].status, CheckStatus::Ok);
+        let got = away.iter().map(|(_, from, opened)| {
+            let row = rows.get(&from.0).map(|r| (r.status, r.reason));
+            (opened.lock().unwrap().len(), row)
+        });
+        assert_eq!(
+            got.collect::<Vec<_>>(),
+            [
+                (1, Some((CheckStatus::Ok, None))),
+                (0, None),
+                (0, None),
+                (0, Some((CheckStatus::Skip, Some(CheckReason::Monitor)))),
+            ]
+        );
+        assert_eq!(w.conns(away[0].0).await, 6);
+    }
+
+    // Property: a redirect goes out until 2 min after the end of the round of its check, and not at that time or later,
+    // so a host with a queue of them holds no round: here the time passes while the relay answers its `GET`. The late
+    // one gives no row. Source of truth: docs/spec/census.md#pace, rule 2 (2 min); the connections that the target
+    // counted.
+    #[tokio::test]
+    async fn a_redirect_after_its_round() {
+        for (past, followed) in [(119_999, 1), (120_000, 0)] {
+            let w = World::new().await;
+            let (target, opened) = site(|_| answer(OK, "{}"), false).await;
+            let hosts = &w.hosts.0;
+            let ip = vec![target.ip()];
+            hosts.lock().unwrap().insert("landing.test".to_owned(), ip);
+            let url = format!("http://landing.test:{}/", target.port());
+            let clock = w.clock.clone();
+            let slow = move |_: &str| {
+                clock.set(T0 + HALF + past);
+                to("302 Found", &url)
+            };
+            let (addr, _) = site(slow, false).await;
+            w.relay("slow", addr, "active", "up").await;
+            let (rows, _) = w.round(&mut w.checks(), T0).await;
+            let got = (rows.len(), opened.lock().unwrap().len());
+            assert_eq!(got, (followed, followed), "{past}");
+        }
     }
 
     /// Every event and span of every level, one a line, with the values of its fields.
@@ -941,7 +1153,7 @@ mod nip11 {
         ] {
             register(&db, &hosts, name, addr, "active", "unknown").await;
         }
-        let dialer = dialer(&db, &clock, hosts).await;
+        let dialer = dialer(&db, &Virtual::new(&clock), hosts).await;
         let store = db.store_as("census").await;
         let held = cycle::start(&store, &clock, STILL).await.unwrap();
         let canary = Canaries::spawn()
