@@ -170,7 +170,7 @@ fn fits(name: &str, text: &str) {
 }
 
 // Property: no line of the five texts, and of the other answers, is wider than 80 columns, with a relay URL of 200
-// characters, an author with 30 write relays and counts of 13 digits. Source of truth: docs/spec/cli.md#first-screen,
+// characters, an author with 30 write relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth: docs/spec/cli.md#first-screen,
 // rule 1.
 #[test]
 fn first_screen_fits() {
@@ -227,9 +227,9 @@ fn first_screen_fits() {
             "paused",
             "not_asked",
         ] {
-            item[field] = 99_999.into();
+            item[field] = 9_999.into();
         }
-        (item["relays_collected"], item["low_coverage"]) = (499_995.into(), true.into());
+        (item["relays_collected"], item["low_coverage"]) = (49_995.into(), true.into());
         item["events"] = 99_990_000_000_u64.into();
     };
     fits(

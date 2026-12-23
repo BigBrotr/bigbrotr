@@ -239,35 +239,33 @@ async fn install_folder_name_stays() {
     }
 }
 
-// Property: a filter that no locator answers exits 2 with a problem that names the fields to add, before any statement on
-// the record. Source of truth: docs/spec/cli.md#author-coverage-query, and the log of the engine for the user of the
-// command, which has the statements of a filter with a path.
+// Property: a request that is too broad exits 2 with a problem that says what to change, and gives no part of the answer;
+// what it says to change answers. That a refusal by the estimate reads no row is a test of the core (`plan`). Source of
+// truth: docs/spec/cli.md#author-coverage-query, and the 5,001 days with one event that are written here.
 #[tokio::test]
 async fn query_too_broad_exit() {
     let db = record::database().await;
     let file = config(&db, "broad", &["wss://listed.example.net"], None);
     let env = env(&db, &file).await;
-    let reader = db.reader().await;
-    let reads = async || -> u64 {
-        record::ch(&db, "SYSTEM FLUSH LOGS query_log").await;
-        db.clickhouse()
-            .query_raw(&format!(
-                "SELECT count() FROM system.query_log WHERE user = '{reader}' \
-                 AND arrayExists(t -> endsWith(t, '.events') OR endsWith(t, '.by_time'), tables)"
-            ))
-            .fetch_one()
-            .await
-            .unwrap()
-    };
-    let out = bigbrotr(&["query", r#"{"search":"attic"}"#, "--json"], &env, "");
+    let days = "INSERT INTO by_time (kind, created_at, id8, pk4) SELECT 1, 1300000000 + number * 86400, \
+                substring(SHA256(toString(number)), 1, 8), 'auth' FROM numbers(5001) \
+                SETTINGS max_partitions_per_insert_block = 0";
+    record::ch(&db, days).await;
+    let count = ["query", "--kinds", "1", "--count", "--by"];
+    let out = bigbrotr(&[&count[..], &["day", "--json"]].concat(), &env, "");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#query-too-broad");
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let fix = doc["fix"].to_string();
-    for field in ["authors", "kinds", "since"] {
-        assert!(fix.contains(field), "{field}: {fix}");
-    }
-    assert_eq!(reads().await, 0);
-    assert_eq!(pages::printed(&["query", "--kinds", "1"], &env), "");
-    assert!(reads().await > 0);
+    assert!(doc["fix"].to_string().contains("by=month"), "{doc}");
+    let out = bigbrotr(&[&count[..], &["day"]].concat(), &env, "");
+    assert_eq!(
+        (out.status.code(), text(&out.stdout).as_str()),
+        (Some(2), "")
+    );
+    let months = pages::printed(&[&count[..], &["month"]].concat(), &env);
+    let events: u32 = months
+        .lines()
+        .map(|l| l.split('\t').nth(1).unwrap().parse::<u32>().unwrap())
+        .sum();
+    assert_eq!(events, 5_001, "{months}");
 }
