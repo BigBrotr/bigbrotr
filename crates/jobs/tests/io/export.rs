@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bigbrotr_core::Level;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
-use bigbrotr_jobs::io::folder::{Form, Manifest};
+use bigbrotr_jobs::io::folder::{self, Form, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
 use bigbrotr_jobs::stats::run::Job;
@@ -2771,7 +2771,8 @@ const HIDDEN: &str = "wss://b.example/…";
 /// holds as much of each day, and with a third one, an alias of the first relay; and one more event of the first relay
 /// and of the second secret path, whose level is lean. Relays name the secret in the texts of their checks: as a path
 /// with no scheme, alone, in capitals, cut at the end, and from a host with no secret, which also wrote texts without it;
-/// and in their NIP-11 documents, one of them of that host. An audit found each of the three paths changed, with a horizon.
+/// and in their NIP-11 documents, one of them of that host, whose relay the operator called an alias of `SECRET` after the
+/// relay map of the record. An audit found each of the three paths changed, with a horizon.
 pub(crate) async fn with_secret_paths() -> TempDb {
     let db = fixture::record().await;
     let event = Stored {
@@ -2810,7 +2811,8 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         format!("INSERT INTO relay_canon VALUES (7, 1, 1, {known}, 'alias-test')"),
         format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
         format!(
-            "INSERT INTO relay_state_log VALUES (7, {known}, 'active', 'alias', 'unknown', '', 1, 'alias-test', 0)"
+            "INSERT INTO relay_state_log VALUES (7, {known}, 'active', 'alias', 'unknown', '', 1, 'alias-test', 0), \
+             (8, {known}, 'active', 'alias', 'unknown', '', 3, 'operator', 0)"
         ),
         "INSERT INTO relay_day SELECT 6, * EXCEPT relay FROM relay_day FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
@@ -2858,6 +2860,68 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         exec(&db, &sql).await;
     }
     db
+}
+
+/// Each column of text of a folder with what keeps a secret path out of it in a public one: the columns that name a relay
+/// have `/…` for it (`sql/urls.sql`), and the words of a relay are NULL where they can name one (`sql/texts.sql`). In the
+/// third list no relay writes a word: closed lists, ids, hashes, addresses and names of the DNS; and, of `events`, what an
+/// author signed, which stays (docs/spec/data.md#export).
+const TEXTS: [(&str, &str, &str, &str); 14] = [
+    (
+        "relays",
+        "url relay alias_of",
+        "software version",
+        "network state state_reason health round_outcome discovered_source",
+    ),
+    (
+        "sessions",
+        "url",
+        "",
+        "access method filter rejected unserved tls status",
+    ),
+    ("transitions", "relay", "", "id change"),
+    ("retention", "relay", "", "access"),
+    ("samples", "relay", "", "id claim outcome"),
+    (
+        "checks",
+        "url relay",
+        "reason_text retry_after cf_mitigated via server",
+        "type host status reason family ip tcp_v4 tcp_v6 cdn doc doc_norm a aaaa cname ns ptr cert verify tls_version \
+         ip_edition probe_event probe_slot conformance",
+    ),
+    ("events", "", "", "id pubkey tags content sig level"),
+    ("sightings", "url relay", "", "id method access"),
+    ("stats/delay_first", "", "", "late"),
+    ("stats/kind_day", "", "", "name nip family"),
+    ("stats/relay_day", "relay", "", ""),
+    ("stats/relay_kind_month", "relay", "", ""),
+    ("stats/relay_lag", "relay", "", ""),
+    ("stats/relay_removal_month", "relay", "", ""),
+];
+
+// Property: every column of text that a folder has is in `TEXTS`, so a new one is red until somebody says what keeps a
+// secret path out of it, and `public_leaves_out` then asks for a row that has one. Source of truth: the columns that
+// `export` writes.
+#[test]
+fn every_text_has_its_rule_in_a_public_folder() {
+    let of_the_folder: BTreeSet<String> = (folder::TABLES.iter().chain(&folder::STATS))
+        .flat_map(|t| {
+            let texts = t.parquet.iter().filter(|c| c.kind.contains("VARCHAR"));
+            texts.map(|c| format!("{}.{}", t.name, c.name))
+        })
+        .collect();
+    let mut decided = BTreeSet::new();
+    for (table, urls, words, others) in TEXTS {
+        for column in [urls, words, others].iter().flat_map(|l| l.split(' ')) {
+            if !column.is_empty() {
+                assert!(
+                    decided.insert(format!("{table}.{column}")),
+                    "{column} twice"
+                );
+            }
+        }
+    }
+    assert_eq!(of_the_folder, decided);
 }
 
 /// The path of `SECRET`.
@@ -2988,6 +3052,24 @@ async fn public_leaves_out() {
         .map(str::to_owned)
         .into()
     );
+
+    // The search of the public folders proves a column only when the record has the path in it.
+    for (table, urls, words, _) in TEXTS {
+        for column in [urls, words].iter().flat_map(|l| l.split(' ')) {
+            if column.is_empty() {
+                continue;
+            }
+            let count = format!(
+                "SELECT count(*) > 0 FROM '{table}/**/*.parquet' WHERE contains(lower({column}), '{token}')"
+            );
+            let [there, here] = [&whole, &all].map(|folder| duckdb(folder, &count));
+            assert_eq!(
+                (there, here),
+                (vec!["true".to_owned()], vec!["false".to_owned()]),
+                "{table}.{column}"
+            );
+        }
+    }
 
     // DuckDB quotes a cell that holds `…`
     let rows = |folder: &Path, sql: &str| -> Vec<String> {
