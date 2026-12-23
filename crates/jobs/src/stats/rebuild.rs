@@ -190,7 +190,9 @@ impl Table {
     /// The prune actions that remove a month whole from what the table counts.
     fn removals(self) -> &'static [&'static str] {
         match self {
-            Table::Day(step) if step.by_month() && step.pass != [pass::NEW] => FROM_SIGHTINGS,
+            Table::Day(step) if step.by_month() && step.pass.contains(&pass::PAIRS) => {
+                FROM_SIGHTINGS
+            }
             Table::Day(_) | Table::Whole(_) => FROM_EVENTS,
             Table::Month(table) => table.removals(),
         }
@@ -759,10 +761,10 @@ impl Rebuild<'_> {
             copied: Vec::new(),
             canon_removed: None,
         };
-        let gone = if step.pass == [pass::NEW] {
-            &gone.events
-        } else {
+        let gone = if step.pass.contains(&pass::PAIRS) {
             &gone.sightings
+        } else {
+            &gone.events
         };
         let kept: Vec<u32> = (gone.iter().copied())
             .filter(|&month| !self.removed.drops(month))

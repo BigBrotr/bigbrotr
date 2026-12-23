@@ -105,7 +105,7 @@ CREATE TABLE bigbrotr.day_new (
   fi UInt16,                   -- the first insert day of the event
   arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
-  facets Array(Tuple(String, String))  -- the (facet, value) pairs of the event (#day-tags); [] at meta, and for every event before v0.8
+  facets Array(Tuple(String, String))  -- the (facet, value) pairs of the event (#day-tags); [] at meta, in a rebuild whose tables read none, and for every event before v0.8
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 ```
 
@@ -156,12 +156,13 @@ FROM (SELECT kind, pubkey, created_at, id, any(content_len) AS content_len,
              argMax(events.level, events.ver) AS lvl,        -- level, tags and content of the row that FINAL keeps
              argMax(events.tags, events.ver) AS tg,          -- the tags of every kind, read once
              toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tg)[2]) AS exp,
-             {facets} AS fc,                                 -- #day-tags, over tg
+             if({with_facets}, {facets}, []) AS fc,          -- #day-tags, over tg; {with_facets}: a Bool
              argMax(if({content} AND events.level = 'full', {content_facets}, []), events.ver) AS cf,   -- #day-tags; {content}: a Bool
              min(ins) AS fi                                  -- a key stored on an earlier day is not new
       FROM bigbrotr.events
       WHERE created_at >= {a} AND created_at <= {b} {new_keys} AND ins <= {d2}
-        AND if({content}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023))   -- from v0.8
+        AND if(NOT {with_facets}, true,                      -- from v0.8
+               if({content}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023)))
       GROUP BY kind, pubkey, created_at, id
       HAVING fi BETWEEN {d1} AND {d2}) AS e
 LEFT JOIN (SELECT created_at, id, x, fs FROM bigbrotr.day_events
@@ -169,7 +170,7 @@ LEFT JOIN (SELECT created_at, id, x, fs FROM bigbrotr.day_events
        ON de.created_at = e.created_at AND de.id = e.id AND de.x = e.fi;
 ```
 
-The last statement reads the full `events` key of the slice's ids: the key is `(kind, pubkey, created_at, id)`, so the `IN` on the full key reads only their granules (the bodies step that read the same rows took 24.5 s per test corpus day). It reads the body store, never `sightings`, to find what is new ([#no-sighting](#no-sighting)). From v0.8 the file holds the expressions `{facets}` and `{content_facets}` of [#day-tags](#day-tags) as its text: a job file is one statement, and only a value is a parameter. The job sends it twice per slice with the `Bool` parameter `{content}`: `true` for the content kinds, and `false` for every other kind, where the content facets are `[]` and the engine reads no `content` column (measured on 26.8.59.11: `system.query_log` names none for that send); so `content` is read for the content kinds only ([#day-tags](#day-tags)). Then one statement fills `day_tags` from the `facets` of the slice.
+The last statement reads the full `events` key of the slice's ids: the key is `(kind, pubkey, created_at, id)`, so the `IN` on the full key reads only their granules (the bodies step that read the same rows took 24.5 s per test corpus day). It reads the body store, never `sightings`, to find what is new ([#no-sighting](#no-sighting)). From v0.8 the file holds the expressions `{facets}` and `{content_facets}` of [#day-tags](#day-tags) as its text: a job file is one statement, and only a value is a parameter. The job sends it twice per slice with the `Bool` parameter `{content}`: `true` for the content kinds, and `false` for every other kind, where the content facets are `[]` and the engine reads no `content` column (measured on 26.8.59.11: `system.query_log` names none for that send); so `content` is read for the content kinds only ([#day-tags](#day-tags)). Then one statement fills `day_tags` from the `facets` of the slice. A rebuild of tables that read neither `facets` nor `day_tags` sends it once per slice, for every kind, with `{with_facets}` false (the parameter `facets` of the file): it computes no facet and reads no `content`.
 
 Run on a fixture (ClickHouse 26.8.59.11; 60,000 events, 83,741 sighting rows, 11,990 of them imported with an earlier time on a later insert day, 5 insert days, 2 slices): as the day job and as a rebuild the statements gave equal rows for `kind_day`, `relay_day`, `author_kind`, `author_relay`, `replication`, the times of `day_events`, the arrivals of `day_new`, the first and last times of `relay_span` and the pairs that `relay_lag` reads; `kind_day`, `relay_day` and the first time of `relay_span` equalled the direct answers (measured). That is why each time column of a pair is taken on the first insert day that has such a row, and not over every row up to `d2`: with `min(first_seen)` over the rows up to `d2`, a rebuild saw a row that came after the first row of the pair, and 772 of 25,040 `day_events` rows differed from the day job (measured on the first fixture of the study, with 69,130 sighting rows).
 
@@ -284,7 +285,7 @@ Release: v0.3 (locators), v0.4 (statistics)
 <a id="rebuild"></a>
 ## Rebuilds
 
-A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion`, `expiration` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`; `day_pairs`, and `day_events` for `replication`, for the relay tables. When several tables are due at once (a relay map reload), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
+A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion`, `expiration` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`; `day_pairs`, and `day_events` for `replication`, for the relay tables; the `facets` of `day_new` and `day_tags` for the tables of the facets (v0.8, [#day-tags](#day-tags)). When several tables are due at once (a relay map reload), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
 
 Rebuild of one table:
 
