@@ -1053,7 +1053,7 @@ async fn lock_lost_at_the_end() {
         .unwrap();
     let at_step_3 = last_version(&db, 1).await;
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE job IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE job IN SHARE MODE")
         .await
         .unwrap();
     let store = another_store(&db).await;
