@@ -245,9 +245,9 @@ fn status_collect_of_flow_md() {
     assert_screen(&collect(&stages(), &TTY), &want);
 }
 
-// render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators on
-// a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth: docs/spec/flow.md#status
-// (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
+// render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators
+// on a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth:
+// docs/spec/flow.md#status (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
 #[test]
 fn dedupe_map_line() {
     let of = |style: &Style| {

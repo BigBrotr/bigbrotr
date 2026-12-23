@@ -491,6 +491,147 @@ async fn copies_against_replay() {
     assert_eq!(c.ingest.repeated_bodies_share, 0.0);
 }
 
+/// The wall clock with a monotonic time that stands still: a minute of slots that a test takes never ends.
+struct Standing;
+
+impl Clock for Standing {
+    fn now(&self) -> Duration {
+        Duration::from_secs(3_600)
+    }
+
+    fn unix_ms(&self) -> i64 {
+        now_ms()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        if wait.is_zero() {
+            Box::pin(std::future::ready(()))
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+}
+
+/// `roles.collect.bottleneck` of `status --json` from the rows of the tick at `at`, and the hosts that hold work.
+/// `None` for a tick that another test on the shared engine moved: the engine or the chain was hot, or the credit is
+/// under that of one calm tick.
+async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u32)> {
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = crate::status::read(&mut c).await.unwrap();
+    let derived = crate::status::tests::derived();
+    let v = crate::status::build(&rows, &derived, unix_ms(at)).unwrap();
+    let i = v.inputs().unwrap();
+    let alone = !i.engine_hot() && !i.chain_hot() && i.credit.is_some_and(|c| c >= calm);
+    let collect = v.doc.roles.collect.unwrap();
+    alone.then_some((collect.bottleneck, i.hosts_holding))
+}
+
+// stages::rule_values_from_state (#1874). Property: `status` answers from the state of collect, with history work left:
+// `sockets` while nothing keeps a request from going out; `hosts` while the walk of a due window waits for the request
+// ceiling of its host, with that one host in `holding`; and `admission`, which is further down the path, while the
+// threads of the verify pool have checks without a pause, then `hosts` again. Source of truth: docs/spec/flow.md#status
+// (the bottleneck rule, steps 2 and 3); the requests that the replay relay counts; the slots of the minute, which does
+// not end, and the checks that this test takes. Race: the ticks come while the actor waits. The two answers by a host
+// pause and by a slow relay are those of the process, in `tests/collect/flow.rs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rule_values_from_state() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(20),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![bigbrotr_replay::Class::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &net, 1).await.remove(0);
+    let clock: Arc<dyn Clock> = Arc::new(Standing);
+    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
+        clock: Arc::new(store_chain::Wall),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: Some((table.clone(), clock)),
+    };
+    // One calm tick gives a credit of 50 MB, far above the page of the walk.
+    let limits = governor::Limits {
+        max: 1 << 30,
+        ..calm()
+    };
+    let credit = limits.max / 20;
+    let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    let paged = BTreeSet::from([relay]);
+    role.tally.history(paged.clone(), paged, BTreeSet::new());
+    let mut at = SystemTime::now();
+    let mut tick = async |role: &mut Role| {
+        let first = tokio::time::Instant::now();
+        loop {
+            at += Duration::from_secs(10);
+            role.tick(at).await;
+            if let Some(answer) = bottleneck(&db, at, credit).await {
+                return answer;
+            }
+            assert!(first.elapsed() < DEADLINE, "every tick saw another test");
+        }
+    };
+    assert_eq!(tick(&mut role).await, ("sockets".to_owned(), 0));
+
+    // The rest of the 18 slots of the minute (docs/spec/collect.md#limits): a free one comes at the first poll.
+    while tokio::time::timeout(Duration::ZERO, table.request(&url))
+        .await
+        .is_ok()
+    {}
+    let asked = net.counters(0).requests.len();
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 20,
+    };
+    read_actors(&role.actors)[&relay].history(
+        window,
+        bigbrotr_core::Class::Paged,
+        SessionId(1_000_000),
+        None,
+    );
+    reached("the walk waits for its host", || async {
+        read_actors(&role.actors)[&relay].status().host_wait
+    })
+    .await;
+    assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
+
+    // Checks of 5 ms from four callers for each thread: a copy always waits for one.
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let verify = role.shared.verify.clone();
+    let callers: Vec<_> = (0..4 * verify.threads())
+        .map(|_| {
+            let (busy, verify) = (Arc::clone(&busy), verify.clone());
+            tokio::spawn(async move {
+                while busy.load(Ordering::Relaxed) {
+                    verify
+                        .run(|| std::thread::sleep(Duration::from_millis(5)))
+                        .await;
+                }
+            })
+        })
+        .collect();
+    tick(&mut role).await;
+    assert_eq!(tick(&mut role).await, ("admission".to_owned(), 1));
+    busy.store(false, Ordering::Relaxed);
+    for c in callers {
+        c.await.unwrap();
+    }
+    tick(&mut role).await;
+    assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
+    assert_eq!(net.counters(0).requests.len(), asked, "no walk went out");
+    role.stop().await;
+}
+
 /// The `role_status` row of maintain at `at`, of the run that started at `since`.
 fn maintain_row(
     at: SystemTime,

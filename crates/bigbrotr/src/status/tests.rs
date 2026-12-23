@@ -1023,8 +1023,8 @@ fn not_read_lines() {
     }
 }
 
-// status::collect_part_without_entries (#2126). Property: a part with no count of the dedupe map, or with a null one, is
-// read, and its dedupe line says `map —`; a count of 0 is a count. Hostile: a count as a string, below 0 or with a
+// status::collect_part_without_entries (#2126). Property: a part with no count of the dedupe map, or with a null one,
+// is read, and its dedupe line says `map —`; a count of 0 is a count. Hostile: a count as a string, below 0 or with a
 // fraction refuses the whole part, never read as 0. Source of truth: docs/spec/flow.md#status (`map —`),
 // docs/spec/api.md#res-status ("Not read is null").
 #[test]

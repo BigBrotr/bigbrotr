@@ -2140,10 +2140,10 @@ async fn sigterm_after_lost_schema_lock_is_no_clean_stop() {
 // mark, logs no "collect stopped", and writes no `batch` row after that hold: its last epoch is refused
 // (docs/spec/collect.md#start-stop-crash, "An upgrade"; #1898). Race: the end comes while the stop waits for its last
 // epoch, which the test holds at its `batch` row with a lock of that table, and which goes on once the exclusive hold
-// is taken; the hold ends twice, and the stop has taken it again before the second end. Hostile: the backend of the hold ended by `pg_terminate_backend`. Restricted: collect reads as the
-// ClickHouse user `collect`. Sources of truth: the live subscriptions of the replay relays, which the stop closes only
-// after its proof of the hold; pg_locks and pg_stat_activity; the exit code and the log of the process; the
-// `collect_stop` and `batch` rows by SQL.
+// is taken; the hold ends twice, and the stop has taken it again before the second end. Hostile: the backend of the
+// hold ended by `pg_terminate_backend`. Restricted: collect reads as the ClickHouse user `collect`. Sources of truth:
+// the live subscriptions of the replay relays, which the stop closes only after its proof of the hold; pg_locks and
+// pg_stat_activity; the exit code and the log of the process; the `collect_stop` and `batch` rows by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn schema_lock_lost_during_the_clean_stop() {
     let db = TempDb::new().await;
