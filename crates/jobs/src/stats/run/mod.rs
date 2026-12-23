@@ -30,7 +30,7 @@ pub use sliced::{Sliced, sliced};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
-const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
+pub(crate) const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 
 /// What the blocks of a job run on.
 #[derive(Clone, Copy)]
@@ -117,7 +117,7 @@ pub(crate) async fn read<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// The wait before a block that is not one statement of this module: a file of `export`, a block of `import`.
+/// The wait before a block that is not one statement of this module: a file of `export`.
 pub async fn may_start(job: Job<'_>) {
     while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
         tokio::time::sleep(GO_AHEAD_POLL).await;

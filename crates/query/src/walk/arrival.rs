@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
@@ -180,12 +181,15 @@ impl Conditions<'_> {
 
 impl Reads<'_> {
     /// The page of `f` by arrival after `page`, and the position that the request reached. A request that a limit of its
-    /// budget ends keeps what it has once its position moved.
+    /// budget ends keeps what it has once its position moved. An incomplete `by_arrival` lacks rows and does not show it,
+    /// and a client never comes back to a position that it has passed: then no page leaves, one with a position neither.
     pub(crate) async fn by_arrival(
         mut self,
         f: &Filter,
         page: Option<Key>,
     ) -> Result<(Vec<EventItem>, Option<Key>), ReadError> {
+        let before = self.q.look(Locator::ByArrival).await?;
+        before.complete()?;
         self.keep_for_marks();
         let mut out = Arrivals {
             items: Vec::new(),
@@ -202,6 +206,7 @@ impl Reads<'_> {
             }
             done => done?,
         }
+        self.q.missed(&before).await?;
         Ok((out.items, out.at))
     }
 

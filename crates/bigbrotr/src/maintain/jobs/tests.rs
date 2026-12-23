@@ -642,10 +642,10 @@ async fn a_lost_lock_holds_back_no_alert() {
     assert_eq!(row.state, alert_state::State::Firing);
 }
 
-// maintain::locators_after_a_restore. Property: a restore into new engines leaves the four locators open: an event of an
+// maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
 // go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
-// while the three others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
+// while the four others wait. A backup that is due goes between two of them. At the end each is `ok` and no day is
 // marked, those that the restore and the backup marked included. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/code.md#maintain-jobs (the order of the table), the events written here, the rows of `derived` and
 // `marked_day`.
@@ -716,7 +716,7 @@ async fn locators_after_a_restore() {
         names
     });
     assert_eq!(first.await, ["relay_map", "keep", "day_checks", "locators"]);
-    assert_eq!(open().await, ["by_author", "by_time", "tags"]);
+    assert_eq!(open().await, ["by_arrival", "by_author", "by_time", "tags"]);
     assert_eq!(answer(&b, old[0].id).await, "found");
     assert_eq!(answer(&b, unknown).await, "not found");
 
@@ -730,6 +730,7 @@ async fn locators_after_a_restore() {
             "day_checks",
             "backup",
             "backup_verify",
+            "locators",
             "locators",
             "locators",
             "locators",

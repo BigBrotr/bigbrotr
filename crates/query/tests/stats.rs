@@ -17,6 +17,7 @@ use bigbrotr_query::stats::{
     When,
 };
 use bigbrotr_query::{Collect, Query, ReadError, Relays};
+use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -2163,4 +2164,38 @@ async fn hostile_requests() {
         .await
         .unwrap();
     assert_eq!(again, answer);
+}
+
+// Property: from `prune --import 4` on, the cut of an answer lists the runs that are left, in its field and in `cite`;
+// before it the cut lists both. Source of truth: the `imports` rows written here, docs/spec/api.md#cut (`imports`),
+// docs/spec/data.md#prune-import ("What else goes").
+#[tokio::test]
+async fn cut_after_an_import_went() {
+    let db = world().await;
+    let started = u64::from(FIRST) * DAY;
+    insert(
+        &db,
+        "imports",
+        "id, job, source, format, started, ended",
+        &[&format!(
+            "4, 3, 'jsonl:wrong', 'jsonl', {started}, {started}"
+        )],
+    )
+    .await;
+    let q = query(&db).await;
+    let named = async || {
+        let answer = whole(&db, &q, "events --period month --month 2026-11").await;
+        let cite = answer["cite"].as_str().unwrap();
+        let of_cite = cite.split(" · ").find_map(|p| p.strip_prefix("imports "));
+        (
+            answer["cut"]["imports"].clone(),
+            of_cite.unwrap().to_owned(),
+        )
+    };
+    assert_eq!(named().await.0, json!([3, 4]));
+    let run = Action::Import(4.try_into().unwrap());
+    prune::apply(db.store(), run, Some("4"), false)
+        .await
+        .unwrap();
+    assert_eq!(named().await, (json!([3]), "3".to_owned()));
 }
