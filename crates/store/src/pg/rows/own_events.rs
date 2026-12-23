@@ -159,6 +159,41 @@ pub async fn due(
     .collect()
 }
 
+/// What `status census` counts of the NIP-66 publication (docs/spec/census.md#reading): the events that the table holds
+/// now and their sends. An event that a newer one of its address replaced, or that expired, is in no count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub events: u64,
+    /// The sends answered `OK true`.
+    pub acknowledged: u64,
+    /// The sends that wait for their first try or the next one.
+    pub waiting: u64,
+}
+
+/// The `Counts` at `now`. A key signs NIP-66 when it has a 30166 or a 10166, which no other publication has: the kind 0
+/// of a NIP-85 service key and that of the probe key have the kind of the profile of the monitor. A send waits by the
+/// rule of `due`: it is not done, and its event is not past its `send_until`.
+pub async fn counts(c: &impl GenericClient, now: SystemTime) -> Result<Counts, Error> {
+    let at = "count the own events";
+    let r = c
+        .query_one(
+            "WITH e AS (SELECT id, send_until FROM own_events \
+                        WHERE pubkey IN (SELECT pubkey FROM own_events WHERE kind IN (30166, 10166))) \
+             SELECT (SELECT count(*) FROM e), count(*) FILTER (WHERE s.sent_at IS NOT NULL), \
+               count(*) FILTER (WHERE s.sent_at IS NULL AND (e.send_until IS NULL OR e.send_until > $1)) \
+             FROM own_event_send s JOIN e ON e.id = s.event",
+            &[&now],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let n = |i| get::<i64>(&r, i, at).map(|n| u64::try_from(n).unwrap_or(0));
+    Ok(Counts {
+        events: n(0)?,
+        acknowledged: n(1)?,
+        waiting: n(2)?,
+    })
+}
+
 /// Records one try of the send of event `id` to `relay_url` with the last `answer`. False when the send is not there:
 /// a newer event took the address while the try ran. The count stops at the largest `smallint`: a send with no end
 /// tries again every 30 minutes for years.

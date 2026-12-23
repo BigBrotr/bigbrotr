@@ -10,7 +10,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::ops::OpsCmd;
 use bigbrotr_store::ops::prune::{Action, Args, History};
 
-use crate::cli::{Failure, Global, Out};
+use crate::cli::{self, Failure, Global, Out};
 use crate::config::{Config, Window};
 use crate::login::User;
 use crate::render;
@@ -30,27 +30,27 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     };
     let ask = !args.dry_run && args.confirm.is_none() && std::io::stdin().is_terminal();
     let ran = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
+        let failed = |e| Failure::store(&e);
+        let store = Store::connect(&ch, &pg).await.map_err(failed)?;
         if ask {
-            let action = args.action()?;
-            let object = action.object();
+            let form = args.action().map_err(failed)?;
             let plan = Args {
                 dry_run: true,
                 confirm: None,
                 since: args.since,
                 ..args.clone()
             };
-            let plan = OpsCmd::Prune(plan).run(&store).await?;
-            let answer = out.ask(|style| render::prune_plan(&plan, style), &prompt(object));
-            match answer {
-                Some(answer) => args.confirm = Some(answer),
-                None => return Ok(Err(no_answer(&action, &args.name()))),
-            }
+            let plan = OpsCmd::Prune(plan).run(&store).await.map_err(failed)?;
+            let name = args.name();
+            question(&form, &name, |action| {
+                action.ask(out, |style| render::prune_plan(&plan, style))
+            })?;
+            args.confirm = Some(name);
         }
-        OpsCmd::Prune(args).run(&store).await.map(Ok)
+        OpsCmd::Prune(args).run(&store).await.map_err(failed)
     });
     match ran {
-        Ok(Ok(report)) => {
+        Ok(report) => {
             let text = if ask {
                 render::prune_result
             } else {
@@ -61,8 +61,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
                 failed => failed,
             }
         }
-        Ok(Err(failure)) => crate::ended(Err(failure), out),
-        Err(e) => Failure::store(&e).print(out),
+        Err(failure) => failure.print(out),
     }
 }
 
@@ -90,21 +89,16 @@ fn history(since: Window) -> History {
     }
 }
 
-/// The question of a terminal: `Type the kinds to confirm: ` for `--kinds`.
-fn prompt(object: &str) -> String {
-    format!("Type the {object} to confirm: ")
-}
-
-/// The input of the terminal ended before `name`, the name of `action`: nothing was changed.
-fn no_answer(action: &Action, name: &str) -> Failure {
-    Failure::usage(
-        format!("prune needs the {} to go on", action.object()),
-        "the input ended before an answer; nothing was changed".into(),
-        vec![format!(
-            "bigbrotr prune {} --confirm={name}",
-            action.flags()
-        )],
-    )
+/// `ask` with the question of a terminal: the object of `form`, whose name is `name`.
+fn question<T>(form: &Action, name: &str, ask: impl FnOnce(&cli::Action<'_>) -> T) -> T {
+    ask(&cli::Action {
+        title: "prune",
+        effect: "deletes",
+        command: &format!("bigbrotr prune {}", form.flags()),
+        name,
+        also: None,
+        asks: &format!("the {}", form.object()),
+    })
 }
 
 #[cfg(test)]
@@ -133,10 +127,11 @@ mod tests {
 
     // Property: the question names the object of the form and the answer it waits for is the name of the form: the
     // month of `--before` and of `--provenance`, the number of `--import`, the kinds of `--kinds` as typed, also beside
-    // `--before`, the npub of an author given in hex, the id of `--id`. Source of truth: docs/spec/cli.md#prune ("Type
-    // the month to confirm: 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the
-    // month, the import number, the kinds as typed, the npub or the id), #rules (a way forward is a whole command) and
-    // the key pair of the NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
+    // `--before`, the npub of an author given in hex, the id of `--id`; a wrong name and the end of the input are
+    // refused with the whole command of the form. Source of truth: docs/spec/cli.md#prune ("Type the month to confirm:
+    // 2025-01", "Type the import number to confirm: 2", "Type the kinds to confirm: 4"; name: the month, the import
+    // number, the kinds as typed, the npub or the id), #rules (a way forward is a whole command) and the key pair of the
+    // NIP-19 text (hex 3bf0c63f… is npub180cvv07t…).
     #[test]
     fn the_question_names_the_object() {
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -168,23 +163,22 @@ mod tests {
                 .kinds
                 .as_ref()
                 .map(|list| vec![bigbrotr_core::Level::Lean; list.kinds().len()]);
-            let action = args.action().unwrap();
-            assert_eq!(
-                prompt(action.object()),
-                format!("Type the {object} to confirm: "),
-                "{line:?}"
-            );
-            let problem = no_answer(&action, &args.name()).problem;
-            // The command names an author by the npub, as the question does.
-            let flags = line.join(" ").replace(hex, name);
-            assert_eq!(
-                (problem.title, problem.fix),
-                (
-                    format!("prune needs the {object} to go on"),
-                    vec![format!("bigbrotr prune {flags} --confirm={name}")]
-                ),
-                "{line:?}"
-            );
+            let form = args.action().unwrap();
+            question(&form, &args.name(), |action| {
+                assert_eq!(action.asks, format!("the {object}"), "{line:?}");
+                let given = action.confirm(Some(name));
+                assert_eq!(given.ok(), Some(cli::Confirm::Given), "{line:?}");
+                let problem = action.confirm(Some("no name")).unwrap_err().problem;
+                // The command names an author by the npub, as the question does.
+                let flags = line.join(" ").replace(hex, name);
+                let command = [format!("bigbrotr prune {flags} --confirm={name}")];
+                assert_eq!(problem.fix, command, "{line:?}");
+                assert!(action.answered(Some(name)).is_ok(), "{line:?}");
+                // The end of the input is no answer.
+                let problem = action.answered(None).unwrap_err().problem;
+                let title = format!("prune needs the {object} to go on");
+                assert_eq!((problem.title, &problem.fix[..]), (title, &command[..]));
+            });
         }
     }
 }

@@ -411,7 +411,7 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
         return Ok(false);
     }
     let seeds = config::seeds::Seeds::load();
-    let file = config::check(&global.config, crate::date::Date::today(), seeds);
+    let file = config::check(&global.config, crate::date::today(), seeds);
     Ok(file.valid.is_none_or(|(config, _)| match config.relays {
         Relays::Discovered => true,
         Relays::Listed(list) => list.contains(url),
@@ -1035,6 +1035,7 @@ mod tests {
                 tty: false,
                 color: false,
                 quiet: false,
+                width: 80,
             },
         )
     }
@@ -1367,6 +1368,7 @@ mod tests {
             tty,
             color: false,
             quiet,
+            width: 80,
         };
         let url = canonical("wss://nos.lol").unwrap();
         // 2026-12-09 22:14:07 UTC.

@@ -9,6 +9,7 @@ mod tick;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
 use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, Store};
@@ -136,7 +137,10 @@ async fn run(
         coordination: Coordination::connect(pg).await?,
         derived,
         listed,
-        target: facts.backup_url.is_some(),
+        target: facts
+            .backup_url
+            .as_deref()
+            .map(|url| Address::parse(url).map_or("unknown", |a| a.kind())),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         since,

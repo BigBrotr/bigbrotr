@@ -9,11 +9,13 @@ use bigbrotr_core::doc::{
     EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord, Presence, PresenceCounts,
     PresenceWord, Proof, Provenance, RelaySighting, UnknownByReason, UnknownReason,
 };
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Access, Method};
+use bigbrotr_core::{Access, EventId, Method};
 use serde::Deserialize;
 
-use super::{Body, LookupError, Reads, cursor, lists};
+use super::cursor::{self, Place};
+use super::{Body, LookupError, Reads, lists};
 use crate::{Error, ch_error};
 
 /// The relays that a page lists.
@@ -31,37 +33,34 @@ impl Default for EventRelayFilter {
     }
 }
 
-/// A page as its caller asks for it.
-pub(super) struct Asked<'a> {
-    pub(super) filter: &'a EventRelayFilter,
-    /// The instant that the caller gave: a walk with none follows `as_of`, so its cursor binds none.
-    pub(super) at_ms: Option<i64>,
-    /// At least 1: a page of no item would give a `next` that a walk follows for ever.
-    pub(super) limit: usize,
-    pub(super) after: Option<&'a str>,
-}
-
 /// The sort key of an item: its first sighting, `None` when it has none, and its URL.
-type Key = (Option<i64>, String);
+pub(super) type Key = (Option<i64>, String);
 
 /// The relays with a sighting come first.
 fn order(a: &Key, b: &Key) -> Ordering {
     (a.0.is_none(), a.0, &a.1).cmp(&(b.0.is_none(), b.0, &b.1))
 }
 
-impl Asked<'_> {
-    /// The hash of the filter of a walk, as its cursors hold it.
-    fn hash(&self, id: &str, words: &[PresenceWord]) -> String {
-        let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
-        let words: Vec<&str> = words.into_iter().map(PresenceWord::as_str).collect();
-        let mut f = cursor::Fields::new();
-        f.insert("id", id.into());
-        f.insert("presence", words.into());
-        if let Some(t) = self.at_ms {
-            f.insert("at_ms", t.into());
+/// The place of the page of the event `id` and of `filter` that `cursor` asks for at `now_ms`. Its cursors bind the
+/// event, the filter, and the instant `at` when the caller gives one: a walk with none follows `as_of`.
+pub(super) fn place(
+    id: &EventId,
+    filter: &EventRelayFilter,
+    at: Option<Time>,
+    cursor: Option<&str>,
+    now_ms: i64,
+) -> Result<Place<Key, 1>, LookupError> {
+    let (name, asked) = match filter {
+        EventRelayFilter::Words(words) => {
+            let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
+            let words: Vec<&str> = words.into_iter().map(PresenceWord::as_str).collect();
+            ("presence", words.into())
         }
-        cursor::hash(&f)
-    }
+        // One item has no next page, so no page gives a cursor of this filter.
+        EventRelayFilter::Relay(url) => ("relay", url.as_str().into()),
+    };
+    let fields = cursor::Fields::from([("id", hex::encode(id.0).into()), (name, asked)]);
+    Place::of(fields, [("at_ms", at)], cursor, now_ms)
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).
@@ -315,23 +314,16 @@ async fn aliases(reads: &Reads<'_>, body: &Body) -> Result<BTreeMap<RowKey, Stri
     Ok(rows.into_iter().map(of_key).collect())
 }
 
-/// The page of the relays of the event `body` at `at_ms` that `asked` names.
+/// The page of the relays of the event `body` at `at_ms` that `filter` names: at most `limit` items, at least 1 (a page
+/// of none would give a `next` that a walk follows for ever), after the key of `place`.
 pub(super) async fn relays(
     reads: &Reads<'_>,
     body: &Body,
     at_ms: i64,
-    asked: &Asked<'_>,
+    filter: &EventRelayFilter,
+    place: &Place<Key, 1>,
+    limit: usize,
 ) -> Result<EventRelaysDoc, LookupError> {
-    let hash = match asked.filter {
-        EventRelayFilter::Words(words) => Some(asked.hash(&body.id, words)),
-        // One item has no next page, so no cursor is one of it.
-        EventRelayFilter::Relay(_) => None,
-    };
-    let after: Option<Key> = match (asked.after, &hash) {
-        (None, _) => None,
-        (Some(c), Some(hash)) => Some(cursor::key(c, hash)?),
-        (Some(_), None) => return Err(LookupError::Cursor),
-    };
     let provenance = reads.provenance(body).await?;
     let mut doc = EventRelaysDoc {
         format: EventRelaysFormat::V1,
@@ -345,7 +337,7 @@ pub(super) async fn relays(
         as_of_ms: reads.as_of().await?,
     };
     let answers = answers(reads, &body.id, at_ms).await?;
-    let one = match asked.filter {
+    let one = match filter {
         EventRelayFilter::Words(_) => None,
         EventRelayFilter::Relay(url) => Some(collected(reads, url, &answers).await?),
     };
@@ -361,7 +353,7 @@ pub(super) async fn relays(
         sightings.entry(&row.relay).or_default().push(row);
     }
     let of = |relay: &str| sightings.get(relay).map_or(&[][..], Vec::as_slice);
-    let is_asked = |a: &&Answer| match asked.filter {
+    let is_asked = |a: &&Answer| match filter {
         EventRelayFilter::Words(words) => words.contains(&a.word),
         EventRelayFilter::Relay(_) => one.as_ref() == Some(&a.relay),
     };
@@ -377,14 +369,14 @@ pub(super) async fn relays(
         .map(|a| (key(a), a))
         .collect();
     page.sort_by(|a, b| order(&a.0, &b.0));
-    if let Some(after) = &after {
+    if let Some(after) = &place.after {
         page.retain(|(k, _)| order(k, after).is_gt());
     }
-    let limit = asked.limit.max(1);
+    let limit = limit.max(1);
     let has_more = page.len() > limit;
     page.truncate(limit);
-    if let (true, Some(hash), Some((last, _))) = (has_more, &hash, page.last()) {
-        doc.next = Some(cursor::next(last, hash));
+    if let (true, Some((last, _))) = (has_more, page.last()) {
+        doc.next = Some(place.next(last.clone()));
     }
     let listed: Vec<&Row> = page
         .iter()

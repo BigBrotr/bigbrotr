@@ -703,7 +703,7 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
-        ("events", vec!["arrived_ms"]),
+        ("events", vec!["arrived_ms", "not_found"]),
         ("count", vec!["complete_to", "cut"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),
@@ -1669,9 +1669,10 @@ fn relay_lines_are_fields() {
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
     let head = spec_line("cli.md", "relay", "wss://relay.example.com/inbox · ");
-    let target = between(&head, "state alias of ", "\n");
-    let under = spec_line("cli.md", "relay", "no measurements: ");
-    assert_eq!(between(&under, "count under ", "\n"), target, "one target");
+    let state = spec_line("cli.md", "relay", "state       ○ alias ");
+    let target = between(&state, " of ", "\n");
+    let under = spec_line("cli.md", "relay", "under ");
+    assert_eq!(between(&under, "under ", "\n"), target, "one target");
     let doc = relay_with(|d| {
         d["url"] = json!(head.split(" · ").next().unwrap());
         d["state"] = json!("alias");
@@ -1935,8 +1936,8 @@ fn hostile_limited_answers() {
 // truth: the line of cli.md#event, parsed here, and data.md#current-state.
 #[test]
 fn event_holds_its_versions() {
-    let line = spec_line("cli.md", "event", "address ");
-    let versions = numbers(between(&line, "current version of ", " "))[0];
+    let line = spec_line("cli.md", "event", "         current version of ");
+    let versions = numbers(&line)[0];
     let event: Value = serde_json::from_str(&golden("event")).unwrap();
     assert_eq!(event["versions"], Value::Null, "kind 1 has no coordinate");
     let with = |kind: u16, level: &str, versions: Value| {
@@ -3553,12 +3554,28 @@ fn v05_check_fields() {
     );
     let value: Value = serde_json::from_str(&latest).unwrap();
     assert_eq!(valid("Latest", &value), Vec::<String>::new());
+    // The facts of an address and of a certificate that are not stored yet are null, never false or 0.
+    let mut unknown = value.clone();
+    for path in [
+        "/net/asn",
+        "/net/as_org",
+        "/net/prefix",
+        "/net/edge",
+        "/ssl/verify",
+        "/ssl/not_after_ms",
+        "/ssl/issuer",
+    ] {
+        *unknown.pointer_mut(path).unwrap() = Value::Null;
+    }
+    let read: bigbrotr_core::doc::Latest = serde_json::from_value(unknown.clone()).unwrap();
+    assert_eq!(serde_json::to_value(read).unwrap(), unknown);
+    assert_eq!(valid("Latest", &unknown), Vec::<String>::new());
     // The relay document with these entries reads too, and the probe off gives `write` null.
     let mut relay: Value = serde_json::from_str(&golden("relay")).unwrap();
     relay["latest"] = value.clone();
     assert!(round_trip("relay", &relay.to_string()).is_ok());
     for (path, bad) in [
-        ("/net/edge", Value::Null),
+        ("/net/edge", json!("cloudflare")),
         ("/net/asn", json!(-1)),
         ("/geo/country", json!(49)),
         ("/write/retained/probe_slot", json!("w")),

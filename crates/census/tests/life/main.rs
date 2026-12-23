@@ -14,4 +14,5 @@ mod cycle;
 #[path = "../../../net/tests/common/log.rs"]
 mod log;
 mod refusal;
+mod status;
 mod world;

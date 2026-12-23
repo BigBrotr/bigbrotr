@@ -198,16 +198,25 @@ pub(crate) fn pools(config: &config::Config) -> Pools {
     Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
 }
 
+/// What the file turns on: the write probe and publication.
+pub(crate) fn outward(config: &config::Config) -> status::Outward {
+    status::Outward {
+        probe: config.census.write_probe,
+        publish: config.publish.enabled,
+    }
+}
+
 /// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.
 pub(crate) async fn document(
     ch: &str,
     pg: &str,
     pools: &mut Pools,
+    outward: status::Outward,
 ) -> Result<status::CensusStatusDoc, LookupError> {
     let store = Store::connect(ch, pg).await?;
     let read = store.census_status().await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, as_of).await?;
+    let beside = status::beside(&store, &read, pools, outward, as_of).await?;
     Ok(status::document(&read, &beside, as_of))
 }
 
