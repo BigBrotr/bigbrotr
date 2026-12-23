@@ -1,6 +1,6 @@
 //! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
 
-use super::asks::{runner_alone, write_class};
+use super::asks::{rows, runner_alone, write_class};
 use super::*;
 
 const SEP_1: u64 = OCT_1 - 30 * 86_400;
@@ -89,6 +89,60 @@ async fn other_windows_first() {
     role.stop().await;
     want.push(row("ok", NOV_1));
     assert_eq!(asked(&db, r).await, want);
+}
+
+// failed::refused_size_window_waits_too. Property: the paged walk of a `refused_size` window that fails its check makes
+// that window a failed one of the NIP-77 relay: its older months get their NIP-77 sessions first, and the window its
+// second walk after them, which covers it. A NIP-77 replay relay with `max_sync` 0 refuses every set that is not empty;
+// all its events are of 2023-12, and the tap gives its first walk as `violation`. Oracles: `sessions FINAL` read with
+// SQL; docs/spec/collect.md#history-wait, #history-asks; the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_size_window_waits_too() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(10, START_S - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77 {
+            max_sync: 0,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let r = relays[0].0;
+    write_class(&db, r, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        step_s: 60,
+        fail_walk: vec![(r, Status::Violation)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, OCT_1, wiring).await;
+    role.until("2023-12 covered", || async {
+        rows(&db, r)
+            .await
+            .iter()
+            .any(|(method, status, ..)| method == "req" && status == "ok")
+    })
+    .await;
+    role.stop().await;
+    let got: Vec<(String, String)> = rows(&db, r)
+        .await
+        .into_iter()
+        .map(|(method, status, ..)| (method, status))
+        .collect();
+    let want = [
+        ("neg", "refused_size"),
+        ("req", "violation"),
+        ("neg", "ok"),
+        ("neg", "ok"),
+        ("req", "ok"),
+    ];
+    assert_eq!(got, want.map(|(m, s)| (m.to_owned(), s.to_owned())));
 }
 
 /// The row of a closed session of `relay` that asked from `since`.

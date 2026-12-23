@@ -33,9 +33,6 @@ pub(crate) fn for_role(
     let mut file = File::read(path, today, Some(service));
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
-        if service == Service::Collect && file.errors.is_empty() {
-            file.this_build(&config);
-        }
         Start { config, derived }
     });
     start
