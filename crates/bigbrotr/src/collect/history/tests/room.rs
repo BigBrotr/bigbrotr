@@ -176,8 +176,10 @@ fn bound(runner: &mut Runner, arrival: u64, windows: u64) {
     runner.parts.hub = runner.parts.hub.clone().with_account(Account::new(room));
 }
 
-/// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. The map holds no other id: a copy of
-/// a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
+/// The role on `relays` from 2023-11-01 with `windows` bytes for the open windows. December is covered, so both relays
+/// begin in November at the first step: the clock of the plan goes on whatever the relays do, and a window closes 10 min
+/// of it after its last session, before a relay that is late in December comes to it. The map holds no other id: a copy
+/// of a history session holds its id only by the window. The session of the paged relay over 2023-11-30 does not end, and
 /// its window stays open, until the test releases the relay.
 async fn held_in_november(
     db: &TempDb,
@@ -185,6 +187,9 @@ async fn held_in_november(
     step_s: u64,
     windows: u64,
 ) -> Role {
+    for (n, (relay, _)) in (2..).zip(relays) {
+        covered_from(db, n, *relay, DEC_1).await;
+    }
     let wiring = Wiring {
         step_s,
         hold_from: vec![(relays[0].0, Trigger::Check(DEC_1 - DAY))],

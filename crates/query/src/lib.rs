@@ -16,6 +16,7 @@ pub mod resolve;
 mod slice;
 pub mod stats;
 mod walk;
+mod windows;
 
 use std::time::Duration;
 
@@ -254,6 +255,7 @@ fn from_lookup(e: LookupError, what: Sought) -> ReadError {
             "an author reference names no event".to_owned(),
         )]),
         LookupError::Cursor => ReadError::CursorFilterMismatch,
+        LookupError::NoCursor => cursor::not_one(),
         LookupError::IndexIncomplete(gap) => gap.into(),
         LookupError::Row { view, detail } => ReadError::Row { view, detail },
         LookupError::Store(e) => ReadError::Store(e),

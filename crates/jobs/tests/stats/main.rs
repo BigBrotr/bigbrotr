@@ -19,6 +19,7 @@ mod level_raise;
 mod monthly;
 mod overlap;
 mod pass;
+mod query;
 mod rebuild;
 mod relay_list_stats;
 mod relays;
