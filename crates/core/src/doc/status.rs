@@ -490,6 +490,11 @@ pub struct VerifyCycle {
     pub cycle_done: u32,
     pub cycle_total: u32,
     pub last_failure_ms: Option<i64>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. Null while a partition has no passed proof.
+    pub last_proven_ms: Option<i64>,
+    /// The partitions of the newest backup with no passed proof.
+    pub unproven: u32,
 }
 
 /// One alert target, `notify_url` or `heartbeat_url`: whether its secret file exists and the last delivery; the URL

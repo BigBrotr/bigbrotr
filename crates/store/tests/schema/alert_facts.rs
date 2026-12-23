@@ -68,6 +68,10 @@ async fn backup_facts_read_the_runs() {
         "INSERT INTO job (name, args, state, started, ended) VALUES \
            ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 7200)), \
            ('backup', '{\"by\": \"backup run\"}', 'done', now(), to_timestamp(1796774400 + 3600)); \
+         INSERT INTO job (name, args, state, started, ended, checkpoint) VALUES \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"oldest_ms\": 1}}'), \
+           ('backup', '{\"by\": \"backup verify\"}', 'done', now(), now(), '{\"cycle\": {\"oldest_ms\": 1796774400000}}'), \
+           ('backup', '{\"by\": \"backup run\"}', 'failed', now(), now(), '{\"cycle\": null}'); \
          INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, proven_at, result, chain_bad) VALUES \
            ('events', '202611', 'b', 'p', 1, now(), 'fail', true), \
            ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true), \
@@ -86,6 +90,7 @@ async fn backup_facts_read_the_runs() {
             done_at: done.map(|s| t(DAY_START + s)),
             target_at: Some(t(DAY_START)),
             bad_chains: 2,
+            oldest_proof_ms: Some(1_796_774_400_000),
         };
         assert_eq!(at(now).await, want, "{now}");
     }

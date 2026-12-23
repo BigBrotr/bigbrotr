@@ -47,7 +47,7 @@ use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
-use bigbrotr_store::pg::rows::job::BackupStatus;
+use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::seen;
@@ -593,7 +593,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let (firing, warnings) = firing(&rows.alerts);
     let every: Vec<&AlertDoc> = firing.iter().chain(&warnings).collect();
     let verdict = verdict(&roles, maintain_down, &rows.alerts, &every);
-    let cycle = rows.backup.cycle;
+    let cycle = rows.backup.cycle.as_ref();
     let part = |n: Option<u64>| u32::try_from(n.unwrap_or(0)).unwrap_or(u32::MAX);
     let backup = maintain_row.and_then(|r| field::<Option<String>>(r, BACKUP_TARGET));
     let backup = backup.map(|target| BackupStatusDoc {
@@ -603,6 +603,8 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             cycle_done: part(cycle.map(|c| c.done)),
             cycle_total: part(cycle.map(|c| c.total)),
             last_failure_ms: rows.backup.last_failure.map(unix_ms),
+            last_proven_ms: cycle.and_then(job::Cycle::proven_ms),
+            unproven: part(cycle.map(|c| c.unproven)),
         },
     });
     let doc = StatusDoc {

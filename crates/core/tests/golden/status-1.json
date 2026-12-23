@@ -156,7 +156,9 @@
     "verify": {
       "cycle_done": 41,
       "cycle_total": 112,
-      "last_failure_ms": null
+      "last_failure_ms": null,
+      "last_proven_ms": 1814089200000,
+      "unproven": 0
     }
   },
   "notify": {

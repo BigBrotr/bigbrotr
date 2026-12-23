@@ -221,17 +221,20 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
     serde_json::from_value(json!({
         "format": "bigbrotr.status.backup/1", "ok": true, "as_of_ms": NOW, "target": "s3",
-        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "running": null,
+        "last_ok_ms": NOW - 31 * hour, "last_ok": "2027-05-11T0140Z", "last_proven_ms": 1_809_049_200_000_i64,
+        "running": null,
         "run": {
             "state": "failed", "backup": "2027-05-12T0140Z", "started_ms": NOW - 7 * hour, "ended_ms": NOW - 7 * hour,
-            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays"
+            "error": "clickhouse: BACKUP of events/202705: the target answered HTTP 403 AccessDenied; the last complete backup stays",
+            "waits": null
         },
         "verify_run": {
             "state": "done", "backup": "2027-05-11T0140Z", "started_ms": NOW - 30 * hour,
-            "ended_ms": NOW - 30 * hour, "error": null
+            "ended_ms": NOW - 30 * hour, "error": null,
+            "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
-        "cycle": { "cycle": 3, "done": 41, "total": 112 }, "last_failure_ms": null, "failures": 0, "failed": [],
-        "fix": ["bigbrotr backup run"]
+        "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
+        "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
     .unwrap()
 }
@@ -497,6 +500,7 @@ fn largest_first_screen() -> StatusDoc {
     let backup = doc.backup.as_mut().unwrap();
     backup.verify.last_failure_ms = Some(1);
     (backup.verify.cycle_done, backup.verify.cycle_total) = (u32s, u32s);
+    backup.verify.unproven = u32s;
     for d in [&mut doc.notify, &mut doc.heartbeat] {
         *d = Some(Delivery {
             on: true,

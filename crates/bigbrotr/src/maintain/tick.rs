@@ -321,6 +321,9 @@ impl Maintain<'_> {
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
             chain_bad: Some(facts.bad_chains),
+            proof_age_ms: facts
+                .oldest_proof_ms
+                .map(|at| unix_ms(now).saturating_sub(at)),
         }))
     }
 

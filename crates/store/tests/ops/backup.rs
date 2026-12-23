@@ -325,7 +325,7 @@ pub(crate) fn entry<'a>(
 }
 
 /// The rows of `piece` (one partition of `events`), restored with its chain by ClickHouse into a table of its own.
-async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
+pub(crate) async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
     restored_of(db, "events", piece, name).await
 }
 
@@ -2308,7 +2308,7 @@ async fn key_file_rules() {
 }
 
 /// Every complete manifest at the target, oldest first.
-async fn all_manifests(target: &Target) -> Vec<Manifest> {
+pub(crate) async fn all_manifests(target: &Target) -> Vec<Manifest> {
     let mut out = Vec::new();
     for id in target.children("backups").await.unwrap() {
         if target

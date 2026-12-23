@@ -588,7 +588,7 @@ seen      about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M events new · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
-backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup
@@ -607,7 +607,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_guard_bytes`, [flow.md#disk](flow.md#disk)) |
 | traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, both in the unit of the cap (`0.6 of 1.5TB this month`, and `less than 0.1` for bytes that round to nothing in it), and the day the cap is reached at the mean rate of this month so far ([flow.md#transfer](flow.md#transfer)) |
 | disk | the ClickHouse data, the free space of the data folder's file system, with the size of that file system from the alert `DiskLow` (`41 GB free of 466 GB`, `disk.volume_bytes`), and the time left before the history guard at the growth of the last 7 days; no folder name, which `status disk` gives; `!` from the alert `DiskLow`, `✗` at the collection guard |
-| backup | the target kind, the last good backup, the verify cycle ([deploy.md#backup-verify](deploy.md#backup-verify)); `!` when it is late, and then the verify cycle on the next line; a verify that failed is a line of its own with `✗` |
+| backup | the target kind, the last good backup, and the last proven one ([deploy.md#backup-verify](deploy.md#backup-verify), "How far it is"), or `1 of 112 partitions not proven` while a partition has no passed proof; `!` after the one that the alert `BackupLate` names; a verify that failed is a line of its own with `✗` |
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
 | alerts | each firing alert with its severity and the instant it started (a time alone is of today), and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
@@ -650,7 +650,7 @@ try       bigbrotr relay list
 | `status relay <relay>` | what the sockets of one relay do now: sockets and address, live rate, history credit, the host line (requests and new connections against the per-relay and per-host budget, refusals today, the pause) and the checks line (example in [flow.md#status](flow.md#status)) |
 | `status census` | the census loop, the registry counts by state and health with their addresses, the vantage and the canary; from v0.5 the counts per network, discovery, the write probe and publication ([census.md#reading](census.md#reading)) |
 | `status disk` | the free space, with the age of the reading when it is older than 3 ticks, and a collect that does not run with the command that starts it, because nothing resumes without it; the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
-| `status backup` | the target, the last complete backup with its id, a run that has not ended, the last backup run and the last verify run, each with its error when it failed, the verify cycle and the partitions whose last proof failed, and the commands to go on; none while one of the two commands runs, because the next one only waits for its lock. All of it is read from PostgreSQL ([data.md#postgresql](data.md#postgresql), "Backup runs"), so it answers while the target does not; `backup list` reads the target itself |
+| `status backup` | the target, the last complete backup with its id, the time of the last proven one, a run that has not ended, the last backup run and the last verify run, each with its error when it failed, what the verify waits for with a partition of its turn left (`waits`), the verify cycle and the partitions whose last proof failed, and the commands to go on; none while one of the two commands runs, because the next one only waits for its lock. All of it is read from PostgreSQL ([data.md#postgresql](data.md#postgresql), "Backup runs"), so it answers while the target does not; `backup list` reads the target itself |
 
 ```
 $ bigbrotr status history
@@ -688,12 +688,16 @@ more      bigbrotr status relay <relay> · bigbrotr relay show <relay>
 $ bigbrotr status backup
 target    s3
 last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
+proven    last proven 12 d 7 h ago · 2027-04-30 01:40 UTC
 backup    ✗ failed 7 h ago
           clickhouse: BACKUP of events/202705: the target answered HTTP 403
           AccessDenied; the last complete backup stays
 verify    ✓ ended 30 h ago
+waits     events/202704 needs 26.0 GB above the history guard (100.0 GB free,
+          history stops at 86.0 GB)
 cycle     verified 41 of 112 partitions
           fix: bigbrotr backup run
+               bigbrotr status disk
 ```
 
 **The document.** `--json` prints `bigbrotr.status/1`, and each part prints its own document (`bigbrotr.status.collect/1`, `bigbrotr.status.census/1`, and so on): a part of `status` takes the family name `bigbrotr.status.<part>/1`; no other rename of a command renames a document (`rebuild` prints `bigbrotr.maintain.rebuild/1`, `relay check` prints `bigbrotr.relay.probe/1`). [api.md#res-status](api.md#res-status) owns every field, those of the first screen among them: `seen`, `traffic`, `alerts_ended`, the history fields and the role state `paused`.
@@ -734,7 +738,8 @@ $ bigbrotr status --json
               "clickhouse": { "limit_bytes": 5488560138 },
               "postgres": { "limit_bytes": 265575491 } },
   "backup": { "target": "s3", "last_ok_ms": 1810615200000,
-              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
+              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
+                          "last_proven_ms": 1809589200000, "unproven": 0 } },
   "notify": { "on": true, "last_sent_ms": null, "last_error": null },
   "heartbeat": { "on": false, "last_sent_ms": null, "last_error": null },
   "alerts": [], "alerts_ended": [], "warnings": [] }
@@ -1421,8 +1426,8 @@ bigbrotr 0.5.0 · config 5e1d07c2 · 2027-05-18 07:40:12 UTC
 ✓ memory      every role under its limit · oom kills since start 0
 ✓ clock       offset 4 ms
 ✓ census      last check 12 min ago · canary 3 of 3
-✓ backup      s3 · last ok 07:10 · verified 41 of 112 partitions
-              last failure none
+✓ backup      s3 · last ok 2027-05-18 07:10 UTC
+              last proven 2027-05-06 07:10 UTC · last failure none
   keys        identity npub1q8u0…k2xd · used from v0.5 (NIP-66, AUTH)
               keep a copy off this host
 ✓ alerts      notify on · heartbeat on, last sent 2 min ago
@@ -1451,7 +1456,8 @@ $ ./bigbrotr doctor --json
             "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000 },
   "clock": { "offset_ms": 4 },
   "backup": { "target": "s3", "last_ok_ms": 1810624200000,
-              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null } },
+              "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
+                          "last_proven_ms": 1809587400000, "unproven": 0 } },
   "keys": { "identity": { "npub": "npub1q8u0…k2xd", "used_by": [] } },
   "notify": { "on": true }, "heartbeat": { "on": true, "last_sent_ms": 1810625881000 },
   "setup": [],
@@ -1963,8 +1969,7 @@ seen      about 857 M events · 8.30 billion sightings
 history   stopped at the history guard !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
-backup    s3 · last ok 31 h ago !
-          verified 41 of 112 partitions
+backup    s3 · last ok 31 h ago ! · last proven 12 d ago
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC

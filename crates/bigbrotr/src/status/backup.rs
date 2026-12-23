@@ -2,7 +2,7 @@
 //! error, the verify cycle and its failures, and the commands to go on, from the rows of PostgreSQL alone.
 
 use bigbrotr_core::doc::{SetupId, every_key_required};
-use bigbrotr_store::pg::rows::job::{BACKUP_RUN, BackupRun, State};
+use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,9 @@ pub(crate) struct BackupDoc {
     /// The end of the last backup that is complete, and its id.
     pub(crate) last_ok_ms: Option<i64>,
     pub(crate) last_ok: Option<String>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. Null while a partition has no passed proof.
+    pub(crate) last_proven_ms: Option<i64>,
     /// The run that holds the target now; its row stays after its process died, until the next run starts.
     pub(crate) running: Option<Running>,
     /// The last `backup run` that ended, of maintain or of a person; null before the first.
@@ -62,6 +65,8 @@ pub(crate) struct RunRow {
     pub(crate) ended_ms: Option<i64>,
     /// Why it failed; null when it did not, and when its process died.
     pub(crate) error: Option<String>,
+    /// What a verify waits for with a partition of its turn left: the room for it, or the governor. Null with none left.
+    pub(crate) waits: Option<String>,
 }
 
 /// How a run that ended came out.
@@ -77,6 +82,8 @@ pub(crate) struct Cycle {
     pub(crate) cycle: u32,
     pub(crate) done: u64,
     pub(crate) total: u64,
+    /// The partitions with no passed proof at all.
+    pub(crate) unproven: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -103,6 +110,7 @@ impl From<&BackupRun> for RunRow {
             started_ms: unix_ms(r.started),
             ended_ms: r.ended.map(unix_ms),
             error: r.error.clone(),
+            waits: r.waits.clone(),
         }
     }
 }
@@ -138,9 +146,11 @@ impl View {
             Some(_) => {
                 let again = failed(run) || b.last_ok.is_none() || b.failures > 0;
                 let prove = failed(verify) || b.failures > 0;
+                let waits = verify.is_some_and(|r| r.waits.is_some());
                 [
                     again.then(|| command("bigbrotr backup run")),
                     prove.then(|| command("bigbrotr backup verify")),
+                    waits.then(|| command("bigbrotr status disk")),
                 ]
                 .into_iter()
                 .flatten()
@@ -154,6 +164,7 @@ impl View {
             target,
             last_ok_ms: b.last_ok.as_ref().map(|(at, _)| unix_ms(*at)),
             last_ok: b.last_ok.as_ref().and_then(|(_, id)| id.clone()),
+            last_proven_ms: b.cycle.as_ref().and_then(job::Cycle::proven_ms),
             running: running.map(|r| Running {
                 command: r.by.clone(),
                 backup: r.id.clone(),
@@ -161,10 +172,11 @@ impl View {
             }),
             run: run.map(RunRow::from),
             verify_run: verify.map(RunRow::from),
-            cycle: b.cycle.map(|c| Cycle {
+            cycle: b.cycle.as_ref().map(|c| Cycle {
                 cycle: c.cycle,
                 done: c.done,
                 total: c.total,
+                unproven: c.unproven,
             }),
             last_failure_ms: b.last_failure.map(unix_ms),
             failures: b.failures,

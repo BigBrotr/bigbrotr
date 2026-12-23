@@ -23,11 +23,13 @@ use bigbrotr_store::ops::backup::verify::{
 use bigbrotr_store::ops::{Hooks, Marks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
-use bigbrotr_store::pg::rows::job::BackupFacts;
+use bigbrotr_store::pg::rows::job::{BackupFacts, Cycle, State};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
-use super::backup::{DEC, NOV, clean, entry, files, insert, manifest, plan, start, target};
+use super::backup::{
+    DEC, NOV, all_manifests, clean, entry, files, insert, manifest, plan, restored, start, target,
+};
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
 
@@ -99,6 +101,24 @@ async fn scratch_schema(db: &TempDb) -> bool {
         .await
         .unwrap()
         .get(0)
+}
+
+/// What `status` shows of the proofs of the newest backup, and of what the last verify waited for.
+async fn shown(db: &TempDb) -> (Cycle, Option<String>) {
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let status = c.backup_status(std::time::SystemTime::now()).await.unwrap();
+    let mut ended = status.runs.into_iter().filter(|r| r.ended.is_some());
+    let verify = ended.find(|r| r.by == "backup verify");
+    let waits = verify.and_then(|r| {
+        assert_eq!((r.state, r.error), (State::Done, None));
+        r.waits
+    });
+    (status.cycle.unwrap(), waits)
+}
+
+/// The start of the backup made at `at`, by its id: the minute, in Unix ms.
+fn started(at: i64) -> i64 {
+    at.div_euclid(60) * 60_000
 }
 
 /// The `backup_proof` row of a record partition: result, piece, chain_bad.
@@ -280,15 +300,18 @@ async fn every_partition_gets_a_turn() {
 
 // Property (docs/spec/deploy.md#backup-verify step 4): a partition with no room above the history guard holds back no
 // other one: the run names it with its size in `no_room` and in its text, and proves the next one in its place; with
-// `--all` the run proves the others and then ends with the wait. Source of truth: the size that this test writes into
-// the manifest at the target, 10^17 bytes, more than any disk holds.
+// `--all` the run proves the others and then ends with the wait. The `job` row of each names that partition and what it
+// needs, and counts it as not proven since the backup that names it first, so the backup as a whole is not proven,
+// whatever the other proofs say. Source of truth: the size that this test writes into the manifest at the target,
+// 10^17 bytes, more than any disk holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_partition_with_no_room_holds_back_no_other() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     let target = target(&db).await;
     seed(&db).await;
-    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let t0 = start();
+    let backup = run(db.store(), &target, plan(t0)).await.unwrap();
     let mut m = manifest(&target, &backup.id).await;
     const HUGE: u64 = 100_000_000_000_000_000;
     // With no proof yet the order is that of the names, from the last one.
@@ -319,6 +342,14 @@ async fn a_partition_with_no_room_holds_back_no_other() {
         name.0, name.1
     );
     assert!(step.render(marks).contains(&line), "{}", step.render(marks));
+    let n = u64::try_from(m.tables.len()).unwrap();
+    let text = format!(
+        "{}/{} needs 100,000,000.0 GB above the history guard (",
+        name.0, name.1
+    );
+    let (cycle, waits) = shown(&db).await;
+    assert!(waits.as_ref().unwrap().starts_with(&text), "{waits:?}");
+    assert_eq!((cycle.done, cycle.unproven), (1, n - 1));
 
     let all = with_go_ahead(
         &db,
@@ -335,6 +366,10 @@ async fn a_partition_with_no_room_holds_back_no_other() {
         panic!("{all:?}")
     };
     assert_eq!((needs, done.partitions.len()), (HUGE, m.tables.len() - 1));
+    let (cycle, waits) = shown(&db).await;
+    assert!(waits.as_ref().unwrap().starts_with(&text), "{waits:?}");
+    assert_eq!((cycle.unproven, cycle.oldest_ms), (1, started(t0)));
+    assert_eq!(cycle.proven_ms(), None);
     clean(&target).await;
 }
 
@@ -616,6 +651,7 @@ async fn verify_waits_for_room() {
         panic!("{ended:?}")
     };
     assert_eq!(wait, Wait::Governor(Bulk::Pause));
+    assert_eq!(shown(&db).await.1, Some(wait.to_string()));
     assert!(done.partitions.is_empty());
     let e = ended.into_doc().unwrap_err();
     assert_eq!(e.exit_code(), 1);
@@ -845,7 +881,8 @@ async fn doctor_reports_the_cycle() {
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 0, "{doc:?}");
     assert_eq!(b.target, "s3");
-    assert_eq!(b.last_ok_ms, Some(t0.div_euclid(60) * 60_000));
+    assert_eq!(b.last_ok_ms, Some(started(t0)));
+    assert_eq!((b.verify.last_proven_ms, b.verify.unproven), (None, n));
     assert_eq!(
         (
             b.verify.cycle_done,
@@ -884,6 +921,7 @@ async fn doctor_reports_the_cycle() {
     let b = doc.backup.clone().unwrap();
     assert_eq!(code, 3, "{doc:?}");
     assert_eq!((b.verify.cycle_done, b.verify.cycle_total), (n - 1, n));
+    assert_eq!((b.verify.last_proven_ms, b.verify.unproven), (None, 1));
     assert!(b.verify.last_failure_ms.is_some());
     let f = doc
         .findings
@@ -923,6 +961,13 @@ async fn doctor_reports_the_cycle() {
         ("events", "202412", new.piece.as_str()),
     );
     t.ok(p.ok && doc.ok, format!("{doc:?}"));
+    let (_, doc) = doctor(Some(Ok(super::backup::target(&db).await))).await;
+    let b = doc.backup.unwrap();
+    // The other partitions were proven on the first backup alone.
+    assert_eq!(
+        (b.last_ok_ms, b.verify.last_proven_ms, b.verify.unproven),
+        (Some(started(t0 + 60)), Some(started(t0)), 0)
+    );
 
     t.case("a target that cannot be read");
     let unreadable = Target::parse("s3://bb/x?endpoint=http://127.0.0.1:1", || {
@@ -940,6 +985,110 @@ async fn doctor_reports_the_cycle() {
         "{f:?}"
     );
     assert!(doc.invariants.is_some());
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup, step 1): a piece of the second day is damaged at the target and fails its
+// proof, the others pass, and no verify runs on the third day. 40 days after the first one the backup of the third day
+// is gone, by its age; the first one, the last proven one of the damaged month, and the second one, the last proven one
+// of the others, stay, and the month restores from the first. The proof of the newest backup lets both go. `status`
+// shows the first one as the last proven one all the while. Source of truth: the days and the damage written here, the
+// rows counted by hand, ClickHouse's RESTORE, and the ids at the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn last_proven_backup_stays() {
+    const DAY: i64 = 86_400;
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let t0 = start();
+    let day = async |n: i64| {
+        insert(&db, DEC, 2, 9_000 + 10 * u64::try_from(n).unwrap()).await;
+        run(db.store(), &target, plan(t0 + n * DAY)).await.unwrap()
+    };
+    let ids = async || -> Vec<String> {
+        let all = all_manifests(&target).await;
+        all.into_iter().map(|m| m.id).collect()
+    };
+    let first = day(0).await;
+    assert!(done(&db, &collect, &target, None, Scope::All).await.ok);
+    assert_eq!(shown(&db).await.0.proven_ms(), Some(started(t0)));
+
+    let second = day(1).await;
+    let piece = entry(&manifest(&target, &second.id).await, "events", "202412").clone();
+    assert_eq!(piece.chain.len(), 1, "{piece:?}");
+    let file = data_file(&target, &piece.piece).await;
+    damage(&target, &file, |b| {
+        let at = b.len() / 2;
+        b[at] ^= 0xFF;
+    })
+    .await;
+    assert!(!done(&db, &collect, &target, None, Scope::All).await.ok);
+    let third = day(2).await;
+    assert_eq!(ids().await, [&*first.id, &*second.id, &*third.id]);
+
+    let late = day(40).await;
+    assert_eq!(late.expiry_after.backups, 1, "{late:?}");
+    assert_eq!(ids().await, [&*first.id, &*second.id, &*late.id]);
+    let good = entry(&manifest(&target, &first.id).await, "events", "202412").clone();
+    // 20 events of the seed and the 2 rows of the first day.
+    assert_eq!(good.rows, 22);
+    assert_eq!(restored(&db, &good.piece, "r_first").await, 22);
+    let (cycle, _) = shown(&db).await;
+    assert_eq!((cycle.unproven, cycle.proven_ms()), (0, Some(started(t0))));
+
+    assert!(done(&db, &collect, &target, None, Scope::All).await.ok);
+    let (cycle, _) = shown(&db).await;
+    assert_eq!(cycle.proven_ms(), Some(started(t0 + 40 * DAY)));
+    let last = day(41).await;
+    assert_eq!(ids().await, [&*late.id, &*last.id]);
+    clean(&target).await;
+}
+
+// Property (docs/spec/flow.md#alerts, `BackupLate`): a backup of 40 days ago that no verify proved is a warning of
+// `doctor`, with exit 0 and the way to its cause, and `backup_facts` gives its age to the alert; once a newer backup is
+// proven neither says a word. Source of truth: the start given to the backup, and the 33 days of that rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_warns_of_a_late_proof() {
+    use bigbrotr_store::ops::doctor::{Args, Finding, Severity, run_with};
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let warned = async || -> Vec<Finding> {
+        let args = Args {
+            target: Some(Ok(super::backup::target(&db).await)),
+            ..Args::waiting(Duration::ZERO)
+        };
+        let doc = run_with(db.store(), args).await.unwrap();
+        let of_backup = |f: &Finding| f.key.starts_with("backup");
+        doc.findings.into_iter().filter(of_backup).collect()
+    };
+    let old = start() - 3_600 - 40 * 86_400;
+    run(db.store(), &target, plan(old)).await.unwrap();
+    let [late] = &warned().await[..] else {
+        panic!("one warning of the backup")
+    };
+    assert_eq!(
+        (late.key.as_str(), late.severity, late.detail.as_str()),
+        (
+            "backup.proven",
+            Severity::Warning,
+            "a partition of the backup has had no passed proof for 40 days"
+        )
+    );
+    assert!(
+        late.fix[0].starts_with("bigbrotr status backup"),
+        "{late:?}"
+    );
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let facts = c.backup_facts(std::time::SystemTime::now()).await.unwrap();
+    assert_eq!(facts.oldest_proof_ms, Some(started(old)));
+
+    // The backup of today is young, so only its proof makes the archive as good as before.
+    run(db.store(), &target, plan(start())).await.unwrap();
+    assert!(done(&db, &collect, &target, None, Scope::All).await.ok);
+    assert_eq!(warned().await, []);
     clean(&target).await;
 }
 
@@ -1063,17 +1212,19 @@ async fn backup_facts_of_real_runs() {
     seed(&db).await;
     let seen = std::time::UNIX_EPOCH + Duration::from_secs(1_796_774_400);
     assert!(c.backup_target_seen(seen).await.unwrap());
-    let facts = |done_at, bad_chains| BackupFacts {
+    let t0 = start();
+    // No verify passes, so the oldest proof counts from the first backup, once there is one.
+    let facts = |done_at: Option<_>, bad_chains| BackupFacts {
         done_at,
         target_at: Some(seen),
         bad_chains,
+        oldest_proof_ms: done_at.map(|_| started(t0)),
     };
     assert_eq!(
         c.backup_facts(std::time::SystemTime::now()).await.unwrap(),
         facts(None, 0)
     );
 
-    let t0 = start();
     let first = run(db.store(), &target, plan(t0)).await.unwrap();
     let first_end = ended_by(&db, "backup run").await;
     assert_eq!(

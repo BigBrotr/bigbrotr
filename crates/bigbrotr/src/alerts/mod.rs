@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::Health;
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
+use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
@@ -49,7 +50,7 @@ const GROWTH: &str = "history guard in";
 /// The name of maintain in the rows of the roles.
 const MAINTAIN: &str = "maintain";
 /// `BackupLate`: the last good backup is older than this (start value).
-const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
+pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
 
@@ -150,6 +151,8 @@ pub(crate) struct Backup {
     pub(crate) none_done: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
+    /// The age of the oldest proof of the newest backup, ms (`Cycle::oldest_ms`); `None` before a backup is done.
+    pub(crate) proof_age_ms: Option<i64>,
 }
 
 /// The values that the conditions read, from the status rows: `None` where the rows hold no value, and no condition
@@ -417,10 +420,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
-              target was set more than 26 h ago",
+              target was set more than 26 h ago; or a partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
             let b = i.backup.as_ref()?;
-            let hours = b.age_ms.filter(|a| *a > BACKUP_LATE_MS)? / 3_600_000;
+            let Some(age_ms) = b.age_ms.filter(|a| *a > BACKUP_LATE_MS) else {
+                return verify::late(b.proof_age_ms?);
+            };
+            let hours = age_ms / 3_600_000;
             Some(if b.none_done {
                 format!("no backup since the target was set {hours} h ago")
             } else {
@@ -431,8 +437,9 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         read: |i, _| i.backup.as_ref().is_none_or(|b| b.age_ms.is_some()),
-        says: "the backup schedule fails",
-        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`",
+        says: "the backup schedule fails, or the proof of a backup does not come",
+        fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`; for a proof, `bigbrotr status backup` shows \
+              what it waits for",
     },
     // collect is judged by the file: down with no row where some kind is stored, and never where none is. Another role
     // that never ran has no row; a row that says `stopped` is a role that its operator stopped.
@@ -686,14 +693,15 @@ pub(crate) fn role_fix(role: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands of the fix of `rule` for its firing row: those of `RoleDown` name the role that its value names first.
+/// The commands of the fix of `rule` for its firing row: those of `RoleDown` name the role that its value names first,
+/// and a `BackupLate` of a proof has its own one, since a new backup does not prove one.
 pub(crate) fn fix(rule: &Rule, row: &Alert) -> Vec<String> {
-    let role = row
-        .value
-        .as_deref()
-        .and_then(|v| v.split(' ').next())
-        .filter(|_| rule.name == "RoleDown");
-    role.map_or_else(|| rule.commands(), role_fix)
+    let first = row.value.as_deref().and_then(|v| v.split(' ').next());
+    match (rule.name, first) {
+        ("RoleDown", Some(role)) => role_fix(role),
+        ("BackupLate", _) if says(row, "proof") => vec!["bigbrotr status backup".to_owned()],
+        _ => rule.commands(),
+    }
 }
 
 /// The hosts refused more than once on the UTC day of `now_ms`, and the hosts with a status row of that day: the day

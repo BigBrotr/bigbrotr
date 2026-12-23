@@ -10,11 +10,12 @@ use std::fmt;
 use std::future::{Future, pending};
 use std::time::{Duration, Instant, SystemTime};
 
+use bigbrotr_core::unix_ms;
 use futures_util::SinkExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{Manifest, PostgresFile, TableEntry};
+use super::manifest::{Manifest, Name, PostgresFile, TableEntry, started_ms};
 use super::target::{Target, failed, safe_segment};
 use super::{Lock, manifests, named};
 use crate::Engine;
@@ -27,6 +28,7 @@ use crate::ops::scrub;
 use crate::ops::stop::Stop;
 use crate::ops::{Hooks, Marks, gigabytes, thousands};
 use crate::pg::rows::backup_proof::{self, Outcome, Proof};
+use crate::pg::rows::job::Cycle;
 use crate::{Error, Store, ch_error, interrupt, pg_error};
 
 /// The rows of `events` whose id and signature a step computes again (start value, docs/spec/deploy.md#backup-verify).
@@ -35,6 +37,17 @@ pub const SAMPLE: u64 = 10_000;
 /// The days in which a daily run proves every partition of the newest backup once (start value,
 /// docs/spec/deploy.md#backup-verify): a run proves at least this part of them.
 pub const CYCLE_DAYS: usize = 30;
+
+/// The days after which a partition with no new passed proof is late (start value): a cycle, and three days for a run that
+/// waits and for the turns that new partitions take. Fewer than those of expiry, so the backup that proved it is there.
+const LATE_DAYS: i64 = 33;
+
+/// What `BackupLate` and `doctor` say when the oldest proof of the newest backup (`Cycle::oldest_ms`) is late.
+pub fn late(age_ms: i64) -> Option<String> {
+    let days = age_ms / 86_400_000;
+    (days >= LATE_DAYS)
+        .then(|| format!("a partition of the backup has had no passed proof for {days} days"))
+}
 
 /// The time in which a daily run starts the proof of more partitions than its part (start value).
 pub const TIME: Duration = Duration::from_secs(3_600);
@@ -294,6 +307,7 @@ async fn act(
         cycle_done: 0,
         cycle_total: 0,
     };
+    let mut waits = None;
     let work = async {
         // Under the lock (`Target::write_collection`). A failed write proves nothing about a chain: no proof row, no
         // mark.
@@ -351,6 +365,7 @@ async fn act(
                     .await;
             }
         }
+        waits = wait.as_ref().map(|wait| waits_for(wait, &doc.no_room));
         // A partition with no room holds back no other one, and the document names it.
         if matches!(wait, Some(Wait::Room { .. }))
             && scope == Scope::Next
@@ -378,13 +393,30 @@ async fn act(
     };
     let result = interrupt::until(stop, Box::pin(work)).await;
     let result = result.unwrap_or_else(|| Err(stopped(&doc)));
-    let ended = lock.end(result.as_ref().err(), all.last()).await;
+    let ended = lock
+        .end(result.as_ref().err(), waits.as_deref(), &all)
+        .await;
     let wait = result?;
     ended?;
     Ok(match wait {
         Some(wait) => Ended::Waits { wait, done: doc },
         None => Ended::Done(doc),
     })
+}
+
+/// What `status backup` says of a run that left a partition whose turn it was: the first one with no room and how many
+/// more, or the governor.
+fn waits_for(wait: &Wait, no_room: &[NoRoom]) -> String {
+    match (wait, no_room) {
+        (Wait::Room { .. }, [first, more @ ..]) => {
+            let more = match more.len() {
+                0 => String::new(),
+                n => format!(" (and {n} more with no room)"),
+            };
+            format!("{}/{} {wait}{more}", first.table, first.partition)
+        }
+        _ => wait.to_string(),
+    }
 }
 
 /// What a stopped run had written: the proofs of its partitions.
@@ -401,20 +433,22 @@ fn stopped(doc: &VerifyDoc) -> Error {
     }
 }
 
-/// The last proof of each partition of a record table: its piece, its time and its cycle.
+/// The last proof of a partition of a record table, or of a PostgreSQL file: its piece, its time and its cycle.
 struct LastProof {
     piece: String,
     at: SystemTime,
     cycle: i32,
     ok: bool,
+    /// The newest backup on which a proof passed.
+    passed: Option<String>,
 }
 
-async fn proofs(
-    pg: &tokio_postgres::Client,
-) -> Result<BTreeMap<(String, String), LastProof>, Error> {
+type Proofs = BTreeMap<Name, LastProof>;
+
+async fn proofs(pg: &tokio_postgres::Client) -> Result<Proofs, Error> {
     let rows = pg
         .query(
-            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok' FROM backup_proof WHERE tbl NOT LIKE 'pg:%'",
+            "SELECT tbl, partition, piece, proven_at, cycle, result = 'ok', ok_backup FROM backup_proof",
             &[],
         )
         .await
@@ -429,6 +463,7 @@ async fn proofs(
                     at: r.get(3),
                     cycle: r.get(4),
                     ok: r.get(5),
+                    passed: r.get(6),
                 },
             )
         })
@@ -441,7 +476,7 @@ async fn proofs(
 /// proof first, the newest piece first, and then the oldest proof. `Scope::All` proves each one.
 fn queues<'a>(
     tables: &'a [TableEntry],
-    proofs: &BTreeMap<(String, String), LastProof>,
+    proofs: &Proofs,
     scope: Scope,
 ) -> [(Vec<&'a TableEntry>, usize); 2] {
     let last = |e: &TableEntry| proofs.get(&(e.table.clone(), e.partition.clone()));
@@ -470,37 +505,68 @@ fn queues<'a>(
 /// The cycle a new proof belongs to: the newest cycle of the proofs, or the next one once every partition of the
 /// backup has a proof of it.
 async fn next_cycle(pg: &tokio_postgres::Client, m: &Manifest) -> Result<u32, Error> {
-    let (current, done) = cycle_of(pg, m).await?;
-    let total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
-    Ok(if done >= total && done > 0 {
-        current + 1
-    } else {
-        current.max(1)
-    })
+    let now = cycle_of(pg, std::slice::from_ref(m)).await?;
+    Ok(now.map_or(1, |now| {
+        if now.done >= now.total && now.done > 0 {
+            now.cycle + 1
+        } else {
+            now.cycle.max(1)
+        }
+    }))
 }
 
-/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` have a passed proof
-/// of it, whichever backup it proved: a partition that changes each day would else hold the cycle open for ever. A
-/// failed partition holds it open until a new base of it passes.
+/// The newest backup on which each partition and PostgreSQL file passed a proof.
+pub(super) async fn passed(pg: &tokio_postgres::Client) -> Result<BTreeMap<Name, String>, Error> {
+    let proofs = proofs(pg).await?.into_iter();
+    Ok(proofs
+        .filter_map(|(name, p)| Some((name, p.passed?)))
+        .collect())
+}
+
+/// What the proofs say of the newest backup of `all`, the complete ones, newest last; `None` with none.
 pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
-    m: &Manifest,
-) -> Result<(u32, u64), Error> {
-    let proofs = proofs(pg).await?;
+    all: &[Manifest],
+) -> Result<Option<Cycle>, Error> {
+    Ok(standing(all, &proofs(pg).await?))
+}
+
+/// `cycle_of` on `proofs`. The cycle is the newest one of the proofs of record partitions (0 with none), and `done` the
+/// partitions with a passed proof of it, whichever backup it proved: a partition that changes each day would else hold
+/// the cycle open for ever. A failed partition holds it open until a new base of it passes. A proof on a backup older
+/// than each one of `all` counts for none: it can be of another target.
+fn standing(all: &[Manifest], proofs: &Proofs) -> Option<Cycle> {
+    let (oldest, m) = (all.first()?, all.last()?);
+    let mut named_since = BTreeMap::new();
+    for m in all {
+        for (name, _) in m.pieces() {
+            named_since.entry(name).or_insert(m.started_ms());
+        }
+    }
     let current = proofs.values().map(|p| p.cycle).max().unwrap_or(0);
-    let done = m
-        .tables
-        .iter()
-        .filter(|e| {
-            proofs
-                .get(&(e.table.clone(), e.partition.clone()))
-                .is_some_and(|p| p.cycle == current && p.ok)
-        })
-        .count();
-    Ok((
-        u32::try_from(current).unwrap_or(0),
-        u64::try_from(done).unwrap_or(u64::MAX),
-    ))
+    let (mut done, mut unproven) = (0, 0);
+    let mut oldest_ms = i64::MAX;
+    for (name, _) in m.pieces() {
+        let proof = proofs.get(&name);
+        let passed = proof
+            .and_then(|p| p.passed.as_deref())
+            .filter(|id| *id >= oldest.id.as_str())
+            .and_then(started_ms);
+        let failed = proof.filter(|p| !p.ok).map(|p| unix_ms(p.at));
+        let since = passed.or(named_since[&name].max(failed));
+        oldest_ms = oldest_ms.min(since.unwrap_or(i64::MAX));
+        if !name.0.starts_with("pg:") {
+            done += u64::from(proof.is_some_and(|p| p.cycle == current && p.ok));
+            unproven += u64::from(passed.is_none());
+        }
+    }
+    Some(Cycle {
+        cycle: u32::try_from(current).unwrap_or(0),
+        done,
+        total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
+        unproven,
+        oldest_ms,
+    })
 }
 
 async fn cycle(
@@ -508,10 +574,9 @@ async fn cycle(
     m: &Manifest,
     doc: &mut VerifyDoc,
 ) -> Result<(), Error> {
-    let (current, done) = cycle_of(pg, m).await?;
-    doc.cycle = current;
-    doc.cycle_done = done;
-    doc.cycle_total = u64::try_from(m.tables.len()).unwrap_or(u64::MAX);
+    if let Some(now) = cycle_of(pg, std::slice::from_ref(m)).await? {
+        (doc.cycle, doc.cycle_done, doc.cycle_total) = (now.cycle, now.done, now.total);
+    }
     Ok(())
 }
 
@@ -748,10 +813,7 @@ async fn postgres(
 ) -> Result<Vec<PostgresProof>, Error> {
     let mut files = Vec::new();
     for f in &m.postgres {
-        files.push((
-            f,
-            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
-        ));
+        files.push((f, target.get(&m.path_of(f)).await?));
     }
     pg.batch_execute("BEGIN")
         .await
@@ -772,7 +834,7 @@ async fn postgres(
                 tbl: format!("pg:{}", f.table),
                 partition: String::new(),
                 backup: m.id.clone(),
-                piece: format!("backups/{}/{}", m.id, f.file),
+                piece: m.path_of(f),
                 cycle: 0,
                 proven_at: SystemTime::now(),
                 result: if ok { Outcome::Ok } else { Outcome::Fail },
@@ -1025,9 +1087,11 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::{Duration, SystemTime};
 
+    use super::super::manifest::started_ms;
+    use super::super::manifest::tests::manifest;
     use super::{
-        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, queues, room_on,
-        scratch_schema,
+        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, late, queues, room_on,
+        scratch_schema, standing,
     };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
     use crate::testkit::TempDb;
@@ -1122,6 +1186,7 @@ mod tests {
                         at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
                         cycle: 1,
                         ok: n != BAD,
+                        passed: None,
                     };
                     proofs.insert((e.table.clone(), e.partition.clone()), proof);
                 }
@@ -1131,6 +1196,80 @@ mod tests {
             assert_eq!(late, None, "day {day}");
         }
         assert_eq!(last[BAD], 200);
+    }
+
+    // Property (docs/spec/deploy.md#backup-verify, "How far it is"): the backup as a whole is as old as its oldest
+    // proof. A partition proven on a backup counts from it, also when its last proof failed; one with no passed proof
+    // counts from the first backup that names it, or from its failed proof when that is later, and then the backup is
+    // not proven. A proof on a backup before all those at the target, which can be of another target, counts for none.
+    // Hostile: with no backup there is nothing to say, and a proof of a partition that left the record says nothing.
+    // Source of truth: that section, and the days written here.
+    #[test]
+    fn as_old_as_the_oldest_proof() {
+        let id = |day: u32| format!("2027-03-{day:02}T0300Z");
+        let at = |day: u32| started_ms(&id(day)).unwrap();
+        let entry = |partition: &str| TableEntry {
+            table: "events".to_owned(),
+            partition: partition.to_owned(),
+            rows: 0,
+            bytes: 0,
+            piece: format!("pieces/events/{partition}/x"),
+            chain: Vec::new(),
+        };
+        let all = [
+            manifest(&id(5), None, vec![entry("a")]),
+            manifest(&id(8), None, vec![entry("a"), entry("b")]),
+            manifest(&id(20), None, vec![entry("a"), entry("b")]),
+        ];
+        let proof = |day: u32, ok: bool, passed: Option<u32>| LastProof {
+            piece: String::new(),
+            at: SystemTime::UNIX_EPOCH + Duration::from_millis(at(day).try_into().unwrap()),
+            cycle: 3,
+            ok,
+            passed: passed.map(id),
+        };
+        let of = |rows: Vec<(&str, LastProof)>| {
+            let proofs = rows
+                .into_iter()
+                .map(|(p, proof)| (("events".to_owned(), p.to_owned()), proof))
+                .collect();
+            let now = standing(&all, &proofs).unwrap();
+            assert_eq!(now.total, 2);
+            (now.done, now.unproven, now.oldest_ms, now.proven_ms())
+        };
+        let (new, old) = (proof(20, true, Some(20)), proof(12, true, Some(12)));
+        assert_eq!(of(vec![]), (0, 2, at(5), None));
+        assert_eq!(
+            of(vec![("a", new), ("b", old)]),
+            (2, 0, at(12), Some(at(12)))
+        );
+        let (new, failed) = (proof(20, true, Some(20)), proof(20, false, Some(9)));
+        assert_eq!(
+            of(vec![("a", new), ("b", failed)]),
+            (1, 0, at(9), Some(at(9)))
+        );
+        let new = proof(20, true, Some(20));
+        assert_eq!(of(vec![("a", new)]), (1, 1, at(8), None));
+        let (new, failed) = (proof(20, true, Some(20)), proof(15, false, None));
+        assert_eq!(of(vec![("a", new), ("b", failed)]), (1, 1, at(15), None));
+        let (new, before) = (proof(20, true, Some(20)), proof(4, true, Some(4)));
+        assert_eq!(of(vec![("a", before), ("b", new)]), (2, 1, at(5), None));
+        let (gone, new) = (proof(6, false, None), || proof(20, true, Some(20)));
+        let rows = vec![("a", new()), ("b", new()), ("gone", gone)];
+        assert_eq!(of(rows), (2, 0, at(20), Some(at(20))));
+        assert_eq!(standing(&[], &BTreeMap::new()), None);
+    }
+
+    // Property (docs/spec/flow.md#alerts, `BackupLate`): a proof is late from its 33rd whole day. Hostile: a clock that
+    // was ahead gives a negative age, which is not late. Source of truth: the 33 days of that rule.
+    #[test]
+    fn late_after_33_days() {
+        const DAY: i64 = 86_400_000;
+        assert_eq!((late(33 * DAY - 1), late(-DAY)), (None, None));
+        assert_eq!(
+            late(33 * DAY).unwrap(),
+            "a partition of the backup has had no passed proof for 33 days"
+        );
     }
 
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the

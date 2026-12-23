@@ -459,7 +459,11 @@ async fn act(
     .await?;
     let result = backup(store, target, &run, &id, &cutoff, &lock, &mut hooks).await;
     let ended = lock
-        .end(result.as_ref().err(), result.as_ref().ok().map(|(_, m)| m))
+        .end(
+            result.as_ref().err(),
+            None,
+            result.as_ref().map_or(&[], |(_, all)| all),
+        )
         .await;
     let (mut doc, _) = result.map_err(|e| match e {
         // A failure after the first write says what is left at the target.
@@ -591,30 +595,22 @@ impl Lock {
         &self.lock.pg
     }
 
-    /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, and the
-    /// verify cycle on `newest`, the newest complete backup, which only a holder of this lock changes. The lock ends
-    /// with the session.
+    /// The `job` row of the run gets its end with what `status` shows of it, from PostgreSQL alone: the `error`, what a
+    /// verify `waits` for, and what the proofs say of the newest backup of `all`, the complete ones, newest last, which
+    /// only a holder of this lock changes. The lock ends with the session.
     pub(crate) async fn end(
         self,
         error: Option<&Error>,
-        newest: Option<&Manifest>,
+        waits: Option<&str>,
+        all: &[Manifest],
     ) -> Result<(), Error> {
         let Some(id) = self.job else {
             return Ok(());
         };
-        let cycle = match newest {
-            None => None,
-            Some(m) => {
-                let (cycle, done) = verify::cycle_of(self.pg(), m).await?;
-                Some(job::Cycle {
-                    cycle,
-                    done,
-                    total: u64::try_from(m.tables.len()).unwrap_or(u64::MAX),
-                })
-            }
-        };
+        let cycle = verify::cycle_of(self.pg(), all).await?;
         let error = error.map(Error::to_string);
-        job::end_backup(self.pg(), id, SystemTime::now(), cycle, error.as_deref()).await
+        let now = SystemTime::now();
+        job::end_backup(self.pg(), id, now, cycle, waits, error.as_deref()).await
     }
 }
 
@@ -734,9 +730,9 @@ async fn drain(store: &Store, target: &Target) -> Result<(), Error> {
 
 /// Retention (docs/spec/deploy.md#backup): the manifests outside the kept set first, then the folders of backups that
 /// never wrote their manifest, then every piece that no kept manifest names.
-async fn expire(target: &Target, cutoff: &str) -> Result<Expired, Error> {
+async fn expire(target: &Target, cutoff: &str, lock: &Lock) -> Result<Expired, Error> {
     let (all, incomplete) = manifests(target).await?;
-    let kept = manifest::kept(&all, cutoff);
+    let kept = manifest::kept(&all, cutoff, &verify::passed(lock.pg()).await?);
     let mut done = Expired::default();
     for m in all.iter().filter(|m| !kept.contains(&m.id)) {
         remove_backup(target, &m.id).await?;
@@ -779,7 +775,7 @@ async fn backup(
     cutoff: &str,
     lock: &Lock,
     hooks: &mut Hooks<'_, Point>,
-) -> Result<(RunDoc, Manifest), Error> {
+) -> Result<(RunDoc, Vec<Manifest>), Error> {
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
@@ -788,8 +784,8 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the name of the database"))?;
-    let expiry_before = expire(target, cutoff).await?;
-    let (existing, _) = manifests(target).await?;
+    let expiry_before = expire(target, cutoff, lock).await?;
+    let (mut existing, _) = manifests(target).await?;
     if existing.iter().any(|m| m.id == id) {
         return Err(Error::BackupFailed {
             detail: format!(
@@ -861,7 +857,7 @@ async fn backup(
 
     // After the manifest: a run that stops before it leaves the marks, and the next one starts the new bases again.
     backup_proof::end_marks(lock.pg()).await?;
-    let expiry_after = expire(target, cutoff).await?;
+    let expiry_after = expire(target, cutoff, lock).await?;
     let doc = RunDoc {
         format: RunFormat::V1,
         ok: true,
@@ -878,7 +874,8 @@ async fn backup(
         expiry_after,
         elapsed_s: 0,
     };
-    Ok((doc, manifest))
+    existing.push(manifest);
+    Ok((doc, existing))
 }
 
 /// The PostgreSQL table that no backup holds: its block ranges are those of this ClickHouse, and `RESTORE` gives each

@@ -331,6 +331,7 @@ async fn backup_status_of_the_rows() {
                 ended: ended.map(s),
                 state,
                 error: error.map(str::to_owned),
+                waits: None,
             }
         };
     let old = c.backup_status(s(9)).await.unwrap();
@@ -345,20 +346,22 @@ async fn backup_status_of_the_rows() {
             cycle: 2,
             done,
             total: 5,
+            unproven: 5 - done,
+            oldest_ms: 1_796_774_410_000,
         })
     };
     let first = start("backup run", "a", 10).await;
-    job::end_backup(pg, first, s(11), cycle(0), None)
+    job::end_backup(pg, first, s(11), cycle(0), None, None)
         .await
         .unwrap();
     let verify = start("backup verify", "a", 12).await;
     let hostile = format!("bad\0piece{}", "x".repeat(3_000));
-    job::end_backup(pg, verify, s(13), cycle(3), Some(&hostile))
+    job::end_backup(pg, verify, s(13), cycle(3), Some("no room"), Some(&hostile))
         .await
         .unwrap();
     // The clock was ahead: this end counts for no read before it.
     let ahead = start("backup run", "b", 14).await;
-    job::end_backup(pg, ahead, s(500), None, None)
+    job::end_backup(pg, ahead, s(500), None, None, None)
         .await
         .unwrap();
     job::backup_refused(pg, s(15), "no room").await.unwrap();
@@ -380,8 +383,10 @@ async fn backup_status_of_the_rows() {
     let got = c.backup_status(s(30)).await.unwrap();
     assert_eq!(got.last_ok, Some((s(11), Some("a".to_owned()))));
     let cut = format!("badpiece{}", "x".repeat(1_992));
+    let mut runs = got.runs.clone();
+    assert_eq!(runs[1].waits.take().as_deref(), Some("no room"));
     assert_eq!(
-        got.runs,
+        runs,
         [
             run(
                 "backup run",
@@ -410,7 +415,9 @@ async fn backup_status_of_the_rows() {
     // The end counts and not the start: a run refused while the daily one ran does not hide the good end of that one.
     let daily = start("backup run", "d", 31).await;
     job::backup_refused(pg, s(32), "no room").await.unwrap();
-    job::end_backup(pg, daily, s(33), None, None).await.unwrap();
+    job::end_backup(pg, daily, s(33), None, None, None)
+        .await
+        .unwrap();
     let got = c.backup_status(s(40)).await.unwrap();
     let done = run("backup run", Some("d"), 31, Some(33), State::Done, None);
     assert_eq!(got.runs[0], done);

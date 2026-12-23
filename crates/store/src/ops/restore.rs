@@ -675,10 +675,7 @@ async fn load_postgres(
 ) -> Result<Loaded, Error> {
     let mut files: Vec<PgFile<'_>> = Vec::new();
     for f in &m.postgres {
-        files.push((
-            f,
-            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
-        ));
+        files.push((f, target.get(&m.path_of(f)).await?));
     }
     pg.batch_execute("BEGIN")
         .await

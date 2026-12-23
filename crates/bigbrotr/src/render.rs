@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_store::ops::backup::Report;
-use bigbrotr_store::ops::doctor::{ConfigState, DoctorDoc, Severity};
+use bigbrotr_store::ops::doctor::{BackupState, ConfigState, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::PruneDoc;
 use bigbrotr_store::ops::scrub::ScrubDoc;
 use bigbrotr_store::ops::{Marks, OpsReport};
@@ -40,7 +40,8 @@ mod golden_texts;
 mod modes;
 
 pub(crate) use config::config_check;
-use form::{size, thousands};
+use form::{minute, size, thousands};
+use inert::inert_line;
 pub(crate) use inert::{ascii, inert};
 
 /// The document of an operations command.
@@ -179,6 +180,11 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
             let _ = writeln!(s, "disk\tfree_bytes\t{}", doc.disk.free_bytes);
             let _ = writeln!(s, "disk\tfree_ratio\t{}", doc.disk.free_ratio);
         }
+        if let Some(b) = &doc.backup {
+            let mut line = Screen::new(style, 12);
+            line.row("backup", &[backup_facts(b, style)]);
+            s.push_str(&line.end());
+        }
         // A gap is a choice of the user: no warning, and in no count.
         let gaps = doc.setup.as_deref().unwrap_or_default();
         let facts = status::setup_facts(gaps, env!("CARGO_PKG_VERSION"));
@@ -240,6 +246,22 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
         }
     }
     s
+}
+
+/// `s3 · last ok 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC`; `1 of 112 partitions not proven` while a
+/// partition has no passed proof.
+fn backup_facts(b: &BackupState, style: &Style) -> Vec<String> {
+    let v = &b.verify;
+    let at = |what: &str, at: i64| format!("{what} {} UTC", minute(at));
+    let last = b
+        .last_ok_ms
+        .map_or_else(|| "none yet".to_owned(), |t| at("last ok", t));
+    let proven = v.last_proven_ms.map(|t| at("last proven", t));
+    let proven = status::not_proven(style, v.unproven, v.cycle_total).or(proven);
+    [inert_line(&b.target), last]
+        .into_iter()
+        .chain(proven)
+        .collect()
 }
 
 /// The file and whether the roles run it: `! config      valid · not applied: collect`, then the generated files on a

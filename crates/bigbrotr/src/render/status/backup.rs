@@ -4,7 +4,7 @@
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, inert_all};
+use super::{LABEL, inert_all, proven};
 use crate::cli::Style;
 use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState};
 
@@ -26,6 +26,11 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
         }
     };
     s.row("last ok", &[last]);
+    let (unproven, total) = doc.cycle.map_or((0, 0), |c| (c.unproven, c.total));
+    if let Some(proven) = proven(style, doc.last_proven_ms, unproven, total, doc.as_of_ms) {
+        let at = doc.last_proven_ms.map(|at| format!("{} UTC", minute(at)));
+        s.row("proven", &[[proven].into_iter().chain(at).collect()]);
+    }
     if let Some(r) = &doc.running {
         s.row(
             "running",
@@ -55,6 +60,9 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             s.text(&head, &error);
         } else {
             s.row(label, &[vec![format!("{} ended {at}", style.ok())]]);
+        }
+        if let Some(waits) = &run.waits {
+            s.text(&format!("{:LABEL$}", "waits"), &inert(waits));
         }
     };
     run("backup", doc.run.as_ref());

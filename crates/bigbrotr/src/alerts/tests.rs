@@ -197,7 +197,7 @@ pub(super) fn calm() -> Inputs {
 /// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
 /// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 7] = [
+const BY_HAND: [(&str, Edit, Edit); 8] = [
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -211,6 +211,7 @@ const BY_HAND: [(&str, Edit, Edit); 7] = [
                 age_ms: Some(26 * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                proof_age_ms: None,
             })
         },
         |i| {
@@ -218,6 +219,25 @@ const BY_HAND: [(&str, Edit, Edit); 7] = [
                 age_ms: Some(26 * 3_600_000 + 1),
                 none_done: false,
                 chain_bad: None,
+                proof_age_ms: None,
+            })
+        },
+    ),
+    // The second clause, a proof: 33 whole days, with the backup itself on time.
+    (
+        "BackupLate",
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                proof_age_ms: Some(33 * 86_400_000 - 1),
+                ..Backup::default()
+            })
+        },
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                proof_age_ms: Some(33 * 86_400_000),
+                ..Backup::default()
             })
         },
     ),
@@ -238,6 +258,7 @@ const BY_HAND: [(&str, Edit, Edit); 7] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(0),
+                proof_age_ms: None,
             })
         },
         |i| {
@@ -245,6 +266,7 @@ const BY_HAND: [(&str, Edit, Edit); 7] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(1),
+                proof_age_ms: None,
             })
         },
     ),
