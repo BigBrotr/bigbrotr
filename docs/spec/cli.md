@@ -195,7 +195,7 @@ Release: per row
 | 0 | done, possibly with warnings | `doctor` with a warning; `status` with active warnings; a role stopped with SIGTERM after its last epoch |
 | 1 | environment error during the run: a retry later can succeed | ClickHouse or PostgreSQL unreachable; not enough disk for an import; id index being rebuilt; no network; `migrate` waited 300 s for the schema lock |
 | 2 | usage or configuration: a retry without a change fails again | unknown option; invalid `bigbrotr.toml`; `--confirm` missing outside a terminal; schema newer than the binary; `init` without a terminal and without `--yes`; `query` over budget (`query-too-broad`); `prune` refused because the file still collects the data; `upgrade` that skips a release; `migrate` without the pre-upgrade backup; a backup target on the data file system; a command or an option that this build does not have yet (`unbuilt`) |
-| 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `scrub` or `reconcile` on a schema older than the binary; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` with a warning |
+| 3 | the check completed and found a problem | `doctor` with an invariant above 0 or a broken detached part (also the alert `RecordPartBroken`); `scrub` with wrong rows; `scrub` or `reconcile` on a schema older than the binary; `backup verify` with different counts; `upgrade` with a checksum that does not match; `relay add` or `import` with rejected rows; `config check --strict` or `doctor --strict` with a warning |
 | 4 | not found | `event`, `author`, `relay show`, `relay alias`, `restore` and `backup verify` with an id, a tag or a URL that names no backup; `stats` with a word that is no question of the release |
 | 130 | interrupted with Ctrl-C | the command says what it already wrote |
 
@@ -214,7 +214,7 @@ Release: v0.1 (0 to 3), v0.3 (4)
 | `-q` | only the result (`relay list`: the URLs; `status`: the verdict line; `doctor`: the last line and the problems) | errors only | as the base case |
 | Roles | nothing | JSON log lines; on a terminal, compact text as above | no |
 
-By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `export`, `restore`, `backup verify --all`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on a line `stop`: `safe: the same command goes on at the next month`, or `do not stop: a restore starts again at zero`. So a lost SSH session is no guess. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
+By default a command prints what it understood, the plan with sizes, one line per phase, one result line and the next command. A command that runs for minutes or hours in the foreground (`import`, `export`, `restore`, `backup verify --all`, `scrub`, `rebuild`, `doctor --full`) says in its plan whether a person may stop it, on the line `stop`, the last one before the first line of progress: `safe: it writes nothing`, or `do not stop: a restore starts again at zero: run it in tmux`. The key `stop` of its document says the same: `state`, `safe` or `not_safe`, and `detail`, the sentence. Ctrl-C ends such a command with exit 130 and the text of what it wrote. So a lost SSH session is no guess. `-q` prints the result only; `-v` and `-vv` add detail and engine queries.
 
 **Every page of a list.** With `--all` a command reads its list page after page, `--limit` items each (default 100), until `next` is `null`, and prints each page as it reads it, so the memory holds one page: on a terminal one table with one header, and the footer after the last page; in a pipe the rows; with `--json` one page document per line, each with its own `next` (`bigbrotr relay list --json --all | jq -c '.items[]'`). `--all` and `--cursor` exclude each other. A row that enters while the command runs is in the list when its place is after the last page read; a row whose place does not change is there once. A page that fails ends the command with its error, after the pages before it.
 
@@ -1402,7 +1402,7 @@ $ ./bigbrotr backup list --json
 
 `backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `elapsed_s`.
 
-`backup verify` runs the next daily step now; `backup verify <id> --all` proves every partition of that backup one at a time, in the space of one partition, and exits 3 when a count differs or a config file of the backup is missing at the target. A step that fails marks the chain of that partition bad and raises the alert `BackupVerifyFailed` ([flow.md#alerts](flow.md#alerts)); the next backup starts a new base for that partition, and `bigbrotr backup run` does it now ([deploy.md#backup-verify](deploy.md#backup-verify)). A step that would bring free space below the history guard waits and says how much space it needs. `backup run` refuses a `file://` target on the same file system as the ClickHouse data (exit 2).
+`backup verify` runs the next daily step now; `backup verify <id> --all` proves every partition of that backup one at a time, in the space of one partition (stopped and run again, it proves first the partitions that it had not reached), and exits 3 when a count differs or a config file of the backup is missing at the target. A step that fails marks the chain of that partition bad and raises the alert `BackupVerifyFailed` ([flow.md#alerts](flow.md#alerts)); the next backup starts a new base for that partition, and `bigbrotr backup run` does it now ([deploy.md#backup-verify](deploy.md#backup-verify)). A step that would bring free space below the history guard waits and says how much space it needs. `backup run` refuses a `file://` target on the same file system as the ClickHouse data (exit 2).
 
 Every command that writes or deletes at the target (`backup run`, `backup verify`, `restore`, the backup of `upgrade`) holds the PostgreSQL job lock `backup`, as maintain's daily jobs do. A command waits at most 60 s (start value) for it, then exits 1:
 
@@ -1428,9 +1428,16 @@ On a new host, or To roll back here: a new data folder.
 Nothing was changed.
 $ echo $?
 2
-newhost ~/bigbrotr $ ./bigbrotr restore pre-0.5.0
-Restore backup 2027-05-16T0911Z (pre-0.5.0, 112 partitions, 2.1 TB) into clickhouse 26.8.59.11 and postgres 18.1?
+$ ./bigbrotr restore pre-0.5.0 --dry-run
+Restore backup 2027-05-16T0911Z (pre-0.5.0, 112 partitions, 2.10 TB)
+into clickhouse 26.8.59.11 and postgres 18.1
 Both are empty ✓
+stop     do not stop: a restore starts again at zero: run it in tmux
+$ ./bigbrotr restore pre-0.5.0
+Restore backup 2027-05-16T0911Z (pre-0.5.0, 112 partitions, 2.10 TB)
+into clickhouse 26.8.59.11 and postgres 18.1
+Both are empty ✓
+stop     do not stop: a restore starts again at zero: run it in tmux
 Type the backup id to confirm: 2027-05-16T0911Z
 schema     backup ch 0012 · pg 0008 · this binary (0.5.0) knows both; migrate brings it to 0014 · 0009 at start ✓
 users      collect, census, reader created · passwords from secrets/ ✓ · admin, canon_loader from deploy/clickhouse/users.d ✓
@@ -1451,7 +1458,7 @@ What a prune removed or lowered after that time is back: run those prunes again.
 NIP-66 publishing stays off until you turn it on again.
 ```
 
-With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line, and from v0.4 `statistics_queued` the statistics tables whose rebuild it queued ([deploy.md#restore](deploy.md#restore) step 8; before v0.4, and for a backup with no such table, the line `derived` names the locators only). `backup list` lists the backups at the target; with `--from URL` it lists a target that `.env` does not name yet, on a new host. With no target set and no `--from` it exits 2 with `no backup target is set: BIGBROTR_BACKUP_URL in .env is empty` and the two steps that set one. `restore --dry-run` prints the plan up to the question (the backup, its partitions and size, the engines and whether they are empty) and changes nothing. A `restore` that finds the rows of a restore that stopped says so: `a restore of 2027-05-16T0911Z stopped here. A restore does not continue: delete the data folder (./data), run bigbrotr config env, start the engines and run it again.` While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
+With `--json`, `restore` prints `bigbrotr.restore/1`; the key `orphans_removed` holds the rows of `events` that it removed for want of a restored sighting, the count of the `orphans` line, and from v0.4 `statistics_queued` the statistics tables whose rebuild it queued ([deploy.md#restore](deploy.md#restore) step 8; before v0.4, and for a backup with no such table, the line `derived` names the locators only). `backup list` lists the backups at the target; with `--from URL` it lists a target that `.env` does not name yet, on a new host. With no target set and no `--from` it exits 2 with the problem `no-backup-target`: `no backup target is set: BIGBROTR_BACKUP_URL in .env is empty` and the two steps that set one, as every other command that needs the target. `restore --dry-run` makes every check up to the question, prints the plan (the backup, its partitions and size, the engines, both empty) and writes nothing, the named collection neither; `--json` prints it as `bigbrotr.restore.plan/1`. It needs no `--confirm`, and refuses what the restore refuses. A `restore` that finds the rows of a restore that stopped says so: `a restore of 2027-05-16T0911Z stopped here. A restore does not continue`, with the way on: `docker compose down`, delete the data folder of the restore (`BIGBROTR_DATA` in `.env`, `./data` by default), `bigbrotr config env`, start the engines, run it again. It knows by its mark, the PostgreSQL table `restore_mark` with the id of the backup, which `restore` makes in the transaction of its first rows and drops with its last write; no schema file has it. While the mark is there and no restore runs, the record is a part of the backup: `doctor` finds a problem, and `backup run`, `backup verify` and `migrate` are refused with exit 2 and the same text. Every role waits for `migrate`, so none starts on such a record. While `BIGBROTR_BACKUP_URL` is not set, `--from` takes an `s3://` URL (a `file://` target is the folder that `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`); once it is set, `--from` names that target or is refused with exit 2 before any write: that is the target of the host, which maintain backs up to and writes into the one collection `bb_backup` of the host before each backup. Outside a terminal the confirmation is `--confirm=<id>`, the id of the backup, also when the command names it by its tag (`restore pre-0.5.0 --confirm=2027-05-18T0911Z`).
 
 Release: v0.3
 
@@ -1494,14 +1501,20 @@ plan     drop 49 months 2020-11 → 2024-12 of events, sightings, samples, locat
 check    bigbrotr.toml: since = "2025-01-01" ✓
 Type the month to confirm: 2025-01
 ✓ dropped 49 months · 412 GB free now · marker removed for 2020-11 → 2024-12 (presence there: unknown, removed)
-$ ./bigbrotr prune --kinds 4 --to lean
-plan     kind 4 full → lean · 12,804,117 rows in 61 partitions (2021-11 → 2027-05)
-         content removed; id, author, time, tags and signature stay
-frees    about 9.8 GB (estimate), as maintain compacts the 61 partitions at its daily heavy hour: one at a time, only above the history guard
+$ ./bigbrotr prune --kinds 4,1059 --to lean
+plan     kind 4 full → lean · 12,804,117 rows in 61 partitions
+         kind 1059 full → lean · 3,120,904 rows in 24 partitions
+         content goes; id, author, time, tags and signature stay
+frees    about 12.3 GB (estimate), as maintain compacts
+         61 partitions (2021-11 → 2027-05),
+         one at a time at its daily heavy hour, above the history guard
          statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 4 as lean ✓
-Type the kinds to confirm: 4
-✓ rewrote 12,804,117 rows to lean · queued 61 partitions · progress: bigbrotr status
+check    bigbrotr.toml stores kind 1059 as lean ✓
+Type the kinds to confirm: 4,1059
+✓ rewrote 12,804,117 rows of kind 4 to lean
+✓ rewrote 3,120,904 rows of kind 1059 to lean
+queued 61 partitions for compaction · progress: bigbrotr status
 $ ./bigbrotr prune --marked --to lean
 plan     events marked up to 2027-05-17 → lean, for good · 1,204,772 rows in 61 partitions: deleted 1,020,518 · expired 181,240 · vanished 3,014
          content removed; id, author, time, tags, signature, marks and sightings stay; kinds 5 and 62 are not touched
@@ -1621,6 +1634,8 @@ Release: v0.3 (the command with no argument, with `<version>` and with `--from <
 ```
 $ ./bigbrotr rebuild relay_day
 relay_day · epoch 3 → 4 · up to insert day 2027-05-11 · 41 months
+stop     safe: the old table answers until the last step; the same command
+         starts the table again
   ✓ 2023-01      1.2 s
   …
   ✓ 2027-05      9.8 s
@@ -1628,6 +1643,8 @@ relay_day · epoch 3 → 4 · up to insert day 2027-05-11 · 41 months
 daily job continues at 2027-05-12
 $ ./bigbrotr rebuild id_index
 id_index · from events, one created_at month at a time
+stop     safe: the same command starts the table again; until it ends, a read
+         can miss a stored event
   ✓ before 2020  0.4 s
   ✓ 2023-01      1.2 s
   …
@@ -1635,7 +1652,7 @@ id_index · from events, one created_at month at a time
 ✓ id_index rebuilt · 43 months · 2 min 11 s
 ```
 
-A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table; `null` for a locator), each month with `took_s`, and `elapsed_s`.
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run. It is emptied first and filled in place, so a stopped rebuild leaves the months that it had read, and a miss in it answers "index incomplete" until the same command has ended; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table; `null` for a locator), each month with `took_s`, and `elapsed_s`.
 
 Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped; the question of `--drop-removed`)
 

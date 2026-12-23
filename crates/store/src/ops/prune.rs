@@ -1,15 +1,18 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
 //! `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before it from `samples`
-//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kind`, `--author` and
-//! `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kind --to lean|meta`
-//! writes the rows of a kind again at a poorer level (`level`). The `prune_log` row is written first, so a removed
-//! window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it
-//! is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events runs its steps inside the
-//! pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of the collect
-//! fence, and a writer of collect that has stopped.
+//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kinds`, `--author`
+//! and `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kinds --to lean|meta`
+//! writes the rows of each kind again at a poorer level (`level`). A list of kinds is one action per kind, in the order
+//! typed, under one plan and one question. `keep` drops one whole month by the same steps, for the key `keep` of the
+//! file (docs/spec/config.md#keep). The `prune_log` row is written first, so a removed window answers `unknown` with
+//! the reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it is the way out of a full disk
+//! (docs/spec/flow.md#disk). Every form that removes events runs its steps inside the pause of collect
+//! (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of the collect fence, and a writer
+//! of collect that has stopped.
 
 mod keys;
+mod kinds;
 mod level;
 mod provenance;
 mod room;
@@ -33,6 +36,7 @@ use crate::pg::rows::repeats;
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
+pub use self::kinds::KindList;
 pub use crate::calendar::Month;
 
 /// The first and the last month that `--before` takes: the partition expression of `events` and `sightings` puts every
@@ -104,20 +108,20 @@ fn richness(level: Level) -> u8 {
     clap::ArgGroup::new("form")
         .required(true)
         .multiple(true)
-        .args(["before", "kind", "author", "id"])
+        .args(["before", "kinds", "author", "id"])
 ))]
 pub struct Args {
-    /// Drop the whole created_at months before this month; with --kind, only its rows before it
+    /// Drop the whole created_at months before this month; with --kinds, only their rows before it
     #[arg(long, value_name = "YYYY-MM", value_parser = Month::parse)]
     pub before: Option<Month>,
     /// With --before: drop only the sightings of those months; the events stay
-    #[arg(long, requires = "before", conflicts_with_all = ["kind", "author", "id"])]
+    #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
-    /// Remove the stored rows of this kind, with their sightings
-    #[arg(long, value_name = "N", conflicts_with_all = ["author", "id"])]
-    pub kind: Option<u16>,
-    /// With --kind: keep its rows at this poorer level in place of removing them
-    #[arg(long, value_name = "LEVEL", value_enum, requires = "kind")]
+    /// Remove the stored rows of these kinds, with their sightings: numbers and closed ranges, 4,1059,30000-30099
+    #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
+    pub kinds: Option<KindList>,
+    /// With --kinds: keep their rows at this poorer level in place of removing them
+    #[arg(long, value_name = "LEVEL", value_enum, requires = "kinds")]
     pub to: Option<Poorer>,
     /// Remove every stored event of one author, with their sightings: hex, npub1… or nprofile1…
     #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
@@ -128,7 +132,7 @@ pub struct Args {
     /// Print the plan and change nothing
     #[arg(long)]
     pub dry_run: bool,
-    /// The month, the kind, the npub or the id again, to confirm
+    /// The month, the kinds as typed, the npub or the id again, to confirm
     #[arg(long, value_name = "NAME")]
     pub confirm: Option<String>,
     /// What `since` of the file asks history for. The binary reads the file and sets it; `None` refuses
@@ -139,26 +143,29 @@ pub struct Args {
     /// as `all`, the case in which `--provenance` refuses more.
     #[arg(skip)]
     pub sightings: Option<bool>,
-    /// The level at which the file stores the kind of `--kind` (docs/spec/config.md#kinds). The binary reads the
-    /// file and sets it; `None` refuses `--kind`.
+    /// The level at which the file stores each kind of `--kinds`, in the order of `KindList::kinds`
+    /// (docs/spec/config.md#kinds). The binary reads the file and sets it; `None` refuses `--kinds`.
     #[arg(skip)]
-    pub stores: Option<Level>,
+    pub stores: Option<Vec<Level>>,
 }
 
 impl Args {
     /// The action of these arguments, with the facts of the file that its refusals need. A reference that does not
     /// decode, or a fact that the binary did not set, is a refusal (exit 2) that changes nothing.
     pub fn action(&self) -> Result<Action, Error> {
-        if let Some(kind) = self.kind {
-            let stores = self.stores.ok_or_else(|| Error::PruneRefused {
-                reason: format!(
-                    "the level of kind {kind} in [collect.kinds] of bigbrotr.toml was not read, so prune cannot tell \
-                     whether collect would store these rows again"
-                ),
-                fix: "bigbrotr config check".to_owned(),
-            })?;
-            return Ok(Action::Kind {
-                kind,
+        if let Some(list) = &self.kinds {
+            let stores = self
+                .stores
+                .clone()
+                .filter(|stores| stores.len() == list.kinds().len())
+                .ok_or_else(|| Error::PruneRefused {
+                    reason: "the levels of these kinds in [collect.kinds] of bigbrotr.toml were not read, so prune \
+                             cannot tell whether collect would store their rows again"
+                        .to_owned(),
+                    fix: "bigbrotr config check".to_owned(),
+                })?;
+            return Ok(Action::Kinds {
+                list: list.clone(),
                 to: self.to,
                 before: self.before,
                 stores,
@@ -172,7 +179,7 @@ impl Args {
         }
         let Some(month) = self.before else {
             return Err(Error::PruneRefused {
-                reason: "prune needs a form: --before, --kind, --author or --id".to_owned(),
+                reason: "prune needs a form: --before, --kinds, --author or --id".to_owned(),
                 fix: "bigbrotr prune --help".to_owned(),
             });
         };
@@ -193,11 +200,11 @@ impl Args {
         })
     }
 
-    /// The name that confirms the action (docs/spec/cli.md#prune): the month, the kind, the npub or the id; empty for
-    /// a reference that does not decode, which `action` refuses.
+    /// The name that confirms the action (docs/spec/cli.md#prune): the month, the kinds as typed, the npub or the id;
+    /// empty for a reference that does not decode, which `action` refuses.
     pub fn name(&self) -> String {
-        if let Some(kind) = self.kind {
-            return kind.to_string();
+        if let Some(list) = &self.kinds {
+            return list.typed().to_owned();
         }
         if let Some(text) = &self.author {
             return author(text).map(npub).unwrap_or_default();
@@ -243,7 +250,7 @@ fn npub(pubkey: PubKey) -> String {
 }
 
 /// One prune as asked, with the facts of `bigbrotr.toml` that its refusals read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// `--before M`.
     Before { month: Month, since: History },
@@ -253,12 +260,12 @@ pub enum Action {
         since: History,
         sightings: Option<bool>,
     },
-    /// `--kind N [--to lean|meta] [--before M]`; `stores`: the level of kind N in the file.
-    Kind {
-        kind: u16,
+    /// `--kinds <list> [--to lean|meta] [--before M]`; `stores`: the level of each kind of the list in the file.
+    Kinds {
+        list: KindList,
         to: Option<Poorer>,
         before: Option<Month>,
-        stores: Level,
+        stores: Vec<Level>,
     },
     /// `--author <pubkey>`.
     Author(PubKey),
@@ -269,19 +276,19 @@ pub enum Action {
 impl Action {
     /// The name that confirms it.
     pub fn name(&self) -> String {
-        match *self {
+        match self {
             Action::Before { month, .. } | Action::Provenance { month, .. } => month.to_string(),
-            Action::Kind { kind, .. } => kind.to_string(),
-            Action::Author(pubkey) => npub(pubkey),
+            Action::Kinds { list, .. } => list.typed().to_owned(),
+            Action::Author(pubkey) => npub(*pubkey),
             Action::Id(id) => hex::encode(id.0),
         }
     }
 
-    /// What the name is, in the words of a refusal.
-    fn object(&self) -> &'static str {
+    /// What the name is, in the words of the question and of a refusal.
+    pub fn object(&self) -> &'static str {
         match self {
             Action::Before { .. } | Action::Provenance { .. } => "month",
-            Action::Kind { .. } => "kind",
+            Action::Kinds { .. } => "kinds",
             Action::Author(_) => "npub",
             Action::Id(_) => "id",
         }
@@ -289,13 +296,13 @@ impl Action {
 
     /// The flags of the command, for a fix.
     pub fn flags(&self) -> String {
-        match *self {
+        match self {
             Action::Before { month, .. } => format!("--before {month}"),
             Action::Provenance { month, .. } => format!("--provenance --before {month}"),
-            Action::Kind {
-                kind, to, before, ..
+            Action::Kinds {
+                list, to, before, ..
             } => {
-                let mut flags = format!("--kind {kind}");
+                let mut flags = format!("--kinds {}", list.typed());
                 if let Some(to) = to {
                     let _ = write!(flags, " --to {}", to.as_str());
                 }
@@ -304,7 +311,7 @@ impl Action {
                 }
                 flags
             }
-            Action::Author(pubkey) => format!("--author {}", npub(pubkey)),
+            Action::Author(pubkey) => format!("--author {}", npub(*pubkey)),
             Action::Id(id) => format!("--id {}", hex::encode(id.0)),
         }
     }
@@ -329,18 +336,14 @@ pub struct PruneDoc {
     pub format: PruneFormat,
     pub ok: bool,
     /// The form, as `what` of its `prune_log` row: `months` (`--before`), `provenance`, `kind`, `level`
-    /// (`--kind --to`), `author` or `id`.
+    /// (`--kinds --to`), `author` or `id`.
     pub what: String,
     /// The first month kept, `YYYY-MM`, of `--before`; `null` without it.
     pub before: Option<String>,
-    /// The kind of `--kind`.
-    pub kind: Option<u16>,
+    /// Each kind of `--kinds`, in the order typed; empty for the other forms.
+    pub kinds: Vec<KindDoc>,
     /// The level of `--to`: `lean` or `meta`.
     pub to: Option<String>,
-    /// The levels above `--to` that the rows of the kind have now, richest first.
-    pub from: Vec<String>,
-    /// The level at which `bigbrotr.toml` stores the kind of `--kind`.
-    pub stores: Option<String>,
     /// The author of `--author`, `npub1…`.
     pub author: Option<String>,
     /// The event of `--id`, lower-case hex.
@@ -361,8 +364,8 @@ pub struct PruneDoc {
     /// A drop: bytes on disk of the dropped partitions. The other forms: the bytes that the compaction of their
     /// partitions frees, an estimate.
     pub bytes: u64,
-    /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, or with no `created_at` month
-    /// to drop (a drop of `samples` alone needs no marker).
+    /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, with no `created_at` month to
+    /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
     pub finished: Vec<u64>,
@@ -370,6 +373,26 @@ pub struct PruneDoc {
     pub rebuilds: Vec<String>,
     /// Free bytes of the record volume after the action; `null` in a dry run.
     pub free_bytes: Option<u64>,
+}
+
+/// What `--kinds` does to one kind: one action, with its own `prune_log` row.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct KindDoc {
+    pub kind: u16,
+    /// The level at which `bigbrotr.toml` stores the kind.
+    pub stores: String,
+    /// With `--to`: the levels above it that the rows of the kind have now, richest first.
+    pub from: Vec<String>,
+    /// The partitions in which it removes or rewrites rows, as `months` of the document.
+    pub months: Vec<u32>,
+    /// The events that it removes or rewrites, each id once.
+    pub events: u64,
+    /// The rows of these events and of their sightings that it removes, each key once; with `--to` the richer rows.
+    pub rows: u64,
+    /// The bytes that the compaction of its partitions frees, an estimate.
+    pub bytes: u64,
+    /// Its `prune_log` id; `null` in a dry run and for a kind with nothing to do.
+    pub id: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -448,59 +471,220 @@ async fn act(
 ) -> Result<PruneDoc, Error> {
     refuse(&action, confirm, dry_run)?;
     if dry_run {
-        let plan = Plan::read(store, &action).await?;
-        if let Some(form) = &plan.form {
-            room::admit(store, form).await?;
+        let plans = action.plans(store).await?;
+        if let Some((at, form)) = first_form(&plans)
+            && let Some(why) = room::refuses(store, form).await?
+        {
+            let stopped = NoRoom {
+                at,
+                changed: false,
+                run: None,
+                why,
+            };
+            return Err(stopped.error(&action));
         }
-        return Ok(plan.doc(&action, true, None, Vec::new(), Vec::new(), None));
+        return Ok(action.doc(plans, true, Vec::new(), None));
     }
     can_drop(store).await?;
     let lock = Lock::take(store).await?;
-    let mut finish = Hooks {
-        bound: hooks.bound,
-        halt: None,
-    };
-    let finished = finish_locked(store, &lock, &mut finish).await?;
-    let plan = Plan::read(store, &action).await?;
-    let Some(form) = plan.form.clone() else {
-        // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before it
-        // is done again whole by the next prune.
-        if !hooks.halted(|&s| s == 0).await {
-            drop_partitions(store, &lock, "samples", &plan.samples_months).await?;
-        }
-        lock.release().await?;
-        let free = if plan.samples_months.is_empty() {
-            None
-        } else {
-            Some(crate::disk::volume(store).await?.free)
-        };
-        return Ok(plan.doc(&action, false, None, finished, Vec::new(), free));
-    };
-    // Before the row of step 0: a rewrite with no room and a prune that gives up in the wait have written nothing
-    // (docs/spec/flow.md#disk, docs/spec/collect.md#prune-pause).
-    room::admit(store, &form).await?;
-    let pause = if form.removes_events() {
-        Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
-    } else {
-        None
-    };
-    let mut run = Run::start(store, &lock, form).await?;
-    let rebuilds = match steps(store, &lock, pause, &mut run, &mut hooks).await {
-        Ok(rebuilds) => rebuilds,
-        // Not enough disk: exit 1, as a retry with room goes on (docs/spec/cli.md#exit-codes).
-        Err(Stop::NoRoom(reason)) => {
-            lock.release().await?;
-            return Err(room::stopped(&run, &reason));
-        }
-        Err(Stop::Failed(e)) => return Err(e),
-    };
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
+    let mut plans = action.plans(store).await?;
+    let stopped = carry_out(store, &lock, &mut plans, &mut hooks).await?;
     lock.release().await?;
-    let free = crate::disk::volume(store).await?.free;
-    Ok(Plan {
-        rows: run.rows,
-        ..plan
+    if let Some(stopped) = stopped {
+        return Err(stopped.error(&action));
     }
-    .doc(&action, false, Some(run.id), finished, rebuilds, Some(free)))
+    let free = if plans.iter().all(Plan::is_empty) {
+        None
+    } else {
+        Some(crate::disk::volume(store).await?.free)
+    };
+    Ok(action.doc(plans, false, finished, free))
+}
+
+/// What `keep` removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    /// The `prune_log` id of the action; `None` when no event and no sighting of the month was in the record.
+    pub id: Option<u64>,
+    /// The rows of the dropped partitions, before any merge.
+    pub rows: u64,
+    /// The bytes on disk of the dropped partitions.
+    pub bytes: u64,
+    /// The `prune_log` ids of the actions that had stopped in the middle and that this one finished first.
+    pub finished: Vec<u64>,
+}
+
+/// How many of the newest months `keep` never removes (docs/spec/config.md#keep).
+const NEWEST: usize = 3;
+
+/// Removes the whole `created_at` month `month` for the key `keep` of the file (docs/spec/config.md#keep): its events
+/// and sightings, and the `samples` asked in it, by the steps and inside the pause of `--before`, as one `prune_log`
+/// row with `what = 'keep'` that `finish_running` finishes after a stop. The caller chooses the month. A month among
+/// the 3 newest and the partitions before 2020 and from 2040 are refused before anything is written.
+pub async fn keep(store: &Store, month: Month) -> Result<Kept, Error> {
+    keep_hooked(store, month, Hooks::default()).await
+}
+
+/// `keep` with the hooks of a test at the steps, as `before_with`.
+#[cfg(feature = "testkit")]
+pub async fn keep_with(store: &Store, month: Month, hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
+    keep_hooked(store, month, hooks).await
+}
+
+async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> Result<Kept, Error> {
+    let today = Month::of_day(u64::try_from(now_ms()).unwrap_or(0) / 86_400_000);
+    let stored = parts(store, &["events", "sightings"]).await?;
+    let first = first_kept(today, stored.iter().map(|p| p.value));
+    if month < FIRST || month >= first {
+        return Err(Error::PruneRefused {
+            reason: format!(
+                "keep does not remove {month}: it removes no month before {FIRST} and none from {first} on, as the \
+                 {NEWEST} newest months stay"
+            ),
+            fix: "a longer or a larger keep in bigbrotr.toml".to_owned(),
+        });
+    }
+    can_drop(store).await?;
+    let lock = Lock::take(store).await?;
+    let finished = finish_earlier(store, &lock, hooks.bound).await?;
+    let mut plans = [Plan::keep(store, month).await?];
+    // A drop runs under every guard, so it never stops for room.
+    carry_out(store, &lock, &mut plans, &mut hooks).await?;
+    lock.release().await?;
+    let [plan] = plans;
+    Ok(Kept {
+        id: plan.id,
+        rows: plan.rows,
+        bytes: plan.bytes,
+        finished,
+    })
+}
+
+/// The first of the months that `keep` never removes, at the month `today`, with `stored` the partitions of the record:
+/// the 3 newest calendar months, and the 3 newest months that the record holds. Both, because a stored event can be
+/// dated in the future, and a record that stood still for a year still has its newest months.
+fn first_kept(today: Month, stored: impl Iterator<Item = u32>) -> Month {
+    let mut held: Vec<u32> = stored
+        .filter(|v| *v != BEFORE_2020 && *v != FROM_2040)
+        .collect();
+    held.sort_unstable_by(|a, b| b.cmp(a));
+    held.dedup();
+    let newest = held.iter().take(NEWEST).next_back();
+    let calendar = (1..NEWEST).fold(today, |m, _| m.previous()).min(LAST);
+    newest.map_or(calendar, |v| calendar.min(Month::of_value(*v)))
+}
+
+/// Finishes the actions that stopped in the middle, with the wait `bound` of a test and none of its halts: those are
+/// for the action of the caller.
+async fn finish_earlier(
+    store: &Store,
+    lock: &Lock,
+    bound: Option<Duration>,
+) -> Result<Vec<u64>, Error> {
+    let mut hooks = Hooks { bound, halt: None };
+    finish_locked(store, lock, &mut hooks).await
+}
+
+/// The first plan that writes a row, with its place in the list.
+fn first_form(plans: &[Plan]) -> Option<(usize, &Form)> {
+    plans
+        .iter()
+        .enumerate()
+        .find_map(|(at, p)| p.form.as_ref().map(|form| (at, form)))
+}
+
+/// Runs `plans` one after the other under `lock`, each as one action with its row, and writes into each what its run
+/// did. Each that removes events has a pause of collect of its own: the free of it is the proof that lets its row say
+/// `done` (docs/spec/collect.md#prune-pause, step 4). Before the step 0 of each, and before its row, the room of a
+/// rewrite is read (docs/spec/flow.md#disk); an action that gives up in the wait for collect has written nothing
+/// either. `Some`: an action stopped for room; the plans before it are done, and it and the ones after it are not.
+async fn carry_out(
+    store: &Store,
+    lock: &Lock,
+    plans: &mut [Plan],
+    hooks: &mut Hooks<'_, u8>,
+) -> Result<Option<NoRoom>, Error> {
+    let mut changed = false;
+    for (at, plan) in plans.iter_mut().enumerate() {
+        let Some(form) = plan.form.clone() else {
+            // Nothing found, or only `samples` months: a drop of `samples` needs no row, and a run that stops before
+            // it is done again whole by the next prune.
+            if !plan.samples_months.is_empty() && !hooks.halted(|&s| s == 0).await {
+                drop_partitions(store, lock, "samples", &plan.samples_months).await?;
+            }
+            continue;
+        };
+        if let Some(why) = room::refuses(store, &form).await? {
+            return Ok(Some(NoRoom {
+                at,
+                changed,
+                run: None,
+                why,
+            }));
+        }
+        let pause = Pause::of(store, &form, hooks.bound).await?;
+        let mut run = Run::start(store, lock, form).await?;
+        changed = true;
+        plan.id = Some(run.id);
+        let ended = steps(store, lock, pause, &mut run, hooks).await;
+        plan.rows = run.rows;
+        match ended {
+            Ok(Some(rebuilds)) => plan.rebuilds = rebuilds,
+            Ok(None) => return Ok(None),
+            Err(Stop::NoRoom(why)) => {
+                return Ok(Some(NoRoom {
+                    at,
+                    changed,
+                    run: Some(run),
+                    why,
+                }));
+            }
+            Err(Stop::Failed(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// A rewrite that found no room (docs/spec/flow.md#disk) at the plan `at` of its action.
+struct NoRoom {
+    at: usize,
+    /// The command wrote at least one row before it stopped.
+    changed: bool,
+    /// Its row, which stays `running` at its last step; `None` before its step 0, with no row.
+    run: Option<Run>,
+    why: String,
+}
+
+impl NoRoom {
+    /// Exit 1, as a retry with room goes on (docs/spec/cli.md#exit-codes). With a list, the kinds before it are done.
+    fn error(&self, action: &Action) -> Error {
+        let detail = match &self.run {
+            Some(run) => room::stopped(run, &self.why),
+            None => room::refused(&self.why),
+        };
+        let kinds = match action {
+            Action::Kinds { list, .. } if list.kinds().len() > 1 => {
+                let (done, left) = list.kinds().split_at(self.at);
+                let done = if done.is_empty() {
+                    "none".to_owned()
+                } else {
+                    kinds::runs(done)
+                };
+                format!("; kinds done: {done}; kinds left: {}", kinds::runs(left))
+            }
+            _ => String::new(),
+        };
+        let nothing = if self.changed {
+            ""
+        } else {
+            "; nothing was changed"
+        };
+        Error::PruneNoRoom {
+            detail: format!("{detail}{kinds}{nothing}"),
+            fix: room::fix(&action.flags()),
+        }
+    }
 }
 
 /// Why the steps of a run ended before `done`.
@@ -534,24 +718,12 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
                 collected(month, since, "provenance = \"all\" and ")?;
             }
         }
-        Action::Kind {
-            kind, to, stores, ..
-        } => {
-            let target = to.map_or(Level::Skip, Poorer::level);
-            if richness(stores) > richness(target) {
-                return Err(Error::PruneRefused {
-                    reason: format!(
-                        "bigbrotr.toml still stores kind {kind} as {}. Pruning its rows now would let collect store \
-                         them again at that level. Change [collect.kinds] first, then run prune",
-                        level_name(stores)
-                    ),
-                    fix: format!(
-                        "\"{kind}\" = \"{}\"   (then: bigbrotr config check, docker compose restart collect)",
-                        level_name(target)
-                    ),
-                });
-            }
-        }
+        Action::Kinds {
+            ref list,
+            to,
+            ref stores,
+            ..
+        } => still_stored(list.kinds(), stores, to.map_or(Level::Skip, Poorer::level))?,
         Action::Author(_) | Action::Id(_) => {}
     }
     let name = action.name();
@@ -559,12 +731,53 @@ fn refuse(action: &Action, confirm: Option<&str>, dry_run: bool) -> Result<(), E
         return Err(Error::PruneRefused {
             reason: match confirm {
                 None => format!("prune deletes; outside a terminal it needs --confirm={name}"),
-                Some(other) => format!("--confirm={other} is not the {} {name}", action.object()),
+                Some(other) => format!(
+                    "--confirm={other} does not name the {} {name}",
+                    action.object()
+                ),
             },
             fix: format!("bigbrotr prune {} --confirm={name}", action.flags()),
         });
     }
     Ok(())
+}
+
+/// Refused while the file stores a kind of `kinds` at a level richer than `target`: collect would store the rows again.
+/// `stores`: the level of each kind in the file. The refusal names every such kind.
+fn still_stored(kinds: &[u16], stores: &[Level], target: Level) -> Result<(), Error> {
+    let mut named = Vec::new();
+    let mut keys = Vec::new();
+    for level in [Level::Full, Level::Lean, Level::Meta] {
+        let at: Vec<u16> = kinds
+            .iter()
+            .zip(stores)
+            .filter(|(_, s)| **s == level && richness(level) > richness(target))
+            .map(|(kind, _)| *kind)
+            .collect();
+        if !at.is_empty() {
+            named.push(format!("{} as {}", kinds::named(&at), level_name(level)));
+            keys.push(kinds::runs(&at));
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    let rules: Vec<String> = keys
+        .iter()
+        .flat_map(|runs| runs.split(", "))
+        .map(|run| format!("\"{run}\" = \"{}\"", level_name(target)))
+        .collect();
+    Err(Error::PruneRefused {
+        reason: format!(
+            "bigbrotr.toml still stores {}. Pruning these rows now would let collect store them again at that level. \
+             Change [collect.kinds] first, then run prune",
+            named.join(" and ")
+        ),
+        fix: format!(
+            "{}   (then: bigbrotr config check, docker compose restart collect)",
+            rules.join(", ")
+        ),
+    })
 }
 
 /// A drop removes whole partitions: before 2020 and from 2040 each `created_at` is in one partition.
@@ -639,7 +852,7 @@ async fn can_drop(store: &Store) -> Result<(), Error> {
     Ok(())
 }
 
-/// What an action removes or rewrites, read from the engine before it runs.
+/// What one `prune_log` row removes or rewrites, read from the engine before it runs, then what its run did.
 #[derive(Default)]
 struct Plan {
     /// The row to log; `None` with nothing to remove, or with only `samples` months.
@@ -652,28 +865,168 @@ struct Plan {
     events: Option<u64>,
     /// `--to`: the levels above the target that the rows have now, richest first.
     levels: Vec<String>,
+    /// The id of the row, once it is written.
+    id: Option<u64>,
+    /// The rebuild jobs that the run queued.
+    rebuilds: Vec<String>,
+}
+
+impl Action {
+    /// What the action removes: one plan, or with `--kinds` one per kind of the list, in its order.
+    async fn plans(&self, store: &Store) -> Result<Vec<Plan>, Error> {
+        let plan = match self {
+            Action::Before { month, .. } => Plan::months(store, *month).await,
+            Action::Provenance { month, .. } => provenance::plan(store, *month).await,
+            Action::Kinds {
+                list, to, before, ..
+            } => return Plan::kinds(store, list, *to, *before).await,
+            Action::Author(pubkey) => keys::plan(store, Select::Author(*pubkey)).await,
+            Action::Id(id) => keys::plan(store, Select::Id(*id)).await,
+        };
+        Ok(vec![plan?])
+    }
+
+    fn doc(
+        &self,
+        plans: Vec<Plan>,
+        dry_run: bool,
+        finished: Vec<u64>,
+        free_bytes: Option<u64>,
+    ) -> PruneDoc {
+        let union = |of: fn(&Plan) -> &[u32]| {
+            let mut all: Vec<u32> = plans.iter().flat_map(|p| of(p).iter().copied()).collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
+        let mut rebuilds: Vec<String> = plans.iter().flat_map(|p| p.rebuilds.clone()).collect();
+        rebuilds.sort_unstable();
+        rebuilds.dedup();
+        let mut doc = PruneDoc {
+            format: PruneFormat::V1,
+            ok: true,
+            what: String::new(),
+            before: None,
+            kinds: Vec::new(),
+            to: None,
+            author: None,
+            event: None,
+            dry_run,
+            months: union(|p| &p.months),
+            samples_months: union(|p| &p.samples_months),
+            events: plans.iter().map(|p| p.events).sum(),
+            rows: plans.iter().map(|p| p.rows).sum(),
+            bytes: plans.iter().map(|p| p.bytes).sum(),
+            id: None,
+            finished,
+            rebuilds,
+            free_bytes,
+        };
+        doc.what = match self {
+            Action::Before { month, .. } => {
+                doc.before = Some(month.to_string());
+                "months"
+            }
+            Action::Provenance { month, .. } => {
+                doc.before = Some(month.to_string());
+                "provenance"
+            }
+            Action::Kinds {
+                list,
+                to,
+                before,
+                stores,
+            } => {
+                doc.to = to.map(|t| t.as_str().to_owned());
+                doc.before = before.map(|m| m.to_string());
+                let kinds = list.kinds().iter().zip(stores);
+                doc.kinds = kinds
+                    .zip(&plans)
+                    .map(|((kind, stores), plan)| KindDoc {
+                        kind: *kind,
+                        stores: level_name(*stores).to_owned(),
+                        from: plan.levels.clone(),
+                        months: plan.months.clone(),
+                        events: plan.events.unwrap_or_default(),
+                        rows: plan.rows,
+                        bytes: plan.bytes,
+                        id: plan.id,
+                    })
+                    .collect();
+                if to.is_some() { "level" } else { "kind" }
+            }
+            Action::Author(pubkey) => {
+                doc.author = Some(npub(*pubkey));
+                "author"
+            }
+            Action::Id(id) => {
+                doc.event = Some(hex::encode(id.0));
+                "id"
+            }
+        }
+        .to_owned();
+        if !matches!(self, Action::Kinds { .. }) {
+            doc.id = plans.iter().find_map(|p| p.id);
+        }
+        doc
+    }
 }
 
 impl Plan {
-    async fn read(store: &Store, action: &Action) -> Result<Plan, Error> {
-        match *action {
-            Action::Before { month, .. } => Plan::months(store, month).await,
-            Action::Provenance { month, .. } => provenance::plan(store, month).await,
-            Action::Kind {
-                kind,
-                to: None,
-                before,
-                ..
-            } => keys::plan(store, Select::Kind { kind, before }).await,
-            Action::Kind {
-                kind,
-                to: Some(to),
-                before,
-                ..
-            } => level::plan(store, Rewrite { kind, to, before }).await,
-            Action::Author(pubkey) => keys::plan(store, Select::Author(pubkey)).await,
-            Action::Id(id) => keys::plan(store, Select::Id(id)).await,
+    fn is_empty(&self) -> bool {
+        self.form.is_none() && self.samples_months.is_empty()
+    }
+
+    /// One plan per kind of `list`, in its order. The kinds with a stored row are found first, so a range of thousands
+    /// of kinds that the record does not hold costs one read of the first key column. The query names the ends of the
+    /// list, not its kinds: a list of every kind is longer than the statement that ClickHouse takes.
+    async fn kinds(
+        store: &Store,
+        list: &KindList,
+        to: Option<Poorer>,
+        before: Option<Month>,
+    ) -> Result<Vec<Plan>, Error> {
+        let stored: Vec<u16> = store
+            .clickhouse()
+            .query("SELECT DISTINCT kind FROM events WHERE kind BETWEEN ? AND ?")
+            .bind(list.kinds().iter().min())
+            .bind(list.kinds().iter().max())
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the stored kinds of the list"))?;
+        let mut plans = Vec::new();
+        for &kind in list.kinds() {
+            plans.push(if !stored.contains(&kind) {
+                Plan {
+                    events: Some(0),
+                    ..Plan::default()
+                }
+            } else if let Some(to) = to {
+                level::plan(store, Rewrite { kind, to, before }).await?
+            } else {
+                keys::plan(store, Select::Kind { kind, before }).await?
+            });
         }
+        Ok(plans)
+    }
+
+    /// What `keep` of `month` removes: the partition of the month in `events` and `sightings`, and the `samples` asked
+    /// in it.
+    async fn keep(store: &Store, month: Month) -> Result<Plan, Error> {
+        let mut gone = parts(store, &TABLES).await?;
+        gone.retain(|p| p.value == month.value());
+        let (samples, record): (Vec<&Part>, Vec<&Part>) =
+            gone.iter().partition(|p| p.table == "samples");
+        let months = |of: Vec<&Part>| of.first().map(|p| p.value).into_iter().collect();
+        let form = (!record.is_empty()).then(|| Form::Keep(month.value()));
+        Ok(Plan {
+            form,
+            months: months(record),
+            samples_months: months(samples),
+            rows: gone.iter().map(|p| p.rows).sum(),
+            bytes: gone.iter().map(|p| p.bytes).sum(),
+            ..Plan::default()
+        })
     }
 
     /// What a drop before `month` removes, from the active parts of `system.parts`.
@@ -716,70 +1069,6 @@ impl Plan {
             bytes: gone.iter().map(|p| p.bytes).sum(),
             ..Plan::default()
         })
-    }
-
-    fn doc(
-        self,
-        action: &Action,
-        dry_run: bool,
-        id: Option<u64>,
-        finished: Vec<u64>,
-        rebuilds: Vec<String>,
-        free_bytes: Option<u64>,
-    ) -> PruneDoc {
-        let mut doc = PruneDoc {
-            format: PruneFormat::V1,
-            ok: true,
-            what: String::new(),
-            before: None,
-            kind: None,
-            to: None,
-            from: self.levels,
-            stores: None,
-            author: None,
-            event: None,
-            dry_run,
-            months: self.months,
-            samples_months: self.samples_months,
-            events: self.events,
-            rows: self.rows,
-            bytes: self.bytes,
-            id,
-            finished,
-            rebuilds,
-            free_bytes,
-        };
-        match *action {
-            Action::Before { month, .. } => {
-                doc.what = "months".to_owned();
-                doc.before = Some(month.to_string());
-            }
-            Action::Provenance { month, .. } => {
-                doc.what = "provenance".to_owned();
-                doc.before = Some(month.to_string());
-            }
-            Action::Kind {
-                kind,
-                to,
-                before,
-                stores,
-            } => {
-                doc.what = if to.is_some() { "level" } else { "kind" }.to_owned();
-                doc.kind = Some(kind);
-                doc.to = to.map(|t| t.as_str().to_owned());
-                doc.before = before.map(|m| m.to_string());
-                doc.stores = Some(level_name(stores).to_owned());
-            }
-            Action::Author(pubkey) => {
-                doc.what = "author".to_owned();
-                doc.author = Some(npub(pubkey));
-            }
-            Action::Id(id) => {
-                doc.what = "id".to_owned();
-                doc.event = Some(hex::encode(id.0));
-            }
-        }
-        doc
     }
 }
 
@@ -944,11 +1233,7 @@ async fn finish_locked(
             tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
             continue;
         }
-        let pause = if run.form.removes_events() {
-            Some(Pause::take(store, hooks.bound.unwrap_or(STOP_WAIT)).await?)
-        } else {
-            None
-        };
+        let pause = Pause::of(store, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
             step = run.step,
@@ -981,6 +1266,20 @@ pub async fn pause_held(store: &Store) -> Result<bool, Error> {
 struct Pause(JobLock);
 
 impl Pause {
+    /// The pause for the steps of `form`: `None` for a form that removes no event. `bound` in place of `STOP_WAIT`.
+    async fn of(
+        store: &Store,
+        form: &Form,
+        bound: Option<Duration>,
+    ) -> Result<Option<Pause>, Error> {
+        if !form.removes_events() {
+            return Ok(None);
+        }
+        Pause::take(store, bound.unwrap_or(STOP_WAIT))
+            .await
+            .map(Some)
+    }
+
     /// Takes `prune_pause`, replaces the token of the collect fence, then waits until the writer of collect has
     /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
     async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
@@ -1083,11 +1382,13 @@ async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
 pub(super) enum Form {
     /// `--before`: whole `created_at` months of `events` and `sightings`, and `samples` by `asked_at`.
     Months(Vec<u32>),
+    /// `keep`: one whole `created_at` month of `events` and `sightings`, and the `samples` asked in it.
+    Keep(u32),
     /// `--provenance --before`: whole `created_at` months of `sightings`.
     Provenance(Vec<u32>),
-    /// `--kind`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
+    /// One kind of `--kinds`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
     Keys(Select),
-    /// `--kind --to`: the rows of a kind above a level, written again at that level.
+    /// One kind of `--kinds --to`: the rows of a kind above a level, written again at that level.
     Level(Rewrite),
 }
 
@@ -1095,6 +1396,7 @@ impl Form {
     pub(super) fn what(&self) -> &'static str {
         match self {
             Form::Months(_) => "months",
+            Form::Keep(_) => "keep",
             Form::Provenance(_) => "provenance",
             Form::Keys(select) => select.what(),
             Form::Level(_) => "level",
@@ -1104,8 +1406,8 @@ impl Form {
     /// The JSON of `arg` (docs/spec/data.md#small-record).
     fn arg(&self) -> String {
         match self {
-            Form::Months(months) | Form::Provenance(months) => {
-                serde_json::to_string(months).unwrap_or_default()
+            Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => {
+                serde_json::to_string(self.months()).unwrap_or_default()
             }
             Form::Keys(select) => select.arg(),
             Form::Level(rewrite) => rewrite.arg(),
@@ -1115,6 +1417,9 @@ impl Form {
     fn parse(what: &str, arg: &str) -> Option<Form> {
         match what {
             "months" => serde_json::from_str(arg).ok().map(Form::Months),
+            "keep" => serde_json::from_str(arg)
+                .ok()
+                .map(|[month]: [u32; 1]| Form::Keep(month)),
             "provenance" => serde_json::from_str(arg).ok().map(Form::Provenance),
             "level" => Rewrite::parse(arg).map(Form::Level),
             _ => Select::parse(what, arg).map(Form::Keys),
@@ -1124,7 +1429,7 @@ impl Form {
     /// The tables whose rows the steps remove or write.
     fn tables(&self) -> Vec<&'static str> {
         match self {
-            Form::Months(_) => TABLES.to_vec(),
+            Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
             Form::Provenance(_) => vec!["sightings"],
             Form::Keys(_) => vec!["sightings", "events"],
             Form::Level(_) => vec!["events"],
@@ -1134,13 +1439,14 @@ impl Form {
     /// A form that removes events pauses collect (docs/spec/collect.md#prune-pause, step 1); `--provenance` and
     /// `--to` keep every body.
     fn removes_events(&self) -> bool {
-        matches!(self, Form::Months(_) | Form::Keys(_))
+        matches!(self, Form::Months(_) | Form::Keep(_) | Form::Keys(_))
     }
 
     /// The months of a drop, the `removed` marker; empty for the other forms.
     pub(super) fn months(&self) -> &[u32] {
         match self {
             Form::Months(months) | Form::Provenance(months) => months,
+            Form::Keep(month) => std::slice::from_ref(month),
             Form::Keys(_) | Form::Level(_) => &[],
         }
     }
@@ -1149,7 +1455,7 @@ impl Form {
     /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when only sightings or content go.
     fn locators(&self) -> &'static [Locator] {
         match self {
-            Form::Months(_) | Form::Keys(_) => &LOCATORS,
+            Form::Months(_) | Form::Keep(_) | Form::Keys(_) => &LOCATORS,
             Form::Level(Rewrite {
                 to: Poorer::Meta, ..
             }) => &[Locator::Tags],
@@ -1161,6 +1467,7 @@ impl Form {
     fn describe(&self) -> String {
         match self {
             Form::Months(months) => format!("months {}", span(months)),
+            Form::Keep(month) => format!("keep {}", partition_name(*month)),
             Form::Provenance(months) => format!("provenance {}", span(months)),
             Form::Keys(select) => select.describe(),
             Form::Level(rewrite) => rewrite.describe(),
@@ -1290,45 +1597,21 @@ fn now_ms() -> i64 {
 /// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
 /// of a form by key, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
 /// poorer rows); step 3 removes the events (`--to`: the richer rows). A form that removes events runs them inside
-/// `pause`, which the end proves before the row `done`. Returns the rebuild jobs queued.
+/// `pause`, which the end proves before the row `done`. Returns the rebuild jobs queued; `None` where a `Kill` of
+/// `hooks` stopped it.
 async fn steps(
     store: &Store,
     lock: &Lock,
     pause: Option<Pause>,
     run: &mut Run,
     hooks: &mut Hooks<'_, u8>,
-) -> Result<Vec<String>, Stop> {
-    // A kill frees the pause with its session.
-    if hooks.halted(|&s| run.step >= s).await {
-        free(pause).await;
-        return Ok(Vec::new());
-    }
-    for step in run.step + 1..=3 {
-        if step == 1 && !matches!(run.form, Form::Keys(_)) {
-            continue;
-        }
-        let removed = match work(store, lock, run, step).await {
-            Ok(removed) => removed,
-            Err(stop) => {
-                free(pause).await;
-                return Err(stop);
-            }
-        };
-        run.rows += removed;
-        run.step = step;
-        run.log(store, lock, "running").await?;
-        if hooks.halted(|&s| run.step >= s).await {
+) -> Result<Option<Vec<String>>, Stop> {
+    let months = match remove(store, lock, run, hooks).await {
+        Ok(Some(months)) => months,
+        // A kill frees the pause with its session; an action that stopped has no step that runs now.
+        stopped => {
             free(pause).await;
-            return Ok(Vec::new());
-        }
-    }
-    // The end. Its deletes are the last changes of the record: only a pause held since its take lets the row say
-    // `done`.
-    let months = match end(store, lock, run).await {
-        Ok(months) => months,
-        Err(stop) => {
-            free(pause).await;
-            return Err(stop);
+            return stopped.map(|_| None);
         }
     };
     if let Some(pause) = pause {
@@ -1339,7 +1622,32 @@ async fn steps(
         keys::forget(store, lock, run.id).await?;
     }
     run.log(store, lock, "done").await?;
-    Ok(rebuilds)
+    Ok(Some(rebuilds))
+}
+
+/// The steps of `run` and the deletes of its end, which are the last changes of the record; returns the months whose
+/// locators maintain rebuilds, and `None` where a `Kill` of `hooks` stopped it.
+async fn remove(
+    store: &Store,
+    lock: &Lock,
+    run: &mut Run,
+    hooks: &mut Hooks<'_, u8>,
+) -> Result<Option<Vec<u32>>, Stop> {
+    if hooks.halted(|&s| run.step >= s).await {
+        return Ok(None);
+    }
+    for step in run.step + 1..=3 {
+        if step == 1 && !matches!(run.form, Form::Keys(_)) {
+            continue;
+        }
+        run.rows += work(store, lock, run, step).await?;
+        run.step = step;
+        run.log(store, lock, "running").await?;
+        if hooks.halted(|&s| run.step >= s).await {
+            return Ok(None);
+        }
+    }
+    end(store, lock, run).await.map(Some)
 }
 
 /// Step `step` of `run`: the rows it removed.
@@ -1348,6 +1656,10 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         (Form::Keys(select), 1) => {
             keys::write(store, lock, run.id, *select).await?;
             0
+        }
+        (Form::Keep(month), 2) => {
+            drop_partitions(store, lock, "sightings", &[*month]).await?
+                + drop_partitions(store, lock, "samples", &[*month]).await?
         }
         (Form::Months(months), 2) => {
             let kept = kept_from(months).unwrap_or(FIRST);
@@ -1368,7 +1680,9 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         }
         // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
-        (Form::Months(months), _) => drop_partitions(store, lock, "events", months).await?,
+        (Form::Months(_) | Form::Keep(_), _) => {
+            drop_partitions(store, lock, "events", run.form.months()).await?
+        }
         (Form::Provenance(_), _) => 0,
         (Form::Keys(select), _) => keys::events(store, lock, run.id, *select).await?,
         (Form::Level(rewrite), _) => level::delete(store, lock, *rewrite).await?,
@@ -1378,8 +1692,8 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
 /// The deletes of the end, which add to the rows of `run`; returns the months whose locators maintain rebuilds.
 async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop> {
     Ok(match &run.form {
-        Form::Months(months) => {
-            let months = months.clone();
+        Form::Months(_) | Form::Keep(_) => {
+            let months = run.form.months().to_vec();
             let kept = kept_from(&months).unwrap_or(FIRST);
             run.rows += torn(store, lock, run, kept).await?;
             months
@@ -1553,8 +1867,31 @@ fn span(months: &[u32]) -> String {
 }
 
 impl PruneDoc {
-    /// The text for people (docs/spec/cli.md#prune).
+    /// The text for people (docs/spec/cli.md#prune): the plan, then the result.
     pub fn render(&self, marks: Marks) -> String {
+        if !self.found() {
+            return self.result(marks);
+        }
+        self.plan(marks) + &self.result(marks)
+    }
+
+    /// The lines of the plan, which a person reads before the question; with nothing to remove, that.
+    pub fn plan(&self, marks: Marks) -> String {
+        let mut s = String::new();
+        if !self.found() {
+            let _ = writeln!(s, "{} {}", marks.ok, self.nothing());
+            return s;
+        }
+        match self.what.as_str() {
+            "months" => self.plan_months(&mut s),
+            "provenance" => self.plan_provenance(&mut s),
+            _ => self.plan_rewrite(&mut s, marks),
+        }
+        s
+    }
+
+    /// What the command did, or that a dry run did nothing: all that is left to print once a person has read the plan.
+    pub fn result(&self, marks: Marks) -> String {
         let mut s = String::new();
         for id in &self.finished {
             let _ = writeln!(
@@ -1563,37 +1900,68 @@ impl PruneDoc {
                 marks.ok
             );
         }
+        if !self.found() {
+            let _ = writeln!(s, "{} {}", marks.ok, self.nothing());
+            return s;
+        }
+        let Some(free) = self.free_bytes else {
+            let _ = writeln!(s, "dry run: nothing was changed");
+            return s;
+        };
         match self.what.as_str() {
-            "months" => self.render_months(&mut s, marks),
-            "provenance" => self.render_provenance(&mut s, marks),
-            _ => self.render_rewrite(&mut s, marks),
-        }
-        s
-    }
-
-    fn render_months(&self, s: &mut String, marks: Marks) {
-        let before = self.before.as_deref().unwrap_or_default();
-        if self.months.is_empty() && self.samples_months.is_empty() {
-            let _ = writeln!(s, "{} nothing to drop before {before}", marks.ok);
-            return;
-        }
-        if self.months.is_empty() {
-            let _ = writeln!(
-                s,
-                "plan     drop the samples asked in {} · {} · frees at once · no created_at month before {before}",
-                span(&self.samples_months),
-                gigabytes(self.bytes),
-            );
-            let _ = match self.free_bytes {
-                None => writeln!(s, "dry run: nothing was changed"),
-                Some(free) => writeln!(
+            "months" if self.months.is_empty() => {
+                let _ = writeln!(
                     s,
                     "{} dropped {} rows of samples · {} free now",
                     marks.ok,
                     thousands(self.rows),
                     gigabytes(free)
-                ),
-            };
+                );
+            }
+            "months" => self.dropped(&mut s, marks, "dropped", free),
+            "provenance" => self.dropped(&mut s, marks, "dropped the sightings of", free),
+            _ => self.rewrote(&mut s, marks),
+        }
+        s
+    }
+
+    /// Whether the plan found a row to remove or to rewrite.
+    fn found(&self) -> bool {
+        !self.months.is_empty() || !self.samples_months.is_empty()
+    }
+
+    fn nothing(&self) -> String {
+        let before = self.before.as_deref().unwrap_or_default();
+        let kinds: Vec<u16> = self.kinds.iter().map(|k| k.kind).collect();
+        match (self.what.as_str(), &self.to, &self.author, &self.event) {
+            ("months", ..) => format!("nothing to drop before {before}"),
+            ("provenance", ..) => format!("no sightings to drop before {before}"),
+            ("author", _, Some(npub), _) => {
+                format!("nothing to remove: no stored event of author {npub}")
+            }
+            ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {id}"),
+            (_, Some(to), ..) => {
+                format!(
+                    "nothing to rewrite: no row of {} above {to}",
+                    kinds::named(&kinds)
+                )
+            }
+            _ => format!(
+                "nothing to remove: no stored event of {}",
+                kinds::named(&kinds)
+            ),
+        }
+    }
+
+    fn plan_months(&self, s: &mut String) {
+        if self.months.is_empty() {
+            let _ = writeln!(
+                s,
+                "plan     drop the samples asked in {} · {} · frees at once · no created_at month before {}",
+                span(&self.samples_months),
+                gigabytes(self.bytes),
+                self.before.as_deref().unwrap_or_default(),
+            );
             return;
         }
         let n = self.months.len();
@@ -1604,15 +1972,10 @@ impl PruneDoc {
             span(&self.months),
             gigabytes(self.bytes)
         );
-        self.drop_result(s, marks, "dropped");
+        s.push_str(KEPT_COUNTS);
     }
 
-    fn render_provenance(&self, s: &mut String, marks: Marks) {
-        let before = self.before.as_deref().unwrap_or_default();
-        if self.months.is_empty() {
-            let _ = writeln!(s, "{} no sightings to drop before {before}", marks.ok);
-            return;
-        }
+    fn plan_provenance(&self, s: &mut String) {
         let n = self.months.len();
         let _ = writeln!(
             s,
@@ -1621,133 +1984,176 @@ impl PruneDoc {
             span(&self.months),
             gigabytes(self.bytes)
         );
-        self.drop_result(s, marks, "dropped the sightings of");
+        s.push_str(KEPT_COUNTS);
     }
 
-    /// The statistics line and the result of a drop.
-    fn drop_result(&self, s: &mut String, marks: Marks, done: &str) {
+    /// The result of a drop of whole months.
+    fn dropped(&self, s: &mut String, marks: Marks, done: &str, free: u64) {
         let n = self.months.len();
         let _ = writeln!(
             s,
-            "         statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild \
-             <table> --drop-removed"
+            "{} {done} {n} month{} · {} rows · {} free now · marker removed for {} (presence there: unknown, removed)",
+            marks.ok,
+            plural(n),
+            thousands(self.rows),
+            gigabytes(free),
+            span(&self.months)
         );
-        let _ = match self.free_bytes {
-            None => writeln!(s, "dry run: nothing was changed"),
-            Some(free) => writeln!(
-                s,
-                "{} {done} {n} month{} · {} rows · {} free now · marker removed for {} (presence there: unknown, \
-                 removed)",
-                marks.ok,
-                plural(n),
+    }
+
+    /// `--kinds`, `--kinds --to`, `--author`, `--id`: the forms that rewrite partitions. One line per kind, then what
+    /// goes of each row, when the space returns, and one check per kind.
+    fn plan_rewrite(&self, s: &mut String, marks: Marks) {
+        let mut lines = Vec::new();
+        match (&self.author, &self.event) {
+            (Some(npub), _) => lines.push(format!("author {npub}")),
+            (_, Some(id)) => lines.push(format!("event {id}")),
+            _ => lines.extend(self.kind_groups().map(|g| self.kind_line(g))),
+        }
+        if self.kinds.is_empty() {
+            lines.push(format!(
+                "{} event{}, {} rows in {}",
+                thousands(self.events.unwrap_or_default()),
+                plural_of(self.events.unwrap_or_default()),
                 thousands(self.rows),
-                gigabytes(free),
-                span(&self.months)
-            ),
-        };
-    }
-
-    /// `--kind`, `--kind --to`, `--author`, `--id`: the forms that rewrite partitions.
-    fn render_rewrite(&self, s: &mut String, marks: Marks) {
-        let kind = self.kind.unwrap_or_default();
-        let what = match (self.what.as_str(), &self.author, &self.event) {
-            ("author", Some(npub), _) => format!("author {npub}"),
-            ("id", _, Some(id)) => format!("event {id}"),
-            _ => format!("kind {kind}"),
-        };
-        let to = self.to.as_deref().unwrap_or_default();
-        let events = self.events.unwrap_or_default();
-        if events == 0 {
-            let _ = if self.what == "level" {
-                writeln!(
-                    s,
-                    "{} nothing to rewrite: no row of kind {kind} above {to}",
-                    marks.ok
-                )
-            } else {
-                writeln!(
-                    s,
-                    "{} nothing to remove: no stored event of {what}",
-                    marks.ok
-                )
-            };
-            return;
+                partitions(self.months.len())
+            ));
         }
-        let n = self.months.len();
-        let partitions = format!("{n} partition{} ({})", plural(n), span(&self.months));
-        if self.what == "level" {
-            let _ = writeln!(
-                s,
-                "plan     {what} {} → {to} · {} rows in {partitions}",
-                self.from.join(", "),
-                thousands(events)
-            );
-            let _ = writeln!(
-                s,
-                "         {}",
-                if to == "meta" {
-                    "content, signature and tags but d and expiration removed; id, author, kind and time stay"
+        let what: &[&str] = match self.to.as_deref() {
+            Some("meta") => &[
+                "content, signature and the tags but d and expiration go;",
+                "id, author, kind and time stay",
+            ],
+            Some(_) => &["content goes; id, author, time, tags and signature stay"],
+            None => &["the events go, with their sightings"],
+        };
+        lines.extend(what.iter().map(|&line| line.to_owned()));
+        if self.kinds.is_empty() {
+            lines.push(format!("bigbrotr.toml has no {} filter:", self.what));
+            lines.push(
+                if self.event.is_some() {
+                    "this event can arrive again from relays"
                 } else {
-                    "content removed; id, author, time, tags and signature stay"
+                    "events of this author can arrive again from relays"
                 }
+                .to_owned(),
             );
-        } else {
-            let _ = writeln!(
-                s,
-                "plan     {what} · {} event{} in {partitions}, with their sightings · {} rows",
-                thousands(events),
-                plural(usize::try_from(events).unwrap_or(usize::MAX)),
-                thousands(self.rows)
-            );
-            if self.what != "kind" {
-                let _ = writeln!(
-                    s,
-                    "         bigbrotr.toml has no {} filter: {} can arrive again from relays",
-                    self.what,
-                    if self.what == "id" {
-                        "this event"
-                    } else {
-                        "events of this author"
-                    }
-                );
-            }
         }
-        let _ = writeln!(
+        block(s, "plan", &lines);
+        block(
             s,
-            "frees    about {} (estimate), as maintain compacts the {n} partition{} at its daily heavy hour: one at a \
-             time, only above the history guard",
-            gigabytes(self.bytes),
-            plural(n)
+            "frees",
+            &[
+                format!(
+                    "about {} (estimate), as maintain compacts",
+                    gigabytes(self.bytes)
+                ),
+                format!(
+                    "{} ({}),",
+                    partitions(self.months.len()),
+                    span(&self.months)
+                ),
+                "one at a time at its daily heavy hour, above the history guard".to_owned(),
+                "statistics keep these rows until the next rebuild".to_owned(),
+            ],
         );
-        let _ = writeln!(
-            s,
-            "         statistics keep these rows until the next rebuild"
-        );
-        if let Some(stores) = &self.stores {
+        for group in self.kind_groups() {
+            let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
             let _ = writeln!(
                 s,
-                "check    bigbrotr.toml stores kind {kind} as {stores} {}",
+                "check    bigbrotr.toml stores {} as {} {}",
+                kinds::named(&kinds),
+                group[0].stores,
                 marks.ok
             );
         }
-        let _ = match self.free_bytes {
-            None => writeln!(s, "dry run: nothing was changed"),
-            Some(_) if self.what == "level" => writeln!(
-                s,
-                "{} rewrote {} rows to {to} · queued {n} partition{} · progress: bigbrotr status",
-                marks.ok,
-                thousands(events),
-                plural(n)
-            ),
-            Some(_) => writeln!(
-                s,
-                "{} removed {} rows of {what} · queued {n} partition{} · progress: bigbrotr status",
-                marks.ok,
-                thousands(self.rows),
-                plural(n)
-            ),
-        };
     }
+
+    /// The kinds of the list, each alone; consecutive kinds with no row and one level in the file together, so a range
+    /// over kinds that the record does not hold is one line.
+    fn kind_groups(&self) -> impl Iterator<Item = &[KindDoc]> {
+        self.kinds.chunk_by(|a, b| {
+            a.events == 0
+                && b.events == 0
+                && a.stores == b.stores
+                && a.kind.checked_add(1) == Some(b.kind)
+        })
+    }
+
+    /// `kind 4 full → lean · 12,804,117 rows in 61 partitions`, `kind 4 · 12 events, 36 rows in 4 partitions`.
+    fn kind_line(&self, group: &[KindDoc]) -> String {
+        let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
+        let kinds = kinds::named(&kinds);
+        let of = &group[0];
+        match &self.to {
+            _ if of.events == 0 => format!("{kinds} · 0 rows"),
+            Some(to) => format!(
+                "{kinds} {} → {to} · {} row{} in {}",
+                of.from.join(", "),
+                thousands(of.events),
+                plural_of(of.events),
+                partitions(of.months.len())
+            ),
+            None => format!(
+                "{kinds} · {} event{}, {} rows in {}",
+                thousands(of.events),
+                plural_of(of.events),
+                thousands(of.rows),
+                partitions(of.months.len())
+            ),
+        }
+    }
+
+    /// The result of a form that rewrites partitions: one line per kind that had a row, then the partitions.
+    fn rewrote(&self, s: &mut String, marks: Marks) {
+        for of in self.kinds.iter().filter(|k| k.events > 0) {
+            let _ = match &self.to {
+                Some(to) => writeln!(
+                    s,
+                    "{} rewrote {} row{} of kind {} to {to}",
+                    marks.ok,
+                    thousands(of.events),
+                    plural_of(of.events),
+                    of.kind
+                ),
+                None => writeln!(
+                    s,
+                    "{} removed {} rows of kind {}",
+                    marks.ok,
+                    thousands(of.rows),
+                    of.kind
+                ),
+            };
+        }
+        if self.kinds.is_empty() {
+            let _ = writeln!(s, "{} removed {} rows", marks.ok, thousands(self.rows));
+        }
+        let _ = writeln!(
+            s,
+            "queued {} for compaction · progress: bigbrotr status",
+            partitions(self.months.len())
+        );
+    }
+}
+
+/// The line of a drop of whole months about the statistics.
+const KEPT_COUNTS: &str = "         statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild \
+                           <table> --drop-removed\n";
+
+/// `lines` under one label, which stands before the first of them.
+fn block(s: &mut String, label: &str, lines: &[String]) {
+    for (i, line) in lines.iter().enumerate() {
+        let _ = writeln!(s, "{:<9}{line}", if i == 0 { label } else { "" });
+    }
+}
+
+/// `61 partitions`.
+fn partitions(n: usize) -> String {
+    format!("{n} partition{}", plural(n))
+}
+
+fn plural_of(n: u64) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }
 
 fn plural(n: usize) -> &'static str {
@@ -1759,9 +2165,10 @@ mod tests {
     use clap::Parser;
 
     use super::{
-        Action, Args, FIRST, Form, History, Level, Month, Poorer, PruneDoc, PruneFormat, Rewrite,
-        Select, kept_from, refuse, span,
+        Action, Args, FIRST, Form, History, KindList, Level, Month, Plan, Poorer, Rewrite, Select,
+        first_kept, kept_from, refuse, span,
     };
+    use crate::Error;
     use crate::ops::Marks;
     use bigbrotr_core::nip19::{self, Input};
     use bigbrotr_core::{EventId, PubKey};
@@ -1779,6 +2186,35 @@ mod tests {
         assert_eq!(span(&[1]), "from 2040");
     }
 
+    // Property: the first month that `keep` never removes is the older one of the third newest calendar month and the
+    // third newest month of the record: with a record up to today, with one that stopped long ago, with one that holds
+    // events of the future, with fewer than 3 months, and over a turn of the year. The partitions before 2020 and from
+    // 2040 are no months. Source of truth: docs/spec/config.md#keep ("the 3 newest months are never removed"; "the two
+    // overflow partitions … are never touched"), the months written out here.
+    #[test]
+    fn newest_months_of_keep() {
+        for (today, stored, first) in [
+            (
+                "2027-05",
+                &[202_701, 202_702, 202_703, 202_704, 202_705][..],
+                "2027-03",
+            ),
+            ("2027-01", &[202_610, 202_611, 202_612, 202_701], "2026-11"),
+            ("2027-05", &[202_411, 202_412, 202_501, 202_502], "2024-12"),
+            ("2027-05", &[202_705, 203_001, 203_002, 203_003], "2027-03"),
+            ("2027-05", &[202_501, 202_501, 202_502], "2025-01"),
+            ("2027-05", &[0, 1, 202_704, 202_705], "2027-03"),
+            ("2027-05", &[], "2027-03"),
+            ("2041-06", &[1, 203_910, 203_911, 203_912], "2039-10"),
+        ] {
+            assert_eq!(
+                first_kept(Month::parse(today).unwrap(), stored.iter().copied()).to_string(),
+                first,
+                "{today} {stored:?}"
+            );
+        }
+    }
+
     fn before(m: Month, since: History) -> Action {
         Action::Before { month: m, since }
     }
@@ -1789,28 +2225,14 @@ mod tests {
     fn text_names_rebuild() {
         let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/cli.md");
         let spec = std::fs::read_to_string(spec).unwrap();
-        let mut doc = PruneDoc {
-            format: PruneFormat::V1,
-            ok: true,
-            what: "months".into(),
-            before: Some("2025-01".into()),
-            kind: None,
-            to: None,
-            from: Vec::new(),
-            stores: None,
-            author: None,
-            event: None,
-            dry_run: true,
+        let plan = Plan {
             months: vec![202_411, 202_412],
-            samples_months: Vec::new(),
-            events: None,
             rows: 1_000,
             bytes: 412_000_000_000,
-            id: None,
-            finished: Vec::new(),
-            rebuilds: Vec::new(),
-            free_bytes: None,
+            ..Plan::default()
         };
+        let action = before(Month::parse("2025-01").unwrap(), History::LiveOnly);
+        let mut doc = action.doc(vec![plan], true, Vec::new(), None);
         for free in [None, Some(412_000_000_000)] {
             doc.free_bytes = free;
             let text = doc.render(Marks::PIPE);
@@ -1849,9 +2271,10 @@ mod tests {
     }
 
     // Property: `--provenance --before M` refuses while `provenance = "all"` (or unread) and since asks history for
-    // months before M, and passes with provenance off; `--kind N` refuses while the file stores N richer than the
-    // target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the kind, the npub
-    // or the hex id. Source of truth: docs/spec/config.md#prune (the three stops) and docs/spec/cli.md#prune (name).
+    // months before M, and passes with provenance off; `--kinds` refuses while the file stores a kind of it richer than
+    // the target (skip for a removal), at the boundary of equal levels it passes; the confirmation is the list as
+    // typed, the npub or the hex id. Source of truth: docs/spec/config.md#prune (the three stops),
+    // docs/spec/cli.md#prune (name).
     #[test]
     fn refusals_of_the_v05_forms() {
         let m = Month::parse("2025-01").unwrap();
@@ -1885,11 +2308,11 @@ mod tests {
             )
             .is_ok()
         );
-        let kind = |to, stores| Action::Kind {
-            kind: 4,
+        let kind = |to, stores| Action::Kinds {
+            list: KindList::parse("4").unwrap(),
             to,
             before: None,
-            stores,
+            stores: vec![stores],
         };
         for (to, stores, ok) in [
             (Some(Poorer::Lean), Level::Full, false),
@@ -1917,6 +2340,50 @@ mod tests {
         assert!(refuse(&id, None, true).is_ok());
     }
 
+    // Property: the refusal of a list names each kind that the file stores richer than the target, with its level,
+    // consecutive ones as a range, and gives the rule of each; a kind at the target is not named; another order or
+    // another spelling of the list confirms nothing. Source of truth: docs/spec/config.md#prune (the stop of
+    // `--kinds`), docs/spec/config.md#kinds (the left side of a rule: a number or a range), docs/spec/cli.md#prune
+    // ("the kinds as typed").
+    #[test]
+    fn list_refusals_name_each_kind() {
+        let list = |stores: Vec<Level>| Action::Kinds {
+            list: KindList::parse("4,1059,30000-30002").unwrap(),
+            to: Some(Poorer::Meta),
+            before: None,
+            stores,
+        };
+        let stored = list(vec![
+            Level::Full,
+            Level::Meta,
+            Level::Lean,
+            Level::Lean,
+            Level::Skip,
+        ]);
+        let Err(Error::PruneRefused { reason, fix }) =
+            refuse(&stored, Some("4,1059,30000-30002"), false)
+        else {
+            panic!("not refused")
+        };
+        assert!(
+            reason.starts_with(
+                "bigbrotr.toml still stores kind 4 as full and kinds 30000-30001 as lean. "
+            ),
+            "{reason}"
+        );
+        assert!(!reason.contains("1059"), "{reason}");
+        assert_eq!(
+            fix,
+            "\"4\" = \"meta\", \"30000-30001\" = \"meta\"   (then: bigbrotr config check, docker compose restart \
+             collect)"
+        );
+        let meta = list(vec![Level::Meta; 5]);
+        assert!(refuse(&meta, Some("4,1059,30000-30002"), false).is_ok());
+        for other in ["4", "1059,4,30000-30002", "4,1059,30000,30001,30002", ""] {
+            assert!(refuse(&meta, Some(other), false).is_err(), "{other}");
+        }
+    }
+
     #[derive(Parser)]
     struct Cli {
         #[command(flatten)]
@@ -1927,8 +2394,9 @@ mod tests {
         Cli::try_parse_from(std::iter::once("prune").chain(args.iter().copied())).map(|c| c.args)
     }
 
-    // Property: the grammar of docs/spec/cli.md#prune: one form, `--to` only with `--kind`, `--provenance` only with
-    // `--before`, `--before` with `--kind` but not with `--author` or `--id`, and no two of the event forms; a
+    // Property: the grammar of docs/spec/cli.md#prune: one form, `--to` only with `--kinds`, `--provenance` only
+    // with `--before`, `--before` with `--kinds` but not with `--author` or `--id`, and no two of the event forms; an
+    // empty list is no list, never every kind, and the singular `--kind` is no flag; a
     // reference that does not decode or names another kind of object is a refusal (exit 2) whose reason never holds
     // the input, also for an `nsec1…` key and a value over 1 KiB. Source of truth: the grammar block of
     // docs/spec/cli.md#prune, docs/spec/cli.md#grammar (the reference forms), the examples of NIP-19 (the npub and
@@ -1938,9 +2406,16 @@ mod tests {
         for ok in [
             &["--before", "2025-01"][..],
             &["--provenance", "--before", "2025-01"],
-            &["--kind", "4"],
-            &["--kind", "4", "--to", "lean"],
-            &["--kind", "4", "--to", "meta", "--before", "2025-01"],
+            &["--kinds", "4"],
+            &["--kinds", "4,1059", "--to", "lean"],
+            &[
+                "--kinds",
+                "30000-30099",
+                "--to",
+                "meta",
+                "--before",
+                "2025-01",
+            ],
             &["--author", "npub1x"],
             &["--id", "note1x"],
         ] {
@@ -1950,30 +2425,40 @@ mod tests {
             &[][..],
             &["--provenance"],
             &["--to", "lean"],
-            &["--kind", "4", "--to", "full"],
-            &["--kind", "70000"],
-            &["--kind", "4", "--author", "x"],
+            &["--kinds", "4", "--to", "full"],
+            &["--kinds", "70000"],
+            &["--kinds", ""],
+            &["--kinds", "4", "--kinds", "5"],
+            &["--kind", "4"],
+            &["--kinds", "4", "--author", "x"],
             &["--author", "x", "--id", "y"],
             &["--author", "x", "--before", "2025-01"],
             &["--id", "x", "--before", "2025-01"],
-            &["--provenance", "--before", "2025-01", "--kind", "4"],
+            &["--provenance", "--before", "2025-01", "--kinds", "4"],
             &["--dry-run"],
         ] {
             assert!(parse(wrong).is_err(), "{wrong:?}");
         }
-        let mut args = parse(&["--kind", "4", "--to", "lean", "--before", "2025-01"]).unwrap();
-        assert_eq!(args.name(), "4");
-        assert!(args.action().is_err(), "the level of the file was not read");
-        args.stores = Some(Level::Lean);
+        let mut args = parse(&["--kinds", "4,7", "--to", "lean", "--before", "2025-01"]).unwrap();
+        assert_eq!(args.name(), "4,7");
+        assert!(
+            args.action().is_err(),
+            "the levels of the file were not read"
+        );
+        args.stores = Some(vec![Level::Lean]);
+        assert!(args.action().is_err(), "the level of one kind was not read");
+        args.stores = Some(vec![Level::Lean; 2]);
+        let action = args.action().unwrap();
         assert_eq!(
-            args.action().unwrap(),
-            Action::Kind {
-                kind: 4,
+            action,
+            Action::Kinds {
+                list: KindList::parse("4,7").unwrap(),
                 to: Some(Poorer::Lean),
                 before: Month::parse("2025-01").ok(),
-                stores: Level::Lean
+                stores: vec![Level::Lean; 2]
             }
         );
+        assert_eq!(action.flags(), "--kinds 4,7 --to lean --before 2025-01");
         let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
         let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
         for given in [hex, npub] {
@@ -2017,6 +2502,7 @@ mod tests {
         let m = Month::parse("2025-01").ok();
         let forms = [
             Form::Months(vec![202_411, 202_412]),
+            Form::Keep(202_411),
             Form::Provenance(vec![0, 202_001]),
             Form::Keys(Select::Kind {
                 kind: 4,
@@ -2048,7 +2534,10 @@ mod tests {
             format!("[\"{}\"]", hex::encode([2; 32]))
         );
         assert_eq!(Form::parse("kind", "[4]"), None);
-        assert_eq!(Form::parse("keep", "[202411]"), None);
+        assert_eq!(Form::Keep(202_411).arg(), "[202411]");
+        // One round of `keep` removes one month.
+        assert_eq!(Form::parse("keep", "[202411,202412]"), None);
+        assert_eq!(Form::parse("keep", "[]"), None);
         assert_eq!(Form::parse("author", "\"zz\""), None);
     }
 }

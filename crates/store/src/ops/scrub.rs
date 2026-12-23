@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::PER_PARTITION;
 use super::bulk::Ids;
 use super::progress::{self, Bar};
+use super::stop::Stop;
 use crate::{Error, Store, ch_error};
 
 /// `bigbrotr.scrub/1` (docs/spec/api.md#documents).
@@ -22,6 +23,9 @@ pub struct ScrubDoc {
     pub format: ScrubFormat,
     /// No bad row.
     pub ok: bool,
+    /// Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Stop>,
     /// The rows checked.
     pub checked: u64,
     /// The bad rows: `bad_id` + `bad_sig`.
@@ -217,6 +221,7 @@ pub(crate) async fn check_in<W: Write>(
     let mut doc = ScrubDoc {
         format: ScrubFormat::V1,
         ok: true,
+        stop: None,
         checked: 0,
         bad: 0,
         bad_id: 0,

@@ -196,7 +196,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   done_ins integer NOT NULL,             -- last insert day done
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
-  canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
+  canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
