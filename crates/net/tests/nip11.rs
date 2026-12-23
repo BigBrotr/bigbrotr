@@ -22,9 +22,10 @@ mod fetch {
     use bigbrotr_net::addr::{NewConnection, Table, TokioClock};
     use bigbrotr_net::dial::{DialError, Dns, Guard, Resolve, Why};
     use bigbrotr_net::fetch::{
-        DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step, TIMEOUT,
+        DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step, TIMEOUT, TOR_TIMEOUT,
     };
     use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_net::socks::Proxy as Tor;
     use bigbrotr_replay::{Hostile, Redirect};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -33,6 +34,7 @@ mod fetch {
     use tokio::time::Instant;
 
     use crate::common::actor::{config, replay};
+    use crate::common::socks::Proxy;
     use crate::common::tls::{Front, LEAF, roots};
     use crate::common::{At, LOOPBACK};
 
@@ -506,6 +508,29 @@ mod fetch {
             assert_eq!(start.elapsed().as_secs(), TIMEOUT.as_secs(), "{path}");
         }
         assert_eq!(server.targets(), ["/silent", "/trickle", "/hop", "/silent"]);
+    }
+
+    /// Property: a GET of a Tor relay ends at `TOR_TIMEOUT`, and its document comes through the proxy, with a time that
+    /// counts from the start. Source of truth: the row `nip11` of docs/spec/census.md#checks (tor 30 s) on the paused
+    /// tokio clock.
+    #[tokio::test(start_paused = true)]
+    async fn slow_tor_relay_times_out() {
+        let server = Script::spawn(|target| match target {
+            "/silent" => Reply::Hold(Vec::new()),
+            _ => ok("{}"),
+        })
+        .await;
+        let proxy = Proxy::to(server.addr).await;
+        let guard = Guard::default().with_tor(Tor::parse(&proxy.url()).unwrap());
+        let (table, _rx) = budget();
+        let of = |path: &str| relay(&format!("ws://{}d.onion{path}", "a".repeat(55)));
+        let start = Instant::now();
+        let got = nip11(&of("/silent"), &guard, &Names::default(), &table).await;
+        assert_eq!(got.unwrap_err(), Fail::Dial(DialError::Timeout));
+        assert_eq!((start.elapsed(), TOR_TIMEOUT.as_secs()), (TOR_TIMEOUT, 30));
+        let got = nip11(&of("/"), &guard, &Names::default(), &table).await;
+        let got = got.unwrap();
+        assert_eq!((got.body.as_slice(), got.ms), (&b"{}"[..], 0));
     }
 
     /// Property: an answer other than 200 is `fail` with `http` and its status, a 3xx with no `Location` too, and a

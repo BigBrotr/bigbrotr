@@ -24,6 +24,7 @@ mod monitor {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
+    use bigbrotr_census::alias::Tester;
     use bigbrotr_census::canary::Canary;
     use bigbrotr_census::checks::{Checks, Net};
     use bigbrotr_census::cycle::{self, Held};
@@ -31,8 +32,10 @@ mod monitor {
     use bigbrotr_census::epochs::Epochs;
     use bigbrotr_census::metrics::CensusMetrics;
     use bigbrotr_census::places::{Places, Vantage};
-    use bigbrotr_core::doc::Health;
-    use bigbrotr_core::url::{RelayUrl, canonical};
+    use bigbrotr_census::validate::{self, Tally};
+    use bigbrotr_core::doc::{CheckStatus, Health};
+    use bigbrotr_core::sign::Signer;
+    use bigbrotr_core::url::{Network, RelayUrl, canonical};
     use bigbrotr_net::addr::{CdnRanges, Clock, Table};
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::metrics::NetMetrics;
@@ -41,7 +44,7 @@ mod monitor {
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::migrations::Target;
     use bigbrotr_store::testkit::{Manual, TempDb};
-    use bigbrotr_store::writer::RoundRow;
+    use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
     use bigbrotr_store::{Store, chain, governor};
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, TcpStream};
@@ -61,9 +64,12 @@ mod monitor {
     /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
     const DEADLINE: Duration = Duration::from_secs(120);
 
-    /// The resolver of a test: each host name to its loopback addresses.
+    /// The resolver of a test: each host name to its loopback addresses, and the names that it was asked for.
     #[derive(Clone, Default)]
-    struct Hosts(Arc<Mutex<HashMap<String, Vec<IpAddr>>>>);
+    struct Hosts(
+        Arc<Mutex<HashMap<String, Vec<IpAddr>>>>,
+        Arc<Mutex<Vec<String>>>,
+    );
 
     impl Hosts {
         fn set(&self, host: &str, ips: &[Ipv4Addr]) {
@@ -74,6 +80,7 @@ mod monitor {
 
     impl Resolve for Hosts {
         async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+            self.1.lock().unwrap().push(host.to_owned());
             self.0.lock().unwrap().get(host).cloned().ok_or(Dns::NoName)
         }
     }
@@ -95,17 +102,7 @@ mod monitor {
             let store = db.store_as("census").await;
             let held = cycle::start(&store, &clock, STILL).await.unwrap();
             let hosts = Hosts::default();
-            // No dial of a check waits for the next hour.
-            let time: Arc<dyn Clock> = Arc::new(Virtual::new(&clock).no_hour());
-            let cdn = CdnRanges::parse(cdn).unwrap();
-            let net = Net::new(
-                guard,
-                hosts.clone(),
-                Table::with_cdn(Arc::clone(&time), &NetMetrics::default(), cdn),
-                time,
-                Coordination::connect(&db.postgres_url()).await.unwrap(),
-                Duration::from_millis(200),
-            );
+            let net = dialer(&db, &clock, &hosts, guard, cdn).await;
             World {
                 db,
                 clock,
@@ -116,6 +113,25 @@ mod monitor {
             }
         }
 
+        /// The census starts again with `guard`: a new dialer on the same record.
+        async fn restarts(&mut self, guard: Guard) {
+            self.net = dialer(&self.db, &self.clock, &self.hosts, guard, "").await;
+        }
+
+        /// Enters `urls` as candidates that are due now.
+        async fn candidates(&self, urls: &[RelayUrl]) {
+            let due = validate::seeds(urls, self.clock.now());
+            let at = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.cast_unsigned());
+            self.held.lock().seed(&due, "test", at).await.unwrap();
+        }
+
+        async fn validate(&self) -> Tally {
+            let tester = Tester::new(&self.net);
+            validate::pass(&tester, &self.store, self.held.lock(), &self.clock)
+                .await
+                .unwrap()
+        }
+
         /// The checks of a census that starts now: what it knows of the checks before is in the store.
         fn checks(&self, places: Places) -> Checks<'_, Hosts> {
             Checks::new(&self.net, STILL, None).with_places(places)
@@ -124,7 +140,7 @@ mod monitor {
         /// Registers `url`, a relay that is `active` with this health. A name of clearnet gets the address 127.0.0.1.
         async fn relay(&self, url: &str, health: &str) -> u32 {
             let url = canonical(url).unwrap();
-            if url.ip().is_none() {
+            if url.ip().is_none() && url.network() == Network::Clearnet {
                 self.hosts.set(url.host(), &[Ipv4Addr::LOCALHOST]);
             }
             let sql = "WITH new AS (INSERT INTO host (name, network) VALUES ($1, $3) ON CONFLICT DO NOTHING RETURNING id), \
@@ -199,6 +215,42 @@ mod monitor {
             self.texts(&names.statement(sql)).await
         }
     }
+
+    async fn dialer(
+        db: &TempDb,
+        clock: &Manual,
+        hosts: &Hosts,
+        guard: Guard,
+        cdn: &str,
+    ) -> Net<Hosts> {
+        // No dial of a check waits for the next hour.
+        let time: Arc<dyn Clock> = Arc::new(Virtual::new(clock).no_hour());
+        let cdn = CdnRanges::parse(cdn).unwrap();
+        Net::new(
+            guard,
+            hosts.clone(),
+            Table::with_cdn(Arc::clone(&time), &NetMetrics::default(), cdn),
+            time,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::from_millis(200),
+        )
+    }
+
+    /// The guard of a census with Tor on, behind `proxy`.
+    fn tor(proxy: &Proxy) -> Guard {
+        Guard::default().with_tor(Tor::parse(&proxy.url()).unwrap())
+    }
+
+    /// The Tor relay number `n` of 1,024 on port 80.
+    fn onion(n: usize) -> RelayUrl {
+        const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+        let [a, b] = [n / 32, n % 32].map(|d| char::from(BASE32[d]));
+        canonical(&format!("ws://{a}{b}{}d.onion", "a".repeat(53))).unwrap()
+    }
+
+    /// Each kind of row in `checks`, with the number of its rows.
+    const KINDS: &str = "SELECT concat(toString(type), ' ', toString(status), ' ', toString(reason), ' ', \
+        toString(count())) AS row FROM checks GROUP BY type, status, reason ORDER BY toString(type), row";
 
     async fn texts(db: &TempDb, sql: &str) -> Vec<String> {
         db.clickhouse().query(sql).fetch_all().await.unwrap()
@@ -610,6 +662,135 @@ mod monitor {
         assert_eq!(w.texts(&counts(day.start, day.end)).await, want(4));
         // The proxy resolved the overlay name, and no other name went to it.
         assert!(proxy.requests().iter().all(|r| r.name == ONION));
+    }
+
+    // Property: a Tor relay has its `open`, `read`, `nip11`, `http` and write probe `ok` through the proxy, and `dns`,
+    // `ssl`, `net` and `geo` as `skip` `not-applicable`; the proxy gets its name as a name, and the resolver never does.
+    // Source of truth: the table of docs/spec/census.md#networks; the requests that the proxy read (RFC 1928, 5: 3 is a
+    // domain name); the rows by SQL.
+    #[tokio::test]
+    async fn tor_checks_through_proxy() {
+        let net = replay(1).await;
+        net.set_nip11(0, Some(serde_json::json!({ "name": "hidden" })));
+        let proxy = Proxy::to(net.addr(0)).await;
+        let mut w = World::new(tor(&proxy), "").await;
+        w.net = w
+            .net
+            .with_probe(Some(Signer::from_secret([7; 32]).unwrap()));
+        w.relay(&format!("ws://{ONION}"), "up").await;
+        let mut checks = w.checks(Places::default());
+        // One slot of the write probe starts in these 6 h.
+        for n in 0..12 {
+            w.round(&mut checks, n + 1, T0 + i64::from(n) * HALF).await;
+        }
+        let rows = w.texts(KINDS).await;
+        let of = |kind: &str| rows.iter().filter(|r| r.starts_with(kind)).count();
+        for (kind, said) in [
+            ("open ", "ok  12"),
+            ("read ", "ok  12"),
+            ("nip11 ", "ok  6"),
+            ("http ", "ok  "),
+            ("write ", "ok  1"),
+            ("stored ", "ok  1"),
+            ("dns ", "skip not-applicable "),
+            ("ssl ", "skip not-applicable "),
+            ("net ", "skip not-applicable "),
+            ("geo ", "skip not-applicable "),
+        ] {
+            assert_eq!(of(kind), 1, "{kind}: {rows:?}");
+            assert_eq!(of(&format!("{kind}{said}")), 1, "{kind}: {rows:?}");
+        }
+        for r in proxy.requests() {
+            assert_eq!((r.name.as_str(), r.head[3], r.port), (ONION, 3, 80));
+        }
+        assert_eq!(*w.hosts.1.lock().unwrap(), Vec::<String>::new());
+    }
+
+    // Property: with Tor off a Tor relay of the registry is not dialled, and each of its checks is `skip`
+    // `not-applicable` once per interval; a Tor candidate stays due with no attempt. Once Tor is on, the next pass
+    // validates the candidate and the next round checks the relay. Source of truth: docs/spec/census.md#networks ("Tor
+    // off by default") and #dial-guard (the vector `x.onion` with Tor off); the rows by SQL.
+    #[tokio::test]
+    async fn tor_off_skips() {
+        let net = replay(1).await;
+        let proxy = Proxy::to(net.addr(0)).await;
+        let mut w = World::new(Guard::default(), "").await;
+        w.relay(&format!("ws://{ONION}"), "up").await;
+        w.candidates(&[onion(1)]).await;
+        let waiting = "SELECT count(*) FROM candidate WHERE status = 'waiting' AND attempts = 0 AND last_reason IS NULL \
+            AND next_attempt_at = to_timestamp($1::float8 / 1000)";
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a time of this century in ms is exact"
+        )]
+        let due = T0 as f64;
+        let candidates = async |w: &World| -> i64 {
+            let row = w.db.postgres().query_one(waiting, &[&due]).await;
+            row.unwrap().get(0)
+        };
+        {
+            let mut checks = w.checks(Places::default());
+            for n in 0..4 {
+                w.round(&mut checks, n + 1, T0 + i64::from(n) * HALF).await;
+            }
+        }
+        assert_eq!(w.validate().await, Tally::default());
+        assert_eq!(candidates(&w).await, 1);
+        let rows = w.texts(KINDS).await;
+        let kinds: Vec<&str> = rows.iter().filter_map(|r| r.split(' ').next()).collect();
+        let all = ["dns", "geo", "http", "net", "nip11", "open", "read", "ssl"];
+        assert_eq!(kinds, all, "{rows:?}");
+        assert!(rows.iter().all(|r| r.contains(" skip not-applicable ")));
+        assert!(rows.contains(&"open skip not-applicable 4".to_owned()));
+
+        w.restarts(tor(&proxy)).await;
+        assert_eq!(w.validate().await.passed, 1);
+        assert_eq!(candidates(&w).await, 0);
+        let mut checks = w.checks(Places::default());
+        w.round(&mut checks, 5, T0 + 4 * HALF).await;
+        let open = "SELECT concat(toString(status), ' ', toString(count())) AS row FROM checks \
+            WHERE type = 'open' AND round = 5 GROUP BY status";
+        assert_eq!(w.texts(open).await, ["ok 2"]);
+        assert_eq!(*w.hosts.1.lock().unwrap(), Vec::<String>::new());
+    }
+
+    // Property: 60 Tor relays due at once and 30 Tor candidates beside them, whose connections the proxy holds, never
+    // have more than 20 connections together, and each gets its check. Source of truth: docs/spec/census.md#pace, rule
+    // 5 (20 parallel checks on Tor); the connections that the proxy counted.
+    #[tokio::test]
+    async fn overlay_parallel_cap() {
+        let net = replay(1).await;
+        let proxy = Proxy::to(net.addr(0)).await;
+        let w = World::new(tor(&proxy), "").await;
+        for n in 0..60 {
+            w.relay(onion(n).as_str(), "unknown").await;
+        }
+        let new: Vec<RelayUrl> = (60..90).map(onion).collect();
+        w.candidates(&new).await;
+        proxy.hold();
+        let mut checks = w.checks(Places::default());
+        let clock = Going(&w.clock);
+        let round = checks.round(&w.store, &clock, T0, T0 + HALF);
+        let release = async {
+            for turn in 1..=4 {
+                let first = std::time::Instant::now();
+                while proxy.open().0 < 20 || proxy.requests().len() < turn * 20 {
+                    assert!(
+                        first.elapsed() < DEADLINE,
+                        "turn {turn}: {:?}",
+                        proxy.open()
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                proxy.reply(20);
+            }
+            proxy.reply(1_000);
+        };
+        let (checked, tally, ()) = tokio::join!(Box::pin(round), w.validate(), release);
+        let opened = |r: &&CheckRow| r.kind == CheckKind::Open && r.status == CheckStatus::Ok;
+        assert_eq!(checked.unwrap().rows.iter().filter(opened).count(), 60);
+        assert_eq!(tally.passed, 30);
+        assert_eq!(proxy.open().1, 20);
     }
 
     // Property: a database that the census may not open is read as soon as it may, though the time of the file is the same:

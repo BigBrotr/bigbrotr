@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::relay_state::Outcome;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
@@ -724,7 +724,7 @@ async fn candidate_rows() {
     candidate::upsert(pg, &b).await.unwrap();
     candidate::upsert(pg, &c).await.unwrap();
     let due = |at: u64, limit: i64| async move {
-        candidate::due(pg, t(at), limit)
+        candidate::due(pg, t(at), &[Network::Clearnet], limit)
             .await
             .unwrap()
             .into_iter()
@@ -734,7 +734,9 @@ async fn candidate_rows() {
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
-    let read = candidate::due(pg, t(DAY_START + 600), 10).await.unwrap();
+    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10)
+        .await
+        .unwrap();
     assert_eq!(
         read[1],
         Candidate {
@@ -863,7 +865,7 @@ async fn candidate_rows() {
     .await
     .unwrap();
     assert!(matches!(
-        candidate::due(pg, t(DAY_START + 600), 10).await,
+        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10).await,
         Err(Error::Postgres { .. })
     ));
 }

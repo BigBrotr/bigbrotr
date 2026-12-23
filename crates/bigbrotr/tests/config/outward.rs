@@ -201,7 +201,9 @@ fn errors_v05() {
         ("publish-key", "", "[census.publish]\nenable = true\n".into(), "unknown-key", 6, "enable"),
         ("publish-table", "", "[census]\npublish = true\n".into(), "type", 6, "census.publish"),
         ("quoted-table", "", "[\"census.publish\"]\nenabled = true\n".into(), "unknown-key", 5, "census.publish"),
-        ("onion", "networks = [\"clearnet\"]\n", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 7, "census.canary"),
+        ("canary", "", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 6, "census.canary"),
+        ("canary-tor", "networks = [\"clearnet\", \"tor\"]\n", format!("[census]\ncanary = [\"{ONION}\"]\n"), "network", 7, "census.canary"),
+        ("onion", "networks = [\"clearnet\"]\n", format!("[census.publish]\nrelays = [\"{ONION}\"]\n"), "network", 7, "census.publish.relays"),
         ("clearnet", "networks = [\"tor\"]\n", String::new(), "network", 2, "collect.relays"),
         ("key-in-file", "", format!("[census.publish]\nkey_file = \"{HEX}\"\n"), "secret-key", 6, "census.publish.key_file"),
         ("nsec-in-file", "", format!("[census.publish]\nkey_file = \"{NSEC}\"\n"), "secret-key", 6, "census.publish.key_file"),
@@ -536,7 +538,8 @@ fn vantage_unknown() {
 /// the table. Source of truth: step 1 of docs/spec/config.md#shares, by hand: 62/28/7/3% of 11 GB - 2 GiB - 256 MiB.
 #[test]
 fn tor_fixed_part() {
-    let onion = format!("networks = [\"clearnet\", \"tor\"]\n[census]\ncanary = [\"{ONION}\"]\n");
+    let onion =
+        format!("networks = [\"clearnet\", \"tor\"]\n[census.publish]\nrelays = [\"{ONION}\"]\n");
     let path = whole("tor", &onion, "");
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");

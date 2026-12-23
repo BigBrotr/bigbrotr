@@ -133,6 +133,7 @@ pub async fn rounds<R: Resolve + Sync>(
     let net = checks.net();
     let mut judge = Judge::default();
     let seeds = canary.seeds().to_vec();
+    let mut tor_works = true;
     let mut started = clock.now_ms();
     // The rows of the last probe: their time is after the end of the round that it ended.
     let mut probed: Vec<CheckRow> = Vec::new();
@@ -180,12 +181,13 @@ pub async fn rounds<R: Resolve + Sync>(
             let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
             let made = made.iter().chain(&before);
             // Side by side: a silent Tor takes most of the wait for the rows of collect.
-            let tor = Tor::of(checks, store, clock, made, &seeds, finished);
+            let tor = Tor::of(checks, store, clock, made, &seeds, (tor_works, finished));
             let (probe, tor) = tokio::join!(canary.probe(checks, store, clock, finished), tor);
             let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             probed.extend(tor.rows);
+            tor_works = tor.works;
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
             let mut checked = checked?;
             let rows = &mut checked.rows;
@@ -200,11 +202,16 @@ pub async fn rounds<R: Resolve + Sync>(
                 canary::unreached(rows);
             }
             if !tor.lost.is_empty() {
-                let (relays, asked) = (tor.lost.len(), tor.asked);
-                tracing::warn!(
-                    "census round {number}: Tor reached none of {asked} other relays · {relays} Tor relays not judged"
-                );
-                let silent = rows.iter_mut().filter(|r| tor.lost.contains(&RelayId(r.relay)));
+                let relays = tor.lost.len();
+                let how = if tor.works {
+                    "came back"
+                } else {
+                    "reaches no relay"
+                };
+                tracing::warn!("census round {number}: Tor {how} · {relays} Tor relays not judged");
+                let silent = rows
+                    .iter_mut()
+                    .filter(|r| tor.lost.contains(&RelayId(r.relay)));
                 silent.for_each(canary::unknown);
             }
             let mut round = epochs.open().await?;

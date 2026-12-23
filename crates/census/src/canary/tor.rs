@@ -7,11 +7,12 @@ use super::*;
 /// What a round says of Tor.
 #[derive(Debug, Default)]
 pub(crate) struct Tor {
-    /// The relays of the round that were silent while Tor reached none: their failures say nothing of them.
+    /// Whether Tor worked at the end of the round, as far as the census knows.
+    pub(crate) works: bool,
+    /// The silent relays of the round when Tor did not work at its start or at its end: their failures say nothing of
+    /// them.
     pub(crate) lost: HashSet<RelayId>,
-    /// The relays that were asked to see it.
-    pub(crate) asked: usize,
-    /// The rows of the asked relays that the registry has, of the round that starts here.
+    /// The rows of the relays that were asked, those that the registry has, of the round that starts here.
     pub(crate) rows: Vec<CheckRow>,
 }
 
@@ -21,17 +22,17 @@ fn silent(reason: CheckReason) -> bool {
 }
 
 impl Tor {
-    /// Whether Tor worked in the round of `rows` that ended at `ended_ms`. It asks relays only when a Tor relay was
-    /// silent in it and none was reached: `PROBE` others together, those of the registry that are not `down` before the
-    /// Tor lines of `seeds`, other ones each round. No answer, or nobody to ask, proves nothing, so the silent relays
-    /// are not judged.
+    /// How Tor was in the round of `rows` that ended at `ended_ms`; `worked`: `works` of the round before. Relays are
+    /// asked only when a Tor relay was silent in the round and Tor reached none: `PROBE` others together (`others`). No
+    /// answer, or nobody to ask, proves nothing, so the silent relays are not judged. Nor are they after a round at
+    /// whose end Tor did not work: it can have come back between their checks and the end of this one.
     pub(crate) async fn of<R: Resolve + Sync>(
         checks: &Checks<'_, R>,
         store: &Store,
         clock: &dyn chain::Clock,
         rows: impl Iterator<Item = &CheckRow>,
         seeds: &[RelayUrl],
-        ended_ms: i64,
+        (worked, ended_ms): (bool, i64),
     ) -> Result<Tor, Error> {
         if !checks.net().guard.dials(Network::Tor) {
             return Ok(Tor::default());
@@ -39,48 +40,47 @@ impl Tor {
         let mut registry = store.census_relays().await.map_err(Error::Store)?.relays;
         registry.retain(|r| r.network == Network::Tor);
         let on_tor: HashSet<RelayId> = registry.iter().map(|r| r.id).collect();
-        let mut lost = HashSet::new();
-        for open in rows.filter(|r| r.kind == CheckKind::Open && on_tor.contains(&RelayId(r.relay)))
-        {
+        let of_tor =
+            |r: &&CheckRow| r.kind == CheckKind::Open && on_tor.contains(&RelayId(r.relay));
+        let (mut lost, mut reached, mut asked) = (HashSet::new(), false, Vec::new());
+        for open in rows.filter(of_tor) {
             match (open.status, open.reason.is_some_and(silent)) {
                 (CheckStatus::Fail, true) => {
                     lost.insert(RelayId(open.relay));
                 }
-                (CheckStatus::Ok | CheckStatus::Fail, _) => return Ok(Tor::default()),
+                (CheckStatus::Ok | CheckStatus::Fail, _) => reached = true,
                 (CheckStatus::Unknown | CheckStatus::Skip, _) => {}
             }
         }
-        if lost.is_empty() {
-            return Ok(Tor::default());
-        }
-        let urls = others(&registry, &lost, seeds, checks.installation(), ended_ms);
-        let asks = urls.iter().map(|url| {
-            let relay = registry.iter().find(|r| r.url == *url);
-            let found = Found {
-                dns: None,
-                ips: Vec::new(),
-            };
-            ask(checks, (url, relay), found, None, (clock, 0))
-        });
-        let mut answers = Vec::with_capacity(urls.len());
-        for answer in join_all(asks).await {
-            answers.extend(answer?);
-        }
-        let reached = answers.iter().any(|a| {
-            let why = a.open.failure.map(|f| f.reason());
-            why.is_none_or(|r| !silent(r) && r != CheckReason::Monitor)
-        });
-        if reached {
-            lost.clear();
+        if !reached && !lost.is_empty() {
+            let urls = others(&registry, &lost, seeds, checks.installation(), ended_ms);
+            let asks = urls.iter().map(|url| {
+                let relay = registry.iter().find(|r| r.url == *url);
+                let found = Found {
+                    dns: None,
+                    ips: Vec::new(),
+                };
+                ask(checks, (url, relay), found, None, (clock, 0))
+            });
+            let mut answers = Vec::with_capacity(urls.len());
+            for answer in join_all(asks).await {
+                answers.extend(answer?);
+            }
+            reached = answers.iter().any(|a| {
+                let why = a.open.failure.map(|f| f.reason());
+                why.is_none_or(|r| !silent(r) && r != CheckReason::Monitor)
+            });
+            let rows = answers.iter().filter_map(|a| a.rows(reached, None));
+            asked = rows.flatten().collect();
         }
         Ok(Tor {
-            lost,
-            asked: answers.len(),
-            rows: answers
-                .iter()
-                .filter_map(|a| a.rows(reached, None))
-                .flatten()
-                .collect(),
+            works: reached || (worked && lost.is_empty()),
+            lost: if worked && reached {
+                HashSet::new()
+            } else {
+                lost
+            },
+            rows: asked,
         })
     }
 }

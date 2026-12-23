@@ -1,0 +1,114 @@
+//! Tor relays through a proxy that stops, has no network, or reaches some relays and not others.
+
+use bigbrotr_census::cycle::SLICE_MS;
+use bigbrotr_net::dial::Guard;
+use bigbrotr_net::socks::Proxy as Tor;
+use bigbrotr_replay::Server;
+use tokio::net::TcpListener;
+
+use crate::cycle::{replay, rounds};
+use crate::socks::{CONNECTED, NO_AUTH, Play, Proxy, Then};
+use crate::world::*;
+
+/// "Host unreachable" (RFC 1928, 6), the reply of a Tor that finds no relay, or that has no network.
+const UNREACHABLE: &[u8] = &[5, 4, 0, 1, 0, 0, 0, 0, 0, 0];
+
+fn play(reply: Option<&[u8]>, then: Then) -> Play {
+    Play {
+        greeting: NO_AUTH.to_vec(),
+        reply: reply.map(<[u8]>::to_vec),
+        then,
+    }
+}
+
+/// `ws://<56 characters>.onion`.
+fn onion(c: char) -> String {
+    format!("ws://{}d.onion", c.to_string().repeat(55))
+}
+
+/// The `open` and `read` rows of `r` in `[from, to)`, oldest first: type, status, reason. On the clock of the test a
+/// relay asked at the end of a round and its check in the next one have one time, so they are one row.
+async fn checks(w: &World, r: &Relay, from: i64, to: i64) -> Vec<String> {
+    w.db.clickhouse()
+        .query(
+            "SELECT concat(toString(type), ' ', toString(status), ' ', toString(reason)) \
+             FROM (SELECT DISTINCT at, type, status, reason FROM checks WHERE relay = ? AND at >= fromUnixTimestamp64Milli(?) AND at < fromUnixTimestamp64Milli(?) \
+             AND type IN ('open', 'read')) ORDER BY at, type",
+        )
+        .bind(r.id.0)
+        .bind(from)
+        .bind(to)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+// Property: over 2 h each failed `open` through a proxy that takes no connection, that says nothing after the greeting,
+// and that finds no relay is `unknown` with reason `monitor`: no relay changes health, and the rounds stay `ok`, as the
+// clearnet canary passes. Then the proxy works and one relay is gone: 3 failed rounds make it `down`, though no other
+// Tor relay has a check in them, as the census asks the others, which answer. Source of truth: docs/spec/census.md
+// #canary ("Tor"), #check-result ("Local faults") and #health-evidence (`down` after 3 failed rounds); the replies of
+// RFC 1928; the rows read with SQL.
+#[tokio::test]
+async fn tor_proxy_down_is_monitor() {
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let mut w = World::new().await;
+    let proxy = Proxy::to(net.addr(0)).await;
+    let addr = proxy.addr;
+    w.guard = Guard::default().with_tor(Tor::parse(&proxy.url()).unwrap());
+    // Every 15 min a check, in turn of the first two and of the third.
+    let mut relays = Vec::new();
+    for (c, slot) in [('a', 0), ('b', 0), ('c', 3)] {
+        relays.push(w.relay(&onion(c), slot, T0 - MIN).await);
+    }
+    let [a, b, gone] = &relays[..] else { panic!() };
+    let at = |k: i64| T0 + k * 3 * SLICE_MS;
+    w.start().await;
+
+    drop(proxy);
+    for k in 1..=4 {
+        w.judge(at(k)).await;
+    }
+    let proxy = Proxy::on(
+        TcpListener::bind(addr).await.unwrap(),
+        play(None, Then::Hold),
+    );
+    w.judge_silent(at(5), gone).await;
+    proxy.switch(play(Some(UNREACHABLE), Then::Hold));
+    for k in 6..=9 {
+        w.judge(at(k)).await;
+    }
+    w.judge(at(9) + SLICE_MS).await;
+    for r in &relays {
+        assert_eq!(w.health(r).await.1, "up", "{}", r.url);
+        let rows = checks(&w, r, at(1), at(10)).await;
+        assert!(rows.len() >= 8, "{rows:?}");
+        for row in rows.chunks(2) {
+            assert_eq!(row, ["open unknown monitor", "read skip dependency"]);
+        }
+    }
+
+    proxy.switch(play(Some(CONNECTED), Then::To(net.addr(0))));
+    proxy.name(&onion('c')[5..], play(Some(UNREACHABLE), Then::Hold));
+    for k in 10..=15 {
+        w.judge(at(k)).await;
+    }
+    w.judge(at(15) + SLICE_MS).await;
+    w.stop().await;
+    assert_eq!(w.health(gone).await.1, "down");
+    let failed = ["open fail unreachable", "read skip dependency"];
+    assert_eq!(checks(&w, gone, at(10), at(16)).await, failed.repeat(3));
+    for r in [a, b] {
+        assert_eq!(w.health(r).await.1, "up");
+        // Its 3 checks, the last 2 of them asked for the relay that is gone, and the one asked after the last round.
+        assert_eq!(
+            checks(&w, r, at(10), at(16)).await,
+            ["open ok ", "read ok "].repeat(4)
+        );
+    }
+    let rounds = rounds(&w).await;
+    assert!(
+        rounds.iter().all(|r| r.1 == "ok" && r.2 == "ok"),
+        "{rounds:?}"
+    );
+}

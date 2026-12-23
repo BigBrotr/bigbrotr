@@ -120,6 +120,8 @@ pub(crate) struct World {
     pub(crate) probe: Option<u8>,
     /// The installation of the next census that starts.
     pub(crate) of: Installation,
+    /// The dial guard of the next census that starts.
+    pub(crate) guard: Guard,
     net: Virtual,
     census: Option<Census>,
 }
@@ -151,6 +153,7 @@ impl World {
             publish: None,
             probe: None,
             of: STILL,
+            guard: Guard::default(),
             net,
             census: None,
         }
@@ -172,7 +175,8 @@ impl World {
     /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of
     /// each 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
-        let host = canonical(url).unwrap().host().to_owned();
+        let canonical = canonical(url).unwrap();
+        let (host, network) = (canonical.host().to_owned(), canonical.network().as_str());
         if url.contains(".test") {
             self.hosts.set(&host, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         }
@@ -191,8 +195,8 @@ impl World {
             })
             .unwrap();
         pg.execute(
-            "INSERT INTO host (name, network) VALUES ($1, 'clearnet') ON CONFLICT (name) DO NOTHING",
-            &[&host],
+            "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+            &[&host, &network],
         )
         .await
         .unwrap();
@@ -200,9 +204,9 @@ impl World {
             .query_one(
                 "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) OVERRIDING SYSTEM VALUE \
-                 VALUES ($1, $2, 1, (SELECT id FROM host WHERE name = $3), 'clearnet', 'active', 'unknown', $4, $4, \
+                 VALUES ($1, $2, 1, (SELECT id FROM host WHERE name = $3), $5, 'active', 'unknown', $4, $4, \
                    'seed') RETURNING host",
-                &[&id, &url, &host, &at(at_ms)],
+                &[&id, &url, &host, &at(at_ms), &network],
             )
             .await
             .unwrap()
@@ -225,7 +229,7 @@ impl World {
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
         let clock: Arc<dyn Clock> = Arc::new(self.net.no_hour());
         Net::new(
-            Guard::default(),
+            self.guard.clone(),
             self.hosts.clone(),
             Table::new(Arc::clone(&clock), &NetMetrics::default()),
             clock,

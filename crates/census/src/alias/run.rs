@@ -534,7 +534,9 @@ impl<'a, A: Asks> Tester<'a, A> {
                     return Ok(Ran::Ended(verdict));
                 }
                 // No answer, no dial, or the end of the ladder: the row stays an alias until its next test.
-                None | Some(Outcome::Failed(_) | Outcome::NotDialled) => decision.alias_of = r.alias.of,
+                None | Some(Outcome::Failed(_) | Outcome::NotDialled) => {
+                    decision.alias_of = r.alias.of
+                }
             }
         }
         let was = Was {
