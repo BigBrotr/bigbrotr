@@ -41,13 +41,14 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Calls `probe` until it holds. Each probe is a docker command, so the loop needs no pause; the deadline of 300 s only
-/// ends a test that hangs.
+/// Calls `probe` until it holds. Each probe is a docker command, so the loop needs no pause; the deadline of 200 s only
+/// ends a test that hangs. It is below the 240 s at which a hosted run stops a test (docs/spec/code.md#test-runner): a
+/// test that is stopped says nothing.
 fn until(what: &str, mut probe: impl FnMut() -> bool) {
     let first = std::time::Instant::now();
     while !probe() {
         assert!(
-            first.elapsed() < std::time::Duration::from_secs(300),
+            first.elapsed() < std::time::Duration::from_secs(200),
             "not reached: {what}"
         );
     }
