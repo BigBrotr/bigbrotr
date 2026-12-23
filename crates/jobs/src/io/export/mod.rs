@@ -135,7 +135,9 @@ impl ExportCmd {
                     "{prune} has not ended, so a folder could hold a part of what it removes"
                 ),
                 fix: format!(
-                    "wait until it has ended (the next start of maintain finishes one that stopped), then run: {}",
+                    "wait until it has ended. One that stopped goes on with: docker compose restart maintain. One that \
+                     waits for room or for id_index goes on only when that is there: the same prune, run again, says \
+                     what it waits for and what to do. Then run: {}",
                     self.again(&filter)
                 ),
             });
@@ -172,6 +174,7 @@ impl ExportCmd {
             form: self.format,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
+            left_out: Vec::new(),
         };
         let done = async {
             for source in &SOURCES {
@@ -183,7 +186,7 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                said(Said::LeftOut(&work.left_out(&months).await?));
+                said(Said::LeftOut(&work.left_out));
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -378,6 +381,8 @@ struct Work<'s> {
     form: Form,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
+    /// The events of the filter up to the cut that are in no JSONL folder, by level.
+    left_out: Vec<(String, u64)>,
 }
 
 impl Work<'_> {
@@ -404,6 +409,9 @@ impl Work<'_> {
             let select = self.select.clone();
             self.file(source, name, 0, &select, None).await?;
             total.files = 1;
+        }
+        if name == "events" && self.form == Form::Jsonl {
+            self.left_out = self.left_out(source, months).await?;
         }
         self.no_prune().await?;
         let counts = (total.rows, total.files);
@@ -492,14 +500,12 @@ impl Work<'_> {
         }
     }
 
-    /// The events of the filter up to the cut that are no signed event, by level.
-    async fn left_out(&self, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
+    /// The rows of `events` that are no signed event, by level.
+    async fn left_out(&self, events: &Source, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
         let mut levels: BTreeMap<String, u64> = BTreeMap::new();
-        for source in SOURCES.iter().filter(|s| s.table.name == "events") {
-            for (_, select) in self.selects(source, months) {
-                for (level, rows) in source.levels(self.job, &select).await? {
-                    *levels.entry(level).or_default() += rows;
-                }
+        for (_, select) in self.selects(events, months) {
+            for (level, rows) in events.levels(self.job, &select).await? {
+                *levels.entry(level).or_default() += rows;
             }
         }
         Ok(levels.into_iter().collect())

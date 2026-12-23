@@ -1298,7 +1298,7 @@ async fn next_time_is_pasted() {
         code == 1 && text.starts_with("prune 1 (keep 2026-10) has not ended"),
         "{text}"
     );
-    let again = pasted(text.split_once("then run: ").unwrap().1);
+    let again = pasted(text.split_once("Then run: ").unwrap().1);
     assert_eq!(format!("{again:?}"), format!("{run:?}"));
 }
 
@@ -1570,6 +1570,25 @@ async fn a_month_goes_while_it_runs() {
     }
 }
 
+// Property: a JSONL export says what it left out also when these events go after its last file: nothing is read after
+// the last look at the prunes. Source of truth: the levels of the fixture, and the export before the prune.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_month_goes_after_the_last_line() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let lines = |out: &Path| ExportCmd {
+        format: Form::Jsonl,
+        ..command(out)
+    };
+    let [before, during] = ["lines", "lines-during"].map(|name| dir.join(name));
+    let (whole, said) = export(&db, lines(&before)).await.unwrap();
+    assert!(said.contains("left out  events 1 lean, 1 meta:"), "{said}");
+    let goes = drop_before(&db, "2026-12", Hooks::default());
+    let done = export_beside(&db, lines(&during), "sightings", goes).await;
+    let said = said.replace(before.to_str().unwrap(), during.to_str().unwrap());
+    assert_eq!(done.unwrap(), (whole, said));
+}
+
 // Property: a prune that stopped in the middle, or whose row waits before its first change, holds back every export,
 // a plan too, until it has ended: exit 1, its name, and no folder. One that stops while an export runs stops that
 // export. Source of truth: the steps of docs/spec/data.md#prune-restart, and the fixture.
@@ -1598,7 +1617,7 @@ async fn a_prune_has_not_ended() {
             assert_eq!(code, 1);
             assert!(text.starts_with(&format!("{name} has not ended")), "{text}");
             assert!(
-                text.contains("the next start of maintain finishes one that stopped"),
+                text.contains("One that stopped goes on with: docker compose restart maintain."),
                 "{text}"
             );
             assert!(!out.exists());
@@ -1624,6 +1643,60 @@ async fn a_prune_has_not_ended() {
         .await
         .unwrap();
     held("prune 2 (kind {\"kinds\":[5]})").await;
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [2]);
+}
+
+// Property: beside a prune that waits for room the refusal tells a way on that works. A start of maintain does not
+// finish that prune, and the same prune, run again, says that it has no room; with room it finishes the first one, and
+// the export is complete. Source of truth: the prune of the store, with the engine refusal raised after its step 2, and
+// the counts of the kind in the fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_room() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let out = dir.join("out");
+    let room = async |refuse: u64| {
+        let set = format!(
+            "ALTER TABLE events MODIFY SETTING min_free_disk_bytes_to_perform_insert = {refuse}"
+        );
+        exec(&db, &set).await;
+    };
+    let notes = || Action::Kinds {
+        list: KindList::parse("1").unwrap(),
+        to: None,
+        before: None,
+        stores: vec![Level::Skip],
+    };
+    let fills = Hooks::awaiting(2, room(u64::MAX / 2));
+    prune::apply_with(db.store(), notes(), fills)
+        .await
+        .unwrap_err();
+    assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+    let (code, text) = refusal(export(&db, command(&out)).await);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with("prune 1 (kind {\"kinds\":[1]}) has not ended"),
+        "{text}"
+    );
+    let says = "One that waits for room or for id_index goes on only when that is there: the same prune, run again, \
+                says what it waits for and what to do. Then run: bigbrotr export";
+    assert!(text.contains(says), "{text}");
+    let again = prune::apply(db.store(), notes(), Some("1"), false).await;
+    let again = again.unwrap_err();
+    assert!(
+        matches!(&again, bigbrotr_store::Error::PruneNoRoom { fix, .. } if fix.contains("free space first")),
+        "{again}"
+    );
+
+    room(0).await;
+    let done = prune::apply(db.store(), notes(), Some("1"), false).await;
+    assert_eq!(done.unwrap().finished, [1]);
+    let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
+    let kept = fixture::events()
+        .iter()
+        .filter(|e| e.ins <= CUT && e.event.kind.0 != 1)
+        .count();
+    assert_eq!(manifest.tables["events"].rows, count(kept));
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
