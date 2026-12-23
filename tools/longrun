@@ -315,7 +315,7 @@ READY = {"session-bytes": ("gates/session-bytes/run", "--ready")}  # and only wh
 PATHS = {"crash": ["crates", "migrations"],
          "loadtest": ["crates", "migrations", "compose.yaml"], "scale": ["crates", "migrations", "compose.yaml"],
          "readload": ["crates", "migrations", "compose.yaml"], "loadtest-v03": ["crates", "migrations", "compose.yaml"]}  # and, after its first result, only when these changed since it
-CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15, the staging stack 24-27
+CPUS = "16-23"         # the cores of measurements; tools/gate takes 0-15 (0-23 in the phase build), the staging stack 24-27
 MEM_KB = 8000000       # memory bound of one job in KB (its own processes; the containers have their compose limits)
 STACK_KB = {"density": 24000000, "crash": 24000000, "loadtest": 24000000, "loadtest-v03": 24000000, "readload": 24000000, "multimonth": 24000000,
             "scale": 11000000, "machine-ssd": 8000000, "machine-hdd": 8000000, "write-path": 15500000, "mutants": 13631488}

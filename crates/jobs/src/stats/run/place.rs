@@ -22,15 +22,48 @@ pub struct Next {
     table: &'static str,
 }
 
+/// The table that gets the rows of each slice of a fill (docs/spec/statistics.md#slice-cut).
+#[derive(Clone, Copy, Debug)]
+pub enum Target<'n> {
+    /// A working table, which `renew` made new for this run.
+    Working(&'static str),
+    /// The `<table>_next` of a step.
+    Next(&'n Next),
+}
+
+impl Target<'_> {
+    /// The table whose columns the rows have: `<table>_slice` is a copy of it.
+    pub(super) fn table(self) -> &'static str {
+        match self {
+            Target::Working(table) => table,
+            Target::Next(next) => next.table,
+        }
+    }
+}
+
 /// Makes `<table>_next` new for a step of `table`: with the columns, the engine and the settings that `table` has now,
 /// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter as the
 /// source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
 pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
-    let drop = format!("DROP TABLE IF EXISTS {table}_next {NO_DROP_LIMIT}");
-    run(store, &drop, table, "drop_next").await?;
-    let create = format!("CREATE TABLE {table}_next AS {table}");
-    run(store, &create, table, "create_next").await?;
+    empty_copy(store, table, "next").await?;
     Ok(Next { table })
+}
+
+/// Makes `<table>_slice` new for one statement of a fill of `target`: a failed statement can leave whole blocks in it.
+pub(super) async fn slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
+    empty_copy(store, target.table(), "slice").await
+}
+
+/// Adds the rows of `<table>_slice` to `target`, all at once. `ALL`: a monthly table has a partition key, a working table
+/// has none.
+pub(super) async fn add_slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
+    let table = target.table();
+    let next = match target {
+        Target::Working(_) => "",
+        Target::Next(_) => "_next",
+    };
+    let add = format!("ALTER TABLE {table}{next} ATTACH PARTITION ALL FROM {table}_slice");
+    run(store, &add, table, "add_slice").await
 }
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, which has no partition key. An empty
@@ -75,6 +108,14 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
     exchange(store, next(store, table).await?).await
+}
+
+/// Makes `<table>_<name>` new: the columns, the engine and the settings of `table`, and no row.
+async fn empty_copy(store: &Store, table: &str, name: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_{name} {NO_DROP_LIMIT}");
+    run(store, &drop, table, &format!("drop_{name}")).await?;
+    let create = format!("CREATE TABLE {table}_{name} AS {table}");
+    run(store, &create, table, &format!("create_{name}")).await
 }
 
 async fn run(store: &Store, sql: &str, table: &str, what: &str) -> Result<(), Error> {
