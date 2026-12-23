@@ -605,7 +605,7 @@ impl Source {
         sql
     }
 
-    /// The newest `n` rows of that range, and the others of the last group.
+    /// The newest `n` rows of that range, and the others of the last group of a prefix.
     fn newest(&self, slice: &Slice, start: &Start, n: usize) -> String {
         let id = self.main.id;
         let position = match self.main.pk {
@@ -615,8 +615,14 @@ impl Source {
             None => format!("created_at, lower(hex({id})) AS idp"),
         };
         let settings = if self.main.in_order { IN_ORDER } else { "" };
+        // Rows with whole ids have no ties, and with the word the engine reads far behind the last row of the page.
+        let ties = if self.main.bytes < 32 {
+            "WITH TIES"
+        } else {
+            ""
+        };
         format!(
-            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} WITH TIES {settings}",
+            "SELECT DISTINCT {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
         )
     }
@@ -1748,7 +1754,7 @@ fn body_reads<T: Item>(
                     .iter()
                     .map(|l| format!("({}, unhex('{}'))", l.created_at, l.idp));
                 format!(
-                    " AND (e.created_at, substring(e.id, 1, {n})) IN ({})",
+                    "PREWHERE (e.created_at, substring(e.id, 1, {n})) IN ({}) ",
                     join(groups)
                 )
             }
@@ -1759,12 +1765,12 @@ fn body_reads<T: Item>(
                     .iter()
                     .filter(|i| prefixes.contains(&prefix(i)))
                     .map(|i| format!("unhex('{i}')"));
-                format!(" AND e.id IN ({})", join(ids))
+                format!("PREWHERE e.id IN ({}) ", join(ids))
             }
             Member::Filter => String::new(),
         };
         format!(
-            "SELECT {} FROM bigbrotr.events AS e FINAL WHERE ({}){member} AND {} \
+            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {} \
              ORDER BY created_at DESC, id {FINAL}",
             T::COLUMNS,
             terms.join(" OR "),
