@@ -53,7 +53,7 @@ const MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
 
 /// `n` transitions of each event on `relay`, as the audits of collect write them: `gone` first, then `back` and `gone`
 /// by turns, one per day from the day after `created_at`.
-async fn audited(db: &TempDb, relay: RelayId, transitions: &[(&Event, u64)]) {
+pub(crate) async fn audited(db: &TempDb, relay: RelayId, transitions: &[(&Event, u64)]) {
     let mut rows = Vec::new();
     for (e, n) in transitions {
         for i in 0..*n {

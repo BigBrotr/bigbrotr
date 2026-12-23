@@ -69,6 +69,27 @@ What a surface does when something stops:
 | NIP-66 publishing | independent | rounds wait: nothing is published without saved measurements |
 | `/metrics`, `/readyz` | the `collect` ones disappear: alert `RoleDown` | `readyz` false |
 
+<a id="maintain-jobs"></a>**The jobs of maintain.** The 10 s tick of `maintain` never waits for a job: at its end it starts at most one due job, in a task of its own, the first due one of this table that may run. The hour for heavy jobs is 03:00 UTC (start value).
+
+| Job (its name in `next` of the status row) | Due | Heavy | Needs `bulk = may_start` to start |
+|---|---|---|---|
+| `relay_map`: the relay map ([data.md#canonical](data.md#canonical)) | daily | no | no |
+| `day_checks`: the invariant checks of the oldest closed insert day with none, one day a run ([data.md#write-chain](data.md#write-chain)) | from 00:15 UTC, every 5 min; at once while another day waits | yes | yes |
+| `backup`: the daily backup and its expiry, when there is a target; it has no tag, so it never takes the place of a tagged backup that the expiry keeps ([deploy.md#backup](deploy.md#backup)) | daily | yes | yes |
+| `backup_verify`: one verify step, once there is a backup ([deploy.md#backup-verify](deploy.md#backup-verify)) | daily | yes | yes |
+| `compaction`: the rewrites on harm and the part snapshot ([data.md#compaction](data.md#compaction)) | daily | yes | no: it asks before each rewrite, and writes the snapshot also in a pause |
+| `scrub`: a sample of 100,000 rows | daily | yes | yes |
+
+- Daily: due at the hour for heavy jobs. A job that never ran, or that missed its day, is due at once; a run more than an hour later than the clock, made while the clock of the host was ahead, counts as none. A complete backup by hand after that hour is the backup of the day.
+- One heavy job runs at a time, and one other job beside it. A run holds the job lock `maintain:heavy` or `maintain:light`, so a second `maintain` on the database starts none beside it; it tries again a minute later.
+- The last run of a job is in its `job` row `maintain:<job>`, so a restart, or a second `maintain`, repeats no job of that day. A run that was stopped leaves no such row: the job is due again at once.
+- A run that fails, or that the disk or the governor cut short, is due again an hour after its end (start value). The other jobs go on meanwhile, and so do the alerts.
+- A go-ahead that ends does not stop a statement that runs. A job that asks for one before each step waits there, or ends its run (compaction).
+- The text of `status` names the next two of `backup`, `verify`, `compaction` and `scrub`; `next` in `--json` has every job.
+- An announced `migrate` and a clean stop end the jobs and cancel their statements in the engine ([deploy.md#upgrade](deploy.md#upgrade), step 2). At a clean stop the status row says `stopped` before that cancel, which can take longer than the grace period of the container.
+
+Tests: `maintain::no_heavy_step_without_go_ahead`, `maintain::tick_never_waits_for_a_job`, `maintain::announce_cancels_bulk`, `maintain::daily_jobs`.
+
 Decided in other files and only linked here: Compose shape and profiles, laptop engines, migrations as a one-time service, health checks, overlay profile names ([deploy.md](deploy.md)); epoch length, read indexes in the chain, the delivery guarantee, behaviour with ClickHouse down, SIGTERM drain ([flow.md](flow.md)).
 
 Release: v0.1 (collect, migrate, CLI); v0.3 (maintain, the minimal census); v0.5 (the complete census); v0.6 (serve).
@@ -297,6 +318,9 @@ pub enum Report {
     Samples { session: SessionId, reply: oneshot::Sender<Samples> },  // NIP-77 with Shared::samples, after its last
                                   // piece: it waits on `reply`, asks the ids by id, then ends with their result; a reply
                                   // dropped unanswered gives no ids (collect.md#spot-checks)
+    Checked { session: SessionId, served: Vec<EventId>, not_served: Vec<EventId>, not_checkable: Vec<EventId> },
+                                  // a spot check of Checkpoint or Samples is over: what came of each id asked, before
+                                  // the session goes on or ends; none when no request of the check went out
     Dial(Box<Dial>),              // with Shared::evidence: each dial of the live or history socket; a revisit (no live
                                   // place) tried no connection and gives none (collect.md#backoff, the `open` row)
     Answered { relay: RelayId, asked_ms: i64, ms: Option<i64>, answer: FirstAnswer },  // with Shared::evidence: the

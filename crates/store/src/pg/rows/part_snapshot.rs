@@ -38,6 +38,18 @@ pub async fn replace(c: &impl GenericClient, at: SystemTime, parts: &[Part]) -> 
     .map_err(pg_error("replace the part snapshot"))
 }
 
+/// Deletes the rows of the `partitions` of `tbl`: a prune deleted rows there, and the engine can remove a part that it
+/// emptied.
+pub async fn forget(c: &impl GenericClient, tbl: &str, partitions: &[&str]) -> Result<(), Error> {
+    c.execute(
+        "DELETE FROM part_snapshot WHERE tbl = $1 AND partition = ANY($2)",
+        &[&tbl, &partitions],
+    )
+    .await
+    .map_err(pg_error("delete the part snapshot of a pruned partition"))?;
+    Ok(())
+}
+
 /// One part of the snapshot, with the time of the snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapped {

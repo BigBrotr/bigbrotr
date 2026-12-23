@@ -32,6 +32,7 @@ use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
@@ -1844,8 +1845,9 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
 }
 
 /// A lightweight delete of the rows of `table` that `filter` keeps, under a proof of the lock, and the mark
-/// `repeats.pruned_at` of each partition it touched, so maintain compacts them (docs/spec/data.md#prune). Returns the
-/// rows removed, each `key` once (`uniqExact`), at any number of unmerged copies; with none, nothing is sent.
+/// `repeats.pruned_at` of each partition it touched, so maintain compacts them (docs/spec/data.md#prune); their parts
+/// leave the part snapshot, so `doctor` never takes an emptied part for a lost one. Returns the rows removed, each
+/// `key` once (`uniqExact`), at any number of unmerged copies; with none, nothing is sent.
 async fn delete_marked(
     store: &Store,
     lock: &Lock,
@@ -1878,6 +1880,8 @@ async fn delete_marked(
             repeats::mark_pruned(store.postgres(), table, part, at).await?;
         }
     }
+    let pruned: Vec<&str> = per_partition.iter().map(|(p, _)| p.as_str()).collect();
+    part_snapshot::forget(store.postgres(), name, &pruned).await?;
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 

@@ -395,10 +395,10 @@ async fn backup_of_other_schema_files_is_refused() {
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
 // table, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0, `migrate` needs no backup before the next migration, the user logs in with the new password only,
-// and neither the document, its text nor the query log of the server holds the password. The log is read once it holds
-// the two statements that set the password: ClickHouse adds the row of a statement after its answer, so a missing row
-// would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
+// every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
+// backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
+// the query log of the server holds the password. The log is read once it holds the two statements that set the
+// password: ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
 // query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
@@ -410,6 +410,8 @@ async fn backup_verify_restores_counts() {
         .fetch_one()
         .await
         .unwrap();
+    let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
+    assert!(parts.unwrap() > 0);
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let named: Vec<&str> = m.tables.iter().map(|e| e.table.as_str()).collect();
@@ -477,11 +479,11 @@ async fn backup_verify_restores_counts() {
     assert_eq!(doc.orphans_removed, 0);
     assert_eq!(doc.scrub.checked, 40);
     assert_eq!(std::fs::read(&toml).unwrap(), b"[collect]\n");
-    let report = OpsReport::Doctor(Box::new(
-        doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
-            .await
-            .unwrap(),
-    ));
+    let healthy = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_eq!(healthy.parts, None);
+    let report = OpsReport::Doctor(Box::new(healthy));
     assert_eq!(report.exit_code(), 0, "{report:?}");
 
     // `migrate` takes this backup for the one before the next migration, and does not read the target.

@@ -343,8 +343,26 @@ mod tests {
                 }
             };
         }
-        each!("status", golden("status"), StatusDoc, status::status);
-        each!("status of cli.md", cli_status(), StatusDoc, status::status);
+        // With two more jobs: the text leaves out a job whose name it does not know, and names the next two as before.
+        let planned = |mut doc: Value| {
+            let next = doc["roles"]["maintain"]["next"].as_array_mut().unwrap();
+            for job in ["compaction", "scrub"] {
+                next.push(serde_json::json!({ "job": job, "at_ms": next[0]["at_ms"] }));
+            }
+            doc
+        };
+        each!(
+            "status",
+            planned(golden("status")),
+            StatusDoc,
+            status::status
+        );
+        each!(
+            "status of cli.md",
+            planned(cli_status()),
+            StatusDoc,
+            status::status
+        );
         each!(
             "status collect",
             json(screens::stages()),
@@ -367,12 +385,11 @@ mod tests {
         far.last_error = Some("closed".to_owned());
         far.invalid = Some(serde_json::json!({ "id": "2" }));
         each!("status relay", json(far), StatusRelayDoc, status::relay);
-        // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, a job
-        // name, an alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
-        let mut filled: Value = golden("status");
+        // The optional strings that the examples leave null or empty, filled: a delivery error, a warning, an
+        // alert of a relay, a failed check with its reason, and the answer of each kind of refusal.
+        let mut filled: Value = planned(golden("status"));
         filled["notify"]["last_error"] = "connection refused".into();
         filled["warnings"] = golden::<Value>("status")["alerts"].clone();
-        filled["roles"]["maintain"]["next"][0]["job"] = "day_job".into();
         each!("status filled", filled, StatusDoc, status::status);
         for (name, words) in [
             ("relay paused", "paused"),
