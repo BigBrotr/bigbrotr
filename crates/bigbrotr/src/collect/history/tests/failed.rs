@@ -1,0 +1,200 @@
+//! A window whose session failed its check, through the role (docs/spec/collect.md#history-wait).
+
+use super::asks::{runner_alone, write_class};
+use super::*;
+
+const SEP_1: u64 = OCT_1 - 30 * 86_400;
+
+/// The closed NEG sessions of `relay` in order, each with the second that it asked from.
+async fn asked(db: &TempDb, relay: RelayId) -> Vec<(String, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT toString(status), JSONExtractUInt(filter, 'since') FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND status != 'open' ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The history cursor of `relay`.
+async fn cursor(db: &TempDb, relay: RelayId) -> Option<i64> {
+    db.postgres()
+        .query_opt(
+            "SELECT pos FROM cursor WHERE relay = $1 AND stream = 'history'",
+            &[&i32::try_from(relay.0).unwrap()],
+        )
+        .await
+        .unwrap()
+        .and_then(|r| r.get(0))
+}
+
+// failed::other_windows_first (#2513). Property: a relay whose session of 2023-11 fails its check twice finishes its
+// other months first, and the failed month is asked again only after them; its cursor stays above the failed month, so
+// a role that starts again asks that month and nothing else, and then moves the cursor below it. The tap gives the
+// first two ends of 2023-11, the one month with a need list, as `inconsistent`. Restart: a clean stop after the second
+// failure loses the wait, which is in RAM, and not the window. Oracles: `sessions FINAL` and `cursor` read with SQL of
+// this test; docs/spec/collect.md#history-wait, #recovery-windows (the cursor).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn other_windows_first() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(1),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let r = relays[0].0;
+    let wiring = Wiring {
+        step_s: 60,
+        fail_first: vec![(r, Status::Inconsistent), (r, Status::Inconsistent)],
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, SEP_1, wiring).await;
+    let tapped = Arc::clone(&role.tapped);
+    role.until("the second failed session", || async {
+        let ended = &tapped.lock().unwrap().ended;
+        ended.iter().filter(|e| e.1 == Status::Inconsistent).count() == 2
+    })
+    .await;
+    let steps = role.steps();
+    role.stop().await;
+    let row = |status: &str, month| (status.to_owned(), month);
+    let mut want = vec![
+        row("ok", DEC_1),
+        row("inconsistent", NOV_1),
+        row("ok", OCT_1),
+        row("ok", SEP_1),
+        row("inconsistent", NOV_1),
+    ];
+    assert_eq!(asked(&db, r).await, want);
+    assert_eq!(cursor(&db, r).await, i64::try_from(DEC_1).ok());
+
+    let wiring = Wiring {
+        step_s: 60,
+        first_step: steps,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, SEP_1, wiring).await;
+    role.until("2023-11 covered", || async {
+        cursor(&db, r).await == i64::try_from(NOV_1).ok()
+    })
+    .await;
+    role.stop().await;
+    want.push(row("ok", NOV_1));
+    assert_eq!(asked(&db, r).await, want);
+}
+
+/// The row of a closed session of `relay` that asked from `since`.
+fn closed(
+    id: u64,
+    relay: RelayId,
+    method: SessionMethod,
+    (since, t_from, t_to): (u64, u64, u64),
+    started_ms: u64,
+    status: Status,
+) -> SessionRow {
+    let started_ms = i64::try_from(started_ms).unwrap();
+    SessionRow {
+        id: SessionId(id),
+        relay,
+        access: bigbrotr_core::Access::Anon,
+        method,
+        filter: format!("{{\"since\":{since}}}"),
+        t_from,
+        t_to,
+        started_ms,
+        ended_ms: started_ms + 1_000,
+        found: 0,
+        missing: 0,
+        remote_ids: 0,
+        bytes: 0,
+        messages: 0,
+        pages: 0,
+        rejected: Vec::new(),
+        unserved: Vec::new(),
+        tls: false,
+        status,
+    }
+}
+
+// failed::no_cursor_after_a_restart (#2513). Property: a relay whose first session, on its newest window, failed its
+// check has no cursor, whatever it covered below; a start then asks the newest window again, also when an older window
+// was refused. A relay with the same rows whose covered window is that of two live recoveries, which overlap, had its
+// first session refused: it gets nothing above the refused window. Both covered 2023-11 and were refused at its bottom.
+// Oracles: the rows written here; docs/spec/collect.md#history-wait, #recovery-windows (the top of a range with no
+// cursor).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_cursor_after_a_restart() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default()); 2],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mut runner, _reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
+    let (failed, recovered) = (relays[0], relays[1]);
+    let start_ms = START_S * 1_000;
+    let mut epoch = testkit::epoch(1);
+    let mut id = 1 << 40;
+    let mut push = |relay, method, window, started_ms, status| {
+        id += 1;
+        epoch.push_session(closed(id, relay, method, window, started_ms, status));
+    };
+    for relay in [failed, recovered] {
+        write_class(&db, relay, Class::Nip77).await;
+        push(
+            relay,
+            SessionMethod::Neg,
+            (NOV_1, NOV_1, DEC_1),
+            start_ms - 60_000,
+            Status::Ok,
+        );
+        push(
+            relay,
+            SessionMethod::Neg,
+            (OCT_1, NOV_1, NOV_1),
+            start_ms - 30_000,
+            Status::RefusedAge,
+        );
+    }
+    let middle = NOV_1 + 15 * 86_400;
+    for (since, t_to) in [(NOV_1, middle + 120), (middle, DEC_1)] {
+        // A live recovery starts inside the second of its `t_to`.
+        push(
+            recovered,
+            SessionMethod::Req,
+            (since, t_to, t_to),
+            t_to * 1_000 - 500,
+            Status::Interrupted,
+        );
+    }
+    let mut writer = db.writer().await;
+    let start_ms = i64::try_from(start_ms).unwrap();
+    testkit::seal(&mut epoch, start_ms, start_ms);
+    writer.commit(&epoch).await.unwrap();
+
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(64 << 20);
+    runner.step().await;
+    let runs: Vec<(RelayId, Window)> = runner.runs.values().map(|r| (r.relay, r.window)).collect();
+    let newest = Window {
+        t_from: DEC_1,
+        t_to: START_S,
+    };
+    assert_eq!(runs, [(failed, newest)]);
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}

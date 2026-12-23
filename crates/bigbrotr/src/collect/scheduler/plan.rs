@@ -24,8 +24,6 @@ use crate::date::Date;
 pub(crate) const HISTORY_MONTHS: usize = 4;
 /// A window with no running session closes this many seconds after its last session and its last final row (rule 2).
 pub(crate) const CLOSE_AFTER_S: u64 = 600;
-/// A relay with this many `wanted` rows gets no NIP-77 credit until they go down (docs/spec/collect.md#limits).
-pub(crate) const WANTED_CAP: u64 = 1_000_000;
 /// A range is cut only while the open windows leave this part of their share free (`floor`).
 const CUT_PART: u64 = 16;
 /// Below that part a range is cut again this long after the last cut: three times `CLOSE_AFTER_S`, so what still holds
@@ -102,6 +100,8 @@ pub(crate) struct Inputs {
     /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
     /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
     pub(crate) nip77: bool,
+    /// A relay with this many `wanted` rows or more starts no NIP-77 session (docs/spec/collect.md#limits).
+    pub(crate) wanted_start: u64,
     /// The bytes of the collector share that the open windows leave free (docs/spec/collect.md#dedupe-map).
     pub(crate) memory: u64,
     /// With less `memory` than this no range is cut: it opens whole or not at all (`floor`).
@@ -173,7 +173,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Assign> {
         .iter()
         .filter(|r| match r.class {
             Class::Live => false,
-            Class::Nip77 => r.wanted < WANTED_CAP,
+            Class::Nip77 => r.wanted < inputs.wanted_start,
             Class::Paged => true,
         })
         .collect();
@@ -350,7 +350,7 @@ fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
 /// The newest stretch of the union of `asked` that no covered window touches, whole: from its top down to the next
 /// covered window or the bottom of its part of `asked`. History walks from the newest month back
 /// (docs/spec/collect.md#scheduler).
-fn newest_gap(asked: &[Window], covered: &[Window]) -> Option<Window> {
+pub(crate) fn newest_gap(asked: &[Window], covered: &[Window]) -> Option<Window> {
     let covered = merged(covered.iter().copied());
     for part in merged(asked.iter().copied()).iter().rev() {
         let mut top = part.t_to;
@@ -640,6 +640,7 @@ mod tests {
             credit: 1 << 30,
             slots: 100,
             nip77: true,
+            wanted_start: 1_000_000,
             memory: u64::MAX,
             floor: 0,
             density: Vec::new(),
@@ -833,7 +834,7 @@ mod tests {
                     assert_ne!(r.class, Class::Live, "history for a live relay");
                     assert!(
                         r.class != Class::Nip77 || r.wanted < 1_000_000,
-                        "NIP-77 credit at the wanted cap"
+                        "NIP-77 credit at `wanted_start`"
                     );
                     assert!(
                         !busy.contains(relay) && started.insert(*relay),
@@ -964,6 +965,7 @@ mod tests {
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     slots: usize::try_from(draw(&mut rng) % 6).unwrap(),
                     nip77: !draw(&mut rng).is_multiple_of(4),
+                    wanted_start: 1_000_000,
                     memory,
                     floor: if draw(&mut rng).is_multiple_of(2) { 0 } else { draw(&mut rng) % 200_000_000 },
                     density: density.clone(),
@@ -1018,8 +1020,8 @@ mod tests {
         }
     }
 
-    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay at 1,000,000
-    // wanted rows gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
+    // Property: credit goes in order of bytes served in 24 h, fewest first, up to the free slots; a relay with
+    // `wanted_start` rows gets no NIP-77 credit, a paged one still gets its walk; a live relay and credit 0 get nothing.
     // Source of truth: docs/spec/collect.md#scheduler rule 3 and #limits ("Ids without body", "Credit share").
     #[test]
     fn credit_to_poorest() {
@@ -1061,7 +1063,7 @@ mod tests {
                 want: vec![3, 7],
             },
             Case {
-                name: "1,000,000 wanted rows: no NIP-77 credit",
+                name: "`wanted_start` rows: no NIP-77 credit",
                 relays: vec![
                     (1, Class::Nip77, 0, 1_000_000),
                     (2, Class::Nip77, 50, 999_999),
@@ -2438,6 +2440,7 @@ mod tests {
         let relays = vec![size, neg, paged];
         let held = Inputs {
             nip77: false,
+            wanted_start: 1_000_000,
             slots: 2,
             ..inputs(relays.clone())
         };

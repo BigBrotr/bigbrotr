@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{MemoryUse, RoleState, VerdictState};
 
 use super::stages::{
     CHAIN_CALM, CHAIN_HOT, Collect, DEDUPE_FALLBACK, MERGES_CALM, MERGES_HOT, PARTS_CALM,
-    PARTS_HOT, PARTS_STOP, WANTED_HOT,
+    PARTS_HOT, PARTS_STOP,
 };
 use super::{RelayDoc, Variant, View};
 use crate::cli::Style;
@@ -328,8 +328,8 @@ fn stages(view: &View, style: &Style) -> String {
             ),
             &format!(
                 "of {}  {}",
-                n(style, WANTED_HOT),
-                meter(style, ratio(g.wanted, WANTED_HOT))
+                n(style, g.wanted_max),
+                meter(style, ratio(g.wanted, g.wanted_max))
             ),
         ],
     );
@@ -592,8 +592,12 @@ fn credit(view: &View, style: &Style) -> String {
     input(
         &mut s,
         "wanted",
-        format!("{} (halves above 5 M)", n(style, g.wanted)),
-        g.wanted > WANTED_HOT,
+        format!(
+            "{} (no new NIP-77 session above {})",
+            n(style, g.wanted),
+            n(style, g.wanted_max)
+        ),
+        g.wanted > g.wanted_max,
     );
     input(
         &mut s,
@@ -621,10 +625,18 @@ fn credit(view: &View, style: &Style) -> String {
         cold_full,
     );
     let arrow = if style.tty { "→" } else { "->" };
+    if held.contains(&"wanted") {
+        let _ = writeln!(
+            s,
+            "{arrow} wanted holds the NIP-77 sessions, not the credit: they start again when the body fetch has \
+             brought it to {}.",
+            n(style, g.wanted_max)
+        );
+    }
     let names: Vec<&str> = held
         .iter()
         .copied()
-        .filter(|n| *n != "cold total")
+        .filter(|n| !["cold total", "wanted"].contains(n))
         .collect();
     if cold_full {
         let _ = writeln!(

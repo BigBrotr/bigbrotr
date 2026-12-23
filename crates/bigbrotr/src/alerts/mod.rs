@@ -258,7 +258,7 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > 5.0)?;
-            Some(format!("live lag p95 {lag:.2} s"))
+            Some(format!("live lag {lag:.2} s"))
         },
         hold_s: 5 * 60,
         at_once: None,
