@@ -82,6 +82,17 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "collect",
+        name: "keep",
+        readers: &[Collect, Maintain],
+        read: |file, item, config| {
+            if let Some(keep) = file.keep(item) {
+                config.keep = keep;
+            }
+        },
+        write: |c| Some(string(&c.keep.written)),
+    },
+    Key {
+        table: "collect",
         name: "provenance",
         readers: &[Collect],
         read: |file, item, config| {
@@ -239,7 +250,6 @@ pub(crate) const KEYS: &[Key] = &[
 /// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
 /// writes it with commented keys only.
 pub(super) const LATER: &[(&str, &str)] = &[
-    ("collect.keep", "v0.4"),
     ("collect.marked", "v0.5"),
     ("collect.auth", "v0.5"),
     ("census.directories", "v0.5"),

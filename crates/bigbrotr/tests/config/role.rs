@@ -25,12 +25,13 @@ const SERVICES: [(Service, &str); 4] = [
 
 /// A value of each key that is not its default, as the file writes it. `networks` has one value in this build, its
 /// default: `"tor"` is an error until v0.5 (`role_files_follow_the_table` checks that it still is).
-const SET: [(&str, &str); 15] = [
+const SET: [(&str, &str); 16] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
     ),
     ("collect.since", "\"180 days\""),
+    ("collect.keep", "\"18 months\""),
     ("collect.provenance", "\"off\""),
     ("collect.default", "\"meta\""),
     (
@@ -56,6 +57,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         relays,
         networks,
         since,
+        keep,
         provenance,
         kinds: levels,
         max_event_size,
@@ -76,6 +78,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("relays", format!("{relays:?}")),
         ("networks", format!("{networks:?}")),
         ("since", format!("{since:?}")),
+        ("keep", format!("{keep:?}")),
         ("provenance", format!("{provenance:?}")),
         ("default", kinds::text(&levels.default)),
         ("kinds", rules.join(", ")),
@@ -292,7 +295,7 @@ fn role_starts_from_its_keys() {
     let text = toml(&SET);
     let whole = whole("every-key", &text);
     let default = Config::default();
-    assert_eq!(changed(&whole).len(), 15, "every key but networks is set");
+    assert_eq!(changed(&whole).len(), 16, "every key but networks is set");
     let spec = table_of_the_spec();
     for (service, name) in SERVICES {
         let own = role_file(&whole, service);

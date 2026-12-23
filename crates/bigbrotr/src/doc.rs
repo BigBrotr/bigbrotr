@@ -6,6 +6,7 @@ use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::around::Around;
 use crate::config::{
     self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
 };
@@ -143,6 +144,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) traffic: Option<TrafficPlan>,
     /// `null` when the file has an error.
     pub(crate) estimate: Option<EstimateDoc>,
+    /// `null` with `keep = "off"`, or when the file has an error.
+    pub(crate) keep: Option<KeepPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
@@ -158,6 +161,29 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
     pub(crate) notes: Vec<String>,
+}
+
+/// What `keep` takes from the record (docs/spec/config.md#keep).
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub(crate) struct KeepPlan {
+    /// The value as the file writes it: `18 months`, `390GB`.
+    pub(crate) written: String,
+    /// The record was read. `false`: what depends on it is `null`.
+    pub(crate) read: bool,
+    /// The first `created_at` month that stays, `YYYY-MM`; `null` with a size while the record holds no month.
+    pub(crate) first_kept: Option<String>,
+    /// The next month that goes, and the time from which maintain removes it; `null` when no month goes.
+    pub(crate) next: Option<bigbrotr_core::doc::KeepNext>,
+    /// With a size: the bytes by which the data stays above it once every month that goes is gone (estimate).
+    pub(crate) above_bytes: Option<u64>,
+    /// With a size: the bytes of the locators of removed months, which their rebuild frees.
+    pub(crate) waiting_bytes: Option<u64>,
+    /// The bytes of the 3 newest months, when they alone are above the size: no month goes.
+    pub(crate) newest_bytes: Option<u64>,
+    /// With a size: the free space when the ClickHouse data reaches it.
+    pub(crate) free_at_size_bytes: Option<u64>,
+    /// The free space at which history stops when the largest partition is a month of these events.
+    pub(crate) history_guard_bytes: Option<u64>,
 }
 
 /// One kind of `--kinds` (docs/spec/config.md#filters).
@@ -388,11 +414,11 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `registry_relays`: `around::relays`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
+    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`); `files`: `deploy::check`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
-        registry_relays: Option<u64>,
+        around: Around,
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
@@ -483,7 +509,8 @@ impl ConfigCheckDoc {
             file,
             hash: checked.hash,
             values: checked.values,
-            registry_relays,
+            registry_relays: around.relays,
+            keep: around.keep,
             memory,
             collect,
             disk,

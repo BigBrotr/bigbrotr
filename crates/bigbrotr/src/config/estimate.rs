@@ -202,6 +202,18 @@ impl Disk {
 
     /// The months until history stops on a disk with `free` bytes, after the bytes of history; `None` when history
     /// itself does not fit.
+    /// The size that `init` proposes for `keep` with `free` bytes: twice the history guard stays free
+    /// (docs/spec/config.md#keep). `None`: history does not reach the guard within 3 months, or the disk is too small
+    /// for a size.
+    pub(crate) fn keep(&self, free: u64) -> Option<u64> {
+        const STEP: u64 = 10 * GB;
+        if self.months(free).is_some_and(|months| months >= 3) {
+            return None;
+        }
+        let size = free.saturating_sub(self.guard.saturating_mul(2)) / STEP * STEP;
+        (size > 0).then_some(size)
+    }
+
     pub(crate) fn months(&self, free: u64) -> Option<u64> {
         let left = free.checked_sub(self.history.saturating_add(self.guard))?;
         Some(left.checked_div(self.month).unwrap_or(u64::MAX))
@@ -376,6 +388,31 @@ mod tests {
     fn first(seeds: &Seeds, n: usize) -> String {
         let urls: Vec<&str> = seeds.lines[..n].iter().map(|l| l.url.as_str()).collect();
         format!("relays = {urls:?}")
+    }
+
+    /// Property: a size is proposed for `keep` when history reaches its guard in less than 3 months, or does not fit,
+    /// and none from 3 months on, to the byte; twice the guard stays free, in steps of 10 GB, and a disk with no room
+    /// for one step gets none. Source of truth: the example of docs/spec/config.md#keep, a 500 GB disk at 3 M events a
+    /// day, and its rule.
+    #[test]
+    fn keep_proposal() {
+        let disk = Disk {
+            month: 44 * GB,
+            history_events: 0,
+            history: 673 * GB,
+            refuse: 31 * GB,
+            guard: 52 * GB,
+        };
+        assert_eq!(disk.keep(500 * GB), Some(390 * GB));
+        let three = (673 + 52 + 3 * 44) * GB;
+        assert_eq!(disk.keep(three), None);
+        assert_eq!(disk.keep(three - 1), Some(750 * GB));
+        assert_eq!(disk.keep(114 * GB), Some(10 * GB));
+        for full in [114 * GB - 1, 104 * GB, 0] {
+            assert_eq!(disk.keep(full), None);
+        }
+        let live_only = Disk { history: 0, ..disk };
+        assert_eq!(live_only.keep(500 * GB), None);
     }
 
     /// Property: the bytes of an event, of a month and of history, the live traffic and the memory equal the rows of

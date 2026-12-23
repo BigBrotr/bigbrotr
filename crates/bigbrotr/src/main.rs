@@ -197,15 +197,14 @@ fn config_check(
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
-    let relays = env("BIGBROTR_POSTGRES_URL").and_then(|url| around::relays(&mut checked, &url));
-    around::memory(&mut checked, root);
+    let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
     let files = deploy::check(&mut checked);
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, relays, strict, kinds, setup, files)
+    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
 }
 
 fn unbuilt(command: &str) -> Result<u8, Failure> {

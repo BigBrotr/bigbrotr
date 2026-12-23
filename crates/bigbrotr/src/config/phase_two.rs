@@ -4,6 +4,7 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
@@ -77,6 +78,24 @@ impl File {
                 gb(cap),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
+        }
+        if let Limit::Months(n) = config.keep.limit {
+            // `keep` counts back from the end of the record, which is this month at the latest.
+            let kept = self.today.months_ago(n).month_start();
+            let older = match derived.since {
+                Window::All => true,
+                Window::LiveOnly => false,
+                Window::From(day) => day < kept,
+            };
+            if older {
+                let message = format!(
+                    "since = \"{}\" is older than keep = \"{keep}\": history fetches months that maintain then \
+                     removes; write since = \"{keep}\"",
+                    config.since,
+                    keep = config.keep.written,
+                );
+                self.warn("collect.since", "since-keep", message);
+            }
         }
         if !config.provenance {
             self.warn(
@@ -346,19 +365,27 @@ impl File {
             Some(at) => format!("{}:{}", self.name, self.position(at).0),
             None => "default".to_owned(),
         };
-        let setting = |key: &str, value: Value, origin: String| Setting {
-            key: key.to_owned(),
-            not_applied: build::not_applied(key).map(str::to_owned),
+        let setting = |key: &str, value: Value, origin: String| {
+            let default = keys::default_text(key);
             // A rule of `[collect.kinds]` is no key of the table: its level is a word, the same everywhere.
-            written: match self.origins.get(key) {
+            let written = match self.origins.get(key) {
                 Some(o) => o.written.clone(),
-                None => keys::default_text(key)
+                None => default
+                    .clone()
                     .or_else(|| value.as_str().map(str::to_owned))
                     .unwrap_or_default(),
-            },
-            value,
-            origin,
-            set: self.at(key).is_some(),
+            };
+            Setting {
+                key: key.to_owned(),
+                // A build does what the default says, also for a key that it does not apply.
+                not_applied: build::not_applied(key)
+                    .filter(|_| default.as_ref() != Some(&written))
+                    .map(str::to_owned),
+                written,
+                value,
+                origin,
+                set: self.at(key).is_some(),
+            }
         };
         // A value that is the same in the file, in the document and in the text.
         let plain = |key: &str, value: Value| setting(key, value, origin(key));
@@ -379,6 +406,7 @@ impl File {
             plain("collect.relays", relays),
             plain("collect.networks", json!(networks)),
             plain("collect.since", json!(since)),
+            plain("collect.keep", json!(config.keep.written)),
             plain(
                 "collect.provenance",
                 json!(if config.provenance { "all" } else { "off" }),

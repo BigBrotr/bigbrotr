@@ -192,7 +192,11 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         (None, None) => "its free space is not known here".to_owned(),
         _ => unknown(estimate),
     };
-    row("disk", &[one(disk)]);
+    let mut disk = vec![one(disk)];
+    if let Some(size) = &doc.keep_proposed {
+        disk.push(one(format!("proposed: keep = \"{size}\"")));
+    }
+    row("disk", &disk);
     row(
         "data",
         &[data(host), one("elsewhere: --data <dir>".to_owned())],

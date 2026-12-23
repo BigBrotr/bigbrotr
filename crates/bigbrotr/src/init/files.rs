@@ -44,6 +44,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
             "relays",
             "networks",
             "since",
+            "keep",
             "provenance",
             "default",
             "max_event_size",
@@ -175,11 +176,20 @@ fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &st
     if path == "collect.relays" {
         return relays(answers, draft, host, &why);
     }
+    if let ("collect.keep", Some(size)) = (path.as_str(), proposed_keep(draft, host)) {
+        return commented(&format!("# {name} = \"{size}\""), &why);
+    }
     if path == "resources.memory" || now != default {
         commented(&format!("{name} = {now}"), &why)
     } else {
         commented(&format!("# {name} = {default}"), &why)
     }
+}
+
+/// The size of the commented `keep` line for a disk that history fills in less than 3 months (docs/spec/config.md#keep).
+pub(super) fn proposed_keep(draft: &Draft, host: &Host<'_>) -> Option<String> {
+    let size = draft.disk().ok()?.keep(host.disk.as_ref()?.free)?;
+    Some(config::size::text(size))
 }
 
 /// `relays`: a list of more than one URL has a line for each.
@@ -233,6 +243,11 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             ),
             (_, Err(_)) => of_default("the oldest created_at that history asks for"),
         },
+        "collect.keep" => of_default(if proposed_keep(draft, host).is_some() {
+            "this disk is full in less than 3 months; with this line the oldest whole months go above the size"
+        } else {
+            "remove the oldest whole months: a duration (\"18 months\") or a size (\"400GB\")"
+        }),
         "collect.provenance" => {
             let saves = match &derived.estimate {
                 Ok(e) => format!("saves about {} B per event", e.per_event.sightings()),

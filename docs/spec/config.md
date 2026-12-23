@@ -154,7 +154,7 @@ The estimates that `init` prints (disk per month, history once, live traffic per
 
 The download of history follows the answers: its bytes and its days go with the share of the history events that `since` and the kinds ask for, and its bytes also with the events of the relays and with r × 35 ÷ the relays per event of the whole registry, because history finds an event on 35 relays ([deploy.md#sizing](deploy.md#sizing)); a part of a day counts as one. The days are those of [deploy.md#history-days](deploy.md#history-days): the range of 20 MB/s from `bandwidth = "20MB/s"` up and with no limit, else the range of 5 MB/s, and below `"5MB/s"` the text says that `bandwidth` can set the end.
 
-Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). At 3 M events a day a month of `events` is 25.7 GB, so `disk_free_min` is about 31 GB and the history guard about 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). At v0.3, which has no `keep`, the summary names `prune --before` in its place.
+Months until the history guard use one rule: (free space − history once − the history guard) ÷ disk per month, where the history guard is the one of the steady partition size: 5/3 × max(10 GB, 1.2 × one month of `events` at the answers' rate) ([resources](#resources)). At 3 M events a day a month of `events` is 25.7 GB, so `disk_free_min` is about 31 GB and the history guard about 52 GB (estimate). When the result is below 3 months, the summary says so and writes a proposed `keep` as a commented line: free space − 2 × that history guard, rounded down to 10 GB ([keep](#keep)). A disk with no room for that size gets the line of the default.
 
 Exit check of v1.0, the same sentence in every file that states it: in the 7-day run, the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each within ±30% of what `init` printed ([../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
@@ -934,12 +934,26 @@ A line comes with what it says. The binary leaves these out until then:
 
 | Lines of the example | From |
 |---|---|
-| `keep` | v0.4 |
 | `auth`, `[census.publish]` | v0.5 |
 | `exposed` | v0.6 |
 | `[rank]`, `[rank.publish]` | v0.10 |
 
-While collect or the census of a build does not apply a value yet, the line `not applied in this build: <what it does instead>` stands under the value.
+While a role of a build does not apply a value yet, the line `not applied in this build: <what it does instead>` stands under the value; under a default there is none.
+
+With `keep` set, a block follows the estimate. The months come from the record; without the engines the first line says `the first month kept is not known here`, and an engine that does not answer is a note. With a size it also gives the bytes of removed months that wait for the rebuild of the locators, when there are some, and the free space against the history guard ([keep](#keep)):
+
+```
+keep        18 months → 2025-11 is the first month kept
+            2025-10 goes on 2027-05-13
+            after a rebuild relay_span, author_kind and
+            author_relay cover only the months still in the record
+keep        390GB → 2025-11 is the first month kept
+            no month goes now
+            110 GB free when the data reaches it;
+            history stops at 52 GB free (estimate)
+            after a rebuild relay_span, author_kind and
+            author_relay cover only the months still in the record
+```
 
 Example, a change against the running configuration (v0.5, with `refetch`):
 
@@ -1216,7 +1230,7 @@ Both remove from events, sightings and transitions, and the `samples` of the `as
 - history asks no window below the bottom that `keep` sets ([collect.md#history-asks](collect.md#history-asks)): with a duration the first kept month; with a size the month after the newest month it removed or announced, so the bottom stays up after a removal. A removed month is not fetched again, also not from a relay added later;
 - with a size, `config check` prints the free space when the ClickHouse data reaches that size (free space now + ClickHouse data now − the size), against the history guard at the steady partition size ([resources](#resources)), and warns when it is below: such a size would stop history before `keep` removes a month.
 
-`init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 52 = 396, written as `"390GB"`, which leaves about 110 GB free at that size, above the history guard of 52 GB (estimate). At v0.3 the summary names `prune --before` in place of the commented `keep` line. Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.
+`init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 52 = 396, written as `"390GB"`, which leaves about 110 GB free at that size, above the history guard of 52 GB (estimate). Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 

@@ -30,6 +30,7 @@ relays = [                           # the best 20 of seeds.txt (2027-01-20), in
 ]
 # networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
+# keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 11 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted

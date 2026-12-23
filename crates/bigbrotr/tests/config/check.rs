@@ -494,6 +494,7 @@ fn example_file_passes_with_origins() {
         ("collect.relays", line_of("relays =")),
         ("collect.networks", "default".to_owned()),
         ("collect.since", "default".to_owned()),
+        ("collect.keep", "default".to_owned()),
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
@@ -571,7 +572,7 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}keep = \"18 months\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
             "later-release",
             3,
         ),
@@ -1389,7 +1390,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 6, "{later:?}");
+    assert!(later.contains(&"exposed"), "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1744,6 +1745,326 @@ fn registry_relays() {
         doc.notes
     );
     assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// The first line of `doc` that starts with the label `keep`, with the lines under it.
+fn keep_block(text: &str) -> Vec<String> {
+    let lines = text.lines().skip_while(|l| !l.starts_with("keep "));
+    let rest = |l: &&str| l.starts_with("keep ") || l.starts_with(' ');
+    lines
+        .take_while(rest)
+        .map(|l| l.trim_end().to_owned())
+        .collect()
+}
+
+/// Property: `keep` takes "off", months, years and a size, and prints as the file writes it; days, a short form, a bare
+/// number, another word and a duration below the 3 newest months exit 2 with one error each at the line of the key, and
+/// the last names the floor. A `since` older than the duration is a warning, and one at the duration or with no history
+/// is none. Source of truth: docs/spec/config.md#keep, #time-window and #errors.
+#[test]
+fn keep_values() {
+    let file = |keep: &str, since: &str| {
+        collecting(
+            "keep-values",
+            &format!("relays = \"discovered\"\nkeep = {keep}\nsince = \"{since}\""),
+        )
+    };
+    for (written, value) in [
+        ("off", "off"),
+        ("18 months", "18 months"),
+        ("3 months", "3 months"),
+        ("1 year", "1 year"),
+        ("1 years", "1 year"),
+        ("390GB", "390GB"),
+        ("0.5TB", "500GB"),
+    ] {
+        let (code, doc) = check(&file(&format!("\"{written}\""), "none"), &["--strict"]);
+        assert_eq!(
+            (code, &doc["errors"]),
+            (0, &serde_json::json!([])),
+            "{written}: {doc}"
+        );
+        let row = row(&doc, "collect.keep");
+        let line = row["origin"].as_str().unwrap().rsplit_once(':').unwrap().1;
+        assert_eq!((&row["value"], line), (&value.into(), "3"), "{written}");
+        assert_eq!(row["not_applied"].is_null(), written == "off", "{row}");
+        assert_eq!(doc["keep"].is_null(), written == "off");
+    }
+    for (written, rule, says) in [
+        (
+            "\"2 months\"",
+            "keep-floor",
+            "keep = \"2 months\": the 3 newest months are never removed; write \"3 months\"",
+        ),
+        (
+            "\"0 years\"",
+            "keep-floor",
+            "the 3 newest months are never removed",
+        ),
+        (
+            "\"2mo\"",
+            "keep-floor",
+            "the 3 newest months are never removed",
+        ),
+        (
+            "\"90 days\"",
+            "time-window",
+            "keep removes whole months; write months or years",
+        ),
+        (
+            "\"90d\"",
+            "time-window",
+            "keep removes whole months; write months or years",
+        ),
+        (
+            "\"18m\"",
+            "short-duration",
+            "write the long form, \"18 months\"",
+        ),
+        (
+            "\"18  months\"",
+            "time-window",
+            "write the long form, \"18 months\"",
+        ),
+        (
+            "18",
+            "unit",
+            "a bare number has no unit; write \"18 months\" or \"18GB\"",
+        ),
+        (
+            "\"400\"",
+            "unit",
+            "a bare number has no unit; write \"400 months\" or \"400GB\"",
+        ),
+        ("\"-3 months\"", "unit", "write \"off\", a duration such as"),
+        ("\"all\"", "unit", "write \"off\", a duration such as"),
+        ("\"\"", "unit", "write \"off\", a duration such as"),
+        ("true", "type", "write \"off\", a duration such as"),
+    ] {
+        let (code, doc) = check(&file(written, "none"), &[]);
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!((code, errors.len()), (2, 1), "{written}: {doc}");
+        assert_eq!(
+            (&errors[0]["rule"], &errors[0]["line"]),
+            (&rule.into(), &3.into()),
+            "{written}: {doc}"
+        );
+        assert!(
+            errors[0]["message"].as_str().unwrap().contains(says),
+            "{written}: {doc}"
+        );
+    }
+
+    let old = crate::date::Date::today().months_ago(18).month_start();
+    let before = crate::date::Date::from_days(old.days() - 1);
+    for (since, warns) in [
+        ("all".to_owned(), true),
+        ("19 months".to_owned(), true),
+        (before.to_string(), true),
+        (old.to_string(), false),
+        ("18 months".to_owned(), false),
+        ("none".to_owned(), false),
+    ] {
+        let (_, doc) = check(&file("\"18 months\"", &since), &[]);
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), usize::from(warns), "{since}: {doc}");
+        if warns {
+            assert_eq!(
+                (&warnings[0]["rule"], &warnings[0]["line"]),
+                (&"since-keep".into(), &4.into())
+            );
+        }
+        let (_, sized) = check(&file("\"390GB\"", &since), &["--strict"]);
+        assert_eq!(sized["warnings"], serde_json::json!([]), "{since}");
+    }
+}
+
+/// Property: on a record of six months with `keep = "4 months"` `config check` prints the first month kept and the next
+/// one that goes with its day, as `keep::plan` gives them, and the limit of the entity tables, on a terminal, in a pipe
+/// and in `--json`; a size below the 3 newest months warns and removes none, one above the data warns only when the free
+/// space it leaves is below the history guard; with `"off"` there is no such line, and a record that cannot be read is
+/// a note with no password in it. `config check` writes nothing: no month is announced. Source of truth: the
+/// calendar (`Date`), `keep::plan` on the same record, and docs/spec/config.md#keep.
+#[test]
+fn keep_lines() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, url::canonical};
+    use bigbrotr_store::dedupe::Seen;
+    use bigbrotr_store::testkit::{TempDb, epoch, seal};
+
+    use crate::date::{Date, now_ms};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let month = |back: u32| Date::today().months_ago(back).month_start();
+    let name = |date: Date| date.to_string()[..7].to_owned();
+    let db = runtime.block_on(async {
+        let db = TempDb::new().await;
+        let relay = canonical("wss://relay.example.com").unwrap();
+        let relay = db.store().relay_id(&relay, "operator").await.unwrap();
+        let mut writer = db.writer().await;
+        let mut epoch = epoch(1);
+        let w = now_ms() - 60_000;
+        for back in 0..6 {
+            let start = u64::try_from(month(back).start_ms() / 1_000).unwrap();
+            for event in bigbrotr_replay::fixtures::synthetic_at(20, start) {
+                let raw = event.to_json();
+                let len = u64::try_from(raw.len()).unwrap();
+                let received = Received {
+                    relay,
+                    session: SessionId(1),
+                    method: Method::Req,
+                    raw: raw.into(),
+                    recv_ms: w - 1_000,
+                    permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+                };
+                let policy = KindPolicy::all(Level::Full);
+                let admitted = bigbrotr_core::verify::admit(&received, &policy, 1 << 20, |_| None);
+                epoch.push(admitted.unwrap(), Seen::New);
+            }
+        }
+        seal(&mut epoch, w + 50_000, w);
+        writer.commit(&epoch).await.unwrap();
+        db
+    });
+    let clickhouse = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let clickhouse = format!("{}/{}", clickhouse.trim_end_matches('/'), db.name());
+    let urls = (clickhouse, db.postgres_url());
+    let check = |keep: &str, (clickhouse, postgres): (&str, &str)| {
+        let path = collecting(
+            "keep-lines",
+            &format!("relays = \"discovered\"\nsince = \"none\"\nkeep = \"{keep}\""),
+        );
+        let env = |name: &str| match name {
+            "BIGBROTR_CLICKHOUSE_URL" => Some(clickhouse.to_owned()),
+            "BIGBROTR_POSTGRES_URL" => Some(postgres.to_owned()),
+            _ => None,
+        };
+        let list = Some(Ok(fixture(3_000_000)));
+        crate::config_check(&path, list, env, &large_machine(), true, &[])
+    };
+    let live = (urls.0.as_str(), urls.1.as_str());
+
+    let before = Date::from_days(Date::today().days() + 1);
+    let doc = check("4 months", live);
+    let after = Date::from_days(Date::today().days() + 1);
+    let keep = doc.keep.as_ref().unwrap();
+    let plan = runtime.block_on(async {
+        let job = bigbrotr_jobs::stats::run::Job {
+            store: db.store(),
+            postgres_url: &urls.1,
+            disk_free_min: bigbrotr_store::disk::DiskFreeMin::Auto,
+        };
+        let four = bigbrotr_jobs::io::keep::Keep {
+            written: "4 months".into(),
+            limit: bigbrotr_jobs::io::keep::Limit::Months(4),
+        };
+        bigbrotr_jobs::io::keep::plan(job, &four, std::time::SystemTime::now())
+            .await
+            .unwrap()
+    });
+    let next = keep.next.as_ref().unwrap();
+    assert_eq!(keep.first_kept, Some(name(month(4))));
+    assert_eq!(keep.first_kept, plan.first_kept.map(|m| m.to_string()));
+    assert_eq!(next.month, name(month(5)));
+    assert_eq!(next.month, plan.next.unwrap().month.to_string());
+    assert!(
+        plan.next.unwrap().at_ms - next.at_ms < 60_000,
+        "{keep:?} {plan:?}"
+    );
+    let day = Date::from_days(next.at_ms.div_euclid(86_400_000));
+    assert!(day == before || day == after, "{day}");
+    assert_eq!(
+        keep_block(&text(&doc, true)),
+        [
+            format!(
+                "keep        4 months → {} is the first month kept",
+                name(month(4))
+            ),
+            format!("            {} goes on {day}", name(month(5))),
+            "            after a rebuild relay_span, author_kind and".to_owned(),
+            "            author_relay cover only the months still in the record".to_owned(),
+        ]
+    );
+    let pipe = text(&doc, false);
+    for row in [
+        format!("\nkeep.first_kept\t{}\tcomputed\n", name(month(4))),
+        format!("\nkeep.next_month\t{}\tcomputed\n", name(month(5))),
+        format!("\nkeep.next_at_ms\t{}\tcomputed\n", next.at_ms),
+    ] {
+        assert!(pipe.contains(&row), "{row}: {pipe}");
+    }
+    assert_eq!(doc.exit(), 0);
+    assert!(check("off", live).keep.is_none());
+
+    // Not full yet: the oldest month goes on the day after the duration has passed for all of it.
+    let doc = check("6 months", live);
+    let keep = doc.keep.as_ref().unwrap();
+    let next = keep.next.as_ref().unwrap();
+    assert_eq!(
+        (keep.first_kept.clone(), &next.month),
+        (Some(name(month(6))), &name(month(5)))
+    );
+    assert!(next.at_ms > now_ms(), "{keep:?}");
+
+    let doc = check("1KB", live);
+    let keep = doc.keep.as_ref().unwrap();
+    assert!(
+        keep.newest_bytes.unwrap() > 1_000 && keep.next.is_none(),
+        "{keep:?}"
+    );
+    let warned: Vec<(&str, _)> = doc
+        .warnings
+        .iter()
+        .map(|w| (w.rule.as_str(), w.line))
+        .collect();
+    assert_eq!(warned, [("keep-size", Some(4))], "{:?}", doc.warnings);
+    assert!(
+        doc.warnings[0]
+            .message
+            .contains("keep = \"1KB\" is below the 3 newest months")
+    );
+    assert_eq!(doc.exit(), 3);
+
+    // No disk of this host has 900 PB: history stops long before the data reaches the size.
+    let doc = check("900000TB", live);
+    let keep = doc.keep.as_ref().unwrap();
+    assert_eq!((keep.free_at_size_bytes, keep.above_bytes), (Some(0), None));
+    assert_eq!(doc.warnings.len(), 1, "{:?}", doc.warnings);
+    assert!(
+        doc.warnings[0]
+            .message
+            .contains("0 MB of the disk is free, and history stops at"),
+        "{:?}",
+        doc.warnings
+    );
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stopped = format!("http://reader:hunter2@127.0.0.1:{port}/bigbrotr");
+    let doc = check("4 months", (&stopped, live.1));
+    let shown = text(&doc, true);
+    assert!(
+        shown.contains("the first month kept is not known here"),
+        "{shown}"
+    );
+    assert!(shown.contains("the record is not read: "), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !doc_json(&doc).contains("hunter2"),
+        "{shown}"
+    );
+    assert_eq!(doc.exit(), 0);
+
+    let announced = runtime.block_on(async {
+        let rows = db
+            .postgres()
+            .query("SELECT 1 FROM job WHERE name = 'keep'", &[]);
+        rows.await.unwrap().len()
+    });
+    assert_eq!(announced, 0);
 }
 
 /// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is

@@ -1103,3 +1103,32 @@ fn data_folder_in_env() {
     assert_eq!(failure(yes(&[], &quote)).0, 2);
     assert!(files().is_empty());
 }
+
+/// Property: a disk that history fills in less than 3 months gets the commented `keep` line with the proposed size, and
+/// the summary names it; the line is a comment, so `keep` is not active, and with its `#` taken away the file passes. A
+/// larger disk gets the line of the default and nothing in the summary. Source of truth: the example of
+/// docs/spec/config.md#keep: 500 GB at 3 M events a day gives "390GB".
+#[test]
+fn keep_line() {
+    let seeds = fixture(3_000_000);
+    let of = |free: u64| {
+        empty("keep");
+        let mut host = host(&seeds);
+        host.disk.as_mut().unwrap().free = free;
+        let shown = yes(&[], &host);
+        let toml = fs::read_to_string("bigbrotr.toml").unwrap();
+        let lines: Vec<&str> = toml.lines().filter(|l| l.contains("keep = ")).collect();
+        assert_eq!(lines.len(), 1, "{toml}");
+        (shown.text, toml.clone(), lines[0].to_owned())
+    };
+    let (summary, toml, line) = of(500 * GB);
+    assert!(line.starts_with("# keep = \"390GB\"  "), "{line}");
+    assert!(summary.contains("proposed: keep = \"390GB\""), "{summary}");
+    let used = toml.replace("# keep = \"390GB\"", "keep = \"390GB\"");
+    let checked = crate::config::check_text(used, host(&seeds).today, &seeds);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+
+    let (summary, _, line) = of(3_600 * GB);
+    assert!(line.starts_with("# keep = \"off\"  "), "{line}");
+    assert!(!summary.contains("keep = "), "{summary}");
+}

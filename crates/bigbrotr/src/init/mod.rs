@@ -68,6 +68,9 @@ pub(crate) struct InitDoc {
     data: DataDoc,
     answers: AnswersDoc,
     estimate: EstimateDoc,
+    /// The value of the commented `keep` line, when the disk reaches the history guard in less than 3 months; `null`:
+    /// that line shows the default.
+    keep_proposed: Option<String>,
     /// The answers that this machine does not hold, each with a narrower one that fits. The files are written.
     warnings: Vec<String>,
     /// The kind of the backup target, `file` or `s3`; `null`: none.
@@ -296,6 +299,7 @@ fn document(
             memory_bytes: derived.memory,
         },
         estimate: EstimateDoc::of(&draft.config, derived, host.disk.as_ref().map(|d| d.free)),
+        keep_proposed: files::proposed_keep(draft, host),
         warnings: misfits(answers, draft, host)
             .iter()
             .map(|m| m.sentence(true))

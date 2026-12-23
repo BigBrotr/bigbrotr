@@ -1,678 +1,678 @@
 ## none
 without
 ## --provenance off
-without 3 4 12
+without 3 4 13
   3 # answers: relays discovered · store full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
 ## --encrypted full
-without 3 4 17
+without 3 4 18
   3 # answers: relays discovered · store full · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --encrypted full
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --encrypted full --provenance off
-without 3 4 12 17
+without 3 4 13 18
   3 # answers: relays discovered · store full · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store full · kinds 0,3,10002,30000-30099 · since all · memory 11GB
   4 # same file: bigbrotr init --yes --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store full · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store full · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store full · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --store lean
-without 3 4 13
+without 3 4 14
   3 # answers: relays discovered · store lean · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean
- 13 default = "lean"                     # no content; the tags and the signature stay
+ 14 default = "lean"                     # no content; the tags and the signature stay
 ## --store lean --provenance off
-without 3 4 12 13
+without 3 4 13 14
   3 # answers: relays discovered · store lean · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "lean"                     # no content; the tags and the signature stay
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "lean"                     # no content; the tags and the signature stay
 ## --store lean --encrypted full
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays discovered · store lean · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --encrypted full
- 13 default = "lean"                     # no content; the tags and the signature stay
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 14 default = "lean"                     # no content; the tags and the signature stay
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --store lean --encrypted full --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays discovered · store lean · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "lean"                     # no content; the tags and the signature stay
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "lean"                     # no content; the tags and the signature stay
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --store lean --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store lean · kinds 0,3,10002,30000-30099 · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store lean · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store lean · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store lean · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --store meta
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays discovered · store meta · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --store meta --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays discovered · store meta · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --store meta --encrypted full
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays discovered · store meta · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --encrypted full
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --store meta --encrypted full --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays discovered · store meta · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --store meta --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store meta · kinds 0,3,10002,30000-30099 · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store meta · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays discovered · store meta · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays discovered · store meta · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 11GB
   4 # same file: bigbrotr init --yes --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 67 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20
 without
 ## --relays seeds:20 --provenance off
-without 3 4 33
+without 3 4 34
   3 # answers: relays seeds:20 · store full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
 ## --relays seeds:20 --encrypted full
-without 3 4 38
+without 3 4 39
   3 # answers: relays seeds:20 · store full · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --encrypted full
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relays seeds:20 --encrypted full --provenance off
-without 3 4 33 38
+without 3 4 34 39
   3 # answers: relays seeds:20 · store full · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store full · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --kinds 0,3,10002,30000-30099
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "full"                         # user metadata
- 40 "3" = "full"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "full"                     # relay list metadata
- 44 "30000-30099" = "full"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "full"                         # user metadata
+ 41 "3" = "full"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "full"                     # relay list metadata
+ 45 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store full · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --kinds 0,3,10002,30000-30099 --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "full"                         # user metadata
- 40 "3" = "full"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "full"                     # relay list metadata
- 44 "30000-30099" = "full"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "full"                         # user metadata
+ 41 "3" = "full"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "full"                     # relay list metadata
+ 45 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store full · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "full"                         # user metadata
- 40 "3" = "full"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "full"                     # relay list metadata
- 44 "30000-30099" = "full"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "full"                         # user metadata
+ 41 "3" = "full"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "full"                     # relay list metadata
+ 45 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store full · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "full"                         # user metadata
- 40 "3" = "full"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "full"                     # relay list metadata
- 44 "30000-30099" = "full"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "full"                         # user metadata
+ 41 "3" = "full"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "full"                     # relay list metadata
+ 45 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean
-without 3 4 34
+without 3 4 35
   3 # answers: relays seeds:20 · store lean · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean
- 34 default = "lean"                     # no content; the tags and the signature stay
+ 35 default = "lean"                     # no content; the tags and the signature stay
 ## --relays seeds:20 --store lean --provenance off
-without 3 4 33 34
+without 3 4 34 35
   3 # answers: relays seeds:20 · store lean · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "lean"                     # no content; the tags and the signature stay
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "lean"                     # no content; the tags and the signature stay
 ## --relays seeds:20 --store lean --encrypted full
-without 3 4 34 38
+without 3 4 35 39
   3 # answers: relays seeds:20 · store lean · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --encrypted full
- 34 default = "lean"                     # no content; the tags and the signature stay
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 35 default = "lean"                     # no content; the tags and the signature stay
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relays seeds:20 --store lean --encrypted full --provenance off
-without 3 4 33 34 38
+without 3 4 34 35 39
   3 # answers: relays seeds:20 · store lean · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "lean"                     # no content; the tags and the signature stay
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "lean"                     # no content; the tags and the signature stay
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store lean · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "lean"                         # user metadata
- 40 "3" = "lean"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "lean"                     # relay list metadata
- 44 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "lean"                         # user metadata
+ 41 "3" = "lean"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "lean"                     # relay list metadata
+ 45 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store lean · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "lean"                         # user metadata
- 40 "3" = "lean"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "lean"                     # relay list metadata
- 44 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "lean"                         # user metadata
+ 41 "3" = "lean"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "lean"                     # relay list metadata
+ 45 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store lean · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "lean"                         # user metadata
- 40 "3" = "lean"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "lean"                     # relay list metadata
- 44 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "lean"                         # user metadata
+ 41 "3" = "lean"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "lean"                     # relay list metadata
+ 45 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store lean · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "lean"                         # user metadata
- 40 "3" = "lean"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "lean"                     # relay list metadata
- 44 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "lean"                         # user metadata
+ 41 "3" = "lean"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "lean"                     # relay list metadata
+ 45 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta
-without 3 4 34 38
+without 3 4 35 39
   3 # answers: relays seeds:20 · store meta · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta
- 34 default = "meta"                     # id, author, kind and time only
- 38 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 39 "5" = "lean"                         # deletion requests: keep current state honest
- 40 "62" = "lean"                        # vanish requests: keep current state honest
+ 35 default = "meta"                     # id, author, kind and time only
+ 39 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 40 "5" = "lean"                         # deletion requests: keep current state honest
+ 41 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relays seeds:20 --store meta --provenance off
-without 3 4 33 34 38
+without 3 4 34 35 39
   3 # answers: relays seeds:20 · store meta · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "meta"                     # id, author, kind and time only
- 38 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 39 "5" = "lean"                         # deletion requests: keep current state honest
- 40 "62" = "lean"                        # vanish requests: keep current state honest
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "meta"                     # id, author, kind and time only
+ 39 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 40 "5" = "lean"                         # deletion requests: keep current state honest
+ 41 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relays seeds:20 --store meta --encrypted full
-without 3 4 34 38
+without 3 4 35 39
   3 # answers: relays seeds:20 · store meta · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --encrypted full
- 34 default = "meta"                     # id, author, kind and time only
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "5" = "lean"                         # deletion requests: keep current state honest
- 40 "62" = "lean"                        # vanish requests: keep current state honest
+ 35 default = "meta"                     # id, author, kind and time only
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "5" = "lean"                         # deletion requests: keep current state honest
+ 41 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relays seeds:20 --store meta --encrypted full --provenance off
-without 3 4 33 34 38
+without 3 4 34 35 39
   3 # answers: relays seeds:20 · store meta · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "meta"                     # id, author, kind and time only
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "5" = "lean"                         # deletion requests: keep current state honest
- 40 "62" = "lean"                        # vanish requests: keep current state honest
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "meta"                     # id, author, kind and time only
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "5" = "lean"                         # deletion requests: keep current state honest
+ 41 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store meta · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "meta"                         # user metadata
- 40 "3" = "meta"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "meta"                     # relay list metadata
- 44 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "meta"                         # user metadata
+ 41 "3" = "meta"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "meta"                     # relay list metadata
+ 45 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store meta · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 39 "0" = "meta"                         # user metadata
- 40 "3" = "meta"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "meta"                     # relay list metadata
- 44 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 40 "0" = "meta"                         # user metadata
+ 41 "3" = "meta"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "meta"                     # relay list metadata
+ 45 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 34 38 39 40
+without 3 4 35 39 40 41
   3 # answers: relays seeds:20 · store meta · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "meta"                         # user metadata
- 40 "3" = "meta"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "meta"                     # relay list metadata
- 44 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "meta"                         # user metadata
+ 41 "3" = "meta"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "meta"                     # relay list metadata
+ 45 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 33 34 38 39 40
+without 3 4 34 35 39 40 41
   3 # answers: relays seeds:20 · store meta · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relays seeds:20 --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 33 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
- 34 default = "skip"                     # only the kinds below; relays are asked only for them
- 38 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 39 "0" = "meta"                         # user metadata
- 40 "3" = "meta"                         # follow list
- 41 "5" = "lean"                         # deletion requests: keep current state honest
- 42 "62" = "lean"                        # vanish requests: keep current state honest
- 43 "10002" = "meta"                     # relay list metadata
- 44 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 34 provenance = "off"                   # no sightings; saves about 11 B per event, NIP-77 history costs more
+ 35 default = "skip"                     # only the kinds below; relays are asked only for them
+ 39 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 40 "0" = "meta"                         # user metadata
+ 41 "3" = "meta"                         # follow list
+ 42 "5" = "lean"                         # deletion requests: keep current state honest
+ 43 "62" = "lean"                        # vanish requests: keep current state honest
+ 44 "10002" = "meta"                     # relay list metadata
+ 45 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org
 without
 ## --relay wss://relay.example.org --provenance off
-without 3 4 12
+without 3 4 13
   3 # answers: relays wss://relay.example.org · store full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
 ## --relay wss://relay.example.org --encrypted full
-without 3 4 17
+without 3 4 18
   3 # answers: relays wss://relay.example.org · store full · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --encrypted full
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relay wss://relay.example.org --encrypted full --provenance off
-without 3 4 12 17
+without 3 4 13 18
   3 # answers: relays wss://relay.example.org · store full · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store full · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store full · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store full · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store full · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "full"                         # user metadata
- 19 "3" = "full"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "full"                     # relay list metadata
- 23 "30000-30099" = "full"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "full"                         # user metadata
+ 20 "3" = "full"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "full"                     # relay list metadata
+ 24 "30000-30099" = "full"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean
-without 3 4 13
+without 3 4 14
   3 # answers: relays wss://relay.example.org · store lean · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean
- 13 default = "lean"                     # no content; the tags and the signature stay
+ 14 default = "lean"                     # no content; the tags and the signature stay
 ## --relay wss://relay.example.org --store lean --provenance off
-without 3 4 12 13
+without 3 4 13 14
   3 # answers: relays wss://relay.example.org · store lean · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "lean"                     # no content; the tags and the signature stay
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "lean"                     # no content; the tags and the signature stay
 ## --relay wss://relay.example.org --store lean --encrypted full
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --encrypted full
- 13 default = "lean"                     # no content; the tags and the signature stay
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 14 default = "lean"                     # no content; the tags and the signature stay
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relay wss://relay.example.org --store lean --encrypted full --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays wss://relay.example.org · store lean · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "lean"                     # no content; the tags and the signature stay
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "lean"                     # no content; the tags and the signature stay
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store lean · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store lean · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store lean · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store lean · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store lean --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "lean"                         # user metadata
- 19 "3" = "lean"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "lean"                     # relay list metadata
- 23 "30000-30099" = "lean"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "lean"                         # user metadata
+ 20 "3" = "lean"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "lean"                     # relay list metadata
+ 24 "30000-30099" = "lean"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays wss://relay.example.org · store meta · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relay wss://relay.example.org --store meta --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays wss://relay.example.org · store meta · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "meta"                   # without this line the encrypted kinds would stay lean
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relay wss://relay.example.org --store meta --encrypted full
-without 3 4 13 17
+without 3 4 14 18
   3 # answers: relays wss://relay.example.org · store meta · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --encrypted full
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relay wss://relay.example.org --store meta --encrypted full --provenance off
-without 3 4 12 13 17
+without 3 4 13 14 18
   3 # answers: relays wss://relay.example.org · store meta · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "meta"                     # id, author, kind and time only
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "5" = "lean"                         # deletion requests: keep current state honest
- 19 "62" = "lean"                        # vanish requests: keep current state honest
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "meta"                     # id, author, kind and time only
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "5" = "lean"                         # deletion requests: keep current state honest
+ 20 "62" = "lean"                        # vanish requests: keep current state honest
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store meta · kinds 0,3,10002,30000-30099 · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store meta · kinds 0,3,10002,30000-30099 · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "skip"                   # without this line the encrypted kinds would stay lean
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full
-without 3 4 13 17 18 19
+without 3 4 14 18 19 20
   3 # answers: relays wss://relay.example.org · store meta · kinds 0,3,10002,30000-30099 · encrypted full · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099
 ## --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
-without 3 4 12 13 17 18 19
+without 3 4 13 14 18 19 20
   3 # answers: relays wss://relay.example.org · store meta · kinds 0,3,10002,30000-30099 · encrypted full · provenance off · since all · memory 6GB
   4 # same file: bigbrotr init --yes --relay wss://relay.example.org --store meta --kinds 0,3,10002,30000-30099 --encrypted full --provenance off
- 12 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
- 13 default = "skip"                     # only the kinds below; relays are asked only for them
- 17 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
- 18 "0" = "meta"                         # user metadata
- 19 "3" = "meta"                         # follow list
- 20 "5" = "lean"                         # deletion requests: keep current state honest
- 21 "62" = "lean"                        # vanish requests: keep current state honest
- 22 "10002" = "meta"                     # relay list metadata
- 23 "30000-30099" = "meta"               # kinds 30000 to 30099
+ 13 provenance = "off"                   # no sightings; saves about 7 B per event, NIP-77 history costs more
+ 14 default = "skip"                     # only the kinds below; relays are asked only for them
+ 18 encrypted = "full"                   # keep the ciphertext of direct messages, gift wraps and drafts: a whole backup
+ 19 "0" = "meta"                         # user metadata
+ 20 "3" = "meta"                         # follow list
+ 21 "5" = "lean"                         # deletion requests: keep current state honest
+ 22 "62" = "lean"                        # vanish requests: keep current state honest
+ 23 "10002" = "meta"                     # relay list metadata
+ 24 "30000-30099" = "meta"               # kinds 30000 to 30099

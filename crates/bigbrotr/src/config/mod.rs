@@ -22,6 +22,7 @@ use std::time::Duration;
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
+use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -48,8 +49,8 @@ use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
 
-/// The last release whose every key this binary reads; `[identity]` is read ahead of the rest of v0.4.
-const RELEASE: &str = "v0.3";
+/// The last release whose every key this binary reads.
+const RELEASE: &str = "v0.4";
 
 pub(crate) const SMALLEST_MEMORY: u64 = 6 * GB;
 const MIN_EVENT_SIZE: u64 = KIB;
@@ -75,6 +76,7 @@ pub(crate) struct Config {
     pub(crate) relays: Relays,
     pub(crate) networks: Vec<Network>,
     pub(crate) since: Since,
+    pub(crate) keep: Keep,
     /// `provenance = "all"`: one sighting per relay and event; `"off"`: none.
     pub(crate) provenance: bool,
     /// `default` and `[collect.kinds]`.
@@ -109,6 +111,7 @@ impl Default for Config {
             relays: Relays::Discovered,
             networks: vec![Network::Clearnet],
             since: Since::All,
+            keep: Keep::default(),
             provenance: true,
             kinds: Kinds::default(),
             max_event_size: MAX_EVENT_SIZE,
@@ -272,7 +275,8 @@ pub(crate) struct Finding {
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
-    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`.
+    /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
+    /// `keep-floor`, `since-keep`, `keep-size`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -1378,6 +1382,69 @@ impl File {
                            \"12 months\" or \"2 years\", or \"none\" for live only"
                     .to_owned();
                 refuse(self, "time-window", why)
+            }
+        }
+    }
+
+    /// `keep`: `"off"`, a duration in months or years from 3 months on, or a size.
+    fn keep(&mut self, item: &Item<'_>) -> Option<Keep> {
+        let key = "collect.keep";
+        let fix = "write \"off\", a duration such as \"18 months\" or a size such as \"400GB\"";
+        let fixes = Fixes {
+            bare: &|d| format!("\"{d} months\" or \"{d}GB\""),
+            wrong: fix.to_owned(),
+            other: fix.to_owned(),
+        };
+        let text = self.unit_text(key, item, &fixes)?;
+        if text == "off" {
+            return Some(Keep::default());
+        }
+        let long = match duration(text) {
+            Ok(since) => since.to_string(),
+            Err(Some(long)) => long,
+            Err(None) => {
+                let bytes = self.unit_size(key, item, (text, text), &fixes)?;
+                return Some(Keep {
+                    written: size::text(bytes),
+                    limit: Limit::Size(bytes),
+                });
+            }
+        };
+        let months = match duration(&long) {
+            Ok(Since::Back(n, Unit::Months)) => Ok(n),
+            Ok(Since::Back(n, Unit::Years)) => Ok(n.saturating_mul(12)),
+            _ => Err((
+                "time-window",
+                "keep removes whole months; write months or years, such as \"18 months\""
+                    .to_owned(),
+            )),
+        };
+        let checked = match months {
+            Ok(n) if n < NEWEST => Err((
+                "keep-floor",
+                format!(
+                    "the {NEWEST} newest months are never removed; write \"{NEWEST} months\" or longer, or \"off\""
+                ),
+            )),
+            Ok(_) if duration(text).is_err() => {
+                let rule = if text.contains(' ') {
+                    "time-window"
+                } else {
+                    "short-duration"
+                };
+                Err((rule, format!("write the long form, \"{long}\"")))
+            }
+            other => other,
+        };
+        match checked {
+            Ok(n) => Some(Keep {
+                written: long,
+                limit: Limit::Months(n),
+            }),
+            Err((rule, why)) => {
+                let message = format!("{}: {why}", self.said(key, item));
+                self.error_at(key, item.span().start, rule, message);
+                None
             }
         }
     }
